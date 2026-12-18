@@ -73,7 +73,9 @@ to implementation. A canvas approximation is never a runtime material value.
   carries a quiet continuous motion: a soft breathing ring on its status mark,
   alongside one line of text shimmer in the pane in focus while actual
   streaming/tool work continues there; in other panes that line is still. Both
-  stop the moment work stops and stay static with reduced motion.
+  stop the moment work stops and stay static with reduced motion. In a window
+  that is not in front nothing moves without end: colour, words and the running
+  time say that work goes on.
 - A report explains change, significance, needed judgment, recommendation and
   options, remaining risk, and next action. Evidence is immediately available
   below it. Tool calls and heartbeats are inspectable records, not reports.

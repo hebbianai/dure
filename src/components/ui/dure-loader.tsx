@@ -1,6 +1,7 @@
-import type { CSSProperties } from "react";
+import { type CSSProperties, useContext } from "react";
 
 import { t } from "@/lib/i18n";
+import { EndlessMotion } from "@/components/ui/endless-motion";
 import { cn } from "@/lib/utils";
 
 import { DURE_LOADER_DOT_COUNT, dureLoaderGeometry } from "@/lib/ui/dureLoader";
@@ -25,6 +26,7 @@ export function DureLoader({
 	decorative?: boolean;
 	className?: string;
 }) {
+	const moves = useContext(EndlessMotion);
 	const geometry = dureLoaderGeometry(size);
 	const style = {
 		"--dl-size": `${geometry.size}px`,
@@ -37,6 +39,7 @@ export function DureLoader({
 	return (
 		<span
 			{...accessibility}
+			data-still={moves ? undefined : ""}
 			className={cn("dure-loader", className)}
 			style={style}
 		>

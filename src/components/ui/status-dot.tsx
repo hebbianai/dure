@@ -1,3 +1,5 @@
+import { useContext } from "react";
+import { EndlessMotion } from "@/components/ui/endless-motion";
 import { cn } from "@/lib/utils";
 import { Titled } from "@/components/ui/tooltip";
 
@@ -34,6 +36,7 @@ export function StatusDot({
   className?: string;
   title?: string;
 }) {
+  const moves = useContext(EndlessMotion);
   return (
     <Titled title={title}>
       <span
@@ -41,7 +44,7 @@ export function StatusDot({
         className={cn(
           "size-1.5 shrink-0 rounded-full",
           TONE_CLASSES[tone],
-          pulse && "animate-pulse",
+          pulse && moves && "animate-pulse",
           className,
         )}
       />

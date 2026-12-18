@@ -1,5 +1,6 @@
-import { useMemo } from "react";
+import { useContext, useMemo } from "react";
 import { cn } from "@/lib/utils";
+import { EndlessMotion } from "@/components/ui/endless-motion";
 import { Titled } from "@/components/ui/tooltip";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import {
@@ -34,7 +35,8 @@ export function ActivityDot({
   decorative?: boolean;
   className?: string;
 }) {
-  const data = activity && agentStatusMarkData(activity, { still });
+  const moves = useContext(EndlessMotion) && !still;
+  const data = activity && agentStatusMarkData(activity, { still: !moves });
   const breathing = data?.["data-agent-motion"] === "breathe";
   // Taken when the dot starts breathing, so a re-render keeps its phase.
   const breath = useMemo(
