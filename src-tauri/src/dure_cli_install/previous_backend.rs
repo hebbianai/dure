@@ -1,18 +1,18 @@
 //! The older backend that keeps this app's from taking over (#1995), as
-//! Settings → Backends and the title bar show it. The coordinator looks for
-//! one after each activation that failed, and forgets it once the backend is
-//! ready. A person may end it: that runs here, for every window at once, so
-//! closing Settings or the window that asked stops nothing.
+//! Settings → Backends and the title bar show it, and what the CLI says of it.
+//! The coordinator owns that state: it looks for one after each activation
+//! that failed, and forgets it once the backend is ready. A person may end it.
+//! The app runs that for every window at once, so closing Settings or the
+//! window that asked stops nothing.
 //!
-//! This only runs the channel CLI and keeps what it says. Its control plane
+//! This only runs the channel CLI and reads what it says. Its control plane
 //! makes every check and sends the signals (`dure backend previous`, `dure
 //! backend end-previous --process <TOKEN>`).
 
 use super::{required_channel_cli, use_app_catalog, valid_token, MAX_INSTALL_OUTPUT_BYTES};
-use crate::dure_backend_coordinator::ManagedBackendCoordinatorHandle;
+use crate::dure_backend_coordinator::DureBackendCoordinator;
 use hebbian_bounded_process::CommandSpec;
 use serde::{Deserialize, Serialize};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 use tauri::Emitter;
 
@@ -70,7 +70,7 @@ enum CheckName {
 /// Where the end a person asked for stands.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-enum End {
+pub(crate) enum End {
     /// It is asked once more whether it answers.
     Asking,
     /// It was told to stop.
@@ -107,11 +107,11 @@ impl End {
 pub(crate) struct ShownPreviousBackend {
     /// This app's own release, the one that can't take over.
     app_version: &'static str,
-    backend: Option<OlderBackend>,
-    end: Option<End>,
+    pub(crate) backend: Option<OlderBackend>,
+    pub(crate) end: Option<End>,
     /// A person asked for this app's own backend in place of an older one that
     /// serves, and it is being started.
-    starting_current: bool,
+    pub(crate) starting_current: bool,
 }
 
 impl Default for ShownPreviousBackend {
@@ -144,186 +144,66 @@ impl From<&ShownPreviousBackend> for ToldPreviousBackend {
     }
 }
 
-#[derive(Debug, Default)]
-struct Tracked {
-    shown: ShownPreviousBackend,
-    /// The activation that was under way when the older backend was gone. Only
-    /// a later one says whether the app's own backend starts.
-    last_attempt: u64,
-    /// How often the backend became ready: what was seen before that is over.
-    readied: u64,
-}
-
-impl Tracked {
-    /// An older backend was looked for: after failed activation `attempt`, or
-    /// because a person asked.
-    fn found(&mut self, found: Option<OlderBackend>, attempt: Option<u64>) {
-        let later = attempt.is_some_and(|attempt| attempt > self.last_attempt);
-        let ShownPreviousBackend { backend, end, .. } = &mut self.shown;
-        match *end {
+impl ShownPreviousBackend {
+    /// An older backend was looked for. `later` says that an activation failed
+    /// that started once the one a person ended was gone.
+    pub(crate) fn found(&mut self, found: Option<OlderBackend>, later: bool) {
+        match self.end {
             Some(End::Asking | End::Ending) => return,
             Some(End::Starting | End::Answered) if !later => return,
             Some(End::Starting) if found.is_none() => {
-                *end = Some(End::NotStarted);
+                self.end = Some(End::NotStarted);
                 return;
             }
             Some(End::NotStarted) if found.is_none() => return,
-            Some(End::Starting | End::Answered | End::NotStarted) => *end = None,
+            Some(End::Starting | End::Answered | End::NotStarted) => self.end = None,
             // How an end went is said while the same process is in the way.
-            Some(_) if *backend != found => *end = None,
+            Some(_) if self.backend != found => self.end = None,
             _ => {}
         }
-        *backend = found;
+        self.backend = found;
     }
 
-    /// An older backend was looked for after failed activation `attempt`, and
-    /// nothing could be read. The new backend did not start all the same.
-    fn unread(&mut self, attempt: Option<u64>) {
-        if attempt.is_some_and(|attempt| attempt > self.last_attempt) {
-            match self.shown.end {
-                Some(End::Starting) => self.shown.end = Some(End::NotStarted),
-                Some(End::Answered) => self.shown.end = None,
-                _ => {}
-            }
+    /// That activation failed, and nothing could be read of an older backend.
+    /// The new one did not start all the same.
+    pub(crate) fn activation_failed(&mut self) {
+        match self.end {
+            Some(End::Starting) => self.end = Some(End::NotStarted),
+            Some(End::Answered) => self.end = None,
+            _ => {}
         }
     }
 
-    fn asked_to_end(&mut self) -> bool {
-        if self.shown.backend.is_none() || self.shown.end.is_some_and(End::runs) {
-            return false;
+    /// Whether an end may start now; it is under way then.
+    pub(crate) fn begin_end(&mut self) -> bool {
+        let begins = self.backend.is_some() && !self.end.is_some_and(End::runs);
+        if begins {
+            self.end = Some(End::Asking);
         }
-        self.shown.end = Some(End::Asking);
-        true
+        begins
+    }
+
+    pub(crate) fn is_being_ended(&self) -> bool {
+        matches!(self.end, Some(End::Asking | End::Ending))
+    }
+
+    /// How an end went, and what is in the way since, when that was read.
+    /// Whether it is for an activation to go on.
+    pub(crate) fn ended(&mut self, next: Option<End>, found: Option<OlderBackend>) -> bool {
+        self.end = next;
+        if found.is_some() {
+            self.backend = found;
+        }
+        next.is_some_and(End::runs)
     }
 }
 
-/// The app's one record of the older backend in the way.
-#[derive(Clone, Default)]
-pub(crate) struct PreviousBackend(Arc<Shared>);
-
-#[derive(Default)]
-struct Shared {
-    tracked: Mutex<Tracked>,
-    tell: OnceLock<Box<dyn Fn(&ShownPreviousBackend) + Send + Sync>>,
-}
-
-impl PreviousBackend {
-    /// Tells every window each change from now on.
-    pub(crate) fn tell_windows_of_changes(&self, app: &tauri::AppHandle) {
-        let app = app.clone();
-        let _ = self.0.tell.set(Box::new(move |shown| {
-            if let Err(error) = app.emit(CHANGED_EVENT, ToldPreviousBackend::from(shown)) {
-                eprintln!("[previous-backend] windows were not told of a change: {error}");
-            }
-        }));
-    }
-
-    fn tracked(&self) -> MutexGuard<'_, Tracked> {
-        self.0
-            .tracked
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Windows hear of changes in the order they were made.
-    fn update<T>(&self, change: impl FnOnce(&mut Tracked) -> T) -> T {
-        let mut tracked = self.tracked();
-        let before = tracked.shown.clone();
-        let result = change(&mut tracked);
-        if tracked.shown != before {
-            if let Some(tell) = self.0.tell.get() {
-                tell(&tracked.shown);
-            }
-        }
-        result
-    }
-
-    /// Looks for an older backend after activation `attempt` failed.
-    pub(crate) async fn activation_failed(&self, attempt: u64) {
-        self.look(Some(attempt), read_older_backend).await;
-    }
-
-    /// The app's backend is ready: nothing is in its way.
-    pub(crate) fn backend_ready(&self) {
-        self.update(|tracked| {
-            tracked.shown = ShownPreviousBackend::default();
-            tracked.readied += 1;
-        });
-    }
-
-    /// Says in every window that this app's own backend is being started,
-    /// while `start` does; one at a time.
-    pub(crate) async fn while_starting_current(
-        &self,
-        start: impl std::future::Future<Output = Result<(), String>>,
-    ) -> Result<(), String> {
-        if self.update(|tracked| std::mem::replace(&mut tracked.shown.starting_current, true)) {
-            return Err("this computer's backend is being started already".into());
-        }
-        let started = start.await;
-        self.update(|tracked| tracked.shown.starting_current = false);
-        started
-    }
-
-    async fn look(
-        &self,
-        attempt: Option<u64>,
-        read: impl FnOnce() -> Result<Option<OlderBackend>, String> + Send + 'static,
-    ) {
-        let readied = {
-            let tracked = self.tracked();
-            if matches!(tracked.shown.end, Some(End::Asking | End::Ending)) {
-                return;
-            }
-            tracked.readied
-        };
-        let found = tauri::async_runtime::spawn_blocking(read)
-            .await
-            .unwrap_or_else(|error| Err(error.to_string()));
-        self.update(|tracked| match found {
-            // It is from before the backend became ready.
-            _ if tracked.readied != readied => {}
-            Ok(found) => tracked.found(found, attempt),
-            Err(error) => {
-                eprintln!("[previous-backend] could not be read: {error}");
-                tracked.unread(attempt);
-            }
-        });
-    }
-
-    /// Ends the older backend's process, unless an end is under way. `end` runs
-    /// the CLI, says each stage, and answers what `after_end` does.
-    async fn end(
-        &self,
-        backend: ManagedBackendCoordinatorHandle,
-        end: impl FnOnce(&dyn Fn(End)) -> (Option<End>, Option<OlderBackend>) + Send + 'static,
-    ) {
-        if !self.update(Tracked::asked_to_end) {
-            return;
-        }
-        let telling = self.clone();
-        let (next, found) = tauri::async_runtime::spawn_blocking(move || {
-            end(&|stage| telling.update(|tracked| tracked.shown.end = Some(stage)))
-        })
-        .await
-        .unwrap_or_else(|error| {
-            eprintln!("[previous-backend] ending it failed: {error}");
-            (Some(End::Failed), None)
-        });
-        self.update(|tracked| {
-            tracked.shown.end = next;
-            if found.is_some() {
-                tracked.shown.backend = found;
-            }
-            if next.is_some_and(End::runs) {
-                // The activation finishes the replacement, at once rather
-                // than after its usual pause.
-                tracked.last_attempt = backend.activate_now();
-            }
-        });
-        // One already under way may have made the backend ready before that.
-        if backend.is_ready() {
-            self.backend_ready();
+/// Tells every window what it shows now.
+pub(crate) fn tell_windows(app: &tauri::AppHandle) -> impl Fn(&ShownPreviousBackend) {
+    let app = app.clone();
+    move |shown| {
+        if let Err(error) = app.emit(CHANGED_EVENT, ToldPreviousBackend::from(shown)) {
+            eprintln!("[previous-backend] windows were not told of a change: {error}");
         }
     }
 }
@@ -359,17 +239,17 @@ fn after_end(
 /// What the windows show now.
 #[tauri::command]
 pub(crate) fn dure_previous_backend(
-    previous: tauri::State<'_, PreviousBackend>,
+    coordinator: tauri::State<'_, DureBackendCoordinator>,
 ) -> ToldPreviousBackend {
-    (&previous.tracked().shown).into()
+    (&coordinator.handle().tracked().shown).into()
 }
 
 /// Looks at the older backend again; the answer comes as a change.
 #[tauri::command(async)]
 pub(crate) async fn dure_previous_backend_check(
-    previous: tauri::State<'_, PreviousBackend>,
+    coordinator: tauri::State<'_, DureBackendCoordinator>,
 ) -> Result<(), String> {
-    previous.look(None, read_older_backend).await;
+    coordinator.handle().look(None, read_older_backend).await;
     Ok(())
 }
 
@@ -378,16 +258,15 @@ pub(crate) async fn dure_previous_backend_check(
 #[tauri::command(async)]
 pub(crate) async fn dure_previous_backend_end(
     process: String,
-    previous: tauri::State<'_, PreviousBackend>,
-    coordinator: tauri::State<'_, crate::dure_backend_coordinator::DureBackendCoordinator>,
+    coordinator: tauri::State<'_, DureBackendCoordinator>,
 ) -> Result<(), String> {
     if !valid_process(&process) {
         return Err("the process is invalid".into());
     }
-    let (previous, backend) = (previous.inner().clone(), coordinator.handle());
+    let backend = coordinator.handle();
     tauri::async_runtime::spawn(async move {
-        previous
-            .end(backend, move |on_stage| {
+        backend
+            .end(move |on_stage| {
                 let report = command(&["end-previous", "--process", &process])
                     .and_then(|command| run_end(&command, on_stage));
                 after_end(report, read_older_backend)
@@ -438,7 +317,7 @@ fn older_backend(stdout: &[u8]) -> Result<Option<OlderBackend>, String> {
     )
 }
 
-fn read_older_backend() -> Result<Option<OlderBackend>, String> {
+pub(crate) fn read_older_backend() -> Result<Option<OlderBackend>, String> {
     let output = hebbian_bounded_process::run(
         &command(&["previous"])?,
         READ_TIMEOUT,

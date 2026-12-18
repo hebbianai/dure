@@ -2177,7 +2177,6 @@ pub fn run() {
             plugin_catalog::DurePluginState::default()
         });
     let backend_coordinator = dure_backend_coordinator::DureBackendCoordinator::new();
-    let previous_backend = dure_cli_install::previous_backend::PreviousBackend::default();
     let backend_transport = dure_backend_transport::DureBackendTransportState::with_recovery(
         backend_coordinator.handle(),
     );
@@ -2202,7 +2201,6 @@ pub fn run() {
         .manage(AppState::default())
         .manage(backend_transport)
         .manage(backend_coordinator)
-        .manage(previous_backend.clone())
         .manage(provider_extension::DureAgentProviderState::default())
         .manage(diff_review_store::ReviewStoreState::default())
         .manage(account_usage_collector::AccountUsageCollector::default())
@@ -2280,10 +2278,13 @@ pub fn run() {
             let notification_click_qa = notification_click_qa::bootstrap(app.handle())?;
             #[cfg(debug_assertions)]
             qa::configure_activation_policy(app.handle())?;
-            previous_backend.tell_windows_of_changes(app.handle());
             let app_handle = app.handle().clone();
-            app.state::<dure_backend_coordinator::DureBackendCoordinator>()
-                .start(app.path().resource_dir()?, app_instance, previous_backend, move || {
+            let backend_coordinator = app.state::<dure_backend_coordinator::DureBackendCoordinator>();
+            backend_coordinator
+                .handle()
+                .tell_each_change(dure_cli_install::previous_backend::tell_windows(app.handle()));
+            backend_coordinator
+                .start(app.path().resource_dir()?, app_instance, move || {
                     if !notification_click_qa {
                         server::start(app_handle, cli_request_broker, app_instance);
                     }

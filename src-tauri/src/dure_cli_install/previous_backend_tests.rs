@@ -1,6 +1,9 @@
 use super::*;
+use crate::dure_backend_coordinator::{
+    ManagedBackendCoordinatorHandle as PreviousBackend, Tracked,
+};
 use std::path::Path;
-use std::sync::mpsc;
+use std::sync::{mpsc, Mutex};
 
 const TOKEN: &str = "macos-proc-unique-v3:42:1765670400:12";
 
@@ -183,23 +186,6 @@ async fn a_failed_activation_is_said_even_when_nothing_can_be_read() {
     assert_eq!(end_after(5).await, None);
 }
 
-#[tokio::test]
-async fn every_window_hears_that_the_current_backend_is_being_started() {
-    let previous = PreviousBackend::default();
-    let seen = previous.clone();
-    let started = previous
-        .while_starting_current(async {
-            assert!(seen.tracked().shown.starting_current);
-            let again = seen.while_starting_current(async { Ok(()) }).await;
-            assert!(again.is_err(), "it was started twice");
-            assert!(seen.tracked().shown.starting_current);
-            Err("it could not take over".to_string())
-        })
-        .await;
-    assert_eq!(started, Err("it could not take over".into()));
-    assert!(!previous.tracked().shown.starting_current);
-}
-
 /// How an end went is said together with what is there now.
 #[tokio::test]
 async fn an_end_that_found_another_process_says_so_and_shows_that_one() {
@@ -211,23 +197,14 @@ async fn an_end_that_found_another_process_says_so_and_shows_that_one() {
     let (tell, told) = mpsc::channel();
     let previous = PreviousBackend::default();
     previous.update(|tracked| tracked.found(Some(hung()), Some(1)));
-    assert!(previous
-        .0
-        .tell
-        .set(Box::new(move |shown: &ShownPreviousBackend| {
-            tell.send(shown.clone()).unwrap()
-        }))
-        .is_ok());
+    previous.tell_each_change(move |shown| tell.send(shown.clone()).unwrap());
     let there = other.clone();
     previous
-        .end(
-            ManagedBackendCoordinatorHandle::starting_for_test(),
-            move |_: &dyn Fn(End)| {
-                after_end(reported(EndOutcome::Refused, Some("changed")), || {
-                    Ok(Some(there))
-                })
-            },
-        )
+        .end(move |_: &dyn Fn(End)| {
+            after_end(reported(EndOutcome::Refused, Some("changed")), || {
+                Ok(Some(there))
+            })
+        })
         .await;
     assert_eq!(
         told.try_iter().collect::<Vec<_>>(),
@@ -291,12 +268,12 @@ fn only_a_process_token_reaches_the_cli() {
 fn an_end_stays_shown_until_a_later_activation_says_how_the_new_backend_does() {
     let mut tracked = Tracked::default();
     // Nothing to end.
-    assert!(!tracked.asked_to_end());
+    assert!(!tracked.shown.begin_end());
     tracked.found(Some(hung()), Some(1));
     assert_eq!(tracked.shown, shown(Some(hung()), None));
-    assert!(tracked.asked_to_end());
+    assert!(tracked.shown.begin_end());
     // One at a time, and nothing found meanwhile ends it.
-    assert!(!tracked.asked_to_end());
+    assert!(!tracked.shown.begin_end());
     tracked.found(None, Some(2));
     assert_eq!(tracked.shown, shown(Some(hung()), Some(End::Asking)));
 
@@ -319,10 +296,8 @@ fn an_end_stays_shown_until_a_later_activation_says_how_the_new_backend_does() {
 #[test]
 fn how_an_end_went_is_said_while_the_same_process_is_in_the_way() {
     for end in [End::StillRunning, End::Changed, End::Failed] {
-        let mut tracked = Tracked {
-            shown: shown(Some(hung()), Some(end)),
-            ..Tracked::default()
-        };
+        let mut tracked = Tracked::default();
+        tracked.shown = shown(Some(hung()), Some(end));
         tracked.found(Some(hung()), Some(1));
         assert_eq!(tracked.shown.end, Some(end));
         let other = OlderBackend {
@@ -340,24 +315,17 @@ fn how_an_end_went_is_said_while_the_same_process_is_in_the_way() {
 async fn every_window_hears_each_stage_and_the_activation_starts_at_once() {
     let (tell, told) = mpsc::channel();
     let previous = PreviousBackend::default();
-    assert!(previous
-        .0
-        .tell
-        .set(Box::new(move |shown: &ShownPreviousBackend| {
-            tell.send(shown.end).unwrap()
-        }))
-        .is_ok());
+    previous.tell_each_change(move |shown| tell.send(shown.end).unwrap());
     previous.update(|tracked| tracked.found(Some(hung()), Some(1)));
 
-    let backend = ManagedBackendCoordinatorHandle::starting_for_test();
-    let retried = backend.clone();
+    let retried = previous.clone();
     let woken = tokio::spawn(async move { retried.retried_for_test().await });
     let ended = |on_stage: &dyn Fn(End)| {
         on_stage(End::Asking);
         on_stage(End::Ending);
         after_end(reported(EndOutcome::Ended, None), || panic!("it is gone"))
     };
-    previous.end(backend.clone(), ended).await;
+    previous.end(ended).await;
     assert_eq!(
         told.try_iter().collect::<Vec<_>>(),
         [
@@ -374,7 +342,7 @@ async fn every_window_hears_each_stage_and_the_activation_starts_at_once() {
 
     // Another end is refused while this one is under way.
     previous
-        .end(backend, |_: &dyn Fn(End)| panic!("a second end ran"))
+        .end(|_: &dyn Fn(End)| panic!("a second end ran"))
         .await;
     // It goes with the backend being ready.
     previous.backend_ready();
@@ -386,11 +354,12 @@ async fn every_window_hears_each_stage_and_the_activation_starts_at_once() {
 async fn a_backend_that_became_ready_meanwhile_leaves_nothing_shown() {
     let previous = PreviousBackend::default();
     previous.update(|tracked| tracked.found(Some(hung()), Some(1)));
+    let ready = previous.clone();
     previous
-        .end(
-            ManagedBackendCoordinatorHandle::disabled(),
-            |_: &dyn Fn(End)| after_end(reported(EndOutcome::Refused, Some("none")), || Ok(None)),
-        )
+        .end(move |_: &dyn Fn(End)| {
+            ready.backend_ready();
+            after_end(reported(EndOutcome::Refused, Some("none")), || Ok(None))
+        })
         .await;
     assert_eq!(previous.tracked().shown, ShownPreviousBackend::default());
 }

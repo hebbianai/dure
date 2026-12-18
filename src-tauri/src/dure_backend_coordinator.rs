@@ -1,13 +1,19 @@
 //! One app-wide recovery authority; the channel-pinned CLI owns lifecycle writes.
+//!
+//! Its worker activates and recovers this computer's backend. What the app
+//! knows of it is one state under one lock ([`Tracked`]): the phase requests
+//! wait for, the older backend in the way of this app's own, and how ending
+//! that one goes. Requests and windows only read what follows from it.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::{Arc, Mutex as StdMutex, MutexGuard, OnceLock, PoisonError};
 
 use tokio::sync::{mpsc, oneshot, watch, Notify};
 use tokio::time::{Duration, Instant};
 
 use crate::dure_backend_transport::BackendProfile;
-use crate::dure_cli_install::previous_backend::PreviousBackend;
+use crate::dure_cli_install::previous_backend::{
+    read_older_backend, End, OlderBackend, ShownPreviousBackend,
+};
 use crate::dure_cli_install::{BackendReconcileError, ReconciledBackendAuthority};
 
 const STABLE_RESET_AFTER: Duration = Duration::from_secs(30);
@@ -20,8 +26,9 @@ pub(crate) struct RecoveryTicket {
     incident: u64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default, PartialEq)]
 enum Phase {
+    #[default]
     Starting,
     StartupFailed(&'static str),
     Ready(Option<BackendProfile>, u64),
@@ -45,16 +52,93 @@ pub(crate) struct Request {
     start_current: Option<oneshot::Sender<Result<(), String>>>,
 }
 
-struct Shared {
-    transition: StdMutex<()>,
-    phase: watch::Sender<Phase>,
-    requests: mpsc::Sender<Request>,
+/// What the app knows of this computer's backend.
+#[derive(Debug, Default)]
+pub(crate) struct Tracked {
+    phase: Phase,
+    /// What is in the way of this app's own backend, as windows show it.
+    pub(crate) shown: ShownPreviousBackend,
     /// How many activations and recoveries have started.
-    attempts: AtomicU64,
+    attempts: u64,
+    /// The last of them that had when what was in the way was gone. Only a
+    /// later one says whether the app's own backend starts.
+    pub(crate) last_attempt: u64,
+    /// The next one activates this app's own backend, in a recovery too. That
+    /// otherwise follows whichever backend the descriptor names, and so would
+    /// start the older one that was in the way again.
+    activate_next: bool,
+    /// How often the backend became ready: what was seen before that is over.
+    readied: u64,
+}
+
+impl Tracked {
+    fn enter(&mut self, phase: Phase) {
+        if matches!(phase, Phase::Ready(..)) {
+            // Nothing is in its way, and a later recovery follows it.
+            self.shown = ShownPreviousBackend::default();
+            self.activate_next = false;
+            self.readied += 1;
+        }
+        self.phase = phase;
+    }
+
+    /// The number of the attempt that starts now, and whether it has to
+    /// activate.
+    fn begin_attempt(&mut self) -> (u64, bool) {
+        self.attempts += 1;
+        (self.attempts, std::mem::take(&mut self.activate_next))
+    }
+
+    /// An older backend was looked for: after failed activation `attempt`, or
+    /// because a person asked.
+    pub(crate) fn found(&mut self, found: Option<OlderBackend>, attempt: Option<u64>) {
+        let later = self.is_later(attempt);
+        self.shown.found(found, later);
+    }
+
+    /// The same, and nothing could be read.
+    fn unread(&mut self, attempt: Option<u64>) {
+        if self.is_later(attempt) {
+            self.shown.activation_failed();
+        }
+    }
+
+    fn is_later(&self, attempt: Option<u64>) -> bool {
+        attempt.is_some_and(|attempt| attempt > self.last_attempt)
+    }
+
+    /// How an end went, and what is in the way since, when that was read.
+    /// Whether an activation has to finish the replacement now.
+    fn ended(&mut self, next: Option<End>, found: Option<OlderBackend>) -> bool {
+        if matches!(self.phase, Phase::Ready(..)) {
+            // An attempt under way made it ready before that.
+            self.shown = ShownPreviousBackend::default();
+            return false;
+        }
+        let activates = self.shown.ended(next, found);
+        if activates {
+            self.activate_next();
+        }
+        activates
+    }
+
+    fn activate_next(&mut self) {
+        self.activate_next = true;
+        self.last_attempt = self.attempts;
+    }
+}
+
+type Tell = Box<dyn Fn(&ShownPreviousBackend) + Send + Sync>;
+
+struct Shared {
+    tracked: StdMutex<Tracked>,
+    /// The phase in `tracked`, for whoever waits for the backend.
+    phase: watch::Sender<Phase>,
+    /// Told what `tracked` shows, each time that changes.
+    tell: OnceLock<Tell>,
+    requests: mpsc::Sender<Request>,
     /// Ends the pause before the next attempt.
     retry: Notify,
-    /// The next attempt activates this app's own backend, in a recovery too.
-    activate_next: AtomicBool,
 }
 
 #[derive(Clone)]
@@ -62,14 +146,16 @@ pub(crate) struct ManagedBackendCoordinatorHandle(Arc<Shared>);
 
 fn coordinator_channel(phase: Phase) -> (ManagedBackendCoordinatorHandle, mpsc::Receiver<Request>) {
     let (requests, receiver) = mpsc::channel(1);
-    let (publisher, _) = watch::channel(phase);
+    let (publisher, _) = watch::channel(phase.clone());
     let handle = ManagedBackendCoordinatorHandle(Arc::new(Shared {
-        transition: StdMutex::new(()),
+        tracked: StdMutex::new(Tracked {
+            phase,
+            ..Tracked::default()
+        }),
         phase: publisher,
+        tell: OnceLock::new(),
         requests,
-        attempts: AtomicU64::new(0),
         retry: Notify::new(),
-        activate_next: AtomicBool::new(false),
     }));
     (handle, receiver)
 }
@@ -87,6 +173,28 @@ impl ManagedBackendCoordinatorHandle {
     #[cfg(test)]
     pub(crate) async fn retried_for_test(&self) {
         self.0.retry.notified().await;
+    }
+
+    /// As an end does once what was in the way is gone; names the last attempt
+    /// that had started.
+    #[cfg(test)]
+    fn activate_now(&self) -> u64 {
+        let last = self.update(|tracked| {
+            tracked.activate_next();
+            tracked.attempts
+        });
+        self.0.retry.notify_one();
+        last
+    }
+
+    #[cfg(test)]
+    fn is_ready(&self) -> bool {
+        matches!(self.tracked().phase, Phase::Ready(..))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn backend_ready(&self) {
+        self.publish(Phase::Ready(None, 0));
     }
 
     #[cfg(test)]
@@ -174,22 +282,53 @@ impl ManagedBackendCoordinatorHandle {
         .await
     }
 
-    pub(crate) fn begin_recovery(&self, profile: &BackendProfile) -> Option<RecoveryTicket> {
-        let _transition = self.0.transition.lock().ok()?;
-        let phase = self.0.phase.borrow().clone();
-        match phase {
-            Phase::Recovering(ticket) if ticket.authority.same_profile_id(profile) => Some(ticket),
-            Phase::Ready(Some(authority), completed) if authority.same_profile_id(profile) => {
-                self.request(authority, completed, None)
-            }
-            _ => None,
-        }
+    pub(crate) fn tracked(&self) -> MutexGuard<'_, Tracked> {
+        self.0
+            .tracked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Hands the worker what to do for `authority`, the ready backend, under
-    /// the transition lock. Requests wait for it as for a recovery.
+    /// The only way the state changes. Whoever waits or shows it hears of
+    /// changes in the order they were made.
+    pub(crate) fn update<T>(&self, change: impl FnOnce(&mut Tracked) -> T) -> T {
+        let mut tracked = self.tracked();
+        let (phase, shown) = (tracked.phase.clone(), tracked.shown.clone());
+        let result = change(&mut tracked);
+        if tracked.phase != phase {
+            self.0.phase.send_replace(tracked.phase.clone());
+        }
+        if tracked.shown != shown {
+            if let Some(tell) = self.0.tell.get() {
+                tell(&tracked.shown);
+            }
+        }
+        result
+    }
+
+    /// Calls `tell` with what windows show, each time that changes.
+    pub(crate) fn tell_each_change(
+        &self,
+        tell: impl Fn(&ShownPreviousBackend) + Send + Sync + 'static,
+    ) {
+        let _ = self.0.tell.set(Box::new(tell));
+    }
+
+    pub(crate) fn begin_recovery(&self, profile: &BackendProfile) -> Option<RecoveryTicket> {
+        self.update(|tracked| match tracked.phase.clone() {
+            Phase::Recovering(ticket) if ticket.authority.same_profile_id(profile) => Some(ticket),
+            Phase::Ready(Some(authority), completed) if authority.same_profile_id(profile) => {
+                self.request(tracked, authority, completed, None)
+            }
+            _ => None,
+        })
+    }
+
+    /// Hands the worker what to do for `authority`, the ready backend. Requests
+    /// wait for it as for a recovery.
     fn request(
         &self,
+        tracked: &mut Tracked,
         authority: BackendProfile,
         completed: u64,
         start_current: Option<oneshot::Sender<Result<(), String>>>,
@@ -198,59 +337,84 @@ impl ManagedBackendCoordinatorHandle {
             authority,
             incident: completed.saturating_add(1),
         };
-        self.0.phase.send_replace(Phase::Recovering(ticket.clone()));
+        let starts_current = start_current.is_some();
         let request = Request {
             ticket: ticket.clone(),
             start_current,
         };
-        if self.0.requests.try_send(request).is_ok() {
-            Some(ticket)
-        } else {
-            self.0
-                .phase
-                .send_replace(Phase::Ready(Some(ticket.authority), completed));
-            None
-        }
+        self.0.requests.try_send(request).ok()?;
+        tracked.enter(Phase::Recovering(ticket.clone()));
+        tracked.shown.starting_current = starts_current;
+        Some(ticket)
     }
 
     /// Puts this app's own backend in the place of the older one that is
     /// ready, or says why it could not.
     async fn start_current(&self) -> Result<(), String> {
         let (done, outcome) = oneshot::channel();
-        {
-            let _transition = self
-                .0
-                .transition
-                .lock()
-                .map_err(|_| "the backend coordinator is unavailable")?;
-            let Phase::Ready(Some(authority), completed) = self.0.phase.borrow().clone() else {
-                return Err("this computer's backend is being started already".into());
-            };
-            self.request(authority, completed, Some(done))
-                .ok_or("this computer's backend is being started already")?;
-        }
+        self.update(|tracked| match tracked.phase.clone() {
+            Phase::Ready(Some(authority), completed) => {
+                self.request(tracked, authority, completed, Some(done))
+            }
+            _ => None,
+        })
+        .ok_or("this computer's backend is being started already")?;
         outcome
             .await
             .map_err(|_| "the backend coordinator stopped".to_string())?
     }
 
-    fn next_attempt(&self) -> u64 {
-        self.0.attempts.fetch_add(1, Ordering::SeqCst) + 1
+    /// Looks for an older backend in the way: after failed activation
+    /// `attempt`, or because a person asked.
+    pub(crate) async fn look(
+        &self,
+        attempt: Option<u64>,
+        read: impl FnOnce() -> Result<Option<OlderBackend>, String> + Send + 'static,
+    ) {
+        let readied = {
+            let tracked = self.tracked();
+            if tracked.shown.is_being_ended() {
+                return;
+            }
+            tracked.readied
+        };
+        let found = tauri::async_runtime::spawn_blocking(read)
+            .await
+            .unwrap_or_else(|error| Err(error.to_string()));
+        self.update(|tracked| match found {
+            // It is from before the backend became ready.
+            _ if tracked.readied != readied => {}
+            Ok(found) => tracked.found(found, attempt),
+            Err(error) => {
+                eprintln!("[previous-backend] could not be read: {error}");
+                tracked.unread(attempt);
+            }
+        });
     }
 
-    /// What was in the way of this app's own backend is gone: activates it now
-    /// instead of after the pause, and names the last attempt that may have
-    /// started before this. A recovery would follow whichever backend the
-    /// descriptor names, and so start the older one again.
-    pub(crate) fn activate_now(&self) -> u64 {
-        self.0.activate_next.store(true, Ordering::SeqCst);
-        let last = self.0.attempts.load(Ordering::SeqCst);
-        self.0.retry.notify_one();
-        last
-    }
-
-    pub(crate) fn is_ready(&self) -> bool {
-        matches!(*self.0.phase.borrow(), Phase::Ready(..))
+    /// Ends the older backend's process, unless an end is under way. `end` runs
+    /// the CLI, says each stage, and answers how it went and what is in the way
+    /// since.
+    pub(crate) async fn end(
+        &self,
+        end: impl FnOnce(&dyn Fn(End)) -> (Option<End>, Option<OlderBackend>) + Send + 'static,
+    ) {
+        if !self.update(|tracked| tracked.shown.begin_end()) {
+            return;
+        }
+        let telling = self.clone();
+        let (next, found) = tauri::async_runtime::spawn_blocking(move || {
+            end(&|stage| telling.update(|tracked| tracked.shown.end = Some(stage)))
+        })
+        .await
+        .unwrap_or_else(|error| {
+            eprintln!("[previous-backend] ending it failed: {error}");
+            (Some(End::Failed), None)
+        });
+        if self.update(|tracked| tracked.ended(next, found)) {
+            // At once rather than after the usual pause.
+            self.0.retry.notify_one();
+        }
     }
 
     async fn pause_before_retry(&self, failures: u32) {
@@ -284,13 +448,7 @@ impl ManagedBackendCoordinatorHandle {
     }
 
     fn publish(&self, phase: Phase) {
-        if let Ok(_transition) = self.0.transition.lock() {
-            if matches!(phase, Phase::Ready(..)) {
-                // It is in place; a later recovery follows it.
-                self.0.activate_next.store(false, Ordering::SeqCst);
-            }
-            self.0.phase.send_replace(phase);
-        }
+        self.update(|tracked| tracked.enter(phase));
     }
 }
 
@@ -316,7 +474,6 @@ impl DureBackendCoordinator {
         &self,
         resource_dir: std::path::PathBuf,
         instance: &'static crate::app_instance::AppInstance,
-        previous: PreviousBackend,
         on_ready: impl FnOnce() + Send + 'static,
     ) -> Result<(), String> {
         let receiver = self
@@ -330,7 +487,6 @@ impl DureBackendCoordinator {
             receiver,
             resource_dir,
             instance,
-            previous,
             on_ready,
         ));
         Ok(())
@@ -389,8 +545,7 @@ where
     AfterFut: std::future::Future<Output = ()>,
 {
     loop {
-        let number = handle.next_attempt();
-        let activate = handle.0.activate_next.swap(false, Ordering::SeqCst);
+        let (number, activate) = handle.update(Tracked::begin_attempt);
         match attempt(expected.clone().filter(|_| !activate)).await {
             Ok(reconciled) => return reconciled,
             Err(error) => {
@@ -447,8 +602,11 @@ where
     AfterFut: std::future::Future<Output = ()>,
 {
     if let Some(done) = start_current {
-        handle.next_attempt();
+        handle.update(Tracked::begin_attempt);
         let started = attempt(None).await;
+        if started.is_err() {
+            handle.update(|tracked| tracked.shown.starting_current = false);
+        }
         let _ = done.send(match &started {
             Ok(_) => Ok(()),
             Err(error) => Err(error.message.clone()),
@@ -465,11 +623,8 @@ where
 #[tauri::command(async)]
 pub(crate) async fn dure_backend_start_current(
     coordinator: tauri::State<'_, DureBackendCoordinator>,
-    previous: tauri::State<'_, PreviousBackend>,
 ) -> Result<(), String> {
-    previous
-        .while_starting_current(coordinator.handle.start_current())
-        .await
+    coordinator.handle.start_current().await
 }
 
 async fn run(
@@ -477,17 +632,12 @@ async fn run(
     mut receiver: mpsc::Receiver<Request>,
     resource_dir: std::path::PathBuf,
     instance: &'static crate::app_instance::AppInstance,
-    previous: PreviousBackend,
     on_ready: impl FnOnce() + Send + 'static,
 ) {
     let attempt = |expected| reconcile(expected, resource_dir.clone(), instance);
-    let after_failure = |attempt| {
-        let previous = previous.clone();
-        async move { previous.activation_failed(attempt).await }
-    };
+    let after_failure = |attempt| handle.look(Some(attempt), read_older_backend);
     let mut failures = 0;
     prepare_and_publish_startup(&handle, &mut failures, attempt, after_failure, on_ready).await;
-    previous.backend_ready();
     let mut ready_since = Instant::now();
     while let Some(request) = receiver.recv().await {
         failures = if ready_since.elapsed() >= STABLE_RESET_AFTER {
@@ -512,8 +662,14 @@ async fn run(
         )
         .await;
         handle.publish(Phase::Ready(recovered.managed_authority, ticket.incident));
-        previous.backend_ready();
         ready_since = Instant::now();
+    }
+}
+
+#[cfg(test)]
+impl Default for ManagedBackendCoordinatorHandle {
+    fn default() -> Self {
+        Self::starting_for_test()
     }
 }
 
@@ -707,7 +863,7 @@ mod tests {
         // A request that came too late doesn't carry over to a later recovery.
         handle.activate_now();
         handle.publish(Phase::Ready(Some(current), 1));
-        assert!(!handle.0.activate_next.load(Ordering::SeqCst));
+        assert!(!handle.tracked().activate_next);
     }
 
     /// Asked for this app's own backend, the worker activates it; when it
@@ -726,8 +882,10 @@ mod tests {
                 start_current,
             } = requests.recv().await.unwrap();
             assert!(!handle.is_ready());
+            assert!(handle.tracked().shown.starting_current);
             // A second press meanwhile starts nothing.
             assert!(handle.start_current().await.is_err());
+            assert!(handle.tracked().shown.starting_current);
             let (older, current) = (older.clone(), current.clone());
             let looked = std::cell::Cell::new(0);
             let served = serve(
@@ -754,6 +912,10 @@ mod tests {
             // The older one answers, so nothing is in the way to look for.
             assert_eq!(looked.get(), 0);
             assert_eq!(asking.await.unwrap().is_ok(), takes_over);
+            // Windows show it until it is over either way.
+            assert_eq!(handle.tracked().shown.starting_current, takes_over);
+            handle.publish(Phase::Ready(served.managed_authority, 1));
+            assert!(!handle.tracked().shown.starting_current);
         }
     }
 
