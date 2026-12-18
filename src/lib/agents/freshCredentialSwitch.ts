@@ -50,11 +50,11 @@ export function freshCredentialSwitchEligibility(
 	return { eligible: true };
 }
 
-/** Established-session migration remains identity-gated. A source without a
+/** What stops a switch the app carries out itself, without a backend.
+ * Established-session migration remains identity-gated. A source without a
  * conversation may take the journaled fresh replacement path. A provider
- * whose accounts each keep their conversations in their own folder
- * (`accountsThroughDure`) takes only that fresh path: a conversation it
- * started stays on its account. */
+ * that finds a conversation by its account (`accountsThroughDure`) takes only
+ * that fresh path: just a backend can let its accounts share one (#2046). */
 export function managedCredentialSwitchIdentityBlock(
 	agent: Agent,
 	runtime?: HmuxAgentRuntimeState,

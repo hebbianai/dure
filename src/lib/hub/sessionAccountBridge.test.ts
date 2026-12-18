@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { AccountSharingNotAgreedError } from "@/lib/agents/accountConversationSharing";
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
 import { t } from "@/lib/i18n";
 import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
@@ -425,6 +426,35 @@ describe("createHubSessionAccountAnswerer", () => {
 		expect(failing.replies[0]).toMatchObject({
 			outcome: "refused",
 			code: "failed",
+		});
+	});
+
+	it("sends the person to the computer for an agreement the sheet can't take", async () => {
+		const refusing = async (error: Error) => {
+			const { answer, replies } = harness({
+				switchAccount: async () => {
+					throw error;
+				},
+			});
+			await answer(press("acct-spare"));
+			return replies[0];
+		};
+		expect(await refusing(new AccountSharingNotAgreedError())).toMatchObject({
+			outcome: "refused",
+			detail: t("sessions.hubAccountSwitch.needsComputer"),
+		});
+		expect(
+			await refusing(
+				new DureBackendRequestError("account_conversations_in_use", "in use", {
+					kind: "operation",
+					disposition: "terminal",
+				}),
+			),
+		).toMatchObject({
+			outcome: "refused",
+			detail: t("sessions.hubAccountSwitch.failed", {
+				error: t("agents.accountSharing.failed.inUse"),
+			}),
 		});
 	});
 });

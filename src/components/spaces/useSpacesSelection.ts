@@ -20,6 +20,7 @@ import {
   ask,
   message as messageDialog,
 } from "@tauri-apps/plugin-dialog";
+import { sharingFailure } from "@/lib/agents/accountConversationSharing";
 import { movePanelsToDesktop, openAgentPanel } from "@/lib/workspace/dock";
 import { openSessionDiffPanel } from "@/lib/workspace/dock/openScmPanel";
 import { navigateToPanel } from "@/lib/workspace/dock/panelFocusHandoff";
@@ -325,7 +326,7 @@ export function useSpacesSelection({
           void switchProviderRowAccount(space, accountId, rowActionDeps).catch(
             (error) =>
               showErrorToast(
-                `${t("agents.account.switchFailed")}: ${String(error)}`,
+                `${t("agents.account.switchFailed")}: ${sharingFailure(error)?.text ?? String(error)}`,
               ),
           );
         }

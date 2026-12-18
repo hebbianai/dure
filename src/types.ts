@@ -219,6 +219,9 @@ export interface DeferredCredentialSwitchIntentV1 {
   sourceSelectionRevision?: number;
   /** Settings and account edits share the same durable replacement boundary. */
   targetLaunchSelection?: DureAgentRuntimeLaunchSelectionV1;
+  /** The person agreed that the accounts share their conversations when they
+   * asked for this switch. */
+  shareConversations?: true;
   sourceTerminalEpoch: string;
   baselineRuntimeRevision: string;
   baselineTurnCompletedCount: string;

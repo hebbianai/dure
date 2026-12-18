@@ -60,11 +60,12 @@ export function AgentPanel(props: AgentPanelDockProps) {
 						panelProps={props}
 						launchSelection={controller.launchSelection}
 						statusCard={statusCard.shown}
-						switchCredential={(requestedAgentId, targetCredentialId) =>
+						switchCredential={(requestedAgentId, targetCredentialId, options) =>
 							controller.switchAgentCredential(
 								requestedAgentId,
 								targetCredentialId,
 								props.api.id,
+								options,
 							)
 						}
 						switchToStructuredChat={controller.switchAgentToStructuredChat}

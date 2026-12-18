@@ -46,6 +46,10 @@ import {
 	registryLoginChoices,
 } from "@/lib/agents/agentAccountChoices";
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
+import {
+	isSharingNotAgreed,
+	sharingFailure,
+} from "@/lib/agents/accountConversationSharing";
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { credentialSwitchFailureDescription } from "@/lib/agents/credentialSwitchFailureDescription";
 import {
@@ -136,6 +140,13 @@ function failure(error: unknown): Extract<Settled, { kind: "refused" }> {
 			code: "busy",
 		};
 	}
+	if (isSharingNotAgreed(error)) {
+		return {
+			kind: "refused",
+			detail: t("sessions.hubAccountSwitch.needsComputer"),
+			code: "failed",
+		};
+	}
 	const message = errorText(error);
 	if (/\bcredential_reference_unavailable\b/.test(message)) {
 		return {
@@ -147,7 +158,10 @@ function failure(error: unknown): Extract<Settled, { kind: "refused" }> {
 	return {
 		kind: "refused",
 		detail: t("sessions.hubAccountSwitch.failed", {
-			error: credentialSwitchFailureDescription(message) ?? message,
+			error:
+				sharingFailure(error)?.text ??
+				credentialSwitchFailureDescription(message) ??
+				message,
 		}),
 		code: "failed",
 	};

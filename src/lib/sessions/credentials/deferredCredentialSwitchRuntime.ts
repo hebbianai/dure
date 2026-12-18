@@ -228,6 +228,9 @@ async function executeIntent(
 					? "discard"
 					: "preserve") as DureAgentRuntimeSourceStopPolicyV1,
 				beforeTransition: () => assertReady(agentId, intent.requestId),
+				...(intent.shareConversations
+					? { shareConversations: true as const }
+					: {}),
 			};
 			if (intent.targetLaunchSelection) {
 				await transitionAgentRuntime({
@@ -306,6 +309,7 @@ export async function scheduleBusyAgentCredentialSwitch(
 		conversationId: string;
 		beforeQueue?(): void;
 	},
+	shareConversations?: true,
 ): Promise<{ kind: "scheduled"; conversationId: string } | null> {
 	const agent = useStore.getState().agents.find((item) => item.id === agentId);
 	if (
@@ -375,6 +379,13 @@ export async function scheduleBusyAgentCredentialSwitch(
 		...intent,
 		sourceSelectionRevision,
 		...(targetLaunchSelection ? { targetLaunchSelection } : {}),
+		// A change of settings queued over a switch keeps what it was agreed to.
+		...(shareConversations ||
+		(launch &&
+			previous?.shareConversations &&
+			previous.targetCredentialId === targetCredentialId)
+			? { shareConversations: true as const }
+			: {}),
 	});
 	return { kind: "scheduled", conversationId: inspection.conversationId };
 }

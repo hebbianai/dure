@@ -14,6 +14,7 @@ import {
 	credentialSwitcherLabel,
 } from "@/lib/agents/credentialSwitcherLabel";
 import { accountChoiceName } from "@/lib/agents/agentAccountChoices";
+import { recoveryMovesAccounts } from "@/lib/agents/providers";
 import type { AccountChoice } from "@/lib/agents/registeredLoginAccounts";
 import { t } from "@/lib/i18n";
 import { useManagedCredentialSwitchTransition } from "@/lib/sessions/managed/managedCredentialSwitchTransition";
@@ -178,7 +179,9 @@ export function AgentCredentialSwitcher({
 				</ToolbarControl>
 			}
 		>
-			{agentId && <RecoveryPinMenuItem agentId={agentId} open={open} />}
+			{agentId && recoveryMovesAccounts(provider) && (
+				<RecoveryPinMenuItem agentId={agentId} open={open} />
+			)}
 			{pending && (
 				<>
 					<DropdownMenuSeparator />
