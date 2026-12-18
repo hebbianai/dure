@@ -17,6 +17,7 @@
 //! projection is the observed one with the wait raised over it; everything
 //! outside the fold reads that one.
 use super::TerminalReplay;
+use super::agent_runtime::KeysSinceRaised;
 use crate::local_protocol::{
     AgentApprovalAlways, AgentInputReason, AgentRuntimeActivity, AgentRuntimeAttention,
     AgentRuntimeLifecycle, AgentRuntimeStateProjection,
@@ -133,7 +134,7 @@ impl TerminalReplay {
         if previous.and_then(|previous| previous.attention_id.as_ref())
             != published.attention_id.as_ref()
         {
-            self.attention_input_since_raised = false;
+            self.keys_since_raised = KeysSinceRaised::default();
         }
         self.follow_answerable_dialog(now, true);
         let observed = self.agent_runtime_state.as_ref()?;

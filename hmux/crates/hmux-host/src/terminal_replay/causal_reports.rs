@@ -174,6 +174,17 @@ impl TerminalReplay {
         report.turn_completed || self.proves_only_scheduled_work(report)
     }
 
+    /// Whether `report` begins a turn that no report began before.
+    pub(super) fn begins_turn(&self, report: &AgentStateReportObservation) -> bool {
+        report.activity == AgentRuntimeActivity::Working
+            && !report.background_work
+            && report
+                .causality
+                .as_ref()
+                .and_then(|incoming| incoming.work_id.as_ref())
+                .is_some_and(|turn| !self.begun_turns.contains(turn))
+    }
+
     /// Whether `incoming` names the turn the reporter last began.
     fn reports_current_turn(
         &self,
@@ -234,14 +245,7 @@ impl TerminalReplay {
         // A turn that no report began before runs the prompts sent so far. A
         // step of a turn already begun may be Claude Code queueing a prompt
         // under it, which does not say that the turn runs it.
-        if report.activity == AgentRuntimeActivity::Working
-            && !report.background_work
-            && report
-                .causality
-                .as_ref()
-                .and_then(|incoming| incoming.work_id.as_ref())
-                .is_some_and(|turn| !self.begun_turns.contains(turn))
-        {
+        if self.begins_turn(report) {
             self.prompt_unread = false;
         }
         match &report.causality {

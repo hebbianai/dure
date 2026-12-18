@@ -182,6 +182,39 @@ fn key_input_since_the_failure_keeps_the_session() {
     assert!(!replay.is_stop_boundary());
 }
 
+/// An Escape asks a failed turn for nothing: there is no turn to interrupt and
+/// nothing to dismiss, and Claude Code only cancels its own wait for a limit to
+/// reset. So it alone leaves the failure a stop boundary, while a dialog it
+/// opened (Claude Code's rewind) or any other key is the person at work there.
+#[test]
+fn an_escape_alone_leaves_a_failed_turn_a_stop_boundary() {
+    let failed = || {
+        let mut replay = replay_with_limits(TerminalReplayLimits::default());
+        replay
+            .apply_agent_state_report_at(
+                failed_turn_report(AgentTurnFailure::RateLimit),
+                Instant::now(),
+            )
+            .unwrap();
+        for _ in 0..2 {
+            replay.record_controller_key_input();
+            replay.record_controller_interrupt_request().unwrap();
+        }
+        replay
+    };
+    assert!(failed().is_stop_boundary());
+
+    let mut rewinding = failed();
+    rewinding
+        .ingest_output(b"\x1b]7501;state=blocked:app=claude-code\x07")
+        .unwrap();
+    assert!(!rewinding.is_stop_boundary());
+
+    let mut typed = failed();
+    typed.record_controller_key_input();
+    assert!(!typed.is_stop_boundary());
+}
+
 fn unix_ms_now() -> u64 {
     u64::try_from(
         std::time::SystemTime::now()
