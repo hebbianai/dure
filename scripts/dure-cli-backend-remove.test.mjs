@@ -116,13 +116,14 @@ describe("what dure backend remove reads on the server", () => {
     const written = files().filter((name) =>
       readFileSync(join(home, name), "utf8") !== before.get(name) && !name.startsWith(".dure/"));
 
-    const { settings, folders, unread } = factsOf(home);
+    const { settings, folders, settingsCopies, unread } = factsOf(home);
 
     expect(unread).toEqual([]);
     expect(written).toEqual(expect.arrayContaining([
       ".claude.json", ".claude/settings.json", ".codex/config.toml", ".codex/hooks.json",
     ]));
-    const named = [...settings, ...folders].map((name) => name.slice(2));
+    expect(settingsCopies).toEqual([expect.stringMatching(/^~\/\.codex\/config\.toml\.before-dure-\d{4}-\d\d-\d\d$/)]);
+    const named = [...settings, ...folders, ...settingsCopies].map((name) => name.slice(2));
     expect(written.filter((name) => !named.some((path) => name === path || name.startsWith(`${path}/`)))).toEqual([]);
   });
 
@@ -456,14 +457,16 @@ describe("the plan for removing a backend", () => {
     expect(report.refusal.code).toBe("backend_remove_other_backend");
   });
 
-  it("says which of the app's folders is there, and that lingering and the cache are", async () => {
-    const facts = FACTS.replace("read=all", "app=~/.local/share/io.hebbian.ade\ncache=present\nLinger=yes\nread=all");
+  it("says which of the app's folders is there, and that lingering, the cache and a settings copy are", async () => {
+    const facts = FACTS.replace("read=all", "app=~/.local/share/io.hebbian.ade\ncache=present\nLinger=yes\n" +
+      "settingsCopy=~/.codex/config.toml.before-dure-2026-12-19\nread=all");
     const report = await computer({ facts }).plan();
     expect(report.refusal.message).toContain("(~/.local/share/io.hebbian.ade)");
     expect(report).toMatchObject({ removes: { cache: true }, keeps: { lingering: true } });
     const text = formatBackendRemovalPlan(report);
     expect(text).toContain("Dure's own files in ~/.cache");
     expect(text).toContain("loginctl disable-linger turns it off");
+    expect(text).toContain("your settings as they were before Dure changed them: ~/.codex/config.toml.before-dure-2026-12-19");
   });
 
   it("names what it couldn't read", async () => {
