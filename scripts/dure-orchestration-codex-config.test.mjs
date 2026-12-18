@@ -184,6 +184,23 @@ describe("Dure's server in a person's Codex config", () => {
     }
   });
 
+  it("keeps the server after a setting typed below a tool of Dure's, the config that broke the first fix of #2552", () => {
+    // The first fix took the mark out twice, once alone and once with the table
+    // around it, and the second time it cut into [mcp_servers.gh].
+    const typed = 'model_reasoning_effort = "high"\n';
+    const server = '[mcp_servers.gh]\ncommand = "npx"\nargs = ["gh"]\n';
+    for (const action of ["update", "refresh", "uninstall"]) {
+      const { run, read, write, servers } = person({ settings: 'model = "m"\n' });
+      run("install");
+      write(read().replace(`${END}\n`, `\n${ALLOWED}${END}\n${typed}\n${server}`));
+      expect(read().endsWith(`[mcp_servers.dure-orchestration.tools.ask]\napproval_mode = "approve"\n${END}\n${typed}\n${server}`)).toBe(true);
+      run(action);
+      expect(read()).toContain(server);
+      expect(servers().gh).toEqual({ command: "npx", args: ["gh"] });
+      expect(read()).toContain(action === "uninstall" ? `# ${typed}` : `${ALLOWED}${typed}`);
+    }
+  });
+
   it("keeps the person's comment on what they allowed beside it", () => {
     const { run, read, write } = person();
     run("install");
