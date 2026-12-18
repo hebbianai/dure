@@ -1,4 +1,3 @@
-import { spawnSync } from "./program-launch.mjs";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -14,6 +13,23 @@ import {
   ORCHESTRATION_PAYLOAD_NAMES,
   readDureCliIdentity,
 } from "./orchestration-integration-bundle.mjs";
+import { acquireAccountOverlayLock, CLAUDE_SHARED_STATE } from "./account-overlay-lock.mjs";
+import { findAccountCopies } from "./orchestration-integration-accounts.mjs";
+import {
+  CODEX_BLOCK_BEGIN,
+  CODEX_BLOCK_END,
+  extractCodexBlock,
+  hasCodexServer,
+  isLifecycleHook,
+  LIFECYCLE_SCRIPT,
+  lifecycleHookCommand,
+  MCP_NAME,
+  MCP_SERVER_SCRIPT,
+  relayEntryLayout,
+  removeClaudeServer,
+  removeCodexServer,
+  removeHooks,
+} from "./orchestration-integration-entries.mjs";
 import { PROVIDERS, targetFor } from "./orchestration-integration-target.mjs";
 import { LAUNCH_ORCHESTRATION_PROVIDERS, integrationReceiptOf, mcpRelay } from "./orchestration-launch-integration.mjs";
 export {
@@ -24,18 +40,8 @@ export {
 /** The providers with Dure's durable inbox, installed or launch-delivered. */
 export const ORCHESTRATION_INTEGRATION_PROVIDERS = Object.freeze([...Object.keys(PROVIDERS), ...LAUNCH_ORCHESTRATION_PROVIDERS]);
 const RECEIPT = "install-receipt.json";
-const MCP_NAME = "dure-orchestration";
-const CODEX_BLOCK_BEGIN = "# BEGIN DURE ORCHESTRATION MCP";
-const CODEX_BLOCK_END = "# END DURE ORCHESTRATION MCP";
-// The desktop app's Claude shared-state sync replace-writes the global Claude
-// config while it holds this flock (lock_profile in
-// crates/dure-app/provider-profile). The installer takes the same lock around
-// its own read-modify-write of that file, so neither writer can put back a
-// copy it read before the other one wrote.
-const CLAUDE_SHARED_STATE_LOCK = ["accounts", ".overlay-locks", "claude-shared-state-v1.lock"];
-const CLAUDE_SHARED_STATE_LOCK_TIMEOUT_MS = 15_000;
-const DARWIN_O_EXLOCK = 0x20;
-const LOCK_POLL = new Int32Array(new SharedArrayBuffer(4));
+/** Between a payload's name and the process that set it aside to delete it. */
+const SET_ASIDE = ".remove-";
 const SAFE_REFERENCE = /^[A-Za-z0-9][A-Za-z0-9._:+/@-]{0,255}$/;
 const SHA256 = /^[a-f0-9]{64}$/;
 const PUBLIC_RECEIPT_KEYS = new Set([
@@ -332,10 +338,14 @@ export function mutateOrchestrationIntegrations(options) {
       );
     }
   }
-  return providers.map(([provider, adapter]) => {
-    const target = targetFor({ ...options, provider, adapter });
-    if (options.action === "uninstall") {
-      removeOwnedPayload(target, options);
+  if (options.action === "uninstall") {
+    // Every provider is checked before the first one changes.
+    const removals = providers.map(([provider, adapter]) => {
+      const target = targetFor({ ...options, provider, adapter });
+      return { target, remove: prepareRemoval(target, options) };
+    });
+    return removals.map(({ target, remove }) => {
+      remove();
       return publicStatus(target, {
         status: "removed",
         scope: options.global ? "global" : "workspace",
@@ -348,7 +358,10 @@ export function mutateOrchestrationIntegrations(options) {
           options.global && options.approval,
         ),
       });
-    }
+    });
+  }
+  return providers.map(([provider, adapter]) => {
+    const target = targetFor({ ...options, provider, adapter });
     if (
       options.action !== "install" &&
       options.action !== "update" &&
@@ -390,7 +403,7 @@ function installPayload(target, payload, identity, options) {
   const runtimeExecutable = fs.realpathSync(process.execPath);
   const lifecycleCommand = lifecycleHookCommand(
     lifecycleRuntimeExecutable(runtimeExecutable),
-    path.join(canonicalRoot, "orchestration-lifecycle.mjs"),
+    path.join(canonicalRoot, LIFECYCLE_SCRIPT),
   );
   const receipt = {
     schemaVersion: 1,
@@ -457,15 +470,15 @@ function installPayload(target, payload, identity, options) {
       path.join(canonicalTarget.skillRoot, "SKILL.md"),
       fs.readFileSync(path.join(canonicalRoot, "SKILL.md")),
     );
-    commitNativeConfig(
-      canonicalTarget,
-      options,
-      () => prepareNativeConfig(canonicalTarget, receipt, previousReceipt),
-      () => {
-        writeFileAtomic(canonicalTarget.hookPath, providerFiles.hooks);
-        if (hadPreviousRoot) fs.rmSync(backup, { recursive: true });
-      },
-    );
+    holdingClaudeSharedState(canonicalTarget, options, () =>
+      commitNativeConfig(
+        canonicalTarget,
+        () => prepareNativeConfig(canonicalTarget, receipt, previousReceipt),
+        () => {
+          writeFileAtomic(canonicalTarget.hookPath, providerFiles.hooks);
+          if (hadPreviousRoot) fs.rmSync(backup, { recursive: true });
+        },
+      ));
     return publicStatus(canonicalTarget, { ...receipt, status: "current" });
   } catch (error) {
     restoreFiles(snapshots);
@@ -603,52 +616,6 @@ function installedRelayOfOtherVersion(candidate, expected, provider) {
   );
 }
 
-function relayEntryLayout(entry) {
-  if (entry?.type !== "stdio" || typeof entry.command !== "string" || !Array.isArray(entry.args)) {
-    return null;
-  }
-  const [subcommand, nodeFlag, node, workerFlag, worker, catalogueFlag, catalogue, receiptFlag, receiptJson] =
-    entry.args;
-  if (
-    entry.args.length !== 9 ||
-    subcommand !== "mcp-stdio-relay" ||
-    nodeFlag !== "--node" ||
-    workerFlag !== "--worker" ||
-    catalogueFlag !== "--catalogue" ||
-    receiptFlag !== "--receipt-json" ||
-    ![entry.command, node, worker, catalogue].every(
-      (pathname) => typeof pathname === "string" && path.isAbsolute(pathname),
-    )
-  ) {
-    return null;
-  }
-  // Mirrors the version-bound layout written by immutableOrchestrationIdleWorker.
-  const binaryRoot = path.dirname(path.dirname(worker));
-  if (
-    worker !== path.join(binaryRoot, "lib", "orchestration-mcp-server.mjs") ||
-    catalogue !== path.join(binaryRoot, "orchestration-mcp-catalogue.json")
-  ) {
-    return null;
-  }
-  const command = path.relative(binaryRoot, entry.command);
-  if (command === "" || command.startsWith("..") || path.isAbsolute(command)) return null;
-  let integrationReceipt;
-  try {
-    integrationReceipt = JSON.parse(receiptJson);
-  } catch {
-    return null;
-  }
-  if (integrationReceipt?.schemaVersion !== 1 || typeof integrationReceipt.version !== "string") {
-    return null;
-  }
-  return {
-    provider: integrationReceipt.provider,
-    versionsRoot: path.dirname(path.dirname(binaryRoot)),
-    binaryDirectory: path.basename(binaryRoot),
-    command,
-  };
-}
-
 function claudeMcpEntry(receipt) {
   if (receipt.mcpIdleWorker !== undefined) {
     const worker = receipt.mcpIdleWorker;
@@ -668,7 +635,7 @@ function claudeMcpEntry(receipt) {
   return {
     type: "stdio",
     command: receipt.runtimeExecutable,
-    args: [path.join(receipt.installRoot, "orchestration-mcp-server.mjs")],
+    args: [path.join(receipt.installRoot, MCP_SERVER_SCRIPT)],
   };
 }
 
@@ -717,21 +684,6 @@ function renderCodexBlock(receipt) {
   return `${CODEX_BLOCK_BEGIN}\n# digest: ${receipt.digest}\n[mcp_servers.dure-orchestration]\ncommand = ${tomlString(entry.command)}\nargs = [${entry.args.map(tomlString).join(", ")}]\nenv_vars = [${forwarded.map(tomlString).join(", ")}]\n${CODEX_BLOCK_END}`;
 }
 
-function extractCodexBlock(content) {
-  const begin = content.indexOf(CODEX_BLOCK_BEGIN);
-  const end = content.indexOf(CODEX_BLOCK_END);
-  if (begin === -1 && end === -1) return null;
-  if (
-    begin === -1 ||
-    end < begin ||
-    content.indexOf(CODEX_BLOCK_BEGIN, begin + 1) !== -1 ||
-    content.indexOf(CODEX_BLOCK_END, end + 1) !== -1
-  ) {
-    throw new Error("Codex orchestration MCP block is invalid");
-  }
-  return content.slice(begin, end + CODEX_BLOCK_END.length);
-}
-
 function replaceCodexBlock(content, replacement) {
   const owned = extractCodexBlock(content);
   const without = owned ? content.replace(owned, "").trim() : content.trim();
@@ -748,7 +700,7 @@ function prepareLifecycleHook(target, receipt, previousReceipt) {
     if (!hookCommandRegistered(settings, receipt.lifecycleCommand)) {
       replaceFirstHookCommand(settings, previousReceipt.lifecycleCommand, receipt.lifecycleCommand);
     }
-    removeHookCommand(settings, previousReceipt.lifecycleCommand);
+    removeHooks(settings, (command) => command === previousReceipt.lifecycleCommand);
   }
   settings.hooks = settings.hooks ?? {};
   if (typeof settings.hooks !== "object" || Array.isArray(settings.hooks)) {
@@ -797,64 +749,138 @@ function providerAdapterCurrent(target, receipt, { acceptInstalledRelay = false 
   return nativeCurrent && hookCommandRegistered(hooks, receipt.lifecycleCommand);
 }
 
-function removeOwnedPayload(target, options) {
+/**
+ * Checks everything an uninstall changes and changes nothing: a file that can't
+ * be read or changed throws here. Returns the removal. An account's copies go
+ * last, when nothing can copy the entries there again, and need no receipt, so
+ * an uninstall that was cut short, or that ran before Dure knew the copies,
+ * finishes when it runs again.
+ */
+function prepareRemoval(target, options) {
   assertSafeTarget(target.installRoot, target.providerRoot, options.installRoot !== undefined);
+  const receipt = readRemovableReceipt(target);
+  const installRoots = [...new Set([receipt?.installRoot, ...installRootPaths(target)].filter(Boolean))];
+  const home = receipt ? prepareProviderRemoval(target, receipt) : null;
+  if (receipt) prepareHookRemoval(target, receipt);
+  const copies =
+    options.global && !target.staged
+      ? findAccountCopies({
+          target,
+          dureHome: dureHomeOf(options),
+          installRoots,
+          homeKeepsServer: () => homeHasServer(target, home),
+          timeoutMs: options.sharedStateLockTimeoutMs,
+        })
+      : null;
+  return () => {
+    for (const payload of setAsidePayloads(target)) fs.rmSync(payload, { recursive: true, force: true });
+    if (!receipt && !copies?.files.length) return;
+    holdingClaudeSharedState(target, options, () => {
+      if (receipt) removeOwnedPayload(target, receipt);
+      copies?.remove();
+    });
+  };
+}
+
+/** The payload folders an uninstall set aside and was cut short before it
+ * deleted them, beside the install root. */
+function setAsidePayloads(target) {
+  const folder = path.dirname(target.installRoot);
+  const prefix = `${path.basename(target.installRoot)}${SET_ASIDE}`;
+  if (!fs.existsSync(folder)) return [];
+  return fs
+    .readdirSync(folder, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && entry.name.startsWith(prefix))
+    .filter(({ name }) => /^\d+-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(name.slice(prefix.length)))
+    .map(({ name }) => path.join(folder, name));
+}
+
+function readRemovableReceipt(target) {
   const receiptPath = path.join(target.installRoot, RECEIPT);
-  if (!fs.existsSync(receiptPath)) return;
-  const canonicalRoot = fs.realpathSync(target.installRoot);
+  if (!fs.existsSync(receiptPath)) return null;
   const receipt = JSON.parse(fs.readFileSync(receiptPath, "utf8"));
   if (
     receipt.schemaVersion !== 1 ||
     receipt.provider !== target.provider ||
-    receipt.installRoot !== canonicalRoot
+    receipt.installRoot !== fs.realpathSync(target.installRoot)
   ) {
     throw new Error(`refusing to remove unowned integration root: ${target.installRoot}`);
   }
+  return receipt;
+}
+
+/** The install root by the path Dure uses and by the one an install resolved it
+ * to, also when the folder itself is gone. */
+function installRootPaths(target) {
+  const below = path.relative(target.providerRoot, target.installRoot);
+  const providerRoot = fs.existsSync(target.providerRoot) ? fs.realpathSync(target.providerRoot) : target.providerRoot;
+  return [path.resolve(target.installRoot), path.resolve(providerRoot, below)];
+}
+
+/** Whether the person's own config still has a server by Dure's name in
+ * `removed`, what the removal makes of it, or as it is when nothing is removed
+ * from it. */
+function homeHasServer(target, removed) {
+  if (target.adapter.nativeConfig === "codex-toml") {
+    return hasCodexServer(removed ?? readTextFile(target.nativeConfigPath));
+  }
+  const settings = removed === null ? readJsonObject(target.nativeConfigPath, "provider MCP config") : JSON.parse(removed);
+  return Object.hasOwn(settings.mcpServers ?? {}, MCP_NAME);
+}
+
+// The receipt goes last: while it is there, an uninstall that was cut short can
+// run again. Once the payload is set aside nothing is put back, and one that
+// can't be deleted waits for the next uninstall.
+function removeOwnedPayload(target, receipt) {
   const hookPath = path.resolve(target.hookPath);
-  // Refuse an unreadable config before anything moves; the commit re-reads it.
-  prepareProviderRemoval(target, receipt);
-  const hookSettings = readJsonObject(hookPath, "provider lifecycle hook config");
-  removeHookCommand(hookSettings, receipt.lifecycleCommand);
-  const hooks = `${JSON.stringify(hookSettings, null, 2)}\n`;
   const installedSkill = path.join(target.skillRoot, "SKILL.md");
   const snapshots = snapshotFiles([hookPath, installedSkill]);
-  const tombstone = `${canonicalRoot}.remove-${process.pid}-${crypto.randomUUID()}`;
+  const setAside = `${receipt.installRoot}${SET_ASIDE}${process.pid}-${crypto.randomUUID()}`;
   try {
-    fs.renameSync(canonicalRoot, tombstone);
-    commitNativeConfig(target, options, () => prepareProviderRemoval(target, receipt), () => {
-      writeFileAtomic(hookPath, hooks);
-      if (
-        fs.existsSync(installedSkill) &&
-        fs.readFileSync(installedSkill).equals(fs.readFileSync(path.join(tombstone, "SKILL.md")))
-      ) {
-        fs.rmSync(target.skillRoot, { recursive: true });
-      }
-      fs.rmSync(tombstone, { recursive: true });
-    });
+    commitNativeConfig(
+      target,
+      () => prepareProviderRemoval(target, receipt),
+      () => {
+        writeFileAtomic(hookPath, prepareHookRemoval(target, receipt), fileMode(hookPath));
+        if (
+          fs.existsSync(installedSkill) &&
+          fs.readFileSync(installedSkill).equals(fs.readFileSync(path.join(receipt.installRoot, "SKILL.md")))
+        ) {
+          fs.rmSync(target.skillRoot, { recursive: true });
+        }
+        fs.renameSync(receipt.installRoot, setAside);
+      },
+      fileMode(target.nativeConfigPath),
+    );
   } catch (error) {
     restoreFiles(snapshots);
-    if (!fs.existsSync(canonicalRoot) && fs.existsSync(tombstone)) {
-      fs.renameSync(tombstone, canonicalRoot);
-    }
     throw error;
   }
+  fs.rmSync(setAside, { recursive: true, force: true });
+}
+
+function prepareHookRemoval(target, receipt) {
+  const settings = readJsonObject(target.hookPath, "provider lifecycle hook config");
+  removeHooks(
+    settings,
+    (command) => command === receipt.lifecycleCommand || isLifecycleHook(command, [receipt.installRoot]),
+  );
+  return `${JSON.stringify(settings, null, 2)}\n`;
 }
 
 function prepareProviderRemoval(target, receipt) {
   if (target.staged) return "";
+  const expected = claudeMcpEntry(receipt);
+  // The shared-state sync can put an older copy of the entry back, see
+  // installedRelayOfOtherVersion.
+  const owned = (entry) =>
+    mcpEntryMatches(entry, expected) || installedRelayOfOtherVersion(entry, expected, receipt.provider);
   if (target.adapter.nativeConfig === "claude-json") {
     const settings = readJsonObject(target.nativeConfigPath, "provider MCP config");
-    if (mcpEntryMatches(settings.mcpServers?.[MCP_NAME], claudeMcpEntry(receipt))) {
-      delete settings.mcpServers[MCP_NAME];
-      if (Object.keys(settings.mcpServers).length === 0) delete settings.mcpServers;
-    }
+    removeClaudeServer(settings, owned);
     return `${JSON.stringify(settings, null, 2)}\n`;
   }
-  const content = readTextFile(target.nativeConfigPath);
-  const owned = extractCodexBlock(content);
-  if (!owned) return content;
-  const without = content.replace(owned, "").trim();
-  return without ? `${without}\n` : "";
+  return removeCodexServer(readTextFile(target.nativeConfigPath), owned);
 }
 
 function hookCommandRegistered(settings, command) {
@@ -868,20 +894,6 @@ function hookCommandRegistered(settings, command) {
   );
 }
 
-function removeHookCommand(settings, command) {
-  if (!command || !Array.isArray(settings?.hooks?.SessionStart)) return;
-  settings.hooks.SessionStart = settings.hooks.SessionStart
-    .map((group) => ({
-      ...group,
-      hooks: Array.isArray(group?.hooks)
-        ? group.hooks.filter((hook) => hook?.command !== command)
-        : [],
-    }))
-    .filter((group) => group.hooks.length > 0);
-  if (settings.hooks.SessionStart.length === 0) delete settings.hooks.SessionStart;
-  if (Object.keys(settings.hooks).length === 0) delete settings.hooks;
-}
-
 function replaceFirstHookCommand(settings, command, replacement) {
   for (const group of Array.isArray(settings?.hooks?.SessionStart) ? settings.hooks.SessionStart : []) {
     const hook = Array.isArray(group?.hooks) ? group.hooks.find((entry) => entry?.command === command) : undefined;
@@ -890,10 +902,6 @@ function replaceFirstHookCommand(settings, command, replacement) {
       return;
     }
   }
-}
-
-function lifecycleHookCommand(runtimeExecutable, lifecycleScript) {
-  return `${shellQuote(runtimeExecutable)} ${shellQuote(lifecycleScript)} --event session_start`;
 }
 
 /**
@@ -924,90 +932,57 @@ export function lifecycleRuntimeExecutable(runtimeExecutable) {
   }
 }
 
-// Rewrites the provider's native config from its contents at commit time, then
-// runs the rest of the commit. A global Claude config is a source of the
-// desktop Claude shared-state sync, so the read, the write and any rollback of
-// it happen under the sync's lock: a sync write that lands while the payload is
-// staged is kept, and a rollback puts back exactly the file it replaced.
-function commitNativeConfig(target, options, prepare, rest) {
+// The provider's native config is rewritten from its contents at commit time,
+// and a rollback puts back exactly the file the commit replaced. `mode` is the
+// new file's.
+function commitNativeConfig(target, prepare, rest, mode) {
   const nativeConfigPath = path.resolve(target.nativeConfigPath);
-  const sharedWithSync =
-    !target.staged && target.adapter.nativeConfig === "claude-json" && Boolean(options.global);
-  const release = sharedWithSync
-    ? acquireClaudeSharedStateLock(
-        options.dureHome ?? path.join(options.homeDirectory, ".dure"),
-        options.sharedStateLockTimeoutMs ?? CLAUDE_SHARED_STATE_LOCK_TIMEOUT_MS,
-      )
+  const snapshot = snapshotFiles([nativeConfigPath]);
+  let written = false;
+  try {
+    writeFileAtomic(nativeConfigPath, prepare(), mode);
+    written = true;
+    rest();
+  } catch (error) {
+    if (written) restoreFiles(snapshot);
+    throw error;
+  }
+}
+
+// A global Claude config is a source of the desktop app's Claude shared-state
+// sync, which replace-writes it under this lock. The read, the write and any
+// rollback of it happen under the same one: a sync write that lands before is
+// kept, and the sync never reads a removal that is half done.
+function holdingClaudeSharedState(target, options, work) {
+  const shared = !target.staged && target.adapter.nativeConfig === "claude-json" && Boolean(options.global);
+  const release = shared
+    ? acquireAccountOverlayLock({
+        dureHome: dureHomeOf(options),
+        name: CLAUDE_SHARED_STATE,
+        label: "Claude shared state",
+        timeoutMs: options.sharedStateLockTimeoutMs,
+      })
     : () => {};
   try {
-    const snapshot = snapshotFiles([nativeConfigPath]);
-    let written = false;
-    try {
-      writeFileAtomic(nativeConfigPath, prepare());
-      written = true;
-      rest();
-    } catch (error) {
-      if (written) restoreFiles(snapshot);
-      throw error;
-    }
+    return work();
   } finally {
     release();
   }
 }
 
-function acquireClaudeSharedStateLock(dureHome, timeoutMs) {
-  // The sync runs on macOS and Linux, and only for an account root the app
-  // created. Without one there is no sync to serialize with.
-  if (process.platform !== "darwin" && process.platform !== "linux") return () => {};
-  if (!fs.lstatSync(path.join(dureHome, "accounts"), { throwIfNoEntry: false })?.isDirectory()) {
-    return () => {};
-  }
-  const lockPath = path.join(dureHome, ...CLAUDE_SHARED_STATE_LOCK);
-  const lockDirectory = path.dirname(lockPath);
-  try {
-    fs.mkdirSync(lockDirectory, { mode: 0o700 });
-  } catch (error) {
-    if (error?.code !== "EEXIST") throw error;
-  }
-  const directory = fs.lstatSync(lockDirectory);
-  if (!directory.isDirectory() || directory.uid !== process.getuid()) {
-    throw new Error(`refusing untrusted Claude shared state lock directory: ${lockDirectory}`);
-  }
-  const flags = fs.constants.O_RDWR | fs.constants.O_CREAT | fs.constants.O_NOFOLLOW;
-  const busy = () => new Error(`Claude shared state is busy; try again: ${lockPath}`);
-  if (process.platform === "darwin") {
-    // O_EXLOCK takes the same flock(2) lock the sync holds.
-    const deadline = Date.now() + timeoutMs;
-    for (;;) {
-      try {
-        const descriptor = fs.openSync(lockPath, flags | DARWIN_O_EXLOCK | fs.constants.O_NONBLOCK, 0o600);
-        return () => fs.closeSync(descriptor);
-      } catch (error) {
-        if (error?.code !== "EAGAIN" && error?.code !== "EWOULDBLOCK") throw error;
-      }
-      if (Date.now() >= deadline) throw busy();
-      Atomics.wait(LOCK_POLL, 0, 0, 25);
-    }
-  }
-  const descriptor = fs.openSync(lockPath, flags, 0o600);
-  // flock(2) locks belong to the open file description, so the lock flock(1)
-  // takes on the inherited descriptor stays held until this process closes it.
-  const locked = spawnSync("flock", ["-x", "-w", String(timeoutMs / 1000), "3"], {
-    stdio: ["ignore", "ignore", "pipe", descriptor],
-    encoding: "utf8",
-  });
-  if (locked.status === 0) return () => fs.closeSync(descriptor);
-  fs.closeSync(descriptor);
-  // Without flock(1) the installer keeps its previous unlocked behaviour.
-  if (locked.error?.code === "ENOENT") return () => {};
-  if (locked.status === 1) throw busy();
-  throw new Error(`could not lock Claude shared state: ${locked.error?.message ?? locked.stderr.trim()}`);
-}
+const dureHomeOf = (options) => options.dureHome ?? path.join(options.homeDirectory, ".dure");
 
 function readJsonObject(filePath, label) {
   if (!fs.existsSync(filePath)) return {};
   if (fs.lstatSync(filePath).isSymbolicLink()) throw new Error(`refusing ${label} symlink: ${filePath}`);
-  const value = JSON.parse(fs.readFileSync(filePath, "utf8"));
+  let value;
+  try {
+    value = JSON.parse(fs.readFileSync(filePath, "utf8"));
+  } catch (error) {
+    // Node's own message quotes the file, which can hold a person's secrets.
+    if (!(error instanceof SyntaxError)) throw error;
+    throw new Error(`${label} is not valid JSON: ${filePath}`);
+  }
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new Error(`${label} is invalid: ${filePath}`);
   }
@@ -1043,6 +1018,12 @@ function restoreFiles(snapshots) {
   }
 }
 
+/** The permissions of a file as it is, or undefined when there is none. */
+const fileMode = (filePath) => {
+  const mode = fs.statSync(filePath, { throwIfNoEntry: false })?.mode;
+  return mode === undefined ? undefined : mode & 0o7777;
+};
+
 function writeFileAtomic(filePath, content, mode = 0o600) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   if (fs.existsSync(filePath) && fs.lstatSync(filePath).isSymbolicLink()) {
@@ -1054,6 +1035,8 @@ function writeFileAtomic(filePath, content, mode = 0o600) {
   );
   try {
     fs.writeFileSync(temporary, content, { mode });
+    // The umask can have taken permissions the file had.
+    fs.chmodSync(temporary, mode & 0o7777);
     fs.renameSync(temporary, filePath);
   } finally {
     if (fs.existsSync(temporary)) fs.rmSync(temporary);
@@ -1081,8 +1064,4 @@ function assertReference(field, value) {
 
 function tomlString(value) {
   return JSON.stringify(value);
-}
-
-function shellQuote(value) {
-  return `'${value.replaceAll("'", `'"'"'`)}'`;
 }

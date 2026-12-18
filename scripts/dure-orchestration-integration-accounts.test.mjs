@@ -1,0 +1,351 @@
+import { spawn, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { mutateOrchestrationIntegrations } from "../cli/lib/orchestration-integration.mjs";
+
+const CLI = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../cli/dure.mjs");
+const INSTALLER = pathToFileURL(path.resolve(path.dirname(CLI), "lib/orchestration-integration.mjs")).href;
+const NAME = "dure-orchestration";
+const roots = [];
+
+afterEach(() => {
+  for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
+});
+
+const readJson = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
+const writeJson = (file, value) => fs.writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+
+/** Every file below `root` with its permissions and content. */
+function tree(root) {
+  return fs
+    .readdirSync(root, { recursive: true, withFileTypes: true })
+    .filter((entry) => !entry.isDirectory() && !entry.parentPath.includes(".overlay-locks"))
+    .map((entry) => path.join(entry.parentPath, entry.name))
+    .sort()
+    .map((file) => {
+      const stat = fs.lstatSync(file);
+      return [file, stat.mode & 0o7777, stat.isSymbolicLink() ? fs.readlinkSync(file) : fs.readFileSync(file, "utf8")];
+    });
+}
+
+/** The relay entry an installed release writes. */
+function relay(provider, release, versions = "/opt/dure/versions") {
+  const bin = `${versions}/${release}/bin`;
+  return {
+    type: "stdio",
+    command: `${bin}/dure-control-plane`,
+    args: [
+      "mcp-stdio-relay", "--node", `${bin}/node`, "--worker", `${bin}/lib/orchestration-mcp-server.mjs`,
+      "--catalogue", `${bin}/orchestration-mcp-catalogue.json`,
+      "--receipt-json", JSON.stringify({ schemaVersion: 1, provider, version: release }),
+    ],
+  };
+}
+
+/** A home with the person's own settings, both integrations installed in it,
+ * and one account for each provider. `sync` makes their copies as the app does
+ * when it starts an agent: Claude's servers go into the account's own state
+ * file, hooks are copied, and Codex's config is written again without its
+ * comments, so Dure's block loses its marks. */
+function home() {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "dure-integration-accounts-")));
+  roots.push(root);
+  const at = (...names) => path.join(root, ...names);
+  const account = (name, file) => at(".dure", "accounts", name, file);
+  for (const folder of [".claude", ".codex", ".dure/accounts/claude-work", ".dure/accounts/codex-work"]) {
+    fs.mkdirSync(at(folder), { recursive: true });
+  }
+  writeJson(at(".claude.json"), { mcpServers: { mine: { command: "mine" } } });
+  writeJson(at(".claude", "settings.json"), {
+    theme: "dark",
+    hooks: { SessionStart: [{ matcher: "", hooks: [{ type: "command", command: "my-hook" }] }, { matcher: "later", hooks: [] }] },
+  });
+  writeJson(at(".codex", "hooks.json"), {
+    hooks: { SessionStart: [{ matcher: "startup", hooks: [{ type: "command", command: "my-hook" }] }] },
+  });
+  fs.writeFileSync(at(".codex", "config.toml"), 'model = "m" # mine\n\n[mcp_servers.mine]\ncommand = "mine"\n');
+  const options = { cliScriptPath: CLI, channel: "test", homeDirectory: root, global: true, approval: true };
+  return {
+    root,
+    at,
+    options,
+    claude: (file) => account("claude-work", file),
+    codex: (file) => account("codex-work", file),
+    install: () => mutateOrchestrationIntegrations({ ...options, action: "install" }),
+    uninstall: (more) => mutateOrchestrationIntegrations({ ...options, action: "uninstall", ...more }),
+    sync() {
+      writeJson(account("claude-work", ".claude.json"), {
+        oauthAccount: { emailAddress: "person@example.invalid" },
+        mcpServers: readJson(at(".claude.json")).mcpServers,
+      });
+      fs.copyFileSync(at(".claude", "settings.json"), account("claude-work", "settings.json"));
+      fs.copyFileSync(at(".codex", "hooks.json"), account("codex-work", "hooks.json"));
+      const config = parseToml(fs.readFileSync(at(".codex", "config.toml"), "utf8"));
+      config.hooks = { state: { "/hooks.json:session_start:0:0": { trusted_hash: "sha256:mine" } } };
+      fs.writeFileSync(account("codex-work", "config.toml"), stringifyToml(config), { mode: 0o600 });
+    },
+  };
+}
+
+function installed() {
+  const person = home();
+  person.install();
+  person.sync();
+  return person;
+}
+
+const codexServers = (file) => parseToml(fs.readFileSync(file, "utf8")).mcp_servers;
+const mine = [{ type: "command", command: "my-hook" }];
+
+describe.skipIf(process.platform === "win32")("dure integration uninstall and each account's copy", () => {
+  it("takes Dure's entries out of every copy and leaves the rest as it was", () => {
+    const { at, claude, codex, sync, uninstall, install } = home();
+    sync();
+    const before = [claude(".claude.json"), claude("settings.json"), codex("hooks.json")].map(readJson);
+    const configBefore = parseToml(fs.readFileSync(codex("config.toml"), "utf8"));
+    install();
+    sync();
+    expect(readJson(claude(".claude.json")).mcpServers[NAME]).toBeDefined();
+    expect(fs.readFileSync(codex("config.toml"), "utf8")).not.toContain("DURE ORCHESTRATION MCP");
+    expect(codexServers(codex("config.toml"))[NAME]).toBeDefined();
+    fs.chmodSync(claude("settings.json"), 0o644);
+    fs.chmodSync(at(".codex", "config.toml"), 0o640);
+
+    expect(uninstall().map(({ status }) => status)).toEqual(["removed", "removed"]);
+
+    expect([claude(".claude.json"), claude("settings.json"), codex("hooks.json")].map(readJson)).toEqual(before);
+    expect(parseToml(fs.readFileSync(codex("config.toml"), "utf8"))).toEqual(configBefore);
+    expect(fs.statSync(claude("settings.json")).mode & 0o777).toBe(0o644);
+    expect(fs.statSync(claude(".claude.json")).mode & 0o777).toBe(0o600);
+    expect(fs.statSync(at(".codex", "config.toml")).mode & 0o777).toBe(0o640);
+    expect(fs.readdirSync(path.dirname(codex("x"))).sort()).toEqual(["config.toml", "hooks.json"]);
+  });
+
+  it("finds the entry of an older release, and of a hook that named another Node", () => {
+    const { claude, codex, uninstall, at } = installed();
+    const state = readJson(claude(".claude.json"));
+    state.mcpServers[NAME] = relay("claude", "0.2.60+old");
+    writeJson(claude(".claude.json"), state);
+    const { type, ...server } = relay("codex", "0.2.88+old");
+    const config = parseToml(fs.readFileSync(codex("config.toml"), "utf8"));
+    config.mcp_servers[NAME] = server;
+    fs.writeFileSync(codex("config.toml"), stringifyToml(config));
+    const hooks = readJson(codex("hooks.json"));
+    const script = at(".codex", "dure", "orchestration", "orchestration-lifecycle.mjs");
+    hooks.hooks.SessionStart[1].hooks[0].command = `'/old/node' '${script}' --event session_start`;
+    writeJson(codex("hooks.json"), hooks);
+
+    uninstall();
+
+    expect(readJson(claude(".claude.json")).mcpServers).toEqual({ mine: { command: "mine" } });
+    expect(codexServers(codex("config.toml"))).toEqual({ mine: { command: "mine" } });
+    expect(readJson(codex("hooks.json")).hooks.SessionStart).toEqual([{ matcher: "startup", hooks: mine }]);
+  });
+
+  it("leaves another server by the same name, in a copy and in the home", () => {
+    const { at, claude, codex, uninstall } = installed();
+    const other = { type: "stdio", command: "other", args: ["serve"] };
+    const state = readJson(claude(".claude.json"));
+    state.mcpServers[NAME] = other;
+    writeJson(claude(".claude.json"), state);
+    const config = `[mcp_servers.${NAME}]\ncommand = "other"\nargs = ["serve"]\n\n[mcp_servers.${NAME}.tools.ask]\napproval_mode = "approve"\n`;
+    fs.writeFileSync(codex("config.toml"), config);
+    uninstall();
+    expect(readJson(claude(".claude.json")).mcpServers[NAME]).toEqual(other);
+    expect(fs.readFileSync(codex("config.toml"), "utf8")).toBe(config);
+    expect(fs.existsSync(at(".claude", "dure", "orchestration"))).toBe(false);
+  });
+
+  it("leaves a copy that follows a server the home keeps", () => {
+    const { at, claude, uninstall } = installed();
+    // Another installation of Dure owns the home's entry now.
+    const elsewhere = relay("claude", "0.3.0", "/elsewhere/versions");
+    for (const file of [at(".claude.json"), claude(".claude.json")]) {
+      const state = readJson(file);
+      state.mcpServers[NAME] = elsewhere;
+      writeJson(file, state);
+    }
+    uninstall();
+    expect(readJson(at(".claude.json")).mcpServers[NAME]).toEqual(elsewhere);
+    expect(readJson(claude(".claude.json")).mcpServers[NAME]).toEqual(elsewhere);
+  });
+
+  it("takes what was allowed for the server's tools with it, which Codex can't start without", () => {
+    const { at, codex, uninstall } = installed();
+    const allowed = `\n# about mine\n[mcp_servers.${NAME}.tools.ask]\napproval_mode = "approve"\n\n# stays\n[mcp_servers.mine.tools.ask]\napproval_mode = "approve"\n`;
+    fs.appendFileSync(at(".codex", "config.toml"), allowed);
+    fs.appendFileSync(codex("config.toml"), allowed);
+    uninstall();
+    for (const file of [at(".codex", "config.toml"), codex("config.toml")]) {
+      expect(codexServers(file)).toEqual({ mine: { command: "mine", tools: { ask: { approval_mode: "approve" } } } });
+      expect(fs.readFileSync(file, "utf8")).toContain("# stays\n[mcp_servers.mine.tools.ask]");
+    }
+    expect(fs.readFileSync(at(".codex", "config.toml"), "utf8")).toContain('model = "m" # mine\n');
+  });
+
+  it.each([
+    ["isn't valid JSON", "claude", ".claude.json", (text) => `${text}token-secret`, /is not valid JSON/],
+    ["isn't valid TOML", "codex", "config.toml", (text) => `${text}token = "secret\n`, /line \d+ is not valid TOML/],
+    ["isn't text", "codex", "hooks.json", (text) => Buffer.concat([Buffer.from(text), Buffer.from([0xff])]), /not valid/],
+  ])("removes nothing at all when a copy %s", (_what, provider, name, damage, reason) => {
+    const person = installed();
+    const file = person[provider](name);
+    fs.writeFileSync(file, damage(fs.readFileSync(file, "utf8")));
+    const before = tree(person.root);
+    let message;
+    try {
+      person.uninstall();
+    } catch (error) {
+      message = error.message;
+    }
+    expect(message).toMatch(/^nothing was removed: /);
+    expect(message).toContain(file);
+    expect(message).toMatch(reason);
+    expect(message).not.toContain("secret");
+    expect(tree(person.root)).toEqual(before);
+  });
+
+  it("removes nothing when the home's own settings can't be read, for either provider", () => {
+    const person = installed();
+    fs.appendFileSync(person.at(".codex", "hooks.json"), "token-secret");
+    const before = tree(person.root);
+    expect(() => person.uninstall()).toThrow(/^provider lifecycle hook config is not valid JSON: .*hooks\.json$/);
+    expect(tree(person.root)).toEqual(before);
+  });
+
+  it("pays no attention to a broken file that doesn't name the integration", () => {
+    const { claude, codex, uninstall } = installed();
+    fs.writeFileSync(claude("settings.json"), "{ broken");
+    uninstall();
+    expect(fs.readFileSync(claude("settings.json"), "utf8")).toBe("{ broken");
+    expect(codexServers(codex("config.toml"))).toEqual({ mine: { command: "mine" } });
+  });
+
+  it("refuses a copy that is a link, and never enters an account folder that is one", () => {
+    const person = installed();
+    const elsewhere = person.at("elsewhere");
+    fs.mkdirSync(elsewhere);
+    fs.copyFileSync(person.claude("settings.json"), path.join(elsewhere, "settings.json"));
+    fs.symlinkSync(elsewhere, person.at(".dure", "accounts", "claude-linked"));
+    const linked = fs.readFileSync(path.join(elsewhere, "settings.json"), "utf8");
+    fs.renameSync(person.claude("settings.json"), person.at("real.json"));
+    fs.symlinkSync(person.at("real.json"), person.claude("settings.json"));
+    const before = tree(person.root);
+    expect(() => person.uninstall()).toThrow(/nothing was removed: .*settings\.json \(it is a link\)/);
+    expect(tree(person.root)).toEqual(before);
+
+    fs.unlinkSync(person.claude("settings.json"));
+    person.uninstall();
+    expect(fs.readFileSync(path.join(elsewhere, "settings.json"), "utf8")).toBe(linked);
+  });
+
+  it.skipIf(process.getuid?.() === 0)("removes nothing when an account folder can't be written", () => {
+    const person = installed();
+    const folder = path.dirname(person.codex("x"));
+    const before = tree(person.root);
+    fs.chmodSync(folder, 0o500);
+    try {
+      expect(() => person.uninstall()).toThrow(/nothing was removed: .*codex-work/);
+      expect(tree(person.root)).toEqual(before);
+    } finally {
+      fs.chmodSync(folder, 0o700);
+    }
+  });
+
+  it("cleans the copies an uninstall by an earlier Dure left", () => {
+    const { at, claude, codex, uninstall } = installed();
+    const copies = [claude(".claude.json"), claude("settings.json"), codex("config.toml"), codex("hooks.json")];
+    const left = copies.map((file) => fs.readFileSync(file));
+    uninstall();
+    copies.forEach((file, index) => fs.writeFileSync(file, left[index]));
+    expect(fs.existsSync(at(".claude", "dure", "orchestration"))).toBe(false);
+    uninstall();
+    for (const file of copies) expect(fs.readFileSync(file, "utf8"), file).not.toContain(NAME);
+    for (const file of copies) expect(fs.readFileSync(file, "utf8"), file).not.toContain("orchestration-lifecycle");
+  });
+
+  it.each([
+    ["after the first file it wrote", ".claude.json.next-", 1],
+    ["after it set the receipt aside", ".remove-", 1],
+    ["after the first account's copy", ".claude.json.next-", 2],
+    ["between two copies of one account", ".settings.json.next-", 2],
+    ["in the second provider", ".config.toml.next-", 1],
+  ])("finishes when it runs again after it was killed %s", (_when, mark, nth) => {
+    const person = installed();
+    const script = `
+import fs from "node:fs";
+const rename = fs.renameSync;
+let seen = 0;
+fs.renameSync = (from, to) => {
+  rename(from, to);
+  if (\`\${from} \${to}\`.includes(${JSON.stringify(mark)}) && ++seen === ${nth}) process.kill(process.pid, "SIGKILL");
+};
+const { mutateOrchestrationIntegrations } = await import(${JSON.stringify(INSTALLER)});
+mutateOrchestrationIntegrations(${JSON.stringify({ ...person.options, action: "uninstall" })});
+`;
+    const killed = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8" });
+    expect(killed.signal, killed.stderr).toBe("SIGKILL");
+    person.uninstall();
+    const left = tree(person.root).filter(([, , content]) => /dure-orchestration|orchestration-lifecycle/.test(content));
+    expect(left.map(([file]) => file)).toEqual([]);
+    expect(fs.readdirSync(person.at(".claude", "dure"))).toEqual([]);
+    expect(readJson(person.at(".claude.json"))).toEqual({ mcpServers: { mine: { command: "mine" } } });
+    expect(readJson(person.claude(".claude.json")).oauthAccount).toBeDefined();
+  });
+
+  it("waits for a launch that is preparing the account, and says what is left when it doesn't end", async () => {
+    const person = installed();
+    const lock = person.at(".dure", "accounts", ".overlay-locks", "codex-work.lock");
+    fs.mkdirSync(path.dirname(lock), { recursive: true, mode: 0o700 });
+    const holder = spawn(
+      "python3",
+      ["-c", "import fcntl,sys\nf=open(sys.argv[1],'a+')\nfcntl.flock(f,fcntl.LOCK_EX)\nprint('locked',flush=True)\nsys.stdin.read()", lock],
+      { stdio: ["pipe", "pipe", "inherit"] },
+    );
+    const exited = new Promise((resolve) => holder.once("exit", resolve));
+    await new Promise((resolve, reject) => {
+      holder.stdout.once("data", resolve);
+      holder.once("error", reject);
+    });
+    expect(() => person.uninstall({ sharedStateLockTimeoutMs: 200 })).toThrow(
+      /^Dure's entries are still in .*config\.toml \(account codex-work is busy.*hooks\.json .*Run the command again to finish$/,
+    );
+    expect(codexServers(person.at(".codex", "config.toml"))).toEqual({ mine: { command: "mine" } });
+    expect(codexServers(person.codex("config.toml"))[NAME]).toBeDefined();
+    holder.stdin.end();
+    await exited;
+    person.uninstall();
+    expect(codexServers(person.codex("config.toml"))).toEqual({ mine: { command: "mine" } });
+  }, 20_000);
+
+  it("puts everything back when the payload can't be set aside", () => {
+    const person = installed();
+    const before = tree(person.root);
+    const rename = fs.renameSync;
+    const spy = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      if (String(to).includes(".remove-")) throw new Error("no rename");
+      rename(from, to);
+    });
+    try {
+      expect(() => person.uninstall()).toThrow("no rename");
+    } finally {
+      spy.mockRestore();
+    }
+    expect(tree(person.root)).toEqual(before);
+  });
+
+  it("leaves the copies alone when a project's integration is removed", () => {
+    const person = installed();
+    const workspaceRoot = person.at("project");
+    fs.mkdirSync(workspaceRoot);
+    const project = { ...person.options, global: false, approval: false, workspaceRoot };
+    mutateOrchestrationIntegrations({ ...project, action: "install" });
+    const before = tree(person.at(".dure", "accounts"));
+    mutateOrchestrationIntegrations({ ...project, action: "uninstall" });
+    expect(tree(person.at(".dure", "accounts"))).toEqual(before);
+  });
+});
