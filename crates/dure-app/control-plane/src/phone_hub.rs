@@ -937,8 +937,12 @@ impl PhoneHubService {
                     .revoke(&hosted(hosting)?.registry, &request.device_id)
                     .map_err(|error| BackendDispatchError::from(error.to_string()))?;
                 hosting.link.disconnect_device(&request.device_id);
-                if revoked && hosting.link.status().running {
-                    hosting.last_words_until = Some(Instant::now() + LAST_WORDS);
+                if revoked {
+                    // Whatever it was turned on for has come and gone.
+                    hosting.wanted_until = None;
+                    if hosting.link.status().running {
+                        hosting.last_words_until = Some(Instant::now() + LAST_WORDS);
+                    }
                 }
                 Ok(json!({ "schemaVersion": 1, "revoked": revoked }))
             }

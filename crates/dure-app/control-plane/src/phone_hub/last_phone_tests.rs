@@ -93,6 +93,25 @@ async fn a_hub_turned_on_waits_for_its_phone_and_no_longer() {
     service.shutdown().await;
 }
 
+/// An app that hands its paired phones over turns the hub on for no pairing.
+/// Removing the last of them right after ends that wait too.
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_the_last_phone_ends_the_wait_for_another() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting_on_relay(dure_home.path(), PushService::new(None)).await;
+    let phone = Phone::pair(&service).await;
+    let relay = operation(&service, STATUS, json!({ "schemaVersion": 1 })).await;
+    turn_on(&service, relay["relay"]["endpoint"].as_str().unwrap()).await;
+    revoke(&service, &phone).await;
+    {
+        let hosting = service.hosting.lock().await;
+        let hosting = hosting.as_ref().expect("hosting");
+        assert!(hosting.wanted_until.is_none());
+        assert!(hosting.last_words_until.is_some(), "it still hears of it");
+    }
+    service.shutdown().await;
+}
+
 /// A phone list that can't be read counts as one with a phone: a read error
 /// never cuts anybody off.
 #[tokio::test(flavor = "multi_thread")]

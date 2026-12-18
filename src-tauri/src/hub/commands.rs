@@ -296,8 +296,8 @@ pub(super) fn resume_in_app(app: &tauri::AppHandle) -> Result<(), String> {
     let Some(record) = super::autostart::load(&root) else {
         return Ok(());
     };
-    // The record says where it goes, and outlives the last phone so that the
-    // next pairing goes there too. With no phone nothing is opened (#2485).
+    // The record outlives the last phone. With no phone nothing is opened
+    // (#2485); the next pairing turns it on again.
     let state = app.state::<HubState>();
     if Phones::of(&*state.registry(app)?, &state.codes) == Phones::None {
         return Ok(());
