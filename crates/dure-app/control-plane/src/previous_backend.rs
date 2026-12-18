@@ -27,9 +27,10 @@ use crate::{
     read_replacement_intent, start_gate, valid_generation,
 };
 
-/// How long the backend has to answer when it is shown: as long as the CLI
-/// gives it (`SERVICE_ANSWER_MS` in local-backend-service-wait.mjs).
-const SHOWN_ANSWER_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long the backend has to answer when it is shown. One that stops the
+/// usual way closes its socket first and then takes up to 3 s to let go of its
+/// lock, so this is longer: it must not be shown as one that hung.
+const SHOWN_ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
 /// And before it is ended. A backend whose connections are all taken is silent
 /// too, until it drops the idle ones after `PERSISTENT_IDLE_TIMEOUT`; the
 /// question waits in line until then.
@@ -215,7 +216,8 @@ enum Answer {
     /// It did something with the question: it answered, or closed the
     /// connection. A process that hung does neither.
     Answers,
-    /// It took the question and did nothing, or it listens no more.
+    /// It took the question and did nothing, or it listens no more, for all
+    /// of the time it had.
     Silent,
     /// It could not be asked, which says nothing about it.
     Unreachable,
@@ -275,7 +277,9 @@ impl Previous {
 
     /// Asks it whether it is there, waiting up to `timeout`. Only `process`
     /// itself can tell a socket it closed, which nobody can ask, from one that
-    /// is out of reach from here, as under another `/tmp`.
+    /// is out of reach from here, as under another `/tmp`. One that closed it
+    /// may be stopping the usual way, so it has the whole time to let go of its
+    /// lock.
     async fn ask(&self, process: Option<&HeldLocalProcess>, timeout: Duration) -> Answer {
         let Some(descriptor) = self.descriptor.as_ref() else {
             return Answer::Unreachable;
@@ -300,33 +304,34 @@ impl Previous {
         let listens = || process.map(|process| process.listens_at(&descriptor.socket_path));
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
-            let refused = match UnixStream::connect(&descriptor.socket_path).await {
+            let (listening, full) = match UnixStream::connect(&descriptor.socket_path).await {
                 Ok(mut stream) => {
                     let asked = async {
                         stream.write_all(format!("{request}\n").as_bytes()).await?;
                         stream.read(&mut [0; 1]).await
                     };
-                    return match tokio::time::timeout_at(deadline, asked).await {
-                        Err(_) => Answer::Silent,
-                        Ok(Ok(_)) => Answer::Answers,
+                    match tokio::time::timeout_at(deadline, asked).await {
+                        Err(_) => return Answer::Silent,
+                        Ok(Ok(_)) => return Answer::Answers,
                         // Dropped unread: by a process that still listens, or
                         // because it closed the socket with everyone in line.
                         Ok(Err(_)) => match listens() {
-                            Some(Ok(true)) => Answer::Answers,
-                            Some(Ok(false)) => Answer::Silent,
-                            _ => Answer::Unreachable,
+                            Some(Ok(true)) => return Answer::Answers,
+                            listening => (listening, false),
                         },
-                    };
+                    }
                 }
-                Err(error) => error,
+                Err(error) => (listens(), line_is_full(&error)),
             };
-            match listens() {
-                Some(Ok(false)) => return Answer::Silent,
+            match listening {
+                Some(Ok(false)) => {}
                 // Its line of waiting connections is full.
-                Some(Ok(true)) if line_is_full(&refused) => {}
+                Some(Ok(true)) if full => {}
                 _ => return Answer::Unreachable,
             }
-            if tokio::time::Instant::now() >= deadline {
+            if tokio::time::Instant::now() >= deadline
+                || generation_lock::released(&self.root, &self.generation)
+            {
                 return Answer::Silent;
             }
             tokio::time::sleep(POLL).await;
@@ -558,23 +563,30 @@ fn installed_release(executable: &Path) -> Option<String> {
 pub async fn previous_backend(
     options: PreviousBackendOptions,
 ) -> Result<PreviousBackendV1, ControlPlaneError> {
+    let none = PreviousBackendV1 {
+        schema_version: 1,
+        state: PreviousState::None,
+        generation: None,
+        release: None,
+        process_id: None,
+        started_at_ms: None,
+        executable: None,
+        checks: Vec::new(),
+        process: None,
+    };
     let backend_root = ensure_backend_root(&options.home)?;
-    let Some(previous) = Previous::find(backend_root.durable())? else {
-        return Ok(PreviousBackendV1 {
-            schema_version: 1,
-            state: PreviousState::None,
-            generation: None,
-            release: None,
-            process_id: None,
-            started_at_ms: None,
-            executable: None,
-            checks: Vec::new(),
-            process: None,
-        });
+    let root = backend_root.durable();
+    let Some(previous) = Previous::find(root)? else {
+        return Ok(none);
     };
     let (checks, verified) = previous.verify();
     let process = verified.as_ref().map(|verified| &verified.process);
-    let state = match previous.ask(process, SHOWN_ANSWER_TIMEOUT).await {
+    let answer = previous.ask(process, SHOWN_ANSWER_TIMEOUT).await;
+    // It was stopping, and is gone now.
+    if generation_lock::released(root, &previous.generation) {
+        return Ok(none);
+    }
+    let state = match answer {
         Answer::Answers => PreviousState::Answers,
         _ if verified.is_none() => PreviousState::Unverified,
         Answer::Unreachable => PreviousState::Unreachable,
@@ -683,6 +695,8 @@ mod tests {
     use std::os::fd::OwnedFd;
     use std::os::unix::net::UnixListener;
     use std::process::{Child, Command, Stdio};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     const GENERATION: &str = "local-v1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const A_MOMENT: Duration = Duration::from_millis(300);
@@ -757,6 +771,37 @@ mod tests {
             child.kill().unwrap();
             child.wait().unwrap();
         }
+    }
+
+    // One that stops closes its socket first. Asking it takes until it let go
+    // of its lock, and only one that never does was silent for all that time.
+    #[tokio::test]
+    async fn a_backend_that_closed_its_socket_has_the_whole_time_to_stop() {
+        let root = tempfile::tempdir().unwrap();
+        let previous = previous(root.path(), root.path().join("cp.sock"));
+        let (mut closed, held) = idle_process(Stdio::null());
+        let lock = generation_lock::acquire(root.path(), GENERATION).unwrap();
+        assert_eq!(previous.ask(Some(&held), A_MOMENT).await, Answer::Silent);
+        assert!(!generation_lock::released(root.path(), GENERATION));
+
+        let let_go = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::clone(&let_go);
+        let stopping = std::thread::spawn(move || {
+            std::thread::sleep(A_MOMENT);
+            stopped.store(true, Ordering::SeqCst);
+            drop(lock);
+        });
+        assert_eq!(
+            previous.ask(Some(&held), Duration::from_secs(60)).await,
+            Answer::Silent
+        );
+        assert!(
+            let_go.load(Ordering::SeqCst),
+            "it was given up on while it stopped"
+        );
+        stopping.join().unwrap();
+        closed.kill().unwrap();
+        closed.wait().unwrap();
     }
 
     #[test]

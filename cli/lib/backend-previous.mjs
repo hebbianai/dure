@@ -16,7 +16,7 @@ import { iso } from "./owner-record.mjs";
 
 const API_VERSION = "dure.backend-previous/v1";
 const MAX_OUTPUT_BYTES = 64 * 1024;
-// Above the control plane's own limits: 3 s for an answer, and 69 s for an end.
+// Above the control plane's own limits: 5 s for an answer, and 69 s for an end.
 const READ_TIMEOUT_MS = 15_000;
 const END_TIMEOUT_MS = 90_000;
 /** A process token as `previous` prints it. */
