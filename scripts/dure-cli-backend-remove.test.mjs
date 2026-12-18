@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import {
-  chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync,
+  chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -83,7 +83,8 @@ describe("what dure backend remove reads on the server", () => {
       folders: [],
       skills: false,
       unread: [],
-      app: false,
+      app: null,
+      cache: false,
     });
     expect(facts.releases[0].bytes).toBeGreaterThan(0);
     expect(facts.chatRuntime.bytes).toBeGreaterThan(0);
@@ -95,10 +96,10 @@ describe("what dure backend remove reads on the server", () => {
     const { home, file } = { ...serverHome(), home: temporary("dure-remove-empty-") };
     void file;
     expect(parseRemoveFacts(readHome(home).stdout)).toMatchObject({
-      releases: [], commands: [], service: false, chatRuntime: null, data: null, settings: [], app: false,
+      releases: [], commands: [], service: false, chatRuntime: null, data: null, settings: [], app: null,
     });
     mkdirSync(join(home, ".local/share/io.hebbian.ade"), { recursive: true });
-    expect(parseRemoveFacts(readHome(home).stdout).app).toBe(true);
+    expect(factsOf(home).app).toBe("~/.local/share/io.hebbian.ade");
   });
 
   it("finds every file the real integration installer writes", () => {
@@ -125,16 +126,58 @@ describe("what dure backend remove reads on the server", () => {
     expect(written.filter((name) => !named.some((path) => name === path || name.startsWith(`${path}/`)))).toEqual([]);
   });
 
-  it("finds an agy plugin, an account's copied hooks and the hook an older CLI added", () => {
+  it("finds every folder a provider's launch adds to its home, in the home and in an account's", async () => {
+    const { home } = serverHome();
+    const account = join(home, ".dure/accounts/antigravity-work");
+    const installers = {
+      "managed-antigravity-plugin.mjs": ({ prepareAntigravityPlugin }, control) => {
+        prepareAntigravityPlugin(control, { HOME: home });
+        prepareAntigravityPlugin(control, { HOME: home }, join(account, ".gemini"));
+      },
+      "managed-gemini-extension.mjs": ({ prepareGeminiExtension }, control) =>
+        prepareGeminiExtension(control, { HOME: home }),
+      "managed-qwen-extension.mjs": ({ prepareQwenExtension }, control) =>
+        prepareQwenExtension(control, { HOME: home }),
+    };
+    // A fourth installer has to be run here, and its folder to be in the plan.
+    const resources = new URL("../crates/dure-app/resources/", import.meta.url);
+    const shipped = readdirSync(resources).filter((name) =>
+      name !== "managed-hook-extension.mjs" &&
+      readFileSync(new URL(name, resources), "utf8").includes("prepareHookExtension"));
+    expect(shipped.sort()).toEqual(Object.keys(installers));
+    mkdirSync(account, { mode: 0o700 });
+    const control = temporary("dure-remove-control-");
+    for (const name of shipped) installers[name](await import(new URL(name, resources).href), control);
+
+    const written = [home, account].flatMap((base) => [
+      ".gemini/config/plugins", ".gemini/extensions", ".qwen/extensions",
+    ].flatMap((parent) => (existsSync(join(base, parent)) ? readdirSync(join(base, parent)) : [])
+      .map((name) => `~${join(base, parent, name).slice(home.length)}`)));
+
+    expect(written.length).toBeGreaterThanOrEqual(4);
+    expect(factsOf(home).folders.sort()).toEqual(written.sort());
+  });
+
+  it("finds an account's copied hooks and the hook an older CLI added", () => {
     const { home, file } = serverHome();
-    file(".gemini/config/plugins/dure-orchestration-v1/plugin.json", "{}");
     file(".dure/accounts/work/hooks.json", `{"command":"${home}/.codex/dure/orchestration/hook.mjs"}`);
     file(".claude/settings.json", '{"command":"dure checkpoint --hook-json"}');
-    const facts = factsOf(home);
-    expect(facts.folders).toEqual(["~/.gemini/config/plugins/dure-orchestration-v1"]);
-    expect(facts.settings).toEqual(expect.arrayContaining([
-      "~/.claude/settings.json", "~/.dure/accounts/work/hooks.json",
+    file(".gemini/settings.json", '{"command":"dure checkpoint --hook-json"}');
+    expect(factsOf(home).settings).toEqual(expect.arrayContaining([
+      "~/.claude/settings.json", "~/.gemini/settings.json", "~/.dure/accounts/work/hooks.json",
     ]));
+  });
+
+  it("finds the skills, the cache, and a linked release folder it won't read through", () => {
+    const { home, file } = serverHome();
+    file(".dure/skills/receipts/claude/dure.json", "{}");
+    file(".cache/dure-backend-install.lock");
+    expect(factsOf(home)).toMatchObject({ skills: true, cache: true, unread: [] });
+    const versions = join(home, ".local/share/hebbian-ide-cli/versions");
+    const elsewhere = temporary("dure-remove-versions-");
+    rmSync(versions, { recursive: true });
+    symlinkSync(elsewhere, versions);
+    expect(factsOf(home)).toMatchObject({ releases: [], unread: ["~/.local/share/hebbian-ide-cli"] });
   });
 
   // A file's mode stops nobody who runs as root.
@@ -145,8 +188,17 @@ describe("what dure backend remove reads on the server", () => {
     ["the releases", ".local/share/hebbian-ide-cli/versions", "~/.local/share/hebbian-ide-cli"],
     ["a folder above the releases", ".local/share", "~/.local/share"],
     ["a provider's home", ".codex", "~/.codex/config.toml"],
+    ["a provider's home with only Dure's folder in it", ".gemini", "~/.gemini/config/plugins"],
+    ["a release", `.local/share/hebbian-ide-cli/versions/${RELEASE}`,
+      `~/.local/share/hebbian-ide-cli/versions/${RELEASE}`],
+    ["a release's program", `.local/share/hebbian-ide-cli/versions/${RELEASE}/bin`,
+      `~/.local/share/hebbian-ide-cli/versions/${RELEASE}`],
+    ["the chat runtime", ".dure/runtimes", "~/.dure/runtimes"],
+    ["the skills", ".dure/skills", "~/.dure/skills/receipts"],
   ])("says that %s can't be read", (_what, path, unread) => {
     const { home } = serverHome();
+    mkdirSync(join(home, ".gemini"));
+    mkdirSync(join(home, ".dure/skills"));
     chmodSync(join(home, path), 0);
     try {
       expect(factsOf(home).unread).toContain(unread);
@@ -155,12 +207,30 @@ describe("what dure backend remove reads on the server", () => {
     }
   });
 
-  it("says that an account with an unusual name wasn't read, and passes over a file beside the accounts", () => {
+  it.skipIf(process.getuid?.() === 0)("says that the app's folder can't be looked for", () => {
+    const { home } = serverHome();
+    const data = temporary("dure-remove-data-");
+    chmodSync(data, 0);
+    try {
+      expect(factsOf(home, { XDG_DATA_HOME: data }).unread).toEqual(["$XDG_DATA_HOME"]);
+    } finally {
+      chmodSync(data, 0o700);
+    }
+  });
+
+  it("reads an account whatever its name, and passes over a file beside the accounts", () => {
     const { home, file } = serverHome();
     file(".dure/accounts/index.json", "{}");
-    expect(factsOf(home).unread).toEqual([]);
-    file(".dure/accounts/my work/.claude.json", '{"mcpServers":{"dure-orchestration":{}}}');
-    expect(factsOf(home).unread).toEqual(["an account in ~/.dure/accounts with an unusual name"]);
+    for (const name of ["claude-개인", "my work"]) {
+      file(`.dure/accounts/${name}/.claude.json`, '{"mcpServers":{"dure-orchestration":{}}}');
+    }
+    const facts = factsOf(home);
+    expect(facts.unread).toEqual([]);
+    expect(facts.settings).toEqual(expect.arrayContaining([
+      "~/.dure/accounts/claude-개인/.claude.json", "~/.dure/accounts/my work/.claude.json",
+    ]));
+    file(".dure/accounts/a\nb/.claude.json", "{}");
+    expect(factsOf(home).unread).toEqual(["an account in ~/.dure/accounts with a line break in its name"]);
   });
 
   it("knows the install's own commands and settings in a home behind a link", () => {
@@ -180,11 +250,11 @@ describe("what dure backend remove reads on the server", () => {
   it("finds the app's folder in both places it can be", () => {
     const { home } = serverHome();
     const data = temporary("dure-remove-data-");
-    expect(factsOf(home, { XDG_DATA_HOME: data }).app).toBe(false);
+    expect(factsOf(home, { XDG_DATA_HOME: data }).app).toBeNull();
     mkdirSync(join(data, "io.hebbian.ade"));
-    expect(factsOf(home, { XDG_DATA_HOME: data }).app).toBe(true);
+    expect(factsOf(home, { XDG_DATA_HOME: data }).app).toBe("$XDG_DATA_HOME/io.hebbian.ade");
     mkdirSync(join(home, ".local/share/io.hebbian.ade"));
-    expect(factsOf(home, { XDG_DATA_HOME: temporary("dure-remove-data-") }).app).toBe(true);
+    expect(factsOf(home, { XDG_DATA_HOME: temporary("dure-remove-data-") }).app).toBe("~/.local/share/io.hebbian.ade");
   });
 
   it("measures a ~/.dure that is a link to another disk", () => {
@@ -198,10 +268,16 @@ describe("what dure backend remove reads on the server", () => {
 
   it("lets no name on the server pass for a line of its own", () => {
     const { home } = serverHome();
-    mkdirSync(join(home, ".local/share/hebbian-ide-cli/versions/x\napp=present"));
-    const facts = parseRemoveFacts(readHome(home).stdout);
-    expect(facts.app).toBe(false);
-    expect(facts.unknownReleases).toContain("unnamed");
+    const versions = join(home, ".local/share/hebbian-ide-cli/versions");
+    mkdirSync(join(versions, "x\napp=present"));
+    // Some shells' echo makes a line break of these two characters.
+    const escaped = "x\\napp=present";
+    mkdirSync(join(versions, escaped));
+    mkdirSync(join(home, `.dure/accounts/${escaped}/.claude.json`), { recursive: true });
+    const facts = factsOf(home);
+    expect(facts.app).toBeNull();
+    expect(facts.unknownReleases.sort()).toEqual(["notes", "unnamed", escaped].sort());
+    expect(facts.unread).toEqual([`~/.dure/accounts/${escaped}/.claude.json`]);
   });
 
   it("takes an answer that was cut short for none", () => {
@@ -309,13 +385,15 @@ describe("the plan for removing a backend", () => {
 
   it.each([
     ["a Mac", { facts: FACTS.replace("system=Linux", "system=Darwin") }, "backend_remove_host_unsupported"],
-    ["the app used there", { facts: FACTS.replace("read=all", "app=present\nread=all") }, "backend_remove_app_installed"],
+    ["the app used there", { facts: FACTS.replace("read=all", "app=~/.local/share/io.hebbian.ade\nread=all") }, "backend_remove_app_installed"],
     ["settings it couldn't read", { facts: FACTS.replace("read=all", "unread=~/.codex/hooks.json\nread=all") },
       "backend_remove_unknown"],
     ["releases it couldn't read",
       { facts: "system=Linux\nhome=/home/dure\nunread=~/.local/share/hebbian-ide-cli\nread=all\n" },
       "backend_remove_unknown"],
-    ["nothing there any more", { facts: "system=Linux\nhome=/home/dure\nread=all\n" }, "backend_remove_nothing_there"],
+    ["nothing there any more",
+      { facts: "system=Linux\nhome=/home/dure\nread=all\n", answers: { "backend.ping": { refused: "backend_gone" } } },
+      "backend_remove_nothing_there"],
     ["another backend", { generation: `local-v1-${"b".repeat(32)}` }, "backend_remove_other_backend"],
     ["a backend that fails to answer", { answers: { "backend.ping": { refused: "backend_recovering" } } },
       "backend_remove_backend_silent"],
@@ -365,6 +443,27 @@ describe("the plan for removing a backend", () => {
     const report = await computer({ answers: { "phone_hub.devices": absent } }).plan();
     expect(report.stops.phones).toEqual([]);
     expect(report.refusal).toBeNull();
+  });
+
+  it("doesn't say that a backend which answers isn't there", async () => {
+    const report = await computer({ facts: "system=Linux\nhome=/home/dure\nread=all\n" }).plan();
+    expect(report.refusal.code).toBe("backend_remove_not_installed");
+  });
+
+  it("doesn't say that a backend which no longer does what was pinned is silent", async () => {
+    const report = await computer({ pinned: [...CAPABILITIES, "gone.v1"] }).plan();
+    expect(report.backend).toBe("replaced");
+    expect(report.refusal.code).toBe("backend_remove_other_backend");
+  });
+
+  it("says which of the app's folders is there, and that lingering and the cache are", async () => {
+    const facts = FACTS.replace("read=all", "app=~/.local/share/io.hebbian.ade\ncache=present\nLinger=yes\nread=all");
+    const report = await computer({ facts }).plan();
+    expect(report.refusal.message).toContain("(~/.local/share/io.hebbian.ade)");
+    expect(report).toMatchObject({ removes: { cache: true }, keeps: { lingering: true } });
+    const text = formatBackendRemovalPlan(report);
+    expect(text).toContain("Dure's own files in ~/.cache");
+    expect(text).toContain("loginctl disable-linger turns it off");
   });
 
   it("names what it couldn't read", async () => {

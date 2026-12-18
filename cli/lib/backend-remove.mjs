@@ -32,10 +32,14 @@ const MESSAGES = Object.freeze({
     "what Dure has on that server couldn't be read whole, so nothing can be planned. Try again",
   backend_remove_host_unsupported: "only a Linux server's backend can be removed this way",
   backend_remove_nothing_there: "there is no Dure backend on that server any more",
+  backend_remove_not_installed:
+    "a backend answers there, but dure backend install didn't put it there, so this can't tell what belongs to it",
   backend_remove_app_installed:
-    "the Dure app is used in that account and owns its backend: it would start it again. Remove the app there first",
+    "the Dure app is or was used in that account, and the app would start its backend again. Remove the app there " +
+    "first, and its folder if that is still there",
   backend_remove_other_backend:
-    "another backend runs there than the one this profile pins. Pin it again with dure backend repin, then look again",
+    "the backend there isn't the one this profile pinned, or has changed since. Pin it again with dure backend " +
+    "repin, then look again",
   backend_remove_backend_silent:
     "its backend doesn't answer, so the agents it runs can't be listed",
   backend_remove_unknown: "some of what is there couldn't be read, so it can't be told what would stop or go",
@@ -80,6 +84,14 @@ async function readFacts(host) {
 /** The code the backend refused with, or the transport's own. */
 const codeOf = (error) => error?.details?.code ?? error?.code;
 
+/** The refusals of an answer that isn't from the backend as it was pinned. */
+const NOT_AS_PINNED = new Set([
+  "backend_transport_backend_mismatch",
+  "backend_transport_capability_missing",
+  "backend_transport_generation_mismatch",
+  "backend_transport_protocol_incompatible",
+]);
+
 /** Whether the backend this profile pins answers now, and then the profile as
  * it stands: with the capabilities the backend declares now, not those it had
  * when it was pinned, so that nothing it does goes unasked. */
@@ -93,7 +105,7 @@ async function askedBackend(host) {
     const expected = { ...host.profile.expected, capabilities: backend.capabilities };
     return { state: "answers", profile: { ...host.profile, expected } };
   } catch (error) {
-    return { state: codeOf(error) === "backend_transport_generation_mismatch" ? "replaced" : "silent" };
+    return { state: NOT_AS_PINNED.has(codeOf(error)) ? "replaced" : "silent" };
   }
 }
 
@@ -171,10 +183,10 @@ function refusalOf(facts, backend, stops) {
   if (facts.system !== "Linux") {
     return refusal("backend_remove_host_unsupported", facts.system ?? "an unknown system");
   }
-  if (facts.app) return refusal("backend_remove_app_installed");
+  if (facts.app) return refusal("backend_remove_app_installed", facts.app);
   if (facts.unread.length > 0) return refusal("backend_remove_unknown", facts.unread.join(", "));
   if (facts.releases.length === 0 && facts.commands.length === 0 && !facts.service) {
-    return refusal("backend_remove_nothing_there");
+    return refusal(backend === "silent" ? "backend_remove_nothing_there" : "backend_remove_not_installed");
   }
   if (backend === "replaced") return refusal("backend_remove_other_backend");
   if (backend === "silent") return refusal("backend_remove_backend_silent");
@@ -223,6 +235,7 @@ export function planBackendRemoval({ profileId }, { environment = process.env, .
         service: facts.service,
         providerSettings: facts.settings,
         providerFolders: facts.folders,
+        cache: facts.cache,
       },
       keeps: {
         data: facts.data && { path: `${facts.home}/.dure`, bytes: facts.data.bytes },
@@ -230,6 +243,7 @@ export function planBackendRemoval({ profileId }, { environment = process.env, .
         unknownReleases: facts.unknownReleases,
         serviceDropIn: facts.serviceDropIn,
         skills: facts.skills,
+        lingering: facts.lingering,
       },
       unread: facts.unread,
       here: { profiles: profilesHere(host.profile, environment) },
@@ -302,6 +316,7 @@ export function formatBackendRemovalPlan({ profileId, destination, refusal, stop
       ...(removes.providerFolders.length > 0
         ? [`Dure's own folders ${removes.providerFolders.join(", ")}`]
         : []),
+      ...(removes.cache ? ["Dure's own files in ~/.cache"] : []),
     ]),
     ...section("Stays on the server:", [
       ...(keeps.data
@@ -319,6 +334,9 @@ export function formatBackendRemovalPlan({ profileId, destination, refusal, stop
         ? [`folders among the releases that Dure doesn't know: ${keeps.unknownReleases.join(", ")}`]
         : []),
       ...(keeps.serviceDropIn ? ["your own changes to the dure-backend service"] : []),
+      ...(keeps.lingering
+        ? ["lingering, which keeps your programs there running after you sign out; loginctl disable-linger turns it off"]
+        : []),
       ...(keeps.skills
         ? ["skills put there with dure skills install; dure skills remove takes each out, while the command is there"]
         : []),

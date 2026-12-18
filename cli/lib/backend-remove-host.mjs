@@ -6,33 +6,42 @@
 // path, so that a gap is never mistaken for nothing.
 
 import { SERVICE, SERVICE_FOLDER } from "./backend-boot-service.mjs";
-import { COMMAND_FOLDER, GLOBAL_COMMANDS, hostText, INSTALL_ROOT } from "./backend-install-host.mjs";
+import { COMMAND_FOLDER, GLOBAL_COMMANDS, hostText, INSTALL_CACHE, INSTALL_ROOT } from "./backend-install-host.mjs";
+import { CHECKPOINT_HOOK_COMMAND, HOOK_PROVIDERS } from "./checkpoint-hook.mjs";
+import { LINGERING_STATE } from "./host-lingering.mjs";
 import { globalIntegrationPaths } from "./orchestration-integration-target.mjs";
 import { LIFECYCLE_EXTENSION_LOCATIONS } from "./provider-lifecycle-extensions.mjs";
-import { CHECKPOINT_HOOK_COMMAND } from "./checkpoint-hook.mjs";
-
-/** What a name in a list may hold. Another one is told of, not printed: a line
- * break in it would read as a line of the script's own. */
-const ODD_NAME = "*[!A-Za-z0-9._+@-]*";
 
 const INTEGRATIONS = globalIntegrationPaths();
 /** The provider settings files that can hold Dure's entries, in the home. */
-const SETTINGS = [...new Set(INTEGRATIONS.flatMap(({ settings }) => settings))];
+const SETTINGS = [
+  ...new Set([
+    ...INTEGRATIONS.flatMap(({ settings }) => settings),
+    ...HOOK_PROVIDERS.map(({ directory, file }) => `${directory}/${file}`),
+  ]),
+];
 /** The same files in an account's own folder, which holds them by name. */
 const ACCOUNT_SETTINGS = [...new Set(SETTINGS.map((path) => path.split("/").at(-1)))];
 /** The folders in providers' homes that hold only Dure's files. */
 const FOLDERS = [...INTEGRATIONS.flatMap(({ folders }) => folders), ...LIFECYCLE_EXTENSION_LOCATIONS];
 
+/** A path as the report shows it. */
+const inHome = (path) => path.replace("$HOME", "~");
+
 /** Read-only facts as `key=value` lines; a key can come more than once. `root`
  * is the program files' folder behind any link, which the installer's own
- * links name. A settings file counts when it mentions that folder, Dure's
- * inbox tools or a hook an older CLI added. `closed` says that a folder, or
- * one on the way to it, is there and can't be read. */
+ * links name. `closed` says that a folder, or one on the way to it, is there
+ * and can't be read. A settings file counts when it mentions the program
+ * files, Dure's inbox tools or a hook an older CLI added. Any name is printed
+ * as it is, with printf, as some shells' echo turns `\n` in one into a line of
+ * the script's own; one that holds a line break is told of instead. */
 export const HOST_REMOVE_FACTS_SCRIPT = `# dure-backend-remove facts
+newline='
+'
 listed="${INSTALL_ROOT}"
 root=$(cd "$listed" 2>/dev/null && pwd -P) || root=
 real=\${root:-$listed}
-unread() { echo "unread=$1"; }
+unread() { printf 'unread=%s\\n' "$1"; }
 present() { [ -e "$1" ] || [ -L "$1" ]; }
 folder() { [ -d "$1" ] && [ -r "$1" ] && [ -x "$1" ]; }
 closed() {
@@ -50,20 +59,27 @@ printf 'system=%s\\n' "$(uname -s)"
 printf 'home=%s\\n' "$HOME"
 closed "$HOME" && unread "~"
 if closed "$listed" || closed "$listed/versions" || [ -L "$listed/versions" ]; then
-  unread "${INSTALL_ROOT.replace("$HOME", "~")}"
+  unread "${inHome(INSTALL_ROOT)}"
 else
   for entry in "$listed"/versions/*; do
     present "$entry" || continue
     name=\${entry##*/}
-    case "$name" in ${ODD_NAME}) echo unknownRelease=unnamed; continue;; esac
-    if folder "$entry" && [ ! -L "$entry" ] && [ -O "$entry" ] && [ -f "$entry/bin/dure.mjs" ]; then
+    case "$name" in *"$newline"*) echo unknownRelease=unnamed; continue;; esac
+    if [ -d "$entry" ] && { ! folder "$entry" || closed "$entry/bin"; }; then
+      unread "${inHome(INSTALL_ROOT)}/versions/$name"
+      continue
+    fi
+    kind=release
+    case "$name" in *[!A-Za-z0-9._+@-]*) kind=unknown;; esac
+    [ ! -L "$entry" ] && [ -O "$entry" ] && [ -f "$entry/bin/dure.mjs" ] || kind=unknown
+    if [ $kind = release ]; then
       printf 'release=%s %s\\n' "$(kib "$entry")" "$name"
     else
       printf 'unknownRelease=%s\\n' "$name"
     fi
   done
 fi
-closed "${COMMAND_FOLDER}" && unread "${COMMAND_FOLDER.replace("$HOME", "~")}"
+closed "${COMMAND_FOLDER}" && unread "${inHome(COMMAND_FOLDER)}"
 for name in ${GLOBAL_COMMANDS.join(" ")}; do
   path="${COMMAND_FOLDER}/$name"
   if [ -L "$path" ]; then
@@ -75,20 +91,33 @@ for name in ${GLOBAL_COMMANDS.join(" ")}; do
     echo "otherCommand=$name"
   fi
 done
-closed "${SERVICE_FOLDER}" && unread "${SERVICE_FOLDER.replace("$HOME", "~")}"
+closed "${SERVICE_FOLDER}" && unread "${inHome(SERVICE_FOLDER)}"
 present "${SERVICE_FOLDER}/${SERVICE}" && echo service=present
 present "${SERVICE_FOLDER}/${SERVICE}.d" && echo serviceDropIn=present
-closed "$HOME/.dure" && unread "~/.dure"
+command -v loginctl >/dev/null 2>&1 && ${LINGERING_STATE} 2>/dev/null
+closed "$HOME/.cache" && unread "~/.cache"
+for entry in "${INSTALL_CACHE}"* "$HOME/.cache/dure/cli-verification"; do
+  present "$entry" && echo cache=present
+done
+if closed "$HOME/.dure"; then
+  unread "~/.dure"
+else
+  for path in runtimes skills/receipts accounts; do
+    closed "$HOME/.dure/$path" && unread "~/.dure/$path"
+  done
+fi
 folder "$HOME/.dure/runtimes" && printf 'chatRuntimeKiB=%s\\n' "$(kib "$HOME/.dure/runtimes")"
 folder "$HOME/.dure" && printf 'dataKiB=%s\\n' "$(kib "$HOME/.dure")"
 present "$HOME/.dure/skills/receipts" && echo skills=present
 closed "$HOME/.local/share" && unread "~/.local/share"
-if [ -n "\${XDG_DATA_HOME:-}" ] && present "$XDG_DATA_HOME" && ! folder "$XDG_DATA_HOME"; then
-  unread XDG_DATA_HOME
+present "$HOME/.local/share/io.hebbian.ade" && echo "app=~/.local/share/io.hebbian.ade"
+if [ -n "\${XDG_DATA_HOME:-}" ]; then
+  if present "$XDG_DATA_HOME" && ! folder "$XDG_DATA_HOME"; then
+    unread '$XDG_DATA_HOME'
+  elif present "$XDG_DATA_HOME/io.hebbian.ade"; then
+    echo 'app=$XDG_DATA_HOME/io.hebbian.ade'
+  fi
 fi
-for data in "$HOME/.local/share" "\${XDG_DATA_HOME:-}"; do
-  [ -n "$data" ] && present "$data/io.hebbian.ade" && echo app=present
-done
 mentions() {
   if closed "\${1%/*}"; then unread "$2"; return; fi
   present "$1" || return 0
@@ -96,16 +125,17 @@ mentions() {
   grep -qF -e "$listed/" -e "$real/" -e dure-orchestration -e /dure/orchestration/ -e "${CHECKPOINT_HOOK_COMMAND}" "$1" 2>/dev/null
   case $? in 0) printf 'settings=%s\\n' "$2";; 1) ;; *) unread "$2";; esac
 }
+owned() {
+  if closed "\${1%/*}"; then unread "\${2%/*}"; elif present "$1"; then printf 'folder=%s\\n' "$2"; fi
+}
 for file in ${SETTINGS.join(" ")}; do mentions "$HOME/$file" "~/$file"; done
-closed "$HOME/.dure/accounts" && unread "~/.dure/accounts"
+for path in ${FOLDERS.join(" ")}; do owned "$HOME/$path" "~/$path"; done
 for account in "$HOME"/.dure/accounts/*; do
   [ -d "$account" ] || continue
   name=\${account##*/}
-  case "$name" in ${ODD_NAME}) unread "an account in ~/.dure/accounts with an unusual name"; continue;; esac
+  case "$name" in *"$newline"*) unread "an account in ~/.dure/accounts with a line break in its name"; continue;; esac
   for file in ${ACCOUNT_SETTINGS.join(" ")}; do mentions "$account/$file" "~/.dure/accounts/$name/$file"; done
-done
-for path in ${FOLDERS.join(" ")}; do
-  if closed "$HOME/\${path%/*}"; then unread "~/\${path%/*}"; elif present "$HOME/$path"; then echo "folder=~/$path"; fi
+  for path in ${LIFECYCLE_EXTENSION_LOCATIONS.join(" ")}; do owned "$account/$path" "~/.dure/accounts/$name/$path"; done
 done
 echo read=all
 `;
@@ -153,7 +183,10 @@ export function parseRemoveFacts(stdout) {
     settings: all("settings"),
     folders: all("folder"),
     skills: one("skills") === "present",
-    app: one("app") === "present",
+    cache: one("cache") === "present",
+    lingering: one("Linger") === "yes",
+    // The app's own data folder, which is there while the app isn't running.
+    app: one("app"),
     unread: [...new Set(all("unread"))],
   };
 }
