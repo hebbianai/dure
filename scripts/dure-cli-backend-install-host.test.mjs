@@ -30,6 +30,7 @@ import {
   installedBuild,
   parseHostFacts,
   installSpace,
+  olderBackendInTheWay,
   stepRefusal,
   stepRollsBack,
 } from "../cli/lib/backend-install-host.mjs";
@@ -237,6 +238,7 @@ case "$1 $2" in
     mkdir -p "$HOME/.dure/backend"
     echo '{"generation":"${GENERATION}","controlPlaneIdentity":{"executablePath":"'"$HOME"'/.local/share/hebbian-ide-cli/versions/new/bin/dure-control-plane"}}' > "$HOME/.dure/backend/control-plane.json"
     echo '{"status":"ready","authority":{"generation":"${GENERATION}"}}' ;;
+  "backend previous") cat "$HOME/older-backend" 2>/dev/null ;;
   "backend prepare")
     echo "\${XDG_RUNTIME_DIR:-unset}" > "$HOME/prepare-runtime-directory"
     echo '{"dependencies":[{"id":"claude-chat-runtime","label":"Claude chat runtime","ok":true}]}' ;;
@@ -503,6 +505,35 @@ describe("the host scripts under a real shell", () => {
     expect(readFileSync(join(installRoot, "launcher", "dure.mjs"), "utf8")).toBe("#!/bin/sh\necho old launcher\n");
     expect(existsSync(join(home, ".local", "bin", "hebbian-ade"))).toBe(false);
     expect(readdirSync(join(home, ".cache"))).toEqual([LOCK]);
+  });
+
+  it("asks the build it installed about an older backend before it puts the old commands back", () => {
+    const root = scratch("dure-backend-install-sh-");
+    // A quote and a space, as a home can have: the command has to survive a paste.
+    const place = join(root, "it's a host");
+    mkdirSync(place);
+    const home = hostHome(place);
+    homeWithOldInstall(home);
+    writeFileSync(join(home, "activate-fails"), "");
+    // Longer than a fact that a person reads may be.
+    const checks = Array.from({ length: 5 }, () => ({ check: "lock", ok: true, recorded: "x".repeat(400) }));
+    const older = (state) => {
+      const payload = join(root, state);
+      mkdirSync(payload);
+      writeFileSync(join(home, "older-backend"), `${JSON.stringify({ state, checks }, null, 2)}\n`);
+      const installed = hostShell(home, HOST_INSTALL_SCRIPT, packageData(payload));
+      const rolledBack = hostShell(home, undefined, HOST_ROLLBACK_SCRIPT);
+      expect(rolledBack.stdout.toString()).toMatch(/^previous=.*\nrestored\n$/);
+      return olderBackendInTheWay(hostSteps(installed.stdout).steps, rolledBack.stdout.toString());
+    };
+
+    const hung = older("hung");
+    expect(hung.hung).toBe(true);
+    const dure = join(home, ".local/share/hebbian-ide-cli/versions/new/bin/dure");
+    writeFileSync(dure, '#!/bin/sh\necho "ran: $*"\n', { mode: 0o755 });
+    expect(spawnSync("/bin/sh", ["-c", hung.command], { encoding: "utf8" }).stdout).toBe("ran: backend previous\n");
+    expect(older("unreachable")).toEqual({ hung: false, command: hung.command });
+    expect(older("none")).toBeNull();
   });
 
   it("leaves what another install backed up since alone, in its rollback and its check", () => {

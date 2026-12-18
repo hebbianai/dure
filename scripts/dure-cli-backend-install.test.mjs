@@ -471,6 +471,7 @@ function linuxHost({
   install = () => success(installOutput()),
   readiness = () => success(readinessOutput()),
   lingering = () => success("Linger=yes\n"),
+  rollback = () => success("restored\n"),
   backendId = "dure-local",
   instanceId = INSTANCE,
   release = VERSION,
@@ -506,7 +507,7 @@ function linuxHost({
       const named = [
         [HOST_FACTS_SCRIPT, "facts", () => success(facts)],
         [HOST_LINGERING_SCRIPT, "lingering", lingering],
-        [hostRollbackScript(tokens.at(-1) ?? "0".repeat(32)), "rollback", () => success("restored\n")],
+        [hostRollbackScript(tokens.at(-1) ?? "0".repeat(32)), "rollback", rollback],
         [hostReadinessScript(tokens.at(-1) ?? "0".repeat(32)), "readiness", readiness],
       ].find(([known]) => known === script);
       if (named) {
@@ -1404,6 +1405,38 @@ describe("dure backend update", () => {
     expect(error.message).toMatch(/then try again\. Nothing was installed$/);
     expect(host.calls).toEqual(["facts", "lingering"]);
     expect(profile().expected.generation).toBe(OLD_GENERATION);
+  });
+
+  it("says which older backend kept the update from finishing, and the command that shows it there", async () => {
+    const failed = (previous, rollback = "restored") => linuxHost({
+      install: () => ({
+        kind: "nonzero",
+        code: 1,
+        stdout: Buffer.from(
+          `${STEP} install\n${json({ buildId: BUILD_ID, installRoot: INSTALL_ROOT })}\n${STEP} activate\n{"error":{"code":"recovering"}}\n`,
+        ),
+      }),
+      rollback: () => success(`${previous === null ? "" : `previous=${json(previous)}\n`}${rollback}\n`),
+    });
+    const message = async (host) => {
+      const error = await refusal(updater(host).run());
+      expect(error.code).toBe("backend_install_host_failed");
+      return error.message;
+    };
+    const command = `'${INSTALL_ROOT}/versions/${BUILD_ID}/bin/dure' backend previous`;
+
+    expect(await message(failed({ state: "hung" }))).toBe(
+      "An older Dure backend on vm.example.test is still running and doesn't answer, so the update didn't finish. " +
+        `To see it and end it, run this on vm.example.test:\n  ${command}`,
+    );
+    expect(await message(failed({ state: "unverified" }, "superseded"))).toBe(
+      "An older Dure backend on vm.example.test is still running, so the update didn't finish. " +
+        `To see it, run this on vm.example.test:\n  ${command}\n` +
+        "Another install there has replaced them since, so they were left as it put them.",
+    );
+    for (const previous of [{ state: "none" }, null]) {
+      expect(await message(failed(previous))).toContain('activate step: {"error":{"code":"recovering"}} The host\'s previous');
+    }
   });
 
   it("refuses while another computer installs there, and changes nothing", async () => {

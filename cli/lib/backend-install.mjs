@@ -18,6 +18,7 @@ import {
   hostSteps,
   installSpace,
   installedBuild,
+  olderBackendInTheWay,
   parseHostFacts,
   stepOutput,
   stepRefusal,
@@ -80,7 +81,8 @@ import {
 const API_VERSION = "dure.backend-install/v1";
 const FACTS_DEADLINE_MS = 60_000;
 const INSTALL_DEADLINE_MS = 30 * 60_000;
-const ROLLBACK_DEADLINE_MS = 60_000;
+// It first asks the installed `dure` about an older backend, for up to 15 s.
+const ROLLBACK_DEADLINE_MS = 75_000;
 const READINESS_DEADLINE_MS = 20 * 60_000;
 const MAX_FACTS_BYTES = 16 * 1024;
 const MAX_OUTPUT_BYTES = 1024 * 1024;
@@ -122,8 +124,8 @@ const SOURCE_BUILD_REFUSALS = new Set([
 ]);
 
 class BackendInstallError extends Error {
-  constructor(code, { detail, cause } = {}) {
-    const stated = detail === undefined ? MESSAGES[code] : `${MESSAGES[code]}: ${detail}`;
+  constructor(code, { detail, message = MESSAGES[code], cause } = {}) {
+    const stated = detail === undefined ? message : `${message}: ${detail}`;
     super(
       SOURCE_BUILD_REFUSALS.has(code) ? `${stated}. ${SOURCE_BUILD_FALLBACK}` : stated,
       { cause },
@@ -322,28 +324,42 @@ async function withReleaseFormat(arch, version, attempt) {
 }
 
 /** Put back the global commands install `token` replaced; says what
- * happened. A connection refused before it dialled, as when the app stopped
- * trusting the host's key meanwhile, restores nothing and says why. */
+ * happened, and what the host's script printed. A connection refused before it
+ * dialled, as when the app stopped trusting the host's key meanwhile, restores
+ * nothing and says why. */
 async function rollBack(run, token) {
   let exchange;
   try {
     exchange = await runScript(run, hostRollbackScript(token), ROLLBACK_DEADLINE_MS);
   } catch (error) {
-    return `Restoring the host's previous Dure commands was not tried (${error?.code ?? "unavailable"}); run dure backend activate there.`;
+    return { restored: false, said: "", outcome:
+      `Restoring the host's previous Dure commands was not tried (${error?.code ?? "unavailable"}); run dure backend activate there.` };
   }
   const said = exchange?.kind === "success" ? exchange.stdout.toString("utf8") : "";
-  if (said.includes("restored")) return "The host's previous Dure commands were restored.";
-  if (said.includes("superseded")) {
-    return "Another install there has replaced them since, so they were left as it put them.";
+  if (/^restored$/m.test(said)) {
+    return { restored: true, said, outcome: "The host's previous Dure commands were restored." };
   }
-  return "Restoring the host's previous Dure commands failed; run dure backend activate there.";
+  return { restored: false, said, outcome: /^superseded$/m.test(said)
+    ? "Another install there has replaced them since, so they were left as it put them."
+    : "Restoring the host's previous Dure commands failed; run dure backend activate there." };
+}
+
+/** Why an activation that an older backend kept from finishing failed, with
+ * the command that shows it on `server`, where the person has to run it. */
+function olderBackendMessage({ hung, command }, { server, action }, { restored, outcome }) {
+  return [
+    `An older Dure backend on ${server} is still running${hung ? " and doesn't answer" : ""}, ` +
+      `so the ${action} didn't finish. To see it${hung ? " and end it" : ""}, run this on ${server}:`,
+    `  ${command}`,
+    ...(restored ? [] : [outcome]),
+  ].join("\n");
 }
 
 /** Stream the `data` byte range of `file` to the host and install the
  * payload at its tar entry `root` as run `token`, or put back what was there
  * and fail. The file is opened only once the connection reads it, so one
  * refused before it dials opens nothing. */
-async function installOnHost(run, file, data, token, { root, allowDowngrade }) {
+async function installOnHost(run, file, data, token, { root, allowDowngrade, ...named }) {
   const archive = Readable.from(
     (async function* () {
       yield* createReadStream(file, { start: data.offset, end: data.offset + data.size - 1 });
@@ -368,18 +384,21 @@ async function installOnHost(run, file, data, token, { root, allowDowngrade }) {
     if (refused) fail(refused);
     const output = stepOutput(steps, last);
     const failure = output ? `${last} step: ${output}` : `${last} step exited with ${exchange.code}`;
-    const restored = stepRollsBack(last) ? ` ${await rollBack(run, token)}` : "";
-    fail("backend_install_host_failed", { detail: `${failure}${restored}` });
+    if (!stepRollsBack(last)) fail("backend_install_host_failed", { detail: failure });
+    const undone = await rollBack(run, token);
+    const older = last === "activate" ? olderBackendInTheWay(steps, undone.said) : null;
+    if (older) fail("backend_install_host_failed", { message: olderBackendMessage(older, named, undone) });
+    fail("backend_install_host_failed", { detail: `${failure} ${undone.outcome}` });
   }
   const build = installedBuild(steps);
   if (build === null) {
     fail("backend_install_host_failed", {
-      detail: `the host did not report the installed build. ${await rollBack(run, token)}`,
+      detail: `the host did not report the installed build. ${(await rollBack(run, token)).outcome}`,
     });
   }
   if (!build.current) {
     fail("backend_install_backend_mismatch", {
-      detail: `${build.runningExecutable ?? "no backend"} runs instead of ${build.buildId}. ${await rollBack(run, token)}`,
+      detail: `${build.runningExecutable ?? "no backend"} runs instead of ${build.buildId}. ${(await rollBack(run, token)).outcome}`,
     });
   }
   return build;
@@ -406,11 +425,12 @@ async function readHostReadiness(run, token) {
  * Read an opened host, download and verify this CLI's release for it, then
  * let `stream` put it on the host (`stream(install)` runs `install()`, which
  * streams the package and activates it). Refusals all come before the
- * download, or before a byte reaches the host.
+ * download, or before a byte reaches the host. A failure names the `server`
+ * and the `action` the person asked for.
  */
 async function installRelease(
   host,
-  { packageVersion, allowDowngrade, downgradeFlag, fetchImpl, publicKey, temporaryRoot, onProgress },
+  { packageVersion, allowDowngrade, downgradeFlag, fetchImpl, publicKey, temporaryRoot, onProgress, server, action },
   stream = (install) => install(),
 ) {
   const assessed = assessHost(await readHostFacts(host.run), {
@@ -444,7 +464,9 @@ async function installRelease(
     // backup only.
     const token = randomBytes(16).toString("hex");
     const build = await stream(() =>
-      installOnHost(host.run, asset.file, contents.data, token, { root: format.root, allowDowngrade }),
+      installOnHost(host.run, asset.file, contents.data, token, {
+        root: format.root, allowDowngrade, server, action,
+      }),
     );
     return { assessed, asset, build, token };
   } finally {
@@ -497,7 +519,9 @@ function releaseOptions({
 export function installSshBackend(request, given) {
   const [options, hostDependencies] = releaseOptions(given);
   return withRegisteredSshHost(request, hostDependencies, async (host) =>
-    reportInstall("dure.backend.install", host, await installRelease(host, options), options),
+    reportInstall("dure.backend.install", host, await installRelease(host, {
+      ...options, server: request.hostId, action: "install",
+    }), options),
   );
 }
 
@@ -585,7 +609,10 @@ export function updateSshBackend(request, given) {
     downgradeFlag: null,
   });
   return withPinnedProfileHost(request, hostDependencies, async (host) => {
-    const installed = await installRelease(host, options, async (install) => {
+    const { alias, host: address } = host.profile.transport;
+    const installed = await installRelease(host, {
+      ...options, server: alias ?? address, action: "update",
+    }, async (install) => {
       try {
         return await install();
       } catch (error) {

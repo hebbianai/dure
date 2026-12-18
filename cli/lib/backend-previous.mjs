@@ -6,13 +6,16 @@
 // waits and the app's Settings lead here: no agent guide or MCP tool does.
 
 import { homedir } from "node:os";
+import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { BACKEND_COMMANDS } from "./backend-commands-help.mjs";
 import { commandUsage } from "./command-help.mjs";
 import { appHome } from "./backend-profiles.mjs";
+import { shellQuote } from "./dure-cli-channel-launcher.mjs";
 import { resolveLocalBackendExecutable } from "./local-backend.mjs";
 import { execFile } from "./program-launch.mjs";
 import { iso } from "./owner-record.mjs";
+import { currentChannelLauncher } from "./runtime-diagnostics.mjs";
 
 const API_VERSION = "dure.backend-previous/v1";
 const MAX_OUTPUT_BYTES = 64 * 1024;
@@ -101,6 +104,17 @@ const atHome = (path) => {
   return path?.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path;
 };
 
+/** Names this CLI in the commands of `text` by its full path when another build
+ * is installed. After a failed server update the installed `dure` is the older
+ * release again, which may not know these commands. */
+function namingThisCli(text, { cliScriptPath, environment }) {
+  if (!currentChannelLauncher(cliScriptPath, environment)) return text;
+  const dure = shellQuote(join(dirname(cliScriptPath), "dure"));
+  return text
+    .replace("`dure backend activate` puts the current one in its place.", "Run the update again to finish it.")
+    .replaceAll(/(`|^ {2})dure backend /gm, (_, before) => `${before}${dure} backend `);
+}
+
 function formatPreviousBackend(previous) {
   if (previous.state === "none") return "No older backend is in the way.";
   const facts = [
@@ -150,14 +164,15 @@ export function formatEndPrevious({ outcome, release, signal, reason }) {
   }
 }
 
-async function report(opts, kind, perform, format, { stdout = process.stdout, stderr = process.stderr }) {
+async function report(opts, kind, perform, format, context) {
+  const { stdout = process.stdout, stderr = process.stderr } = context;
   // Whoever asked may go away; a failed write doesn't stop an end halfway.
   stderr.on?.("error", () => {});
   const onStage = (stage) => stderr.write(
     `${opts.json ? JSON.stringify({ schemaVersion: 1, kind: `${kind}.progress`, stage }) : STAGES[stage]}\n`);
   try {
     const value = await perform(onStage);
-    stdout.write(`${opts.json ? JSON.stringify({ ...value, schemaVersion: 1, apiVersion: API_VERSION, kind }) : format(value)}\n`);
+    stdout.write(`${opts.json ? JSON.stringify({ ...value, schemaVersion: 1, apiVersion: API_VERSION, kind }) : namingThisCli(format(value), context)}\n`);
     if (value.outcome !== undefined && value.outcome !== "ended") process.exitCode = 1;
   } catch (error) {
     const failure = { code: error?.code ?? "backend_previous_failed", message: error?.message ?? String(error) };

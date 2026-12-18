@@ -3,6 +3,7 @@ import {
   BOOT_SERVICE_SCRIPT,
   bootServiceDependency,
 } from "./backend-boot-service.mjs";
+import { shellQuote } from "./dure-cli-channel-launcher.mjs";
 import {
   ENABLE_LINGERING,
   LINGERING_STATE,
@@ -53,6 +54,7 @@ const RELEASE_VERSION = /^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/
 const MAX_TEXT_CHARS = 800;
 /** Host words quoted after our own sentence, which must not be cut off. */
 const MAX_QUOTED_CHARS = 400;
+const MAX_PATH_CHARS = 4_096;
 const CONTROL = /[\u0000-\u001f\u007f-\u009f‎‏‪-‮⁦-⁩]/g;
 const CONTROL_BUT_LINES = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f‎‏‪-‮⁦-⁩]/g;
 
@@ -342,13 +344,16 @@ export function hostInstallCommand(token, { root, allowDowngrade = false }) {
 
 /** Puts back every replaced path as the `backup` of run `token` kept it and
  * prints `restored`; prints `superseded` and changes nothing when another run
- * has backed up since. */
+ * has backed up since. First the `dure` this run installed says whether an
+ * older backend is in the way: the one put back may not know how. */
 export function hostRollbackScript(token) {
   return `# dure-backend-install rollback
 ${lockedFor(token, 60)}
 rollback="${ROLLBACK}"
 [ -f "$rollback/paths" ] || exit 0
 [ "$(cat "$rollback/run" 2>/dev/null)" = "$run" ] || { echo superseded; exit 0; }
+previous=$("$HOME/.local/bin/dure" backend previous --json </dev/null 2>/dev/null 9>&- | tr -d '\\n')
+[ -z "$previous" ] || printf 'previous=%s\\n' "$previous"
 i=0
 while IFS= read -r path; do
   i=$((i + 1))
@@ -459,6 +464,32 @@ export function installedBuild(steps) {
       typeof running.generation === "string" &&
       running.generation === activated.authority?.generation,
   };
+}
+
+/**
+ * The older backend that kept the activation of the build the install step put
+ * in place from finishing, as the rollback's output `stdout` names it: whether
+ * it `hung`, and the `command` that shows it there. That build stays on the
+ * host, and the `dure` that was put back may not know the command. Null when
+ * none was in the way.
+ */
+export function olderBackendInTheWay(steps, stdout) {
+  let state;
+  try {
+    ({ state } = JSON.parse(/^previous=(.*)$/m.exec(stdout)[1]));
+  } catch {
+    return null;
+  }
+  const installed = stepDocument(steps, "install");
+  if (
+    !["answers", "hung", "unreachable", "unverified"].includes(state) ||
+    typeof installed?.buildId !== "string" ||
+    typeof installed.installRoot !== "string"
+  ) {
+    return null;
+  }
+  const dure = hostText(`${installed.installRoot}/versions/${installed.buildId}/bin/dure`, { maxChars: MAX_PATH_CHARS });
+  return { hung: state === "hung", command: `${shellQuote(dure)} backend previous` };
 }
 
 /** Whether the host starts its backend when it boots, as the `boot` step found it. */

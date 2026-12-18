@@ -323,7 +323,8 @@ function artifactDrift(root) {
   return drift;
 }
 
-function shellQuote(value) {
+/** `value` as one word of a POSIX shell command. */
+export function shellQuote(value) {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
