@@ -1524,6 +1524,7 @@ async fn fixture_with_source_launch_authority(
         subscription_slots: Arc::new(Semaphore::new(1)),
         connection_slots: Arc::new(Semaphore::new(1)),
         storage_inspection: Default::default(),
+        replaced: Default::default(),
         shutdown: Notify::new(),
     };
     (
@@ -1823,6 +1824,7 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         subscription_slots: Arc::new(Semaphore::new(1)),
         connection_slots: Arc::new(Semaphore::new(1)),
         storage_inspection: Default::default(),
+        replaced: Default::default(),
         shutdown: Notify::new(),
     };
     (
@@ -3450,6 +3452,34 @@ fn make_fixture_mutation_authority(state: &mut ServiceState) {
     state.descriptor.hmux_discovery_device = Some(state.hmux_identity.discovery_device.clone());
     state.descriptor.hmux_discovery_inode = Some(state.hmux_identity.discovery_inode.clone());
     write_descriptor(&state.canonical_descriptor_path, &state.descriptor).unwrap();
+    assert!(state.is_mutation_authority());
+}
+
+// A CLI from before #2455 drops the replacement intent once the source went
+// silent, and one that acknowledged the stop and then hung is silent too
+// (#1995). So the backend that took its place sees for itself that it is gone.
+#[tokio::test]
+async fn a_backend_takes_authority_only_once_the_one_it_replaced_is_gone() {
+    let (_root, mut state, _launcher, _prompt_deliverer) = fixture(Vec::new()).await;
+    make_fixture_mutation_authority(&mut state);
+    let root = state
+        .canonical_descriptor_path
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let source = "local-v1-22222222222222222222222222222222";
+    let running = generation_lock::acquire(&root, source).unwrap();
+    state.descriptor.activation_source_generation = Some(source.into());
+    write_descriptor(&state.canonical_descriptor_path, &state.descriptor).unwrap();
+    assert!(!state.is_mutation_authority());
+
+    drop(running);
+    // A test that starts a process now holds the lock on for a moment.
+    tokio::time::timeout(Duration::from_secs(10), state.wait_for_mutation_authority())
+        .await
+        .expect("the one it replaced is gone");
+    // That is settled: nothing serves a generation again that was replaced.
+    let _again = generation_lock::acquire(&root, source);
     assert!(state.is_mutation_authority());
 }
 

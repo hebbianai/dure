@@ -37,19 +37,30 @@ pub(crate) fn start(root: &Path) -> Result<File, ControlPlaneError> {
     ))
 }
 
-/// Held while an older backend is ended. Waits for starts under way; none
-/// after `timeout` means one still is.
-pub(crate) async fn close(
-    root: &Path,
-    timeout: Duration,
-) -> Result<Option<File>, ControlPlaneError> {
+/// What closing it came to.
+pub(crate) enum Closing {
+    /// Nothing starts until this is dropped.
+    Closed(File),
+    /// A backend still starts.
+    Starting,
+    /// Another command ends an older backend.
+    Ending,
+}
+
+/// Held while an older backend is ended. Waits up to `timeout` for starts
+/// under way, and not at all for another end.
+pub(crate) async fn close(root: &Path, timeout: Duration) -> Result<Closing, ControlPlaneError> {
     let deadline = Instant::now() + timeout;
     loop {
         if let Some(gate) = try_lock(root, libc::LOCK_EX)? {
-            return Ok(Some(gate));
+            return Ok(Closing::Closed(gate));
+        }
+        // Only an end holds it alone, so a start could share it otherwise.
+        if try_lock(root, libc::LOCK_SH)?.is_none() {
+            return Ok(Closing::Ending);
         }
         if Instant::now() >= deadline {
-            return Ok(None);
+            return Ok(Closing::Starting);
         }
         tokio::time::sleep(POLL).await;
     }
@@ -64,19 +75,30 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let (first, second) = (start(root.path()).unwrap(), start(root.path()).unwrap());
         let none = Duration::ZERO;
-        assert!(close(root.path(), none).await.unwrap().is_none());
+        let refused = async |timeout| match close(root.path(), timeout).await.unwrap() {
+            Closing::Closed(_) => panic!("it closed"),
+            refused => refused,
+        };
+        assert!(matches!(refused(none).await, Closing::Starting));
         drop(first);
-        assert!(close(root.path(), none).await.unwrap().is_none());
+        assert!(matches!(refused(none).await, Closing::Starting));
         drop(second);
 
         // A test that starts a process now holds the lock on for a moment.
         let a_moment = Duration::from_secs(10);
         let closed = close(root.path(), a_moment).await.unwrap();
-        assert!(closed.is_some());
+        assert!(matches!(closed, Closing::Closed(_)));
         assert!(start(root.path()).is_err());
-        assert!(close(root.path(), none).await.unwrap().is_none());
+        // Another end is told so at once, however long it would wait.
+        let began = Instant::now();
+        assert!(matches!(refused(a_moment).await, Closing::Ending));
+        assert!(began.elapsed() < a_moment);
         drop(closed);
-        drop(close(root.path(), a_moment).await.unwrap().unwrap());
+        let deadline = Instant::now() + a_moment;
+        while !matches!(close(root.path(), none).await.unwrap(), Closing::Closed(_)) {
+            assert!(Instant::now() < deadline, "it could never be closed again");
+            tokio::time::sleep(POLL).await;
+        }
         let deadline = Instant::now() + a_moment;
         while start(root.path()).is_err() {
             assert!(Instant::now() < deadline, "no backend may start again");

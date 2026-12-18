@@ -153,7 +153,7 @@ impl Home {
             .collect::<Vec<_>>();
         let told = outcome["outcome"] != "refused" || outcome.get("signal").is_some();
         // One that is refused the start lock asks nothing.
-        let asked = outcome["reason"] != "starting";
+        let asked = !["starting", "ending"].contains(&outcome["reason"].as_str().unwrap_or(""));
         assert_eq!(
             stages,
             &["asking", "ending"][..usize::from(asked) + usize::from(told)],
@@ -353,7 +353,7 @@ fn a_hung_owner_is_ended_by_the_process_shown_while_activations_keep_retrying() 
         };
         assert_eq!(
             (refused.0, &refused.1["reason"], refused.1.get("signal")),
-            (Some(1), &json!("starting"), None),
+            (Some(1), &json!("ending"), None),
             "{refused:?}"
         );
         // A retry under way may still fail; the next one finishes the switch.
@@ -422,6 +422,10 @@ fn a_source_that_hangs_after_the_switch_is_ended_from_its_saved_descriptor() {
     let shown = home.previous();
     assert_eq!(shown["state"], "hung", "{shown}");
     assert_eq!(shown["processId"], source.process_id);
+    // An older CLI drops the intent because the source is silent. It holds its
+    // lock, so it is still there to be ended.
+    fs::remove_file(home.intent(&source.generation)).unwrap();
+    assert_eq!(home.previous()["process"], shown["process"]);
     // It comes back once it was told to stop, and SIGTERM ends it.
     let trail = root.join(format!("backend/service.{}.ended.json", source.generation));
     let (status, ended) = thread::scope(|scope| {

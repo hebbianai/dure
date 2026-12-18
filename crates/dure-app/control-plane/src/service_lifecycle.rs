@@ -838,6 +838,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
         subscription_slots: Arc::new(Semaphore::new(MAX_ACTIVE_SUBSCRIPTIONS)),
         connection_slots: Arc::new(Semaphore::new(MAX_ACTIVE_CONNECTIONS)),
         storage_inspection: Default::default(),
+        replaced: Default::default(),
         shutdown: Notify::new(),
     });
 

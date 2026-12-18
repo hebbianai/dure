@@ -8,6 +8,7 @@ use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -72,6 +73,21 @@ pub(crate) fn file(root: &Path, generation: &str) -> io::Result<LocalFileIdentit
 /// Whether no process serves `generation`.
 pub(crate) fn released(root: &Path, generation: &str) -> bool {
     hold_stopped(root, generation).is_ok()
+}
+
+/// Whether the generation a backend replaced is gone. Once is enough: a
+/// generation that was replaced is never served again.
+#[derive(Debug, Default)]
+pub(crate) struct ReplacedGeneration(Mutex<bool>);
+
+impl ReplacedGeneration {
+    pub(crate) fn is_gone(&self, root: &Path, generation: &str) -> bool {
+        // One at a time: looking holds the lock for a moment, which another
+        // look would take for the process that served it.
+        let mut gone = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        *gone = *gone || released(root, generation);
+        *gone
+    }
 }
 
 /// What `dure-control-plane await-generation-stopped` waits for.

@@ -338,6 +338,25 @@ fn a_successor_takes_authority_only_once_a_source_that_acknowledged_its_stop_is_
     assert!(intent.exists());
     assert_eq!(profile_generation(), generation);
 
+    // An older CLI takes silence for the end and drops the intent. The
+    // successor still doesn't take over, and the source can still be found.
+    let kept = fs::read(&intent).unwrap();
+    fs::remove_file(&intent).unwrap();
+    let refused = backend_request(
+        root,
+        &successor,
+        "agent_checkpoint.read",
+        &[],
+        json!({ "schemaVersion": 1 }),
+    );
+    assert_eq!(refused["error"]["code"], "recovering", "{refused}");
+    let previous = cli_command(root, &hmux, &["backend", "previous", "--json"])
+        .output()
+        .unwrap();
+    let previous: Value = serde_json::from_slice(&previous.stdout).unwrap();
+    assert_eq!(previous["generation"], generation, "{previous}");
+    write_owner_file(&intent, &kept);
+
     drop(source_lock);
     let upgraded = output_with_recovery(&mut cli_command(
         root,

@@ -843,6 +843,7 @@ struct ServiceState {
     subscription_slots: Arc<Semaphore>,
     connection_slots: Arc<Semaphore>,
     storage_inspection: storage_api::InspectionWalk,
+    replaced: generation_lock::ReplacedGeneration,
     shutdown: Notify,
 }
 
@@ -933,13 +934,16 @@ impl ServiceState {
         let Some(root) = self.canonical_descriptor_path.parent() else {
             return false;
         };
-        match fs::symlink_metadata(
-            root.join("replacement-intents")
-                .join(format!("{source_generation}.json")),
-        ) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => true,
-            Ok(_) | Err(_) => false,
-        }
+        // The CLI drops the intent once the source is gone. One from before
+        // #2455 drops it once the source is silent, so its generation lock
+        // decides here too.
+        matches!(
+            fs::symlink_metadata(
+                root.join("replacement-intents")
+                    .join(format!("{source_generation}.json")),
+            ),
+            Err(error) if error.kind() == io::ErrorKind::NotFound
+        ) && self.replaced.is_gone(root, source_generation)
     }
 }
 

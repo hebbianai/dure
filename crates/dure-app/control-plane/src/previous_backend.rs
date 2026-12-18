@@ -26,6 +26,7 @@ use crate::{
     generation_lock, hub_run_record, now_ms, private_record, read_descriptor,
     read_replacement_intent, start_gate, valid_generation,
 };
+use start_gate::Closing;
 
 /// How long the backend has to answer when it is shown. One that stops the
 /// usual way closes its socket first and then takes up to 3 s to let go of its
@@ -200,6 +201,8 @@ pub enum EndRefusal {
     None,
     /// A backend is starting.
     Starting,
+    /// Another command ends it already.
+    Ending,
     /// It answers, so an activation stops it the usual way.
     Answers,
     /// It still listens, but not where this process can ask it.
@@ -244,10 +247,15 @@ impl Previous {
         let Some(current) = read_descriptor(&root.join("control-plane.json"))? else {
             return Ok(None);
         };
+        // An older CLI drops the intent once the source is silent, and one that
+        // hung then keeps the new backend from taking authority all the same.
         let replaced = current
             .activation_source_generation
             .clone()
-            .filter(|source| valid_generation(source) && intent_exists(root, source));
+            .filter(|source| {
+                valid_generation(source)
+                    && (intent_exists(root, source) || !generation_lock::released(root, source))
+            });
         let (generation, descriptor) = match replaced {
             // The switch is done, and the new backend waits for authority.
             Some(source) => {
@@ -263,8 +271,10 @@ impl Previous {
             }
             None => return Ok(None),
         };
-        read_replacement_intent(root, &generation)
-            .map_err(|_| ControlPlaneError::Invalid("the replacement intent is invalid"))?;
+        if intent_exists(root, &generation) {
+            read_replacement_intent(root, &generation)
+                .map_err(|_| ControlPlaneError::Invalid("the replacement intent is invalid"))?;
+        }
         if generation_lock::released(root, &generation) {
             return Ok(None);
         }
@@ -621,8 +631,10 @@ pub async fn end_previous_backend(
     let refused = |reason, signal| Ok(EndPreviousOutcomeV1::Refused { reason, signal });
     let backend_root = ensure_backend_root(&options.home)?;
     let root = backend_root.durable();
-    let Some(_gate) = start_gate::close(root, GATE_TIMEOUT).await? else {
-        return refused(EndRefusal::Starting, None);
+    let _gate = match start_gate::close(root, GATE_TIMEOUT).await? {
+        Closing::Closed(gate) => gate,
+        Closing::Starting => return refused(EndRefusal::Starting, None),
+        Closing::Ending => return refused(EndRefusal::Ending, None),
     };
     let Some(previous) = Previous::find(root)? else {
         return refused(EndRefusal::None, None);
