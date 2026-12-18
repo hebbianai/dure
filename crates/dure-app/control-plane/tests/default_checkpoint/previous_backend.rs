@@ -5,8 +5,10 @@
 
 use super::*;
 
+use std::os::unix::process::ExitStatusExt;
 use std::process::{ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// How long the app lets `dure backend activate` run.
 const APP_ACTIVATION_LIMIT: Duration = Duration::from_secs(30);
@@ -33,6 +35,11 @@ impl PausedBackend {
 
     fn resume(&self) {
         assert_eq!(unsafe { libc::kill(self.process_id, libc::SIGCONT) }, 0);
+    }
+
+    fn kill(&mut self) {
+        assert_eq!(unsafe { libc::kill(self.process_id, libc::SIGKILL) }, 0);
+        self.ended = true;
     }
 
     fn runs(&self) -> bool {
@@ -410,6 +417,96 @@ fn a_source_that_hangs_after_the_switch_is_ended_from_its_saved_descriptor() {
     assert!(!home.intent(&source.generation).exists());
     assert!(home.backend_files(".replaced.json").is_empty());
     home.assert_trail(&successor, "SIGTERM", &shown["startedAtMs"]);
+    stop_owned_service(root, &successor);
+    assert_service_locks_stably_released(root);
+}
+
+/// A process in the place of `owner`, which is ended: it holds that
+/// generation's lock for `seconds` and listens nowhere, as a backend does that
+/// closed its socket to stop. Every record of `owner` is made to name it.
+fn in_place_of(home: &Home, owner: &Descriptor, seconds: &str) -> Child {
+    let root = home.root();
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(root.join(format!("backend/service.{}.lock", owner.generation)))
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        assert!(Instant::now() < deadline, "the lock was never let go");
+        thread::sleep(Duration::from_millis(10));
+    }
+    // The child has the same open file, so it holds the lock once this copy
+    // is gone.
+    let child = Command::new("/bin/sleep")
+        .arg(seconds)
+        .stdin(Stdio::from(lock))
+        .spawn()
+        .unwrap();
+    let program = fs::metadata("/bin/sleep").unwrap();
+    let process_id = json!(child.id());
+    let descriptor_path = root.join("backend/control-plane.json");
+    let mut descriptor: Value =
+        serde_json::from_slice(&fs::read(&descriptor_path).unwrap()).unwrap();
+    let was = i32::try_from(descriptor["processId"].as_i64().unwrap()).unwrap();
+    descriptor["processId"] = process_id.clone();
+    descriptor["controlPlaneIdentity"]["executableDevice"] = json!(program.dev().to_string());
+    descriptor["controlPlaneIdentity"]["executableInode"] = json!(program.ino().to_string());
+    fs::write(&descriptor_path, descriptor.to_string()).unwrap();
+    let (record_path, mut record) = home.run_record(was);
+    record["processId"] = process_id;
+    record.as_object_mut().unwrap().remove("startMarker");
+    record["startedAtMs"] = json!(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64
+            + 1_000
+    );
+    fs::write(record_path, record.to_string()).unwrap();
+    child
+}
+
+// A backend that stops closes its socket first, and takes up to 3 s to let go
+// of its lock. It is never offered meanwhile, nor told to stop again. One that
+// hangs there holds its lock and listens nowhere: it counts as hung.
+#[test]
+fn a_source_that_listens_no_more_is_ended_only_once_it_hung() {
+    let _fixture = process_fixture_lock();
+    let home = Home::new("dure-hung-closed-");
+    let root = home.root();
+    let owner = home.boot();
+    let mut paused = PausedBackend::pause(owner.process_id);
+    assert_waits_for_an_older_backend(&home.activate());
+    paused.kill();
+    let _ = fs::remove_file(&owner.socket_path);
+
+    let mut stopping = in_place_of(&home, &owner, "3");
+    let shown = home.previous();
+    assert_eq!(shown["state"], "none", "{shown}");
+    assert!(stopping.wait().unwrap().success(), "it was ended");
+
+    // Nor when it was asked to be ended.
+    let mut stopping = in_place_of(&home, &owner, "3");
+    let held = hmux_client::HeldLocalProcess::hold(stopping.id()).unwrap();
+    let (status, refused) = home.end_previous(held.start_marker());
+    assert_eq!((status, &refused["reason"]), (Some(1), &json!("none")));
+    assert!(refused.get("signal").is_none(), "{refused}");
+    assert!(stopping.wait().unwrap().success(), "it was ended");
+
+    let mut hung = in_place_of(&home, &owner, "300");
+    let shown = home.previous();
+    assert_eq!(shown["state"], "hung", "{shown}");
+    assert_eq!(shown["processId"], hung.id());
+    let (status, ended) = home.end_previous(shown["process"].as_str().unwrap());
+    assert_eq!(status, Some(0), "{ended}");
+    assert_eq!(ended["signal"], "SIGTERM");
+    assert_eq!(hung.wait().unwrap().signal(), Some(libc::SIGTERM));
+
+    let activated = home.activate();
+    assert!(activated.status.success(), "{activated:?}");
+    let successor = read_descriptor(root);
+    assert_ne!(successor.generation, owner.generation);
     stop_owned_service(root, &successor);
     assert_service_locks_stably_released(root);
 }
