@@ -1,15 +1,36 @@
 use std::future::Future;
 use std::time::Duration;
 
+use tokio::io::Interest;
+use tokio::net::UnixStream;
 use tokio::sync::OwnedSemaphorePermit;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 
 use crate::{agent_conversation_api, client_link, client_outbox, storage_api};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ResponseDeadlineAction {
     CancelOperation,
+    /// As `CancelOperation`, and also once the client that asked has closed its
+    /// connection: for long reading whose answer nobody else takes. A remote
+    /// client's connection is its gateway's, which stays until it is answered.
+    CancelWithClient,
     FinishJournaledOperation,
+}
+
+/// How often a running operation that ends with its client looks for it.
+const CLIENT_CHECK_INTERVAL: Duration = Duration::from_millis(500);
+
+/// Waits until the client at the other end of `stream` has closed it. One that
+/// only finished sending, as the gateway does after its request, is still there.
+pub(super) async fn client_gone(stream: &UnixStream) {
+    while !stream
+        .ready(Interest::WRITABLE)
+        .await
+        .is_ok_and(|ready| ready.is_write_closed())
+    {
+        sleep(CLIENT_CHECK_INTERVAL).await;
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -30,6 +51,8 @@ impl RequestExecutionPolicy {
 pub(super) enum RequestExecutionOutcome<T> {
     Completed(T),
     ResponseDeadlineExceeded,
+    /// Nobody is left to answer.
+    ClientGone,
     WorkerFailed,
 }
 
@@ -39,11 +62,15 @@ pub(super) fn policy_for(
     workflow_deadline: Duration,
 ) -> RequestExecutionPolicy {
     match operation {
-        // Measuring every checkout's build output, or removing a batch of
-        // worktrees, outlasts an ordinary request on a busy host.
+        // Measuring every checkout's build output outlasts an ordinary request
+        // on a busy host, and only one client at a time may ask for it.
+        storage_api::INSPECT_OPERATION => RequestExecutionPolicy {
+            response_deadline: workflow_deadline,
+            action: ResponseDeadlineAction::CancelWithClient,
+        },
+        // So may removing a batch of worktrees.
         "dispatch.stop.preview"
         | agent_conversation_api::INTERRUPT_TURN_OPERATION
-        | storage_api::INSPECT_OPERATION
         | storage_api::RECLAIM_OPERATION => RequestExecutionPolicy {
             response_deadline: workflow_deadline,
             action: ResponseDeadlineAction::CancelOperation,
@@ -99,9 +126,12 @@ pub(super) fn longest_response_deadline(
     request_deadline.max(workflow_deadline)
 }
 
+/// Runs `operation` under `policy`. `client_gone` completes once the client that
+/// asked has gone; a caller inside this process never goes.
 pub(super) async fn execute<F, T>(
     policy: RequestExecutionPolicy,
     permit: OwnedSemaphorePermit,
+    client_gone: impl Future<Output = ()>,
     operation: F,
 ) -> RequestExecutionOutcome<T>
 where
@@ -109,13 +139,17 @@ where
     T: Send + 'static,
 {
     match policy.action {
-        ResponseDeadlineAction::CancelOperation => {
-            let result = timeout(policy.response_deadline, operation).await;
+        ResponseDeadlineAction::CancelOperation | ResponseDeadlineAction::CancelWithClient => {
+            let ends_with_client = policy.action == ResponseDeadlineAction::CancelWithClient;
+            let outcome = tokio::select! {
+                result = timeout(policy.response_deadline, operation) => match result {
+                    Ok(result) => RequestExecutionOutcome::Completed(result),
+                    Err(_) => RequestExecutionOutcome::ResponseDeadlineExceeded,
+                },
+                () = client_gone, if ends_with_client => RequestExecutionOutcome::ClientGone,
+            };
             drop(permit);
-            match result {
-                Ok(result) => RequestExecutionOutcome::Completed(result),
-                Err(_) => RequestExecutionOutcome::ResponseDeadlineExceeded,
-            }
+            outcome
         }
         ResponseDeadlineAction::FinishJournaledOperation => {
             let worker = tokio::spawn(async move {
@@ -134,8 +168,10 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::future::pending;
     use std::sync::Arc;
 
+    use tokio::io::AsyncWriteExt;
     use tokio::sync::{Semaphore, oneshot};
 
     use super::*;
@@ -289,6 +325,59 @@ mod tests {
         );
     }
 
+    /// The gateway closes its sending half once it has passed the request on, and
+    /// still relays the answer. Only a full close means nobody is left.
+    #[tokio::test]
+    async fn an_operation_that_ends_with_its_client_outlives_a_half_close() {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let slots = Arc::new(Semaphore::new(1));
+        let permit = Arc::clone(&slots).try_acquire_owned().unwrap();
+        let (operation_tx, operation_rx) = oneshot::channel::<()>();
+        let policy = policy_for(
+            storage_api::INSPECT_OPERATION,
+            Duration::from_secs(60),
+            Duration::from_secs(60),
+        );
+        let mut response = tokio::spawn(async move {
+            execute(policy, permit, client_gone(&server), async move {
+                let _ = operation_rx.await;
+            })
+            .await
+        });
+        client.shutdown().await.unwrap();
+        assert!(
+            timeout(CLIENT_CHECK_INTERVAL * 3, &mut response)
+                .await
+                .is_err(),
+            "a client that still reads is waited for",
+        );
+        drop(client);
+        assert!(matches!(
+            response.await.unwrap(),
+            RequestExecutionOutcome::ClientGone,
+        ));
+        assert!(operation_tx.is_closed(), "the operation was dropped");
+        assert_eq!(slots.available_permits(), 1);
+    }
+
+    /// Other requests finish even for a client that sends one and leaves.
+    #[tokio::test]
+    async fn an_ordinary_operation_finishes_without_its_client() {
+        let (client, server) = UnixStream::pair().unwrap();
+        drop(client);
+        let permit = Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap();
+        let policy = policy_for(
+            "agent.list",
+            Duration::from_secs(60),
+            Duration::from_secs(60),
+        );
+        let outcome = execute(policy, permit, client_gone(&server), async {
+            sleep(CLIENT_CHECK_INTERVAL * 2).await;
+        })
+        .await;
+        assert!(matches!(outcome, RequestExecutionOutcome::Completed(())));
+    }
+
     #[tokio::test]
     async fn finish_after_response_deadline_keeps_operation_and_capacity_alive() {
         let slots = Arc::new(Semaphore::new(1));
@@ -302,7 +391,7 @@ mod tests {
             Duration::from_millis(10),
         );
 
-        let response = tokio::spawn(execute(policy, permit, async move {
+        let response = tokio::spawn(execute(policy, permit, pending(), async move {
             started_tx.send(()).unwrap();
             release_rx.await.unwrap();
             finished_tx.send(()).unwrap();
@@ -343,7 +432,7 @@ mod tests {
             response_deadline: Duration::from_secs(60),
             action: ResponseDeadlineAction::FinishJournaledOperation,
         };
-        let response = tokio::spawn(execute(policy, permit, async move {
+        let response = tokio::spawn(execute(policy, permit, pending(), async move {
             started_tx.send(()).unwrap();
             release_rx.await.unwrap();
             finished_tx.send(()).unwrap();

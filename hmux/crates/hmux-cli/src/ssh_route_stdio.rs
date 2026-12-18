@@ -46,9 +46,6 @@ use std::time::{Duration, Instant};
 
 pub(crate) const CAPABILITY: &str = "ssh_route_stdio_v1";
 
-/// The code a refusal at an untrusted jump host is reported with. Every other
-/// refusal carries hmux-ssh-transport's own code.
-const JUMP_HOST_UNTRUSTED_CODE: &str = "hmux_ssh_jump_host_untrusted";
 /// The longest message a report carries, cut at a character boundary.
 const MAX_REPORT_MESSAGE_BYTES: usize = 2048;
 const REPORT_SCHEMA_VERSION: u8 = 1;
@@ -122,41 +119,14 @@ fn carry(args: &SshRouteStdioArgs, watch: &ClientWatch) -> Result<(), Refusal> {
         host: args.host.clone(),
         port: args.port,
     };
-    // A profile is checked with nothing saved about the machine its alias led
-    // to: no known_hosts name and no route digest. Its pinned keys tell the
-    // machine instead. They are the keys the app trusted for the Host when it
-    // pinned them, and nothing adds a key to them afterwards, so OpenSSH
-    // refuses any other machine before it logs in, whatever route the alias
-    // takes now. A changed route can then only delay or refuse a connection.
-    // Where the name holds a pool of machines' keys, every one of them was
-    // pinned, and any of them is accepted, as it is for a profile that dials
-    // that name directly. The route's own checks still hold: an alias the
-    // configuration lost is refused, and so is another address for another
-    // account.
     let saved = SavedHost {
         endpoint: &endpoint,
         user: &args.user,
         reached: SavedAlias::default(),
         sends_password: false,
     };
-    if args.port == 0 {
-        return Err(SshTransportError::Route {
-            alias: args.alias.clone(),
-            detail: "the saved port must not be 0".into(),
-        }
-        .into());
-    }
-    saved.require_words(&args.alias)?;
-    let openssh = OpenSsh::of_user();
-    let route = SshRoute::config_alias(&args.alias, SavedAlias::default(), openssh.clone())?;
-    let mut destination = route.resolve(saved, limit)?;
-    if let Some((jump_host, why)) = openssh.untrusted_jump_host(&destination, left(deadline))? {
-        let name = format!("the jump host {}", jump_host.entry);
-        return Err(Refusal {
-            code: JUMP_HOST_UNTRUSTED_CODE,
-            message: why.reason(&name, &jump_host),
-        });
-    }
+    let mut destination =
+        SshRoute::pinned_alias(&args.alias, OpenSsh::of_user())?.resolve(saved, limit)?;
     if watch.ended() {
         return Ok(());
     }

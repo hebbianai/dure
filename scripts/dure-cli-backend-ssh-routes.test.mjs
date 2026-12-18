@@ -24,7 +24,6 @@ import {
   routeRefusalCode,
 } from "../cli/lib/backend-ssh-route-command.mjs";
 import { performBackendProfileRequest } from "../cli/lib/backend-transport.mjs";
-import { sshConfigAddressOf } from "../cli/lib/ssh-config-address.mjs";
 import { sshBackendProfile } from "./lib/dure-cli-ssh-fixture.mjs";
 
 // The cases the app's reader (crates/dure-app/backend-client ssh_route.rs) is
@@ -72,14 +71,6 @@ describe("the backend SSH route catalog", () => {
       expect(() => parseBackendSshRoutes(JSON.stringify(catalog)), name).toThrow(
         expect.objectContaining({ code: "backend_transport_reference_unavailable" }),
       );
-    }
-  });
-
-  // Only `dure attach` still reads an answer itself, until it takes the route
-  // from Hmux too (#2232).
-  it("reads the ssh -G answers dure attach dials by", () => {
-    for (const { name, answer, address } of shared.answers) {
-      expect(sshConfigAddressOf(answer), name).toEqual(address);
     }
   });
 
