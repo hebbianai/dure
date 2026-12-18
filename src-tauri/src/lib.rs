@@ -2162,6 +2162,7 @@ pub fn run() {
     };
     let mut app_run = app_run_record::AppRunRecord::begin(&app_instance.channel().control_dir);
     dropped_files::keep_attachment_folders_private();
+    dure_backend_transport::remove_left_ssh_folders_in_background();
     #[cfg(target_os = "macos")]
     migrate_legacy_app_identity_data();
     #[cfg(target_os = "macos")]
@@ -2321,6 +2322,7 @@ pub fn run() {
             hub::commands::hub_relay_notice,
             hub::commands::hub_shown_server_name,
             hub::commands::hub_push_service,
+            hub::commands::hub_connection_on,
             hub::commands::hub_pairing_offer,
             hub::host_state::hub_host_state,
             hub::host_state::hub_host_act,
@@ -2620,6 +2622,9 @@ pub fn run() {
             app_run.end(durable_exit.exit_cause());
             hub::commands::stop_open_invites(app);
             app.state::<telemetry::TelemetryRuntime>().shutdown();
+            // The process ends without dropping the backend connections it
+            // was still opening.
+            dure_backend_transport::remove_held_ssh_folders();
         }
         #[cfg(target_os = "macos")]
         if matches!(event, tauri::RunEvent::Reopen { .. }) {

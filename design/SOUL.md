@@ -71,9 +71,9 @@ to implementation. A canvas approximation is never a runtime material value.
   accent for human intervention and danger color for failure or destructive
   actions. Motion signals change and then stops. Working is the one state that
   carries a quiet continuous motion: a soft breathing ring on its status mark,
-  alongside one line of text shimmer per pane while actual streaming/tool work
-  continues. Both stop the moment work stops and stay static with reduced
-  motion.
+  alongside one line of text shimmer in the pane in focus while actual
+  streaming/tool work continues there; in other panes that line is still. Both
+  stop the moment work stops and stay static with reduced motion.
 - A report explains change, significance, needed judgment, recommendation and
   options, remaining risk, and next action. Evidence is immediately available
   below it. Tool calls and heartbeats are inspectable records, not reports.

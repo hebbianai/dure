@@ -648,6 +648,33 @@ fn a_message_from_an_agent_on_a_remote_backend_reaches_an_agent_here_over_ssh() 
     lab.stop();
 }
 
+/// A backend that ends while its link still dials takes the temporary folder
+/// its `ssh` was started with.
+#[test]
+fn a_backend_that_ends_while_it_connects_leaves_no_ssh_folder() {
+    let _fixture = process_fixture_lock();
+    let lab = Lab::start(true);
+    lab.machine.freeze();
+    lab.consent();
+    let folder = until(Duration::from_secs(20), "the link's folder", || {
+        fs::read_dir("/tmp")
+            .unwrap()
+            .filter_map(|entry| Some(entry.ok()?.path()))
+            .filter(|path| {
+                path.file_name()
+                    .is_some_and(|name| name.as_bytes().starts_with(b"dure-ssh-material-"))
+            })
+            // Only this lab's profile pins this machine's key.
+            .find(|path| {
+                fs::read_to_string(path.join("known_hosts"))
+                    .is_ok_and(|pins| pins.contains(&lab.machine.host_key))
+            })
+    });
+    stop_owned_service(&lab.computer, &read_descriptor(&lab.computer));
+    assert!(!folder.exists(), "{}", folder.display());
+    stop_owned_service(&lab.remote, &read_descriptor(&lab.remote));
+}
+
 /// A Run an agent here started on the remote reports to that agent over
 /// SSH (slice 4): recorded on the computer before it starts, its child's
 /// result is delivered to that agent alone. A result of a Run the computer

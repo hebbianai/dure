@@ -1,4 +1,8 @@
+//! The kept file over the server details, which it was made for.
+
 use super::*;
+use crate::phone_hub::kept_boxes::KeptBoxes;
+use dure_phone_hub::box_access::BoxAccess;
 use serde_json::{Value, json};
 use std::os::unix::fs::symlink;
 
@@ -19,12 +23,12 @@ impl Home {
     }
 
     fn file(&self) -> PathBuf {
-        self.directory().join(FILE)
+        self.directory().join(<Vec<BoxAccess>>::FILE)
     }
 
     /// The next host of this home, which hears that the hub is on.
     fn on(&self) -> KeptBoxes {
-        let boxes = KeptBoxes::new(&self.directory());
+        let boxes = KeptBoxes::new(&self.directory(), unheard());
         boxes.follow(Switch::On).unwrap();
         boxes
     }
@@ -32,6 +36,11 @@ impl Home {
     fn text(&self) -> String {
         fs::read_to_string(self.file()).unwrap()
     }
+}
+
+/// For tests that look at what is kept itself.
+fn unheard() -> Heard<Vec<BoxAccess>> {
+    Box::new(|_| {})
 }
 
 fn key(id: &str, host: &str) -> BoxAccess {
@@ -54,9 +63,9 @@ fn the_next_host_reads_how_servers_are_reached() {
         key("gate", "gate.example"),
         of(json!({ "id": "vault", "auth": "password" })),
     ];
-    home.on().publish(told.clone());
+    home.on().tell(told.clone());
     assert_eq!(fs::metadata(home.file()).unwrap().mode() & 0o777, 0o600);
-    assert_eq!(home.on().boxes(), told);
+    assert_eq!(home.on().value(), told);
 }
 
 /// A server that moved or went is never reached by what was told before:
@@ -65,22 +74,22 @@ fn the_next_host_reads_how_servers_are_reached() {
 fn each_sidebar_replaces_every_server() {
     let home = Home::new();
     let boxes = home.on();
-    boxes.publish(vec![
+    boxes.tell(vec![
         key("gate", "old.example"),
         key("gone", "gone.example"),
     ]);
     boxes.flush();
 
-    boxes.publish(vec![key("gate", "new.example")]);
-    assert_eq!(boxes.boxes(), [key("gate", "new.example")]);
+    boxes.tell(vec![key("gate", "new.example")]);
+    assert_eq!(boxes.value(), [key("gate", "new.example")]);
     boxes.flush();
     let text = home.text();
     assert!(text.contains("new.example"), "{text}");
     assert!(!text.contains("old.example"), "{text}");
     assert!(!text.contains("gone"), "{text}");
 
-    boxes.publish(Vec::new());
-    assert!(boxes.boxes().is_empty());
+    boxes.tell(Vec::new());
+    assert!(boxes.value().is_empty());
     boxes.flush();
     assert!(!home.file().exists(), "no server is left to keep");
 }
@@ -90,13 +99,13 @@ fn each_sidebar_replaces_every_server() {
 #[test]
 fn a_sidebar_with_the_same_servers_writes_nothing() {
     let home = Home::new();
-    home.on().publish(vec![key("gate", "gate.example")]);
+    home.on().tell(vec![key("gate", "gate.example")]);
     let written = fs::metadata(home.file()).unwrap().ino();
     let boxes = home.on();
-    boxes.publish(vec![key("gate", "gate.example")]);
+    boxes.tell(vec![key("gate", "gate.example")]);
     boxes.flush();
     assert_eq!(fs::metadata(home.file()).unwrap().ino(), written);
-    boxes.publish(vec![key("gate", "moved.example")]);
+    boxes.tell(vec![key("gate", "moved.example")]);
     boxes.flush();
     assert_ne!(fs::metadata(home.file()).unwrap().ino(), written);
 }
@@ -107,7 +116,7 @@ fn a_sidebar_with_the_same_servers_writes_nothing() {
 fn nothing_is_kept_while_the_hub_is_off() {
     let home = Home::new();
     let boxes = home.on();
-    boxes.publish(vec![key("gate", "gate.example")]);
+    boxes.tell(vec![key("gate", "gate.example")]);
     boxes.flush();
     let torn = home.directory().join("box-access.tmp-1-2");
     fs::write(&torn, "gate.example").unwrap();
@@ -115,29 +124,29 @@ fn nothing_is_kept_while_the_hub_is_off() {
     fs::write(&other, "{}").unwrap();
 
     boxes.follow(Switch::Off).unwrap();
-    assert!(boxes.boxes().is_empty());
+    assert!(boxes.value().is_empty());
     assert!(!home.file().exists());
     assert!(!torn.exists());
     assert!(other.exists(), "only its own files");
 
-    boxes.publish(vec![key("gate", "gate.example")]);
+    boxes.tell(vec![key("gate", "gate.example")]);
     boxes.flush();
-    assert!(boxes.boxes().is_empty());
+    assert!(boxes.value().is_empty());
     assert!(!home.file().exists());
 
     boxes.follow(Switch::On).unwrap();
-    assert!(boxes.boxes().is_empty(), "on again, until it is told");
-    boxes.publish(vec![key("gate", "gate.example")]);
+    assert!(boxes.value().is_empty(), "on again, until it is told");
+    boxes.tell(vec![key("gate", "gate.example")]);
     boxes.flush();
-    assert_eq!(home.on().boxes(), [key("gate", "gate.example")]);
+    assert_eq!(home.on().value(), [key("gate", "gate.example")]);
 }
 
 /// A host that finds the hub off deletes what the last one left there.
 #[test]
 fn a_host_that_begins_with_the_hub_off_deletes_the_file() {
     let home = Home::new();
-    home.on().publish(vec![key("gate", "gate.example")]);
-    KeptBoxes::new(&home.directory())
+    home.on().tell(vec![key("gate", "gate.example")]);
+    KeptBoxes::new(&home.directory(), unheard())
         .follow(Switch::Off)
         .unwrap();
     assert!(!home.file().exists());
@@ -149,13 +158,13 @@ fn a_host_that_begins_with_the_hub_off_deletes_the_file() {
 fn off_fails_while_the_file_stays() {
     let home = Home::new();
     let boxes = home.on();
-    boxes.publish(vec![key("gate", "gate.example")]);
+    boxes.tell(vec![key("gate", "gate.example")]);
     boxes.flush();
     fs::remove_file(home.file()).unwrap();
     fs::create_dir(home.file()).unwrap();
 
     assert!(boxes.follow(Switch::Off).is_err());
-    assert!(boxes.boxes().is_empty());
+    assert!(boxes.value().is_empty());
 
     fs::remove_dir(home.file()).unwrap();
     boxes.follow(Switch::Off).unwrap();
@@ -182,14 +191,14 @@ fn a_file_that_is_not_good_is_replaced() {
         let home = Home::new();
         put(&home.file());
         let boxes = home.on();
-        assert!(boxes.boxes().is_empty(), "{what}");
+        assert!(boxes.value().is_empty(), "{what}");
 
-        boxes.publish(vec![key("gate", "next.example")]);
+        boxes.tell(vec![key("gate", "next.example")]);
         boxes.flush();
         let file = fs::symlink_metadata(home.file()).unwrap();
         assert!(file.is_file(), "{what}");
         assert_eq!(file.mode() & 0o777, 0o600, "{what}");
-        assert_eq!(home.on().boxes(), [key("gate", "next.example")], "{what}");
+        assert_eq!(home.on().value(), [key("gate", "next.example")], "{what}");
     };
     replaced("read by others", &|file| file_with(file, &good, 0o644));
     replaced("a later version", &|file| file_with(file, &later, 0o600));
@@ -207,25 +216,27 @@ fn a_file_that_is_not_good_is_replaced() {
 fn a_home_that_cannot_be_read_keeps_the_file() {
     let home = Home::new();
     let boxes = home.on();
-    boxes.publish(vec![key("gate", "gate.example")]);
+    boxes.tell(vec![key("gate", "gate.example")]);
     boxes.flush();
 
     boxes.follow(Switch::Unknown).unwrap();
-    assert!(boxes.boxes().is_empty());
+    assert!(boxes.value().is_empty());
     assert!(home.text().contains("gate.example"));
 
     boxes.follow(Switch::On).unwrap();
-    assert_eq!(boxes.boxes(), [key("gate", "gate.example")]);
+    assert_eq!(boxes.value(), [key("gate", "gate.example")]);
 }
 
 /// A home that is a link is another hub's. Its file is not deleted from here.
 #[test]
 fn another_hubs_file_is_not_deleted_through_a_link() {
     let home = Home::new();
-    home.on().publish(vec![key("gate", "gate.example")]);
+    home.on().tell(vec![key("gate", "gate.example")]);
     let link = home.root.path().join("linked");
     symlink(home.directory(), &link).unwrap();
-    KeptBoxes::new(&link).follow(Switch::Off).unwrap();
+    KeptBoxes::new(&link, unheard())
+        .follow(Switch::Off)
+        .unwrap();
     assert!(home.file().exists());
 }
 
@@ -234,12 +245,12 @@ fn another_hubs_file_is_not_deleted_through_a_link() {
 #[test]
 fn another_hubs_file_is_not_changed_through_a_link() {
     let (mine, theirs) = (Home::new(), Home::new());
-    theirs.on().publish(vec![key("gate", "theirs.example")]);
+    theirs.on().tell(vec![key("gate", "theirs.example")]);
     let boxes = mine.on();
     fs::remove_dir(mine.directory()).unwrap();
     symlink(theirs.directory(), mine.directory()).unwrap();
 
-    boxes.publish(vec![key("gate", "mine.example")]);
+    boxes.tell(vec![key("gate", "mine.example")]);
     boxes.flush();
     assert!(
         theirs.text().contains("theirs.example"),
@@ -247,9 +258,9 @@ fn another_hubs_file_is_not_changed_through_a_link() {
         theirs.text()
     );
     drop(boxes);
-    let next = KeptBoxes::new(&mine.directory());
+    let next = KeptBoxes::new(&mine.directory(), unheard());
     assert!(next.follow(Switch::On).is_err());
-    assert!(next.boxes().is_empty());
+    assert!(next.value().is_empty());
     let _ = next.leave_home();
     assert!(
         theirs.text().contains("theirs.example"),
@@ -268,7 +279,10 @@ fn an_error_says_nothing_the_file_holds() {
     )
     .unwrap();
     fs::set_permissions(home.file(), fs::Permissions::from_mode(0o600)).unwrap();
-    let said = format!("{0} {0:?}", read(&home.file()).unwrap_err());
+    let said = format!(
+        "{0} {0:?}",
+        read::<Vec<BoxAccess>>(&home.file()).unwrap_err()
+    );
     assert!(!said.contains("gate"), "{said}");
 }
 
@@ -283,10 +297,10 @@ fn nothing_but_the_writer_waits_on_the_disk() {
     let (told, hears) = std::sync::mpsc::channel();
     std::thread::scope(|scope| {
         scope.spawn(|| {
-            boxes.publish(vec![key("gate", "gate.example")]);
-            let published = boxes.boxes();
+            boxes.tell(vec![key("gate", "gate.example")]);
+            let published = boxes.value();
             boxes.tend(Switch::Off);
-            told.send((published, boxes.boxes())).unwrap();
+            told.send((published, boxes.value())).unwrap();
         });
         let heard = hears.recv_timeout(std::time::Duration::from_secs(10));
         drop(disk);
@@ -301,15 +315,15 @@ fn nothing_but_the_writer_waits_on_the_disk() {
 fn a_late_write_brings_nothing_back() {
     let home = Home::new();
     let boxes = home.on();
-    boxes.publish(vec![key("gate", "gate.example")]);
+    boxes.tell(vec![key("gate", "gate.example")]);
     boxes.flush();
     let disk = boxes.record.disk.lock().unwrap();
-    boxes.publish(vec![key("gate", "late.example")]);
+    boxes.tell(vec![key("gate", "late.example")]);
     boxes.tend(Switch::Off);
-    boxes.publish(vec![key("gate", "later.example")]);
+    boxes.tell(vec![key("gate", "later.example")]);
     drop(disk);
     boxes.flush();
-    assert!(boxes.boxes().is_empty());
+    assert!(boxes.value().is_empty());
     assert!(!home.file().exists());
 }
 
@@ -320,13 +334,13 @@ fn closing_writes_what_is_pending() {
     let home = Home::new();
     let boxes = home.on();
     for round in 0..50 {
-        boxes.publish(vec![key("gate", &format!("round-{round}.example"))]);
+        boxes.tell(vec![key("gate", &format!("round-{round}.example"))]);
     }
     boxes.close();
-    boxes.publish(vec![key("gate", "late.example")]);
+    boxes.tell(vec![key("gate", "late.example")]);
     boxes.tend(Switch::Off);
     drop(boxes);
-    assert_eq!(home.on().boxes(), [key("gate", "round-49.example")]);
+    assert_eq!(home.on().value(), [key("gate", "round-49.example")]);
 }
 
 /// A writer thread that could not start does nothing: closing does it all.
@@ -348,9 +362,9 @@ fn closing_does_what_no_writer_did() {
         .unwrap();
     boxes.record.state().closed = false;
 
-    boxes.publish(vec![key("gate", "gate.example")]);
+    boxes.tell(vec![key("gate", "gate.example")]);
     boxes.close();
-    assert_eq!(home.on().boxes(), [key("gate", "gate.example")]);
+    assert_eq!(home.on().value(), [key("gate", "gate.example")]);
 }
 
 /// Run `run` while neither the file nor its folder can be written, so the file
@@ -370,23 +384,23 @@ fn held<T>(home: &Home, run: impl FnOnce() -> T) -> T {
 fn a_file_that_had_to_go_is_never_read_again() {
     let home = Home::new();
     let boxes = home.on();
-    boxes.publish(vec![key("gate", "gate.example")]);
+    boxes.tell(vec![key("gate", "gate.example")]);
     boxes.flush();
     held(&home, || {
         assert!(boxes.follow(Switch::Off).is_err());
         assert!(boxes.follow(Switch::On).is_err());
-        assert!(boxes.boxes().is_empty(), "it was read");
+        assert!(boxes.value().is_empty(), "it was read");
         assert!(boxes.follow(Switch::On).is_err());
-        assert!(boxes.boxes().is_empty(), "it was read the next time");
+        assert!(boxes.value().is_empty(), "it was read the next time");
     });
     assert!(home.text().contains("gate.example"), "it stayed until now");
     boxes.follow(Switch::On).unwrap();
-    assert!(boxes.boxes().is_empty());
+    assert!(boxes.value().is_empty());
     assert!(!home.file().exists());
 
-    boxes.publish(vec![key("gate", "next.example")]);
+    boxes.tell(vec![key("gate", "next.example")]);
     boxes.flush();
-    assert_eq!(home.on().boxes(), [key("gate", "next.example")]);
+    assert_eq!(home.on().value(), [key("gate", "next.example")]);
 }
 
 /// The next host does not know that a file had to go. So one that can't be
@@ -395,7 +409,7 @@ fn a_file_that_had_to_go_is_never_read_again() {
 fn a_file_that_cannot_be_deleted_is_emptied() {
     let home = Home::new();
     let boxes = home.on();
-    boxes.publish(vec![key("gate", "gate.example")]);
+    boxes.tell(vec![key("gate", "gate.example")]);
     boxes.flush();
     let mode = |mode| {
         fs::set_permissions(home.directory(), fs::Permissions::from_mode(mode)).unwrap();
@@ -405,7 +419,7 @@ fn a_file_that_cannot_be_deleted_is_emptied() {
     mode(0o700);
     assert!(off.is_err(), "it says what stayed");
     assert_eq!(home.text(), "");
-    assert!(home.on().boxes().is_empty());
+    assert!(home.on().value().is_empty());
 }
 
 /// A server a later version reaches in a way this one can't read leaves the
@@ -422,8 +436,8 @@ fn what_this_version_cannot_read_goes_with_the_next_sidebar() {
     });
     private_record::write(&home.file(), &file).unwrap();
     let boxes = home.on();
-    assert_eq!(boxes.boxes(), [key("gate", "gate.example")]);
-    boxes.publish(vec![key("gate", "gate.example")]);
+    assert_eq!(boxes.value(), [key("gate", "gate.example")]);
+    boxes.tell(vec![key("gate", "gate.example")]);
     boxes.flush();
     assert!(!home.text().contains("later"), "{}", home.text());
 }
@@ -432,10 +446,10 @@ fn what_this_version_cannot_read_goes_with_the_next_sidebar() {
 #[test]
 fn a_crashs_leftover_goes_at_the_next_start() {
     let home = Home::new();
-    home.on().publish(vec![key("gate", "gate.example")]);
+    home.on().tell(vec![key("gate", "gate.example")]);
     let torn = home.directory().join("box-access.tmp-1-2");
     fs::write(&torn, "old.example").unwrap();
-    assert_eq!(home.on().boxes(), [key("gate", "gate.example")]);
+    assert_eq!(home.on().value(), [key("gate", "gate.example")]);
     assert!(!torn.exists());
 }
 
@@ -445,7 +459,7 @@ fn a_crashs_leftover_goes_at_the_next_start() {
 fn a_home_is_left_whatever_became_of_it() {
     let home = Home::new();
     let boxes = home.on();
-    boxes.publish(vec![key("gate", "gate.example")]);
+    boxes.tell(vec![key("gate", "gate.example")]);
     boxes.flush();
     fs::set_permissions(home.directory(), fs::Permissions::from_mode(0o000)).unwrap();
     boxes.leave_home().unwrap();
@@ -453,7 +467,9 @@ fn a_home_is_left_whatever_became_of_it() {
 
     fs::remove_dir(home.directory()).unwrap();
     fs::write(home.directory(), "").unwrap();
-    KeptBoxes::new(&home.directory()).leave_home().unwrap();
+    KeptBoxes::new(&home.directory(), unheard())
+        .leave_home()
+        .unwrap();
     assert!(home.directory().is_file());
 }
 
@@ -464,10 +480,10 @@ fn a_home_that_breaks_before_a_change_is_written_brings_nothing_back() {
     for restarts in [false, true] {
         let home = Home::new();
         let mut boxes = home.on();
-        boxes.publish(vec![key("gate", "old.example")]);
+        boxes.tell(vec![key("gate", "old.example")]);
         boxes.flush();
         let disk = boxes.record.disk.lock().unwrap();
-        boxes.publish(vec![key("gate", "new.example")]);
+        boxes.tell(vec![key("gate", "new.example")]);
         boxes.tend(Switch::Unknown);
         drop(disk);
         if restarts {
@@ -476,7 +492,7 @@ fn a_home_that_breaks_before_a_change_is_written_brings_nothing_back() {
         } else {
             boxes.follow(Switch::On).unwrap();
         }
-        assert!(boxes.boxes().is_empty(), "restarts: {restarts}");
+        assert!(boxes.value().is_empty(), "restarts: {restarts}");
     }
 }
 
@@ -490,10 +506,10 @@ fn a_failed_write_is_tried_again() {
     for stops in [false, true] {
         let home = Home::new();
         let boxes = home.on();
-        boxes.publish(vec![key("gate", "old.example")]);
+        boxes.tell(vec![key("gate", "old.example")]);
         boxes.flush();
         mode(&home, 0o500);
-        boxes.publish(vec![key("gate", "new.example")]);
+        boxes.tell(vec![key("gate", "new.example")]);
         boxes.flush();
         assert!(!home.text().contains("old.example"), "{}", home.text());
         mode(&home, 0o700);
@@ -513,7 +529,7 @@ fn a_failed_write_is_tried_again() {
 fn a_home_out_of_reach_keeps_nothing_that_had_to_go() {
     let home = Home::new();
     let boxes = home.on();
-    boxes.publish(vec![key("gate", "gate.example")]);
+    boxes.tell(vec![key("gate", "gate.example")]);
     boxes.flush();
     let mode = |mode| {
         fs::set_permissions(home.root.path(), fs::Permissions::from_mode(mode)).unwrap();
@@ -524,7 +540,7 @@ fn a_home_out_of_reach_keeps_nothing_that_had_to_go() {
     mode(0o700);
     assert!(off.is_err());
     boxes.follow(Switch::On).unwrap();
-    assert!(boxes.boxes().is_empty());
+    assert!(boxes.value().is_empty());
     assert!(!home.file().exists());
 }
 
@@ -555,13 +571,13 @@ fn nothing_old_ever_comes_back() {
                 if on {
                     last.clone_from(&told);
                 }
-                boxes.publish(told);
+                boxes.tell(told);
             }
             3 => {
                 if on {
                     last.clear();
                 }
-                boxes.publish(Vec::new());
+                boxes.tell(Vec::new());
             }
             4 => {
                 boxes.tend(Switch::Off);
@@ -588,22 +604,22 @@ fn nothing_old_ever_comes_back() {
                 hold(false);
                 held = false;
                 boxes.close();
-                boxes = KeptBoxes::new(&home.directory());
+                boxes = KeptBoxes::new(&home.directory(), unheard());
                 on = false;
             }
         }
         if walk & 0x100 == 0 {
             boxes.flush();
         }
-        let now = boxes.boxes();
+        let now = boxes.value();
         assert!(
             now.is_empty() || (on && now == last),
             "step {step} ({what}): {now:?} is not the last told"
         );
         if on && !held {
             boxes.flush();
-            let (kept, _) = read(&home.file()).unwrap();
-            assert_eq!(kept, boxes.boxes(), "step {step} ({what})");
+            let (kept, _) = read::<Vec<BoxAccess>>(&home.file()).unwrap();
+            assert_eq!(kept, boxes.value(), "step {step} ({what})");
         }
     }
 }

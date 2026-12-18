@@ -76,6 +76,7 @@ Every smoke through the app runner builds it.
 | SSH and remote | `pnpm test:hmux-ssh-registration` | Apple silicon, app runner | the system `sshd`, which it starts on 127.0.0.1 |
 | | `pnpm test:ssh-pool-sftp` | Apple silicon | OpenSSH `sshd` and `sftp-server` |
 | | `pnpm test:backend-install-check` | macOS or Linux; on Linux it reads the release's package from GitHub | OpenSSH `sshd`, which it starts on 127.0.0.1 |
+| | `pnpm test:backend-remove-plan` | macOS or Linux | OpenSSH `sshd`, which it starts on 127.0.0.1 |
 | | `pnpm test:hmux-checkout-registration-ssh`, `pnpm test:hmux-checkout-lifecycle-ssh` | Apple silicon | Lima 1.2.1 |
 | | `pnpm test:hmux-remote-github` | Apple silicon | a local `sshd`, and `gh` signed in on the desktop |
 | App windows, focus and WebView | `pnpm test:hmux-window-background`, `pnpm test:hmux-webview-realm`, `pnpm test:webview-storage` | Apple silicon, app runner in the background | |
@@ -105,7 +106,8 @@ the doctor and `pnpm app:windows:verify` with a prepared supply; the Hmux test
 guardian does not run there. The
 [Windows desktop workflow](../../.github/workflows/windows-desktop.yml) and the
 Linux package workflow build the app on hosted runners and start it, and you
-can start them on your fork.
+can start them on your fork. The Windows one also opens a local terminal and
+runs a command in it (`windows-desktop-terminal-smoke.mjs`).
 
 In the pull request, list each smoke you ran with its host, commit and final
 lines of output, and the workflow runs you started. Name the smokes the change

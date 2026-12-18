@@ -83,11 +83,13 @@ export const ORCHESTRATION_PAYLOAD_NAMES = Object.freeze([
   "backend-host-links.mjs",
   "backend-ssh-route-command.mjs",
   "hmux-command.mjs",
+  "process-interrupt.mjs",
 ]);
 
 // A remote delivery also carries the installer its runner imports.
 export const ORCHESTRATION_DELIVERY_INSTALLER_NAMES = Object.freeze([
   "orchestration-integration.mjs",
+  "orchestration-integration-target.mjs",
   "orchestration-integration-bundle.mjs",
   "orchestration-launch-integration.mjs",
 ]);

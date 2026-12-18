@@ -65,6 +65,7 @@ async fn a_replaced_backend_that_goes_on_running_lets_go_of_the_phones() {
     })
     .await;
     let registered = turn_on(&replaced, &relay()).await;
+    Phone::pair(&replaced).await;
 
     // Staged: the replacement is not the authority yet.
     let replacement = Arc::new(unhosted(dure_home.path(), PushService::new(None)));
@@ -178,6 +179,7 @@ async fn a_replacement_takes_the_relay_route_when_the_first_lets_go() {
     let dure_home = tempfile::tempdir().unwrap();
     let first = hosting(dure_home.path()).await;
     let registered = turn_on(&first, &relay()).await;
+    Phone::pair(&first).await;
 
     let next = Arc::new(unhosted(dure_home.path(), PushService::new(None)));
     let next_follows = following(&next, &current());

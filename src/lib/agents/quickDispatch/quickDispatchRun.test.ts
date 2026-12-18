@@ -55,7 +55,7 @@ function makeDeps() {
 		readRepoBranchState: vi
 			.fn<QuickDispatchRunDependencies["readRepoBranchState"]>()
 			.mockResolvedValue({ branches: [], worktrees: [] }),
-		renameDisplayName: vi.fn(),
+		suggestDisplayName: vi.fn(),
 		resolveBaseRef: vi.fn().mockResolvedValue("origin/main"),
 		resolveBaseRefSha: vi
 			.fn<QuickDispatchRunDependencies["resolveBaseRefSha"]>()
@@ -201,7 +201,7 @@ describe("runQuickDispatch", () => {
 		});
 		await runQuickDispatch(intent, deps as never);
 		await new Promise((resolve) => setTimeout(resolve, 0));
-		expect(deps.renameDisplayName).toHaveBeenCalledWith(
+		expect(deps.suggestDisplayName).toHaveBeenCalledWith(
 			"agent-9",
 			"prettier-name",
 		);
@@ -229,12 +229,12 @@ describe("runQuickDispatch", () => {
 		);
 		try {
 			await vi.waitFor(() => expect(deps.complete).toHaveBeenCalledWith("qd_1"));
-			expect(deps.renameDisplayName).not.toHaveBeenCalled();
+			expect(deps.suggestDisplayName).not.toHaveBeenCalled();
 		} finally {
 			suggestName("provider-thread-title");
 			await run;
 		}
-		await vi.waitFor(() => expect(deps.renameDisplayName).toHaveBeenCalledWith(
+		await vi.waitFor(() => expect(deps.suggestDisplayName).toHaveBeenCalledWith(
 			"agent-9", "provider-thread-title",
 		));
 
@@ -276,7 +276,7 @@ describe("runQuickDispatch", () => {
 		const deps = makeDeps();
 		await runQuickDispatch({ ...intent, typedName: "fix-x" }, deps as never);
 		expect(deps.suggestName).not.toHaveBeenCalled();
-		expect(deps.renameDisplayName).not.toHaveBeenCalled();
+		expect(deps.suggestDisplayName).not.toHaveBeenCalled();
 	});
 
 	it("retries a same-intent failure a bounded number of times, then fails visibly", async () => {

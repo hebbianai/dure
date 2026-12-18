@@ -4,7 +4,8 @@ import type { CensusFailure, CensusRow } from "./census";
 import type { UnreadHubs } from "./hubs";
 import type { HubLayout } from "./ipc";
 import type { HubSessions, UnifiedRow, UnifiedSource } from "./allSessions";
-import type { Holder } from "./hostAccounts";
+import type { HeldAccounts } from "./hostAccounts";
+import type { Arrangements } from "./hostArrangement";
 import iconChevronRight from "./assets/icon-chevron-right.svg";
 import iconDureMark from "./assets/icon-dure-mark.svg";
 import iconSettings from "./assets/icon-settings.svg";
@@ -48,8 +49,11 @@ export interface CensusModel {
   readonly census: readonly CensusRow[];
   /** What the computers this phone has paired with returned. */
   readonly hubs: readonly HubSessions[];
-  /** Which full Host's own hub holds each server's account (`heldServers`). */
-  readonly held?: ReadonlyMap<string, Holder>;
+  /** Which full Host's own hub holds each source's account (`heldAccounts`). */
+  readonly held?: HeldAccounts;
+  /** The pin and project each row on a Host's account was last given in a
+   *  computer's sidebar (`hostArrangement.ts`). */
+  readonly arranged?: Arrangements;
   /** Every layout this phone remembers, merged into one. */
   readonly layout: HubLayout;
   readonly failures: readonly CensusFailure[];

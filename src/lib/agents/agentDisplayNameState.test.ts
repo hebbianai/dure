@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { renameAgentDisplayName } from "@/lib/agents/agentDisplayNameState";
+import {
+	renameAgentDisplayName,
+	suggestAgentDisplayName,
+} from "@/lib/agents/agentDisplayNameState";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
@@ -34,5 +37,23 @@ describe("renameAgentDisplayName", () => {
 			...agent,
 			displayName: undefined,
 		});
+	});
+
+	it("records the title Dure suggested, and never puts it over a name a person gave", () => {
+		const named = () => {
+			const { displayName, suggestedName } = useStore.getState().agents[0];
+			return [displayName, suggestedName];
+		};
+		suggestAgentDisplayName(agent.id, agent.name);
+		expect(named()).toEqual([undefined, undefined]);
+		suggestAgentDisplayName(agent.id, "Fix the login");
+		expect(named()).toEqual(["Fix the login", "Fix the login"]);
+		renameAgentDisplayName(agent.id, "Login");
+		expect(named()).toEqual(["Login", "Fix the login"]);
+
+		// Named before the suggestion came.
+		useStore.setState({ agents: [{ ...agent, displayName: "Login" }] });
+		suggestAgentDisplayName(agent.id, "Fix the login");
+		expect(named()).toEqual(["Login", undefined]);
 	});
 });

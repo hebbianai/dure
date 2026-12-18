@@ -536,15 +536,7 @@ impl SubscriberDelivery {
         // writer stops draining stale deltas, reports resource pressure, and
         // only then closes the socket so clients can distinguish backpressure
         // from an unexplained EOF.
-        self.backpressure.store(true, Ordering::Release);
-        let fields =
-            RuntimeDiagnosticFields::backpressure(variant.accounted_bytes, output_sequence);
-        let fields = match self.queue.host_resource_snapshot() {
-            Some(snapshot) => fields.with_resources(snapshot),
-            None => fields,
-        };
-        self.diagnostics
-            .record(RuntimeDiagnosticEvent::SubscriberBackpressure, fields);
+        self.report_backpressure(variant.accounted_bytes, output_sequence);
         false
     }
 
@@ -558,14 +550,7 @@ impl SubscriberDelivery {
             Err(PushError::Closed) => return false,
             Err(PushError::Full) => {}
         }
-        self.backpressure.store(true, Ordering::Release);
-        let fields = RuntimeDiagnosticFields::backpressure(batch.accounted_bytes, None);
-        let fields = match self.queue.host_resource_snapshot() {
-            Some(snapshot) => fields.with_resources(snapshot),
-            None => fields,
-        };
-        self.diagnostics
-            .record(RuntimeDiagnosticEvent::SubscriberBackpressure, fields);
+        self.report_backpressure(batch.accounted_bytes, None);
         false
     }
 
@@ -598,15 +583,21 @@ impl SubscriberDelivery {
             Err(PushError::Closed) => return false,
             Err(PushError::Full) => {}
         }
-        self.backpressure.store(true, Ordering::Release);
-        let fields = RuntimeDiagnosticFields::backpressure(accounted_bytes, None);
-        let fields = match self.queue.host_resource_snapshot() {
-            Some(snapshot) => fields.with_resources(snapshot),
-            None => fields,
-        };
-        self.diagnostics
-            .record(RuntimeDiagnosticEvent::SubscriberBackpressure, fields);
+        self.report_backpressure(accounted_bytes, None);
         false
+    }
+
+    /// Tells the outbound writer this subscriber fell behind, and records it.
+    fn report_backpressure(&self, accounted_bytes: usize, output_sequence: Option<u64>) {
+        self.backpressure.store(true, Ordering::Release);
+        let event = RuntimeDiagnosticEvent::SubscriberBackpressure;
+        let fields = RuntimeDiagnosticFields::backpressure(accounted_bytes, output_sequence);
+        match self.queue.host_budget() {
+            Some(resources) => self
+                .diagnostics
+                .record_with_resources(event, || fields, resources),
+            None => self.diagnostics.record(event, fields),
+        };
     }
 }
 
