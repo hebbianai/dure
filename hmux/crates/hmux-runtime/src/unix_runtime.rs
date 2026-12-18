@@ -166,7 +166,8 @@ use host::{
     inject_managed_create_fault, pending_host_is_gone, spawn_host_after_preflight,
 };
 use host_resource_budget::{
-    ConnectionClass, ConnectionPermit, ConnectionRejection, HostResourceBudget, HostResourceLimits,
+    ConnectionClass, ConnectionPermit, ConnectionRejection, ConnectionWorkerGuard,
+    HostResourceBudget, HostResourceLimits,
 };
 use idle_retirement::{IdleRetirementDecision, IdleRetirementInput, evaluate_idle_retirement};
 use managed_authorization::ManagedAuthorizationGrants;
@@ -2657,9 +2658,10 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
     lock(&state.host)?.activate_durable_terminal_history(&fence)?;
     discovery.publish_ready(&lifetime_lock, ready)?;
     pause_at_guardian_cut_for_test(TestGuardianCutPhase::HostReadyPublished)?;
-    state.diagnostics.record(
+    state.diagnostics.record_with_resources(
         RuntimeDiagnosticEvent::HostReady,
-        RuntimeDiagnosticFields::transport("listening").with_resources(state.resources.snapshot()),
+        RuntimeDiagnosticFields::transport("listening"),
+        &state.resources,
     );
 
     configure_accept_listener(&listener)?;
@@ -4431,10 +4433,10 @@ fn reject_overloaded_connection(
     state: &ServerState,
     rejection: ConnectionRejection,
 ) {
-    state.diagnostics.record(
+    state.diagnostics.record_with_resources(
         RuntimeDiagnosticEvent::ConnectionRejected,
-        RuntimeDiagnosticFields::attach_failed(rejection.diagnostic_code())
-            .with_resources(state.resources.snapshot()),
+        RuntimeDiagnosticFields::attach_failed(rejection.diagnostic_code()),
+        &state.resources,
     );
     if stream.set_nonblocking(false).is_err() || verify_pathname_socket_same_user(&stream).is_err()
     {
@@ -4499,6 +4501,7 @@ fn serve_client(
     state: Arc<ServerState>,
     token: &str,
     mut permit: ConnectionPermit,
+    worker: &mut ConnectionWorkerGuard,
 ) -> Result<()> {
     // Accepted sockets can inherit the nonblocking flag from the listener on
     // macOS. Each connection owns a dedicated reader thread, so restore
@@ -4565,10 +4568,10 @@ fn serve_client(
         &hello.requested_mode,
         &hello.requested_capabilities,
     )) {
-        state.diagnostics.record(
+        state.diagnostics.record_with_resources(
             RuntimeDiagnosticEvent::ConnectionRejected,
-            RuntimeDiagnosticFields::attach_failed(rejection.diagnostic_code())
-                .with_resources(state.resources.snapshot()),
+            RuntimeDiagnosticFields::attach_failed(rejection.diagnostic_code()),
+            &state.resources,
         );
         write_error_before(
             &codec,
@@ -5177,15 +5180,15 @@ fn serve_client(
     let current_output_seq = ack.current_output_seq;
     let controller_generation = ack.controller_generation;
     send_body(&codec, &writer, 1, FrameBody::HelloAck(ack))?;
-    state.diagnostics.record(
+    state.diagnostics.record_with_resources(
         RuntimeDiagnosticEvent::AttachReady,
         RuntimeDiagnosticFields::attach_ready(
             attach_mode,
             current_output_seq,
             controller_generation,
             subscriber_count,
-        )
-        .with_resources(state.resources.snapshot()),
+        ),
+        &state.resources,
     );
     let mut frame_id = 2_u64;
     match reply {
@@ -5307,10 +5310,11 @@ fn serve_client(
         SUBSCRIBER_OUTBOUND_DRAIN_TIMEOUT,
     );
     transport.interrupt();
-    state.diagnostics.record(
+    worker.stop_serving();
+    state.diagnostics.record_with_resources(
         RuntimeDiagnosticEvent::AttachDetached,
-        RuntimeDiagnosticFields::attach_detached(attach_mode, subscriber_count)
-            .with_resources(state.resources.snapshot()),
+        RuntimeDiagnosticFields::attach_detached(attach_mode, subscriber_count),
+        &state.resources,
     );
     read_result.map(|_| ())
 }

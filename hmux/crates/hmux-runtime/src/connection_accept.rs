@@ -53,31 +53,33 @@ pub(crate) fn accept_loop(
                 };
                 let connection_state = Arc::clone(&state);
                 let token = capability_token.clone();
-                let worker = state.resources.connection_worker_started();
+                let mut worker = state.resources.connection_worker_started();
                 if let Err(error) = spawn_connection_worker(move || {
-                    let _worker = worker;
                     let diagnostics = connection_state.diagnostics.clone();
                     let resources = Arc::clone(&connection_state.resources);
-                    diagnostics.record(
+                    diagnostics.record_with_resources(
                         RuntimeDiagnosticEvent::ConnectionAccepted,
-                        RuntimeDiagnosticFields::transport("accepted")
-                            .with_resources(resources.snapshot()),
+                        RuntimeDiagnosticFields::transport("accepted"),
+                        &resources,
                     );
-                    if let Err(error) = serve_client(stream, connection_state, &token, permit) {
-                        diagnostics.record(
+                    let served =
+                        serve_client(stream, connection_state, &token, permit, &mut worker);
+                    if let Err(error) = served {
+                        worker.stop_serving();
+                        diagnostics.record_with_resources(
                             RuntimeDiagnosticEvent::AttachFailed,
-                            RuntimeDiagnosticFields::attach_failed("transport_error")
-                                .with_resources(resources.snapshot()),
+                            RuntimeDiagnosticFields::attach_failed("transport_error"),
+                            &resources,
                         );
                         runtime_log(&format!("client connection failed: {error}"));
                     }
                 }) {
                     // The failed handoff drops this stream and its admission
                     // guards. It must not unwind the owner of the listener.
-                    state.diagnostics.record(
+                    state.diagnostics.record_with_resources(
                         RuntimeDiagnosticEvent::ConnectionRejected,
-                        RuntimeDiagnosticFields::attach_failed("connection_worker_unavailable")
-                            .with_resources(state.resources.snapshot()),
+                        RuntimeDiagnosticFields::attach_failed("connection_worker_unavailable"),
+                        &state.resources,
                     );
                     runtime_log(&format!("client worker could not start: {error}"));
                 }
@@ -89,10 +91,10 @@ pub(crate) fn accept_loop(
                 // aborted connections; only Host shutdown retires this owner.
                 // Bound CPU and diagnostics during a prolonged failure episode.
                 if retry_delay.is_zero() {
-                    state.diagnostics.record(
+                    state.diagnostics.record_with_resources(
                         RuntimeDiagnosticEvent::ListenerDegraded,
-                        RuntimeDiagnosticFields::listener_accept_failed(&error)
-                            .with_resources(state.resources.snapshot()),
+                        RuntimeDiagnosticFields::listener_accept_failed(&error),
+                        &state.resources,
                     );
                     runtime_log(&format!("listener accept failed; retaining Host: {error}"));
                 }

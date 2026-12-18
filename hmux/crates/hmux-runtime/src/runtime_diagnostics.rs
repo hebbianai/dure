@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::host_resource_budget::HostResourceSnapshot;
+use crate::host_resource_budget::{HostResourceBudget, HostResourceSnapshot};
 
 pub(crate) mod broker_timing;
 
@@ -337,7 +337,7 @@ impl RuntimeDiagnosticFields {
         }
     }
 
-    pub(crate) fn with_resources(mut self, snapshot: HostResourceSnapshot) -> Self {
+    fn with_resources(mut self, snapshot: HostResourceSnapshot) -> Self {
         self.connection_workers = Some(snapshot.connection_workers);
         self.peak_connection_workers = Some(snapshot.peak_connection_workers);
         self.pending_connections = Some(snapshot.pending_connections);
@@ -420,7 +420,30 @@ impl RuntimeDiagnostics {
         event: RuntimeDiagnosticEvent,
         fields: RuntimeDiagnosticFields,
     ) -> bool {
+        self.write(event, || fields)
+    }
+
+    /// Records `event` with a reading of `resources`, taken in this record's
+    /// turn to write: a reading taken before its turn could land on top of a
+    /// newer one.
+    pub(crate) fn record_with_resources(
+        &self,
+        event: RuntimeDiagnosticEvent,
+        fields: RuntimeDiagnosticFields,
+        resources: &HostResourceBudget,
+    ) -> bool {
+        self.write(event, || fields.with_resources(resources.snapshot()))
+    }
+
+    fn write(
+        &self,
+        event: RuntimeDiagnosticEvent,
+        fields: impl FnOnce() -> RuntimeDiagnosticFields,
+    ) -> bool {
         let Some(inner) = self.inner.as_ref() else {
+            return false;
+        };
+        let Ok(mut sink) = inner.sink.lock() else {
             return false;
         };
         let record = RuntimeDiagnosticRecord {
@@ -428,15 +451,9 @@ impl RuntimeDiagnostics {
             timestamp_unix_ms: unix_time_ms().to_string(),
             event,
             context: &inner.context,
-            fields: &fields,
+            fields: &fields(),
         };
-        let Some(payload) = record_payload(&record) else {
-            return false;
-        };
-        inner
-            .sink
-            .lock()
-            .is_ok_and(|mut sink| sink.append(&payload).is_ok())
+        record_payload(&record).is_some_and(|payload| sink.append(&payload).is_ok())
     }
 }
 
@@ -616,6 +633,7 @@ mod file_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host_resource_budget::HostResourceLimits;
     use std::os::unix::fs::symlink;
     use std::time::{Duration, Instant};
 
@@ -800,6 +818,53 @@ mod tests {
         assert!(raw.contains("\"rejectedQueuePushes\":2"));
         assert!(!raw.contains("capabilityToken"));
         assert!(!raw.contains("payload"));
+    }
+
+    #[test]
+    fn concurrent_resource_records_are_written_in_the_order_they_were_read() {
+        const WRITERS: usize = 8;
+        const REJECTIONS: usize = 200;
+        let root = tempfile::tempdir().unwrap();
+        let diagnostics =
+            RuntimeDiagnostics::open_with_limits(root.path(), context(), u64::MAX, 1).unwrap();
+        let resources = HostResourceBudget::new(HostResourceLimits {
+            max_pending_connections: 1,
+            max_active_connections: 1,
+            reserved_priority_connections: 0,
+            max_queued_bytes: 1,
+        });
+        let _pending = resources.try_acquire_pending().unwrap();
+
+        std::thread::scope(|scope| {
+            for _ in 0..WRITERS {
+                scope.spawn(|| {
+                    for _ in 0..REJECTIONS {
+                        let rejection = resources.try_acquire_pending().err().unwrap();
+                        assert!(diagnostics.record_with_resources(
+                            RuntimeDiagnosticEvent::ConnectionRejected,
+                            RuntimeDiagnosticFields::attach_failed(rejection.diagnostic_code()),
+                            &resources,
+                        ));
+                    }
+                });
+            }
+        });
+
+        // This counter only grows, so a line below its predecessor was read
+        // before that predecessor and written after it.
+        let readings = fs::read_to_string(runtime_file(root.path()))
+            .unwrap()
+            .lines()
+            .map(|line| {
+                serde_json::from_str::<serde_json::Value>(line).unwrap()
+                    ["rejectedPendingConnections"]
+                    .as_u64()
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(readings.len(), WRITERS * REJECTIONS);
+        assert!(readings.is_sorted());
+        assert_eq!(readings.last(), Some(&((WRITERS * REJECTIONS) as u64)));
     }
 
     #[test]
