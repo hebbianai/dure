@@ -332,9 +332,7 @@ fn fenced_stop_retires_an_unanswering_host_whose_provider_left_a_detached_proces
         .published
         .as_ref()
         .expect("the provider published its detached child");
-    let detached_status = probe_local_process_generation(detached).unwrap();
-    terminate_owned_test_process_if_live(detached);
-    wait_for_process_absent(detached);
+    let detached_status = probe_local_process_generation(&detached.0).unwrap();
 
     assert_eq!(stopped.provider_gone, Ok(()));
     stopped.assert_retired("gone-detached");
@@ -362,13 +360,11 @@ fn fenced_stop_names_the_provider_session_member_it_waits_for() {
         .published
         .as_ref()
         .expect("the provider published its member");
-    terminate_owned_test_process_if_live(member);
-    wait_for_process_absent(member);
 
     assert_eq!(
         stopped.provider_gone,
         Err(ManagedStopProviderNotGone::SessionMemberLive(
-            member.process_id
+            member.0.process_id
         ))
     );
     let error = stopped
@@ -384,7 +380,7 @@ fn fenced_stop_names_the_provider_session_member_it_waits_for() {
 struct StopAfterProviderExit {
     descriptor: hmux_client::SessionDescriptor,
     /// The process the provider published before it was killed, if any.
-    published: Option<ProcessDescriptor>,
+    published: Option<PublishedProcess>,
     provider_gone: Result<(), ManagedStopProviderNotGone>,
     result: Result<hmux_client::ManagedStopReceipt, hmux_client::ClientError>,
     host_status: LocalProcessGenerationStatus,
@@ -427,7 +423,7 @@ impl StopAfterProviderExit {
 /// publishes at `published`, if any. Pauses the Host and kills the provider,
 /// which the paused Host cannot reap, then asks whether the provider is gone
 /// and sends the switch's fenced stop. The Host is ended afterwards; the
-/// published process is left running.
+/// published process is left running until the result is dropped.
 fn fenced_stop_after_provider_exit(
     state: &tempfile::TempDir,
     name: &str,
@@ -438,8 +434,9 @@ fn fenced_stop_after_provider_exit(
     let discovery_root = state.path().join("discovery");
     let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
     let descriptor = create_stop_target(&discovery_root, &cwd, name, provider);
-    let published =
-        published.map(|path| exact_local_process_generation(wait_for_published_pid(path)).unwrap());
+    let published = published.map(|path| {
+        PublishedProcess(exact_local_process_generation(wait_for_published_pid(path)).unwrap())
+    });
     let paused = pause_exact_managed_test_host(&descriptor.host_process);
     terminate_owned_test_process(&descriptor.provider_process);
     wait_for_process_absent(&descriptor.provider_process);
@@ -472,7 +469,8 @@ fn fenced_stop_after_provider_exit(
 
 /// A provider that first starts a child in a POSIX session of its own, as a
 /// background shell's detached watch loop is, and publishes the child's pid
-/// once it is there. The child holds no terminal and sleeps for 30 s.
+/// once it is there. The child holds no terminal and sleeps for ten minutes,
+/// far longer than any stop takes, so only the test ends it.
 fn detaching_provider(published: &std::path::Path) -> Vec<String> {
     const SCRIPT: &str = "import os, sys, time\n\
         if os.fork() == 0:\n    \
@@ -482,7 +480,7 @@ fn detaching_provider(published: &std::path::Path) -> Vec<String> {
                 os.dup2(null, descriptor)\n    \
             with open(sys.argv[1], 'w') as out:\n        \
                 out.write(str(os.getpid()) + '\\n')\n    \
-            os.execv('/bin/sleep', ['sleep', '30'])\n\
+            os.execv('/bin/sleep', ['sleep', '600'])\n\
         time.sleep(30)\n";
     vec![
         python3(),
@@ -495,15 +493,37 @@ fn detaching_provider(published: &std::path::Path) -> Vec<String> {
 
 /// A provider that leaves a child in its own POSIX session and publishes the
 /// child's pid. Both ignore the hang-up the provider's exit sends, so the
-/// child outlives the provider.
+/// child outlives the provider; like the detached child, it sleeps for ten
+/// minutes.
 fn provider_with_session_member(published: &std::path::Path) -> Vec<String> {
     vec![
         "/bin/sh".into(),
         "-c".into(),
-        "trap '' HUP; /bin/sleep 30 & echo $! > \"$1\"; exec /bin/sleep 30".into(),
+        "trap '' HUP; /bin/sleep 600 & echo $! > \"$1\"; exec /bin/sleep 30".into(),
         "provider".into(),
         published.to_string_lossy().into_owned(),
     ]
+}
+
+/// A process a provider published. It ends with the test, whether the test
+/// passes or panics, so a failure never leaves it running.
+struct PublishedProcess(ProcessDescriptor);
+
+impl Drop for PublishedProcess {
+    /// Never asserts: it may run while a failing test unwinds.
+    fn drop(&mut self) {
+        let live = matches!(
+            probe_local_process_generation(&self.0),
+            Ok(LocalProcessGenerationStatus::Live)
+        );
+        if let (true, Ok(process_id)) = (live, i32::try_from(self.0.process_id)) {
+            // SAFETY: the exact fixture generation the provider published was
+            // revalidated just above.
+            unsafe {
+                libc::kill(process_id, libc::SIGKILL);
+            }
+        }
+    }
 }
 
 /// The pid a provider wrote to `path`, read once its line is complete.
