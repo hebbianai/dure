@@ -1,5 +1,5 @@
 use fs2::FileExt;
-use hmux_host::local_protocol::SessionFence;
+use hmux_host::local_protocol::{ErrorCode, SessionFence};
 use serde::Serialize;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
@@ -99,6 +99,15 @@ pub(crate) enum RuntimeDiagnosticEvent {
     HostPanic,
 }
 
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(untagged)]
+pub(crate) enum FailureCode {
+    /// A failure only the Host names.
+    Host(&'static str),
+    /// The typed error the client was answered with.
+    Refusal(ErrorCode),
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RuntimeDiagnosticFields {
@@ -119,7 +128,7 @@ pub(crate) struct RuntimeDiagnosticFields {
     #[serde(skip_serializing_if = "Option::is_none")]
     dropped_bytes: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    failure_code: Option<&'static str>,
+    failure_code: Option<FailureCode>,
     #[serde(skip_serializing_if = "Option::is_none")]
     os_error: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -213,7 +222,7 @@ impl RuntimeDiagnosticFields {
     pub(crate) fn listener_accept_failed(error: &io::Error) -> Self {
         Self {
             transport_state: Some("retrying"),
-            failure_code: Some("listener_accept_failed"),
+            failure_code: Some(FailureCode::Host("listener_accept_failed")),
             os_error: error.raw_os_error(),
             ..Self::default()
         }
@@ -241,17 +250,22 @@ impl RuntimeDiagnosticFields {
         }
     }
 
-    pub(crate) fn attach_failed(code: &'static str) -> Self {
+    pub(crate) fn attach_failed(code: FailureCode) -> Self {
         Self {
             failure_code: Some(code),
             ..Self::default()
         }
     }
 
-    pub(crate) fn attach_detached(mode: &'static str, subscriber_count: Option<usize>) -> Self {
+    pub(crate) fn attach_detached(
+        mode: &'static str,
+        subscriber_count: Option<usize>,
+        failure_code: Option<FailureCode>,
+    ) -> Self {
         Self {
             attach_mode: Some(mode),
             subscriber_count,
+            failure_code,
             ..Self::default()
         }
     }
@@ -285,14 +299,14 @@ impl RuntimeDiagnosticFields {
     ) -> Self {
         Self {
             output_sequence: Some(output_sequence.to_string()),
-            failure_code: Some(failure_code),
+            failure_code: Some(FailureCode::Host(failure_code)),
             ..Self::default()
         }
     }
 
     pub(crate) fn terminal_resize_failed(stage: &'static str, failure_code: &'static str) -> Self {
         Self {
-            failure_code: Some(failure_code),
+            failure_code: Some(FailureCode::Host(failure_code)),
             failure_stage: Some(stage),
             ..Self::default()
         }
@@ -307,7 +321,7 @@ impl RuntimeDiagnosticFields {
     ) -> Self {
         Self {
             output_sequence: Some(output_sequence.to_string()),
-            failure_code,
+            failure_code: failure_code.map(FailureCode::Host),
             checkpoint_state: Some(state),
             checkpoint_phase: phase,
             attempt_count: Some(attempts.to_string()),
@@ -788,7 +802,7 @@ mod tests {
         let diagnostics = RuntimeDiagnostics::open(root.path(), context());
         assert!(diagnostics.record(
             RuntimeDiagnosticEvent::ConnectionRejected,
-            RuntimeDiagnosticFields::attach_failed("pending_connection_limit").with_resources(
+            RuntimeDiagnosticFields::attach_failed(FailureCode::Host("pending_connection_limit")).with_resources(
                 HostResourceSnapshot {
                     connection_workers: 17,
                     peak_connection_workers: 17,
@@ -849,6 +863,7 @@ mod tests {
                             || RuntimeDiagnosticFields::attach_detached(
                                 "observer",
                                 Some(subscribers.load(Ordering::Relaxed)),
+                                None,
                             ),
                             &resources,
                         ));

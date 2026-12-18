@@ -12,7 +12,7 @@ use crate::host_resource_budget::ConnectionPermit;
 use crate::runtime_diagnostics::{
     RuntimeDiagnosticEvent, RuntimeDiagnosticFields, RuntimeDiagnostics,
 };
-use crate::subscriber_queue::{BoundedQueue, PushError};
+use crate::subscriber_queue::{BoundedQueue, PushError, QueueReceiver};
 
 pub(crate) const QUEUE_MAX_RECORDS: usize = 1_024;
 pub(crate) const QUEUE_MAX_ACCOUNTED_BYTES: usize = 5 * 1024 * 1024;
@@ -81,6 +81,7 @@ impl fmt::Debug for OutboundRecord {
 }
 
 pub(crate) type FrameQueue = BoundedQueue<OutboundRecord>;
+pub(crate) type FrameReceiver = QueueReceiver<OutboundRecord>;
 
 #[derive(Clone)]
 #[cfg(feature = "terminal-state-stream")]

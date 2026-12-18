@@ -4,9 +4,10 @@ use hmux_host::terminal_replay::ViewProjection;
 
 use crate::host_resource_budget::RetainedActiveConnection;
 use crate::subscriber_delivery::{PreparedFrame, SubscriberDelivery};
+use crate::connection_end::ConnectionEnd;
 use crate::{Result, ServerState};
 
-use super::protocol::write_error;
+use super::protocol::refuse;
 use super::transport::SharedFrameWriter;
 
 pub(crate) struct PreparedTerminalViewport {
@@ -77,8 +78,8 @@ pub(crate) fn refuse_terminal_viewport_attach(
     writer: &SharedFrameWriter,
     phase: &str,
     error: impl std::fmt::Display,
-) -> Result<()> {
-    write_error(
+) -> Result<ConnectionEnd> {
+    refuse(
         codec,
         writer,
         ErrorCode::TransportClosed,
