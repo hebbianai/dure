@@ -11,7 +11,8 @@
 //! used. Linux only.
 
 use super::client_link_ssh::{
-    StopOnFailure, add_profile, backend_home, capabilities, remote_machine, until,
+    StopOnFailure, add_profile, backend_home, backend_home_with, capabilities, remote_machine,
+    until,
 };
 use super::*;
 
@@ -21,6 +22,9 @@ use dure_backend_client::{
 };
 use dure_hub_protocol::catalog::HubCatalog;
 use dure_hub_protocol::hello::{self, HubRequest};
+use dure_hub_protocol::push::{
+    ApnsEnvironment, PushLanguage, PushPreference, PushSubscription, PushSubscriptionResult,
+};
 use dure_hub_protocol::redemption::{self, KnownAs};
 use dure_phone_hub::test_phone;
 
@@ -85,6 +89,29 @@ fn redeem(code: &Value, known_as: KnownAs) -> String {
     redemption::read(&mut tls).unwrap()
 }
 
+/// The phone with `token` turns its alerts on through the relay.
+fn take_alerts(code: &Value, token: &str) {
+    let field = |name: &str| code[name].as_str().unwrap().to_string();
+    let request = HubRequest::UpdatePushSubscriptionV1 {
+        subscription: Some(PushSubscription {
+            token: "aa".repeat(32).try_into().unwrap(),
+            environment: ApnsEnvironment::Sandbox,
+            preference: PushPreference::All,
+            language: PushLanguage::En,
+        }),
+    };
+    let (_, mut stream) = test_phone::ask(
+        &field("relayEndpoint"),
+        &field("serverId"),
+        &field("fingerprint"),
+        token,
+        request,
+    )
+    .unwrap();
+    let saved: PushSubscriptionResult = test_phone::answer(&mut stream).unwrap();
+    assert_eq!(saved, PushSubscriptionResult::Saved);
+}
+
 /// What the phone with `token` lists through the relay, or why it could not.
 fn list(code: &Value, token: &str) -> Result<HubCatalog, String> {
     let field = |name: &str| code[name].as_str().unwrap().to_string();
@@ -117,11 +144,18 @@ fn a_computer_turns_a_hosts_own_hub_on_over_ssh_and_a_phone_pairs_with_it() {
     fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
     let lab = temporary.path().to_owned();
     let _stop_on_failure = StopOnFailure(vec![lab.join("host"), lab.join("computer")]);
-    let (host, _) = backend_home(&lab, "host", |root| {
-        let hmux = root.join("hmux");
-        write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
-        hmux
-    });
+    // The Host's alerts are recorded, taken as the push service would.
+    let pushes = lab.join("host-pushes.jsonl");
+    let (host, _) = backend_home_with(
+        &lab,
+        "host",
+        |root| {
+            let hmux = root.join("hmux");
+            write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
+            hmux
+        },
+        &[(dure_phone_hub::push::RECORD_ENV, &pushes)],
+    );
     let (computer, _) = backend_home(&lab, "computer", |root| {
         let hmux = root.join("hmux");
         write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
@@ -194,6 +228,27 @@ fn a_computer_turns_a_hosts_own_hub_on_over_ssh_and_a_phone_pairs_with_it() {
         devices["devices"][0]["known_as"],
         serde_json::to_value(&laptop).unwrap()
     );
+
+    // The computer tells the Host the person's alert choices, and before it
+    // alerts the phone itself it asks whether the Host did.
+    let choices = json!({ "managedAgentDone": false, "agentMessages": true, "muted": ["agent-1"] });
+    ask("phone_hub.alert_rules", choices).unwrap();
+    take_alerts(&code, &token);
+    let event =
+        json!({ "kind": "done", "eventId": "hmux:session-1:7:turn:1", "sessionId": "session-1" });
+    let told = || {
+        let question = json!({
+            "eventId": event["eventId"],
+            "sessionId": event["sessionId"],
+            "devices": [code["deviceId"], "device_of_another_phone"],
+        });
+        ask("phone_hub.alert_told", question).unwrap()["devices"].clone()
+    };
+    assert_eq!(told(), json!([]));
+    ask("phone_hub.alert", json!({ "event": event })).unwrap();
+    assert_eq!(told(), json!([code["deviceId"]]));
+    let recorded = fs::read_to_string(&pushes).unwrap();
+    assert!(recorded.contains("\"path\":\"/v1/send\""), "{recorded}");
 
     // Removed by a computer, the phone is out. The Host stays at the relay only
     // for it to hear so (`last_phone_tests.rs`).

@@ -28,12 +28,12 @@ use super::known_hosts;
 use super::refusal::{rejected, HostRefusal};
 use super::route::{
     asked_key_types, known_algorithm, open_stream, open_stream_for_type, saved_alias, saved_host,
-    Local, Located,
+    Local,
 };
 use super::SESSION_TIMEOUT_MS;
 use hmux_ssh_transport::{
-    superseded_in_dure, trusted_keys, HostKey, KnownHost, RejectedKey, RouteProcess, SavedHost,
-    ShownKey, SshEndpoint, Untrusted,
+    superseded_in_dure, HostKey, KnownHost, Located, RejectedKey, RouteProcess,
+    SavedHost, ShownKey, SshEndpoint, Untrusted,
 };
 use serde::{Deserialize, Serialize};
 use ssh2::Session;
@@ -311,7 +311,7 @@ impl Local {
             }
         };
         self.retire_superseded(&located.known_host);
-        match trusted_on_file(&located) {
+        match located.trusted_keys() {
             Ok(keys) => {
                 let fingerprints = keys.iter().map(|key| key.fingerprint.clone()).collect::<Vec<_>>();
                 // Never printed without a record of them.
@@ -541,7 +541,7 @@ impl Local {
         locked.keep(&mut record, name, Said::Trusted(&[given.to_string()]))?;
         let before = locked.add_line(&line)?;
         // Read back as every connection reads it, or taken out again.
-        let read_back = trusted_on_file(&seen.located)
+        let read_back = seen.located.trusted_keys()
             .is_ok_and(|keys| keys.iter().any(|key| key.fingerprint == given));
         if !read_back {
             if let Err(failure) = locked.restore(&before) {
@@ -637,7 +637,7 @@ impl Local {
                 also_read.push(key.fingerprint);
                 continue;
             }
-            let trusted = trusted_on_file(&located).unwrap_or_default();
+            let trusted = located.trusted_keys().unwrap_or_default();
             let check = if trusted.contains(&key) {
                 KeyCheck::Known {
                     fingerprint: key.fingerprint.clone(),
@@ -675,7 +675,7 @@ impl Local {
             return unseen(check);
         }
         self.retire_superseded(&located.known_host);
-        let trusted = trusted_on_file(&located).unwrap_or_default();
+        let trusted = located.trusted_keys().unwrap_or_default();
         let known_types = trusted.iter().map(|key| key.key_type.clone()).collect::<Vec<_>>();
         let (key, asked) = match shown_key(&mut located, &known_types) {
             Ok(shown) => shown,
@@ -937,7 +937,7 @@ fn accept_asked(
     locked.keep(&mut record, &name, Said::Trusted(&[fingerprint.to_string()]))?;
     let before = locked.add_line(&line)?;
     // Read back as every connection reads it, or taken out again.
-    let read_back = trusted_on_file(&seen.located)
+    let read_back = seen.located.trusted_keys()
         .is_ok_and(|keys| keys.iter().any(|key| key.fingerprint == fingerprint));
     if !read_back {
         if let Err(failure) = locked.restore(&before) {
@@ -991,16 +991,6 @@ fn ask_about(
     })
 }
 
-/// The keys on file for where the Host goes now: those of the machine it was
-/// saved with, where its alias leads elsewhere.
-fn trusted_on_file(located: &Located) -> Result<Vec<HostKey>, Untrusted> {
-    let mut keys = trusted_keys(&located.known_host)?;
-    if let Some(same_machine) = &located.same_machine {
-        keys.retain(|key| same_machine.contains(&key.fingerprint));
-    }
-    Ok(keys)
-}
-
 impl Seen {
     /// The known_hosts name the Host's key is looked up under.
     fn name(&self) -> &str {
@@ -1012,7 +1002,7 @@ impl Seen {
 /// they are now.
 fn recheck(seen: &Seen) -> KeyCheck {
     let key = seen.key.clone();
-    match trusted_on_file(&seen.located) {
+    match seen.located.trusted_keys() {
         Ok(trusted) if trusted.contains(&key) => KeyCheck::Known {
             fingerprint: key.fingerprint,
             key_type: key.key_type,

@@ -428,6 +428,7 @@ mod tests {
             "phone_hub.revoke",
             "phone_hub.alert",
             "phone_hub.alert_rules",
+            "phone_hub.alert_told",
             "phone_hub.start_over",
             "phone_hub.team_create",
             "phone_hub.team_seal",

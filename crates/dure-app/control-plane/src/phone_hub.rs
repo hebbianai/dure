@@ -88,6 +88,7 @@ use crate::{BackendDispatchError, HmuxToolchainIdentity, ServiceState};
 use alerts::AlertOwner;
 use dure_agent_transcripts::TranscriptLocations;
 use dure_app::AgentIdV1;
+use dure_hub_protocol::push::PushId;
 use dure_phone_hub::agent_chat::BackendAgentChats;
 use dure_phone_hub::agent_read::AgentReads;
 use dure_phone_hub::alerts::{AgentFacts, Alert, AlertRules, Producer, Raised};
@@ -206,6 +207,9 @@ const WITHDRAW_CODE: &str = "phone_hub.withdraw_code";
 const DEVICES: &str = "phone_hub.devices";
 const REVOKE: &str = "phone_hub.revoke";
 const ALERT: &str = "phone_hub.alert";
+/// A computer asks a full Host's own hub which of its phones it told of one
+/// alert, so it does not tell them again (`alert_told.rs`, #2247).
+const ALERT_TOLD: &str = "phone_hub.alert_told";
 const START_OVER: &str = "phone_hub.start_over";
 /// The person turns team chat on or off for this computer (`team_switch`).
 const TEAM_LINK_SET: &str = "phone_hub.team_link";
@@ -233,7 +237,7 @@ const NO_SWITCH: &str = "phone_hub_host_hub_has_no_switch";
 const MOST_MUTED: usize = 4_096;
 
 /// The operations this service answers.
-pub(crate) const OPERATIONS: [&str; 19] = [
+pub(crate) const OPERATIONS: [&str; 20] = [
     STATUS,
     ENABLE,
     DISABLE,
@@ -243,6 +247,7 @@ pub(crate) const OPERATIONS: [&str; 19] = [
     DEVICES,
     REVOKE,
     ALERT,
+    ALERT_TOLD,
     START_OVER,
     TEAM_LINK_SET,
     TEAM_TRIAL,
@@ -622,7 +627,9 @@ impl PhoneHubService {
             let (registry, owner) = self.alert_owner().await?;
             let alert = Alert::from_screen(&request.event, request.provider)
                 .ok_or_else(|| BackendDispatchError::from("phone_hub_request_invalid"))?;
-            self.let_the_watch_look(&owner, &alert).await;
+            if let Some(subject) = &alert.about {
+                self.let_the_watch_look(&owner, subject.key.as_str()).await;
+            }
             let raised = owner
                 .raise(
                     registry,
@@ -630,6 +637,7 @@ impl PhoneHubService {
                     alert,
                     Producer::Screen,
                     AgentFacts::default(),
+                    &request.told_by_host,
                 )
                 .await;
             return match raised {
@@ -641,6 +649,11 @@ impl PhoneHubService {
                     Ok(json!({ "schemaVersion": 1 }))
                 }
             };
+        }
+        if operation == ALERT_TOLD {
+            let request: AlertToldRequest = parse(body)?;
+            let devices = self.told_of(&request).await?;
+            return Ok(json!({ "schemaVersion": 1, "devices": devices }));
         }
         let mut hosting = self.hosting.lock().await;
         let hosting = hosting.as_mut().ok_or_else(not_hosted)?;
@@ -662,8 +675,44 @@ impl PhoneHubService {
         answer
     }
 
-    /// While the watch runs, the screen's `alert` waits for it to look at
-    /// what the agent's Host on this computer shows now (design 4.1): the
+    /// Which of the phones a computer asks about have the alert from this hub.
+    /// None while its relay link is down: a phone that opened the alert could
+    /// not reach the agent here, and the computer's copy can. An alert this
+    /// hub has not told yet has its watch look at the agent first, as a
+    /// screen's does, and one being sent is waited for, together for three
+    /// quarters of a look's budget: the computer waits a whole one in all, and
+    /// an answer it no longer waits for tells it nothing.
+    async fn told_of(
+        &self,
+        request: &AlertToldRequest,
+    ) -> Result<Vec<String>, BackendDispatchError> {
+        let (_, owner) = self.alert_owner().await?;
+        let linked = self
+            .hosting
+            .lock()
+            .await
+            .as_ref()
+            .is_some_and(|hosting| hosting.link.status().registered);
+        if !linked {
+            return Ok(Vec::new());
+        }
+        let (event, devices) = (request.event_id.as_str(), request.devices.as_slice());
+        let told = async {
+            if owner.told_by_now(event, devices).len() < devices.len()
+                && let Some(key) = &request.session_id
+            {
+                self.let_the_watch_look(&owner, key.as_str()).await;
+            }
+            owner.told(event, devices).await
+        };
+        Ok(tokio::time::timeout(self.nudges.budget() * 3 / 4, told)
+            .await
+            .unwrap_or_else(|_| owner.told_by_now(event, devices)))
+    }
+
+    /// While the watch runs, the screen's alert about the agent `key`, and a
+    /// computer's question about one ([`Self::told_of`]), wait for it to look
+    /// at what the agent's Host on this computer shows now (design 4.1): the
     /// pass reads the session at once, and what the watch tells, with an
     /// approval's answer, goes first. The screen's alert then goes on as
     /// always, and finds that episode sent by its shared event id. Nothing
@@ -671,22 +720,17 @@ impl PhoneHubService {
     /// recorded or one the hub's own rules hold, the screen's alert tells.
     /// The wait is bounded by the probe's budget, and ends at once when no
     /// Host here has a state the watch can read.
-    async fn let_the_watch_look(&self, owner: &AlertOwner, alert: &Alert) {
-        let Some(subject) = &alert.about else {
-            return;
-        };
+    async fn let_the_watch_look(&self, owner: &AlertOwner, key: &str) {
         if !owner.watch_runs() {
             return;
         }
-        let key = subject.key.as_str();
-        let looked = owner.await_look(key);
+        let mut look = owner.await_look(key);
         let _ = tokio::time::timeout(self.nudges.budget(), async {
             if self.nudges.here(key).await == Some(true) {
-                let _ = looked.await;
+                look.looked().await;
             }
         })
         .await;
-        owner.stop_awaiting(key);
     }
 
     /// Hosts the team organizations by the route the hub now gives, and
@@ -1656,6 +1700,23 @@ struct AlertRequest {
     /// its prompts.
     #[serde(default)]
     provider: Option<String>,
+    /// The phones that have it from the agent's own Host, by device id: they
+    /// are not sent it again (#2247).
+    #[serde(default)]
+    told_by_host: Vec<String>,
+}
+
+/// One alert a computer is about to send, and the phones it would send it to,
+/// by their device ids here.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AlertToldRequest {
+    schema_version: u16,
+    event_id: String,
+    /// The phone's key for the agent it is about.
+    #[serde(default)]
+    session_id: Option<PushId>,
+    devices: Vec<String>,
 }
 
 trait Versioned {
@@ -1676,6 +1737,7 @@ versioned!(
     PairRequest,
     RevokeRequest,
     AlertRequest,
+    AlertToldRequest,
     AlertRulesRequest
 );
 

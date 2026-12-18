@@ -3,6 +3,7 @@ use crate::GitCheckoutReclaimHold;
 use crate::checkout_fixture::Repository;
 use crate::tests::git;
 use std::fs;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn build_output(checkout: &Path, bytes: usize) {
     fs::create_dir_all(checkout.join("target/debug")).unwrap();
@@ -10,7 +11,7 @@ fn build_output(checkout: &Path, bytes: usize) {
 }
 
 fn inspect(repository: &Repository) -> GitCheckoutStorage {
-    inspect_checkout_storage(&repository.root, &[], &AtomicBool::new(false)).unwrap()
+    inspect_checkout_storage(&repository.root, &[]).unwrap()
 }
 
 fn named<'a>(storage: &'a GitCheckoutStorage, name: &str) -> &'a GitCheckoutStorageEntry {
@@ -201,24 +202,71 @@ fn low_space_matches_the_shared_vectors() {
 }
 
 #[test]
-fn a_cancelled_inspection_stops_with_an_error() {
+fn a_stopped_walk_names_the_checkouts_it_did_not_measure() {
     let repository = Repository::new();
-    repository.finished_checkout("finished");
-    let error =
-        inspect_checkout_storage(&repository.root, &[], &AtomicBool::new(true)).unwrap_err();
-    assert_eq!(error.code, "storage_inspection_cancelled");
+    build_output(&repository.root, 256 * 1024);
+    let finished = repository.finished_checkout("finished");
+    build_output(&finished, 64 * 1024);
+
+    let storage = list_checkouts(&repository.root, &[])
+        .unwrap()
+        .measure(|| true);
+    assert_eq!(storage.repository_path, repository.root.to_string_lossy());
+    assert!(storage.volume.is_some(), "free space needs no walk");
+    assert_eq!(storage.checkouts, []);
+    assert_eq!(
+        storage.unmeasured,
+        [
+            GitCheckoutUnmeasured {
+                path: repository.root.to_string_lossy().into_owned(),
+                branch: Some("main".into()),
+                main: true,
+                build_output_at_least_bytes: 0,
+            },
+            GitCheckoutUnmeasured {
+                path: finished.to_string_lossy().into_owned(),
+                branch: Some("finished".into()),
+                main: false,
+                build_output_at_least_bytes: 0,
+            },
+        ],
+        "a worktree that was not walked is never offered for removal"
+    );
+    let wire = serde_json::to_value(&storage).unwrap();
+    assert_eq!(wire["unmeasured"][1]["main"], false);
+    assert_eq!(wire["unmeasured"][1]["branch"], "finished");
+    assert_eq!(wire["unmeasured"][1]["buildOutputAtLeastBytes"], 0);
+    assert!(
+        serde_json::to_value(inspect(&repository)).unwrap()["unmeasured"].is_null(),
+        "a whole inspection names none"
+    );
+}
+
+/// Every checkout is either measured or named, whenever the stop comes.
+#[test]
+fn a_walk_stopped_midway_loses_no_checkout() {
+    let repository = Repository::new();
+    for name in ["one", "two", "three", "four", "five", "six"] {
+        build_output(&repository.finished_checkout(name), 16 * 1024);
+    }
+    let listing = list_checkouts(&repository.root, &[]).unwrap();
+    for asked in [1, 5, 20] {
+        let count = AtomicUsize::new(0);
+        let storage = listing.measure(|| count.fetch_add(1, Ordering::Relaxed) >= asked);
+        assert_eq!(storage.checkouts.len() + storage.unmeasured.len(), 7);
+        assert!(!storage.unmeasured.is_empty(), "stopped after {asked}");
+        for entry in &storage.checkouts {
+            assert!(entry.main || entry.reclaim.is_some(), "{}", entry.path);
+        }
+    }
 }
 
 #[test]
 fn a_protected_project_inside_a_finished_worktree_holds_it() {
     let repository = Repository::new();
     let finished = repository.finished_checkout("finished");
-    let storage = inspect_checkout_storage(
-        &repository.root,
-        std::slice::from_ref(&finished),
-        &AtomicBool::new(false),
-    )
-    .unwrap();
+    let storage =
+        inspect_checkout_storage(&repository.root, std::slice::from_ref(&finished)).unwrap();
     let entry = named(&storage, "finished");
     assert_eq!(
         entry.reclaim.as_ref().unwrap().hold,

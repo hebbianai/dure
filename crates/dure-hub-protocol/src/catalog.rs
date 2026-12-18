@@ -492,6 +492,11 @@ pub struct HubCatalog {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub boxes: Vec<HubBox>,
+    /// Whether this computer takes [`crate::hello::HubRequest::HeldHostsV1`]
+    /// (#2247). Absent from an older one, which the phone never asks; an
+    /// older phone ignores it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held_hosts: bool,
 }
 
 /// The most boxes a catalog names ([`HubCatalog::boxes`]).
@@ -534,11 +539,15 @@ impl HubBox {
     }
 
     fn is_well_formed(&self) -> bool {
-        !self.box_id.is_empty()
-            && self.box_id.len() <= LONGEST_BOX_ID
+        is_box_id(&self.box_id)
             && self.account.host_key_fingerprints.len() <= MOST_BOX_KEYS
             && self.account.flaw().is_none()
     }
+}
+
+/// Whether `id` can name a box: the most a catalog carries of one.
+pub(crate) fn is_box_id(id: &str) -> bool {
+    (1..=LONGEST_BOX_ID).contains(&id.len())
 }
 
 impl HubCatalog {
@@ -554,22 +563,15 @@ impl HubCatalog {
 }
 
 /// [`HubCatalog::boxes`] as this build reads them: each box it can read and
-/// tell from another's account, in order, up to [`MOST_BOXES`]. Any other is
-/// left out, and a value that is no list reads as none, so what a newer
-/// computer says of its boxes never costs the phone its whole catalog.
+/// tell from another's account, in order, up to [`MOST_BOXES`].
 fn readable_boxes<'de, D>(deserializer: D) -> Result<Vec<HubBox>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
-    let serde_json::Value::Array(boxes) = serde_json::Value::deserialize(deserializer)? else {
-        return Ok(Vec::new());
-    };
-    Ok(boxes
-        .into_iter()
-        .filter_map(|named| serde_json::from_value::<HubBox>(named).ok())
-        .filter(HubBox::is_well_formed)
-        .take(MOST_BOXES)
-        .collect())
+    let mut boxes: Vec<HubBox> = frame::readable_entries(deserializer)?;
+    boxes.retain(HubBox::is_well_formed);
+    boxes.truncate(MOST_BOXES);
+    Ok(boxes)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1215,6 +1217,7 @@ mod tests {
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
             boxes: Vec::new(),
+            held_hosts: false,
         }
     }
 

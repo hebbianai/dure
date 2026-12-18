@@ -148,6 +148,7 @@ mod tests {
     fn empty_catalog() -> HubCatalog {
         HubCatalog {
             boxes: Vec::new(),
+            held_hosts: false,
             hub_catalog_version: HUB_CATALOG_VERSION,
             sessions: Vec::new(),
             unreachable: Vec::new(),

@@ -11,7 +11,7 @@ use crate::host_pass::HostPass;
 use crate::host_pass::tests::{FakeHosts, OTHER, RECOVERING};
 use crate::phone_hub::local_box::NudgedConversations;
 use crate::phone_hub::test_support::{attach_as, operation, relay, turn_on};
-use crate::phone_hub::{ALERT, PhoneHubService};
+use crate::phone_hub::{ALERT, ALERT_TOLD, DISABLE, PhoneHubService};
 use base64::Engine as _;
 use dure_app::{
     AgentManagerChoiceRecordV1, AgentManagerChoiceV1, AgentNativeTurnFailureV1,
@@ -341,29 +341,37 @@ impl Watched {
     /// as its loop does, once the watch dealt with it. The hub answers once
     /// the watch looked: its wait did not run out.
     async fn alert_as_the_loop_reads(&mut self, alert: Value) {
+        self.ask_as_the_loop_reads(ALERT, alert).await;
+    }
+
+    /// What the hub answers `body`, asked as [`Self::alert_as_the_loop_reads`]
+    /// alerts.
+    async fn ask_as_the_loop_reads(&mut self, asked: &str, body: Value) -> Value {
         let nudges = self.hosts.state.phone_hub.nudges();
         nudges.wait_long();
         let state = &self.hosts.state;
         let started = std::time::Instant::now();
         let dispatched = async {
-            operation(&state.phone_hub, ALERT, alert).await;
+            let answer = operation(&state.phone_hub, asked, body).await;
             assert!(
                 started.elapsed() < Duration::from_secs(30),
                 "the hub's wait ran out"
             );
+            answer
         };
         tokio::pin!(dispatched);
-        loop {
+        let answer = loop {
             tokio::select! {
-                _ = &mut dispatched => break,
+                answer = &mut dispatched => break answer,
                 () = nudges.nudged() => self
                     .pass
                     .read_nudged(state, &mut [&mut self.watch as &mut dyn HostReader], &nudges)
                     .await
                     .unwrap(),
             }
-        }
+        };
         self.watch.settled().await;
+        answer
     }
 
     /// The desktop app attaches as the hub's screen.
@@ -1748,6 +1756,67 @@ async fn the_screens_alert_about_a_new_agent_here_waits_for_the_watch() {
         [alert("approval", "a", "e1:attention:attention-1")]
     );
     assert_eq!(watched.hosts.probes(), [["a"]]);
+}
+
+/// A computer asks, before it alerts a phone about an agent here, whether the
+/// phone has that alert from this hub. The watch looks at the agent first, so
+/// the hub answers for an alert it was about to send, and only for the phones
+/// the push service took it for (#2247).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_computer_hears_which_phones_this_hub_told() {
+    let mut watched = Watched::new().await;
+    let approvals = watched.phone("bb", PushPreference::Approvals);
+    let all = watched.alerting().registry.load().unwrap()[0]
+        .device_id
+        .clone();
+    watched.hosts.add("a", OTHER).await;
+    watched.hosts.show("a", approval("e1", 0, "attention-1"));
+    let asked = |event: &str, key: &str, devices: &[&str]| {
+        json!({
+            "schemaVersion": 1, "eventId": event, "sessionId": key, "devices": devices,
+        })
+    };
+    let event = "hmux:a-session:e1:attention:attention-1";
+    let both = [all.as_str(), approvals.as_str(), "device_unknown"];
+    let told = watched
+        .ask_as_the_loop_reads(ALERT_TOLD, asked(event, "a-session", &both))
+        .await;
+    assert_eq!(told["devices"], json!([all, approvals]));
+    assert_eq!(watched.pushes.take().len(), 2, "its own alert went first");
+    let _ = watched.hosts.probes();
+    let again = asked(event, "a-session", &[&all]);
+    let told = operation(&watched.hosts.state.phone_hub, ALERT_TOLD, again.clone()).await;
+    assert_eq!(told["devices"], json!([all]));
+    assert!(watched.hosts.probes().is_empty(), "nothing is read again");
+
+    // A phone that takes approvals alone was not told of the finished turn.
+    watched.hosts.show("a", state("e1", 1, None));
+    let done = "hmux:a-session:e1:turn:1";
+    let told = watched
+        .ask_as_the_loop_reads(ALERT_TOLD, asked(done, "a-session", &both))
+        .await;
+    assert_eq!(told["devices"], json!([all]));
+    watched.pushes.take();
+
+    // Neither was anybody of an agent that is not here, nor of an alert the
+    // push service did not take: the computer sends those itself.
+    let elsewhere = asked("hmux:b-session:e1:turn:1", "b-session", &both);
+    let told = watched.ask_as_the_loop_reads(ALERT_TOLD, elsewhere).await;
+    assert_eq!(told["devices"], json!([]));
+    assert_eq!(watched.pushes.take(), []);
+    watched.pushes.status.store(503, Ordering::SeqCst);
+    watched.hosts.show("a", approval("e1", 1, "attention-2"));
+    let failed = "hmux:a-session:e1:attention:attention-2";
+    let told = watched
+        .ask_as_the_loop_reads(ALERT_TOLD, asked(failed, "a-session", &both))
+        .await;
+    assert_eq!(told["devices"], json!([]));
+
+    // With no relay link a phone could not open the agent here.
+    let hub = &watched.hosts.state.phone_hub;
+    operation(hub, DISABLE, json!({ "schemaVersion": 1 })).await;
+    let told = operation(hub, ALERT_TOLD, again).await;
+    assert_eq!(told["devices"], json!([]));
 }
 
 /// While the watch owes an agent its first look on a new home, which records

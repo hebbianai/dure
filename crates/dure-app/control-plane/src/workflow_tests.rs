@@ -1523,6 +1523,7 @@ async fn fixture_with_source_launch_authority(
         request_slots: Arc::new(Semaphore::new(1)),
         subscription_slots: Arc::new(Semaphore::new(1)),
         connection_slots: Arc::new(Semaphore::new(1)),
+        storage_inspection: Default::default(),
         shutdown: Notify::new(),
     };
     (
@@ -1821,6 +1822,7 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         request_slots: Arc::new(Semaphore::new(1)),
         subscription_slots: Arc::new(Semaphore::new(1)),
         connection_slots: Arc::new(Semaphore::new(1)),
+        storage_inspection: Default::default(),
         shutdown: Notify::new(),
     };
     (

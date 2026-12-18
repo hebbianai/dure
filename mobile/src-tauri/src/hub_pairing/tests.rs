@@ -184,6 +184,7 @@ fn serve(
 fn empty_catalog() -> HubCatalog {
     HubCatalog {
         boxes: Vec::new(),
+        held_hosts: false,
         hub_catalog_version: HUB_CATALOG_VERSION,
         layout: None,
         push_registration: Some(2),

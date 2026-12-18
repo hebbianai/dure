@@ -83,13 +83,7 @@ pub fn inspect_checkout_storage(
     repo: String,
     protected_roots: Vec<std::path::PathBuf>,
 ) -> Result<GitCheckoutStorage, GitCheckoutInstanceError> {
-    // Nothing cancels a walk the page asked for; it ends with the walk.
-    let never = std::sync::atomic::AtomicBool::new(false);
-    dure_git_checkout::inspect_checkout_storage(
-        std::path::Path::new(&repo),
-        &protected_roots,
-        &never,
-    )
+    dure_git_checkout::inspect_checkout_storage(std::path::Path::new(&repo), &protected_roots)
 }
 
 /// Remove the offered checkouts one by one, each re-checked first. Outcomes

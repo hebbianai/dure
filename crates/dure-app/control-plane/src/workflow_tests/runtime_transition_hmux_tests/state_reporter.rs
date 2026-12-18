@@ -161,6 +161,42 @@ pub(super) fn report_only_scheduled_work(hmux: &RealHmux, source: &WorkflowSessi
         );
     }
     // The Host publishes it once the turn's end settled.
+    await_agent_state(hmux, source, |state| state.scheduled_only);
+}
+
+/// Report what the managed Claude hook reports as Claude Code takes up the
+/// prompt of `turn`, such as a cron job's, as its reporter's `sequence`th
+/// ordered report: its UserPromptSubmit.
+pub(super) fn report_prompt_taken_up(
+    hmux: &RealHmux,
+    source: &WorkflowSessionGenerationV1,
+    sequence: u64,
+    turn: &str,
+) {
+    report_state(
+        hmux,
+        source,
+        hmux_client::AgentRuntimeActivity::Working,
+        hmux_client::AgentRuntimeAttention::None,
+        false,
+        None,
+        Detail {
+            causality: Some(hmux_client::AgentStateReportCausality {
+                sequence,
+                work_id: Some(turn.into()),
+            }),
+            ..Detail::default()
+        },
+    );
+}
+
+/// Waits up to five seconds until the agent state the Host publishes meets
+/// `published`.
+pub(super) fn await_agent_state(
+    hmux: &RealHmux,
+    source: &WorkflowSessionGenerationV1,
+    published: impl Fn(&hmux_client::AgentRuntimeStateDescriptor) -> bool,
+) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
         let observer = hmux_client::LocalSessionObserver::connect(
@@ -178,7 +214,7 @@ pub(super) fn report_only_scheduled_work(hmux: &RealHmux, source: &WorkflowSessi
             .agent_runtime_state
             .clone();
         observer.detach().unwrap();
-        if runtime.as_ref().is_some_and(|state| state.scheduled_only) {
+        if runtime.as_deref().is_some_and(&published) {
             return;
         }
         assert!(std::time::Instant::now() < deadline, "{runtime:?}");

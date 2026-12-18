@@ -186,9 +186,12 @@ impl ChatBackend for BackendChats {
                 .unwrap_or(Err(AgentConversationApiErrorV1::RequestInvalid))
                 .map_err(agent_conversation_api_error)
         });
-        let outcome = self
-            .runtime
-            .block_on(request_execution::execute(policy, permit, work));
+        let outcome = self.runtime.block_on(request_execution::execute(
+            policy,
+            permit,
+            std::future::pending(),
+            work,
+        ));
         execution_result(outcome).map_err(failure)
     }
 

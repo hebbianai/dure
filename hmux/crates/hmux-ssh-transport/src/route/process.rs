@@ -15,6 +15,9 @@ const STDERR_GRACE: Duration = Duration::from_millis(200);
 /// Upper bound on `ssh -G` output, which is a few kilobytes.
 const MAX_OUTPUT_BYTES: usize = 256 * 1024;
 pub(super) const POLL_INTERVAL: Duration = Duration::from_millis(5);
+/// How long a killed proxy may take to go.
+#[cfg(unix)]
+const END_GRACE: Duration = Duration::from_secs(1);
 
 /// Puts `command`'s child in a process group of its own, or on Windows gives
 /// it no console window.
@@ -180,6 +183,24 @@ fn read_whole(
 
 /// Ends a child that has not been reaped, with everything in its group.
 pub(super) fn end(child: &mut Child) {
+    kill(child);
+    let _ = child.wait();
+}
+
+/// [`end`], waiting no longer than [`END_GRACE`]. A proxy that runs as another
+/// user (`ProxyCommand sudo …`) can't be killed and only ends by itself, as its
+/// input does; it is reaped in the background then.
+#[cfg(unix)]
+pub(super) fn end_soon(mut child: Child) {
+    kill(&mut child);
+    if !ended_within(&mut child, END_GRACE) {
+        let _ = thread::Builder::new()
+            .name("hmux-ssh-route-reap".to_string())
+            .spawn(move || child.wait());
+    }
+}
+
+fn kill(child: &mut Child) {
     #[cfg(unix)]
     if let Ok(group) = libc::pid_t::try_from(child.id()) {
         // SAFETY: `killpg` has no memory-safety preconditions; the leader is
@@ -188,7 +209,19 @@ pub(super) fn end(child: &mut Child) {
     }
     #[cfg(not(unix))]
     let _ = child.kill();
-    let _ = child.wait();
+}
+
+/// Whether `child` is over, and reaped, within `limit`.
+#[cfg(unix)]
+fn ended_within(child: &mut Child, limit: Duration) -> bool {
+    let deadline = Instant::now() + limit;
+    while matches!(child.try_wait(), Ok(None)) {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(POLL_INTERVAL);
+    }
+    true
 }
 
 /// Reads `pipe` to its end on a thread of its own, into `buffer`.
@@ -310,6 +343,15 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(missing, "/nonexistent/ssh-keygen was not found");
+    }
+
+    /// What a proxy that can't be killed looks like: still there afterwards.
+    #[test]
+    fn a_child_that_stays_is_not_waited_for() {
+        let mut staying = shell("exec sleep 30").spawn().unwrap();
+        assert!(!ended_within(&mut staying, Duration::from_millis(50)));
+        staying.kill().unwrap();
+        assert!(ended_within(&mut staying, Duration::from_secs(5)));
     }
 
     #[test]

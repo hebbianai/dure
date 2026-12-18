@@ -311,18 +311,11 @@ impl HostKeyPolicy {
         port: u16,
         path: &Path,
     ) -> Result<Self, SshTransportError> {
-        Self::from_known_hosts_entry(&name_of(host, port), path)
-    }
-
-    /// [`Self::from_known_hosts_file`] for the keys filed under `name`, the
-    /// name OpenSSH looks them up under: a host's own `host` or `[host]:port`,
-    /// or a `HostKeyAlias`, which keeps one host's pins for a connection to
-    /// another of its addresses.
-    pub fn from_known_hosts_entry(name: &str, path: &Path) -> Result<Self, SshTransportError> {
+        let name = name_of(host, port);
         let before = known_hosts_metadata(path)?;
         // Port 22 makes russh match the name exactly as it is written.
         let keys =
-            russh::keys::known_hosts::known_host_keys_path(name, 22, path).map_err(|error| {
+            russh::keys::known_hosts::known_host_keys_path(&name, 22, path).map_err(|error| {
                 SshTransportError::KnownHosts {
                     detail: error.to_string(),
                 }
@@ -643,15 +636,16 @@ pub(crate) async fn connect_authenticated(
     Ok(session)
 }
 
-/// Refuses the machine that presented `fingerprint` where an alias leads
+/// Refuses the machine that presented `fingerprint` where a Host's alias leads
 /// elsewhere than the Host was saved with, unless that is the saved machine.
-/// No login has been tried there yet.
+/// No login has been tried there yet. A route that takes only the way there
+/// ([`SshRoute::PinnedAlias`]) leaves the machine to the pinned keys.
 fn require_saved_machine(
     config: &SshExecConfig,
     destination: &Destination,
     fingerprint: &str,
 ) -> Result<(), SshTransportError> {
-    let Some(alias) = config.route.alias() else {
+    let SshRoute::ConfigAlias { alias, .. } = &config.route else {
         return Ok(());
     };
     let saved = Saved::of(config);
@@ -1310,18 +1304,8 @@ mod tests {
 
         let error = HostKeyPolicy::from_known_hosts_file("other.example", 2222, &path).unwrap_err();
         assert_eq!(error.code(), "hmux_ssh_host_trust_unavailable");
-
-        // Another address of the server, pointed at its pins by its name.
-        let alias = HostKeyPolicy::from_known_hosts_entry("[server.example]:2222", &path).unwrap();
-        assert!(alias.accepts(&key.fingerprint(HashAlg::Sha256).to_string()));
-        for other in [
-            "server.example",
-            "[server.example]:22",
-            "[other.example]:2222",
-        ] {
-            let error = HostKeyPolicy::from_known_hosts_entry(other, &path).unwrap_err();
-            assert_eq!(error.code(), "hmux_ssh_host_trust_unavailable", "{other}");
-        }
+        let error = HostKeyPolicy::from_known_hosts_file("server.example", 22, &path).unwrap_err();
+        assert_eq!(error.code(), "hmux_ssh_host_trust_unavailable");
 
         #[cfg(unix)]
         {

@@ -43,15 +43,24 @@ pub(super) fn backend_home(
     name: &str,
     hmux: impl FnOnce(&Path) -> PathBuf,
 ) -> (PathBuf, PathBuf) {
+    backend_home_with(lab, name, hmux, &[])
+}
+
+/// [`backend_home`], whose backend starts with `environment` too.
+pub(super) fn backend_home_with(
+    lab: &Path,
+    name: &str,
+    hmux: impl FnOnce(&Path) -> PathBuf,
+    environment: &[(&str, &Path)],
+) -> (PathBuf, PathBuf) {
     let root = lab.join(name);
     fs::create_dir(&root).unwrap();
     fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
     let hmux = hmux(&root);
-    let started = output_with_recovery(&mut cli_command(
-        &root,
-        &hmux,
-        &["profiles", "list", "--json"],
-    ));
+    let started = output_with_recovery(
+        cli_command(&root, &hmux, &["profiles", "list", "--json"])
+            .envs(environment.iter().copied()),
+    );
     assert!(
         started.status.success(),
         "{name}: stdout={} stderr={}",

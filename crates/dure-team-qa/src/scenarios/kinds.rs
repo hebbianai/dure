@@ -6,7 +6,7 @@ use dure_hub_protocol::hello::{GitStatusWant, HubRequest, SourceControlAction};
 
 /// How many kinds [`existing_kinds`] covers: every kind but the team's four,
 /// and the one no build knows.
-pub const EXISTING_KINDS: usize = 38;
+pub const EXISTING_KINDS: usize = 39;
 
 /// One request of every kind that is not a team kind, with ids nothing has.
 #[must_use]
@@ -208,6 +208,14 @@ pub fn existing_kinds() -> Vec<HubRequest> {
             terminal_epoch: id(),
             read_through: 1,
         },
+        // It writes to the phone's own record: nobody without a phone's
+        // pairing may reach it.
+        HubRequest::HeldHostsV1 {
+            hosts: vec![dure_hub_protocol::held_hosts::HeldHost {
+                box_id: id(),
+                device_id: "device_qa".to_string(),
+            }],
+        },
     ]
 }
 
@@ -261,6 +269,7 @@ mod tests {
             HubRequest::SshKeyAnswerV1 { .. } => 35,
             HubRequest::StageSessionFileV2 { .. } => 36,
             HubRequest::MarkAgentReadV1 { .. } => 37,
+            HubRequest::HeldHostsV1 { .. } => 38,
             HubRequest::TeamQueryV1 { .. }
             | HubRequest::TeamCommandV1 { .. }
             | HubRequest::TeamWatchV1 { .. }

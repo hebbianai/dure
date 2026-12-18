@@ -446,14 +446,21 @@ impl<R: PhoneHubRequests> BackendHub<R> {
             .map(|answer| answer.revoked)
     }
 
-    /// Send an alert to the phones that accept its kind. A home without an
-    /// identity has none.
+    /// Send an alert to the phones that accept its kind, but those in
+    /// `told_by_host`, which have it from the agent's own Host (#2247). A home
+    /// without an identity has none.
     pub async fn alert(
         &self,
         event: &PushEvent,
         provider: Option<&str>,
+        told_by_host: &[String],
     ) -> Result<(), BackendHubError> {
-        let body = json!({ "event": event, "provider": provider });
+        let mut body = json!({ "event": event, "provider": provider });
+        // Only a backend that lists held Hosts ever names one, and an older
+        // one refuses the field.
+        if !told_by_host.is_empty() {
+            body["toldByHost"] = json!(told_by_host);
+        }
         match self.call::<Value>("phone_hub.alert", body).await {
             Err(error) if error.code() != Some(IDENTITY_ABSENT) => Err(error),
             _ => Ok(()),
@@ -719,8 +726,8 @@ mod tests {
                 Err(BackendHubError::failed("phone_hub_home_copied", "copied")),
             );
         let hub = hub(&script);
-        assert_eq!(hub.alert(&alert, None).await, Ok(()));
-        assert!(hub.alert(&alert, None).await.is_err(), "a copy is not empty");
+        assert_eq!(hub.alert(&alert, None, &[]).await, Ok(()));
+        assert!(hub.alert(&alert, None, &[]).await.is_err(), "a copy is not empty");
     }
 
     #[tokio::test]
@@ -743,6 +750,7 @@ mod tests {
                 redeemed: None,
                 alerts: None,
                 known_as: None,
+                held_hosts: Vec::new(),
             }])
         );
     }

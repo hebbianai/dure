@@ -273,7 +273,7 @@ pub fn filed_in(name: &str, file: &Path) -> bool {
 /// they can all be one machine's: with two keys of one type, as for a pool of
 /// servers, they are not. A key filed without its port says nothing about the
 /// machine on that port.
-pub fn keys_of_one_machine(name: &str, now: &KnownHost) -> Vec<String> {
+pub(super) fn keys_of_one_machine(name: &str, now: &KnownHost) -> Vec<String> {
     let named = KnownHost {
         entry: name.to_string(),
         entry_without_port: None,

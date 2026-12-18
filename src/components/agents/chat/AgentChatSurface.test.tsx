@@ -189,6 +189,50 @@ describe("AgentChatSurface", () => {
 		).toBeTruthy();
 	});
 
+	it("measures the list once its new rows are in place, never the rows before them", async () => {
+		const value = session();
+		if (!value.page) throw new Error("expected a timeline page");
+		const { page } = value;
+		const draw = (text: string) => (
+			<AgentChatSurface
+				session={{
+					...value,
+					page: {
+						...page,
+						liveText: [
+							{
+								streamId: "stream-1",
+								itemId: "live-1",
+								kind: "reasoning",
+								text,
+								turnId: null,
+								clientMessageId: null,
+								providerMessageId: "provider-live-1",
+								updatedAtMs: text.length,
+							},
+						],
+					},
+				}}
+			/>
+		);
+		const view = render(draw("I read"));
+		const measured: boolean[] = [];
+		vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(
+			function (this: Element) {
+				measured.push(Boolean(this.textContent?.includes("I read the caller")));
+				return 10_000;
+			},
+		);
+		view.rerender(draw("I read the caller"));
+		expect(measured.length).toBeGreaterThan(0);
+		expect(measured).not.toContain(false);
+
+		// The same measure offers the way back to a reader who is not there.
+		expect(
+			screen.queryByRole("button", { name: t("agents.chat.scrollToLatest") }),
+		).not.toBeNull();
+	});
+
 	it("announces transcript additions and initial connection states", () => {
 		const value = session();
 		const view = render(<AgentChatSurface session={value} />);

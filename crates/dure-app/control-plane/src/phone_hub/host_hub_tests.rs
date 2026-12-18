@@ -380,6 +380,7 @@ async fn a_hosts_own_hub_takes_the_persons_choices_from_a_computer() {
             server: None,
             key: Some(&sender.key),
             sender: Some(sender),
+            told_by_host: &[],
         })
     };
     assert_eq!(notice(&from("agent-1")), PhonePart::NotSent("muted"));

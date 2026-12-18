@@ -683,12 +683,14 @@ impl PhoneHost for InAppHub<'_> {
         &self,
         event: dure_phone_hub::push::PushEvent,
         provider: Option<&str>,
+        told_by_host: &[String],
     ) -> Result<(), String> {
         dure_phone_hub::push::send_agent_notification(
             self.registry()?,
             Arc::new(push_service()?),
             event,
             provider,
+            told_by_host,
         )
         .await
     }
@@ -756,9 +758,10 @@ mod tests {
                 notice: notice.into(),
                 key: key.map(str::to_string),
                 text: text.into(),
+                on_host: None,
             };
         assert_eq!(
-            relayed("build box", "n.1", Some("agent-1"), "done").body(),
+            relayed("build box", "n.1", Some("agent-1"), "done").body(&[]),
             Some(serde_json::json!({
                 "schemaVersion": 1,
                 "text": "done",
@@ -766,8 +769,13 @@ mod tests {
             }))
         );
         assert_eq!(
-            relayed("build box", "n.1", None, "done").body().unwrap()["origin"],
+            relayed("build box", "n.1", None, "done").body(&[]).unwrap()["origin"],
             serde_json::json!({ "server": "build box", "notice": "n.1" })
+        );
+        let told = ["phone-1".to_string()];
+        assert_eq!(
+            relayed("build box", "n.1", None, "done").body(&told).unwrap()["origin"],
+            serde_json::json!({ "server": "build box", "notice": "n.1", "toldByHost": ["phone-1"] })
         );
         for refused in [
             relayed("", "n.1", None, "done"),
@@ -779,7 +787,7 @@ mod tests {
             relayed("build box", "n.1", None, ""),
             relayed("build box", "n.1", None, &"x".repeat(1_121)),
         ] {
-            assert_eq!(refused.body(), None);
+            assert_eq!(refused.body(&[]), None);
         }
         assert!(
             serde_json::from_value::<HubRelayedNotice>(serde_json::json!({
@@ -1759,6 +1767,10 @@ pub struct HubRelayedNotice {
     #[serde(default)]
     key: Option<String>,
     text: String,
+    /// The Host the sender runs on, whose own phone hub may have told a phone
+    /// of it already (#2247).
+    #[serde(default)]
+    on_host: Option<super::host_hub::OnHost>,
 }
 
 /// The longest notice text the backend reads, before its code points are
@@ -1796,8 +1808,9 @@ pub fn hub_shown_server_name(name: String) -> Option<String> {
 impl HubRelayedNotice {
     /// The request's body, when something is left of the server's name, the
     /// ids are short push ids and the text is within the size the backend
-    /// reads. The backend checks the text's characters.
-    fn body(&self) -> Option<serde_json::Value> {
+    /// reads. The backend checks the text's characters. `told_by_host` are the
+    /// phones that have it from the server, by device id.
+    fn body(&self, told_by_host: &[String]) -> Option<serde_json::Value> {
         let id = |value: &str| {
             value.len() <= 64
                 && dure_hub_protocol::push::PushId::try_from(value.to_string()).is_ok()
@@ -1811,6 +1824,10 @@ impl HubRelayedNotice {
             let mut origin = serde_json::json!({ "server": server, "notice": self.notice });
             if let Some(key) = &self.key {
                 origin["key"] = serde_json::json!(key);
+            }
+            // An older backend refuses the field, and none lists held Hosts.
+            if !told_by_host.is_empty() {
+                origin["toldByHost"] = serde_json::json!(told_by_host);
             }
             serde_json::json!({ "schemaVersion": 1, "text": self.text, "origin": origin })
         })
@@ -1832,7 +1849,19 @@ pub async fn hub_relay_notice(
     app: tauri::AppHandle,
     notice: HubRelayedNotice,
 ) -> Result<Option<u64>, String> {
-    let Some(body) = notice.body() else {
+    let route = app.state::<HubState>().host.current().route;
+    let told = phones::told_by_host(
+        &phones::AppHubs(&app),
+        route,
+        notice.on_host.as_ref(),
+        phones::AskedAlert {
+            kind: dure_hub_protocol::push::PushKind::Message,
+            event_id: &format!("notify:{}", notice.notice),
+            key: notice.key.as_deref(),
+        },
+    )
+    .await;
+    let Some(body) = notice.body(&told) else {
         return Err("The relayed notice is invalid".into());
     };
     app.state::<crate::dure_backend_transport::DureBackendTransportState>()
@@ -1847,16 +1876,25 @@ pub async fn hub_relay_notice(
         .map_err(|error| error.code().to_owned())
 }
 
-/// Send one agent's alert to the paired phones (`push.rs`).
+/// Send one agent's alert to the paired phones (`push.rs`), but those that
+/// have it from the Host the agent runs on already (`on_host`, #2247).
 #[tauri::command]
 pub async fn hub_push_agent_notification(
     app: tauri::AppHandle,
     event: dure_phone_hub::push::PushEvent,
     provider: Option<String>,
+    on_host: Option<super::host_hub::OnHost>,
 ) {
     // Sent outside the host task, so it reads the route itself.
     let route = app.state::<HubState>().host.current().route;
-    phones::alert(&phones::AppHubs(&app), route, event, provider.as_deref()).await;
+    phones::alert(
+        &phones::AppHubs(&app),
+        route,
+        event,
+        provider.as_deref(),
+        on_host.as_ref(),
+    )
+    .await;
 }
 
 #[tauri::command]
