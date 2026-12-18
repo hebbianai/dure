@@ -192,7 +192,7 @@ fn sync_file(source: &Path, destination: &Path) -> Result<bool, String> {
         destination,
         &mut transaction,
         &mut FaultInjection::default(),
-        || Ok(()),
+        |_, _| Ok(()),
     )?;
     transaction.commit()?;
     Ok(changed)

@@ -147,9 +147,17 @@ pub struct PreparedProviderProfileLaunch {
     directory_device: u64,
     directory_inode: u64,
     environment: ProviderStateEnvironment,
+    unrefreshed: Option<String>,
 }
 
 impl PreparedProviderProfileLaunch {
+    /// Why the account starts with the settings files it had, the first time
+    /// since they were last written. It names the failed step and the system's
+    /// error, never a path or a setting.
+    pub fn unrefreshed(&self) -> Option<&str> {
+        self.unrefreshed.as_deref()
+    }
+
     pub fn directory(&self) -> &Path {
         &self.directory
     }
@@ -1231,7 +1239,7 @@ fn atomic_sync_regular_file(
     destination: &Path,
     transaction: &mut OverlayTransaction,
     fault: &mut FaultInjection,
-    pre_publish: impl FnOnce() -> Result<(), String>,
+    keep: impl FnOnce(&Path, &Path) -> Result<(), String>,
 ) -> Result<bool, String> {
     require_canonical_entry(source, false)?;
     let mut source_file = File::open(source).map_err(|error| {
@@ -1276,7 +1284,8 @@ fn atomic_sync_regular_file(
             }
             Ok(())
         },
-        pre_publish,
+        || Ok(()),
+        keep,
     )
 }
 
@@ -1346,6 +1355,28 @@ fn atomic_replace_regular_file(
     write_staged: impl FnOnce(&mut File) -> Result<(), String>,
     pre_publish: impl FnOnce() -> Result<(), String>,
 ) -> Result<bool, String> {
+    let keep = |_: &Path, _: &Path| Ok(());
+    atomic_replace_keeping(
+        destination,
+        transaction,
+        fault,
+        write_staged,
+        pre_publish,
+        keep,
+    )
+}
+
+/// [`atomic_replace_regular_file`], which shows `keep` the file it is about to
+/// replace and the one that takes its place, each under a name of its own.
+/// Nothing is replaced when `keep` fails.
+fn atomic_replace_keeping(
+    destination: &Path,
+    transaction: &mut OverlayTransaction,
+    fault: &mut FaultInjection,
+    write_staged: impl FnOnce(&mut File) -> Result<(), String>,
+    pre_publish: impl FnOnce() -> Result<(), String>,
+    keep: impl FnOnce(&Path, &Path) -> Result<(), String>,
+) -> Result<bool, String> {
     let destination_exists = match std::fs::symlink_metadata(destination) {
         Ok(metadata) => {
             if metadata.file_type().is_symlink() || !metadata.is_file() {
@@ -1410,6 +1441,11 @@ fn atomic_replace_regular_file(
             let _ = std::fs::remove_file(&temporary);
             return Err(unwritable("backup prior managed file", error));
         }
+        if let Err(error) = keep(&backup, &temporary) {
+            let _ = std::fs::remove_file(&temporary);
+            let _ = std::fs::remove_file(&backup);
+            return Err(error);
+        }
         if let Err(error) = fault
             .disk
             .check(DiskStep::Publish)
@@ -1432,13 +1468,20 @@ fn atomic_replace_regular_file(
     Ok(true)
 }
 
+struct PreparedOverlay {
+    /// The entries this preparation published.
+    published: Vec<String>,
+    /// See [`PreparedProviderProfileLaunch::unrefreshed`].
+    unrefreshed: Option<String>,
+}
+
 fn prepare_reviewed_overlay(
     home: &Path,
     account_directory: &Path,
     policy: &OverlayPolicy,
     mut fault: FaultInjection,
     codex_notify_script: Option<&str>,
-) -> Result<Vec<String>, String> {
+) -> Result<PreparedOverlay, String> {
     let account_root = require_owned_real_directory(
         account_directory.parent().ok_or_else(|| {
             typed_error(
@@ -1564,8 +1607,8 @@ fn prepare_reviewed_overlay(
         );
     }
     // A refusal drops the transaction, which unpublishes this call's links.
-    let mut created = shared.into_linked()?;
-    match refresh_spawn_files(
+    let mut published = shared.into_linked()?;
+    let unrefreshed = match refresh_spawn_files(
         home,
         &canonical,
         &account_directory,
@@ -1574,30 +1617,39 @@ fn prepare_reviewed_overlay(
         &mut fault,
     ) {
         Ok(refreshed) => {
-            created.extend(refreshed);
+            published.extend(refreshed);
             unrefreshed::clear(&account_directory);
+            None
         }
-        // Not up to date is better than not started, as long as the account
-        // has every settings file the home has. Without one it would start
-        // without the person's own rules.
+        // Not up to date is better than not started.
         Err(error)
             if error.starts_with(UNWRITABLE)
-                && has_settings_of(&canonical, &account_directory, policy) =>
+                && starts_as_it_is(&canonical, &account_directory, policy) =>
         {
-            let _ = unrefreshed::report(&account_directory, policy.credential_label, &error);
+            unrefreshed::first(&account_directory).then_some(error)
         }
         Err(error) => return Err(error),
-    }
+    };
     transaction.commit()?;
-    Ok(created)
+    Ok(PreparedOverlay {
+        published,
+        unrefreshed,
+    })
 }
 
-fn has_settings_of(canonical: &Path, account_directory: &Path, policy: &OverlayPolicy) -> bool {
-    let has = |directory: &Path, name| std::fs::symlink_metadata(directory.join(name)).is_ok();
-    policy
-        .settings_files
-        .iter()
-        .all(|file| has(account_directory, file.name) || !has(canonical, file.name))
+/// Whether the account can start on the files it has. Each must be a real file
+/// of this user, as a refresh requires. And it must have every settings file
+/// the home has, or it would start without the person's own rules.
+fn starts_as_it_is(canonical: &Path, account_directory: &Path, policy: &OverlayPolicy) -> bool {
+    let exists = |path: &Path| std::fs::symlink_metadata(path).is_ok();
+    policy.spawn_sync_files.iter().all(|name| {
+        let own = account_directory.join(name);
+        if exists(&own) {
+            return require_canonical_entry(&own, false).is_ok();
+        }
+        let is_settings = policy.settings_files.iter().any(|file| file.name == *name);
+        !is_settings || !exists(&canonical.join(name))
+    })
 }
 
 /// Writes the account's spawn-synced files again from the provider's home and
@@ -1626,10 +1678,7 @@ fn refresh_spawn_files(
                 continue;
             }
             let destination = account_directory.join(name);
-            let keep = || match read_owned_file(&source)? {
-                Some((next, _)) => keeper.before_replacing(name, &next),
-                None => Ok(()),
-            };
+            let keep = |replaced: &Path, next: &Path| keeper.before_replacing(name, replaced, next);
             if atomic_sync_regular_file(&source, &destination, &mut transaction, fault, keep)? {
                 written.push((*name).to_string());
             }
@@ -1665,7 +1714,7 @@ fn prepare_codex_overlay(
     account_directory: &Path,
     fail_after: Option<usize>,
     notify_script: Option<&str>,
-) -> Result<Vec<String>, String> {
+) -> Result<PreparedOverlay, String> {
     prepare_reviewed_overlay(
         home,
         account_directory,
@@ -1709,8 +1758,8 @@ fn sync_codex_overlay_config(
 ) -> Result<bool, String> {
     let path = account_directory.join("config.toml");
     let canonical_path = home.join(".codex/config.toml");
-    let canonical = read_owned_file(&canonical_path)?;
-    let previous = read_owned_file(&path)?;
+    let canonical = read_settings_file(&canonical_path)?;
+    let previous = read_settings_file(&path)?;
     let current = previous
         .as_ref()
         .map_or(&[][..], |(content, _)| content.as_slice());
@@ -1773,16 +1822,14 @@ fn sync_codex_overlay_config(
             file.write_all(if unchanged { current } else { &next })
                 .map_err(|error| unwritable("write Codex config temporary", error))
         },
-        || {
-            validate_sources()?;
-            keeper.before_replacing("config.toml", &next)
-        },
+        validate_sources,
+        |replaced, next| keeper.before_replacing("config.toml", replaced, next),
     )
 }
 
 /// Read only an owned regular file; pin its generation across composition so a
 /// provider's concurrent approval write is not silently replaced by stale data.
-fn read_owned_file(path: &Path) -> Result<Option<(Vec<u8>, FileGeneration)>, String> {
+fn read_settings_file(path: &Path) -> Result<Option<(Vec<u8>, FileGeneration)>, String> {
     if !canonical_entry_exists(path)? {
         return Ok(None);
     }
@@ -1955,8 +2002,8 @@ fn prepare_claude_overlay(
     home: &Path,
     account_directory: &Path,
     fail_after: Option<usize>,
-) -> Result<Vec<String>, String> {
-    let created = prepare_reviewed_overlay(
+) -> Result<PreparedOverlay, String> {
+    let prepared = prepare_reviewed_overlay(
         home,
         account_directory,
         &CLAUDE_OVERLAY_POLICY,
@@ -1964,7 +2011,7 @@ fn prepare_claude_overlay(
         None,
     )?;
     converge_optional_claude_state(home, account_directory.parent(), Some(account_directory));
-    Ok(created)
+    Ok(prepared)
 }
 
 fn converge_default_claude_state(home: &Path, account_root: &Path) {
@@ -2041,22 +2088,25 @@ pub fn prepare_managed_provider_profile_with_codex_notify(
         );
         return provider_default_state_environment(provider);
     };
-    prepare_provider_profile_directory(
+    if let Some(reason) = prepare_provider_profile_directory(
         provider,
         Path::new(home),
         &account_directory,
         codex_notify_command,
-    )?;
+    )? {
+        eprintln!("{provider} account started with the settings files it had: {reason}");
+    }
     provider_state_environment(provider, home, account_directory)
 }
 
 /// Converge one already-authorized provider profile immediately before exec.
+/// Returns why its settings files stayed as they were, when they did.
 fn prepare_provider_profile_directory(
     provider: &str,
     home: &Path,
     account_directory: &Path,
     codex_notify_command: Option<&str>,
-) -> Result<Vec<String>, String> {
+) -> Result<Option<String>, String> {
     // A provider that keeps the account's login in its folder starts only
     // while no other user can read that login.
     if let Some(invocation) = dure_app::provider_account_invocation_v1(provider) {
@@ -2067,8 +2117,9 @@ fn prepare_provider_profile_directory(
     match provider {
         "codex" => prepare_codex_overlay(home, account_directory, None, codex_notify_command),
         "claude" => prepare_claude_overlay(home, account_directory, None),
-        _ => Ok(Vec::new()),
+        _ => return Ok(None),
     }
+    .map(|prepared| prepared.unrefreshed)
 }
 
 /// Converge one authorized profile and return the exact environment for exec.
@@ -2100,7 +2151,8 @@ pub fn prepare_provider_profile_launch(
             format!("inspect profile directory: {error}"),
         )
     })?;
-    prepare_provider_profile_directory(provider, platform_home, &before, codex_notify_command)?;
+    let unrefreshed =
+        prepare_provider_profile_directory(provider, platform_home, &before, codex_notify_command)?;
     let after = require_owned_real_directory(account_directory, "profile directory")?;
     let after_metadata = std::fs::symlink_metadata(&after).map_err(|error| {
         typed_error(
@@ -2126,25 +2178,16 @@ pub fn prepare_provider_profile_launch(
         directory_device: after_metadata.dev(),
         directory_inode: after_metadata.ino(),
         environment,
+        unrefreshed,
     })
 }
 
-/// Compatibility command used by legacy PTY launches. Managed Hosts call
-/// `prepare_managed_provider_profile` in the backend immediately before spawn.
-pub fn ensure_overlay(
-    provider: &str,
-    home: &str,
-    account_dir: &str,
-) -> Result<Vec<String>, String> {
-    ensure_overlay_with_codex_notify(provider, home, account_dir, None)
-}
-
-pub fn ensure_overlay_with_codex_notify(
+fn ensure_overlay_with_codex_notify(
     provider: &str,
     home: &str,
     account_dir: &str,
     codex_notify_command: Option<&str>,
-) -> Result<Vec<String>, String> {
+) -> Result<(), String> {
     let account_directory = resolve_account_directory(
         provider,
         home,
@@ -2158,7 +2201,8 @@ pub fn ensure_overlay_with_codex_notify(
             Path::new(home),
             &account_directory,
             codex_notify_command,
-        ),
+        )
+        .map(drop),
         _ => Err(format!("unsupported overlay provider: {provider}")),
     }
 }
@@ -2168,7 +2212,7 @@ fn prepare_codex_overlay_for_test(
     home: &Path,
     account_directory: &Path,
     fail_after: Option<usize>,
-) -> Result<Vec<String>, String> {
+) -> Result<PreparedOverlay, String> {
     prepare_codex_overlay(home, account_directory, fail_after, None)
 }
 

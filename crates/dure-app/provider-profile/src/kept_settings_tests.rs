@@ -379,6 +379,22 @@ fn settings_saved_while_the_home_has_no_file_stay_the_accounts_own() {
     }
 }
 
+/// The account keeps the last values while the home has no file. They are
+/// still the home's, so their going later is no loss.
+#[test]
+fn settings_from_the_home_stay_its_own_while_it_has_no_file() {
+    let account = Account::new("codex");
+    let shared = account.shared("config.toml");
+    std::fs::write(&shared, "model = 'fixture'\n").unwrap();
+    account.launch();
+    std::fs::remove_file(&shared).unwrap();
+    account.launch();
+    account.launch();
+    std::fs::write(&shared, "model = 'next'\n").unwrap();
+    account.launch();
+    assert!(account.kept("config.toml").is_empty());
+}
+
 #[test]
 fn every_settings_file_of_both_providers_is_kept() {
     for (provider, name, shared, own) in [

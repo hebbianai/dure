@@ -12,7 +12,7 @@
 
 use super::{
     DiskFault, DiskStep, FaultInjection, OverlayTransaction, atomic_replace_regular_file,
-    is_managed_notify, read_owned_file, unwritable,
+    is_managed_notify, read_settings_file, unwritable,
 };
 use chrono::{DateTime, NaiveDateTime, TimeDelta, Utc};
 use serde_json::Value;
@@ -129,7 +129,7 @@ impl SettingsFile {
 
     /// The settings of the file at `path`, none when there is no such file.
     fn read(&self, path: &Path) -> Result<Settings, String> {
-        Ok(read_owned_file(path)?
+        Ok(read_settings_file(path)?
             .map(|(content, _)| self.settings(&content))
             .unwrap_or_default())
     }
@@ -197,35 +197,41 @@ pub(super) struct SettingsKeeper<'a> {
 
 impl<'a> SettingsKeeper<'a> {
     pub(super) fn open(files: &'a [SettingsFile], directory: &'a Path, disk: DiskFault) -> Self {
-        let recorded = read_owned_file(&directory.join(RECORD_FILE))
-            .ok()
-            .flatten()
-            .and_then(|(content, _)| serde_json::from_slice(&content).ok())
-            .unwrap_or_default();
         Self {
             files,
             directory,
-            recorded,
+            recorded: read_record(&directory.join(RECORD_FILE)),
             kept: Vec::new(),
             disk,
         }
     }
 
     /// Keeps the account's `name` when it holds a setting that isn't in `next`
-    /// and didn't come from the home. Runs right before the file is replaced,
-    /// so a copy that can't be made leaves the file where it is.
-    pub(super) fn before_replacing(&mut self, name: &str, next: &[u8]) -> Result<(), String> {
+    /// and didn't come from the home. `replaced` is the file about to be
+    /// replaced and `next` the one that takes its place, so a copy that can't
+    /// be made leaves the file where it is.
+    pub(super) fn before_replacing(
+        &mut self,
+        name: &str,
+        replaced: &Path,
+        next: &Path,
+    ) -> Result<(), String> {
         let Some(file) = self.files.iter().find(|file| file.name == name) else {
             return Ok(());
         };
-        let path = self.directory.join(name);
+        let next = file.read(next)?;
         // What can't be read can't be compared, so it counts as a loss.
         let current = file
-            .read(&path)
+            .read(replaced)
             .unwrap_or_else(|_| Settings::from([UNREADABLE.to_string()]));
-        let mut lost = &current - &file.settings(next);
+        let mut lost = &current - &next;
         if let Some(from_home) = self.recorded.get(name) {
             lost = &lost - from_home;
+            // A launch that ends before [`Self::finish`] must not leave a
+            // record of what the home had before this.
+            if !from_home.is_subset(&next) {
+                let _ = std::fs::remove_file(self.directory.join(RECORD_FILE));
+            }
         }
         if lost.is_empty() {
             return Ok(());
@@ -242,8 +248,8 @@ impl<'a> SettingsKeeper<'a> {
             None => self
                 .disk
                 .check(DiskStep::Keep)
-                .and_then(|()| std::fs::hard_link(&path, &kept))
-                .map(|()| self.kept.push((path, kept))),
+                .and_then(|()| std::fs::hard_link(replaced, &kept))
+                .map(|()| self.kept.push((self.directory.join(name), kept))),
         }
         .map_err(|error| unwritable("keep the replaced settings file", error))
     }
@@ -253,15 +259,18 @@ impl<'a> SettingsKeeper<'a> {
     pub(super) fn finish(self, canonical: &Path) {
         let mut record = BTreeMap::new();
         for file in self.files {
-            let home = file.read(&canonical.join(file.name)).unwrap_or_default();
-            let recorded = self.recorded.get(file.name).cloned().unwrap_or_default();
-            let from_home: Settings = file
+            let published = file
                 .read(&self.directory.join(file.name))
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|setting| home.contains(setting) || recorded.contains(setting))
-                .collect();
-            record.insert(file.name.to_string(), from_home);
+                .unwrap_or_default();
+            // While the home has no such file, the account keeps the values it
+            // had from there, and they are still not the person's.
+            let home = read_settings_file(&canonical.join(file.name))
+                .ok()
+                .flatten()
+                .map(|(content, _)| file.settings(&content))
+                .or_else(|| self.recorded.get(file.name).cloned())
+                .unwrap_or_default();
+            record.insert(file.name.to_string(), &published & &home);
 
             let copies = file.kept_copies(self.directory);
             for (_, copy) in copies.iter().rev().skip(KEPT_COPIES) {
@@ -269,30 +278,46 @@ impl<'a> SettingsKeeper<'a> {
                 let _ = std::fs::remove_file(copy);
             }
         }
-        if record != self.recorded {
-            let path = self.directory.join(RECORD_FILE);
-            // An old record could pass a person's setting off as the home's.
-            // Without one, the next launch only keeps more.
-            if save(&path, &record).is_err() {
-                let _ = std::fs::remove_file(&path);
-            }
-        }
+        self.record(&record);
     }
 
     /// The launch's files were put back: a copy of one that is in its place
     /// again goes. Where another session has saved since, the copy stays.
     pub(super) fn undo(self) {
-        for (path, kept) in self.kept {
+        for (path, kept) in &self.kept {
             let identity = |path: &Path| {
                 std::fs::symlink_metadata(path)
                     .map(|metadata| (metadata.dev(), metadata.ino()))
                     .ok()
             };
-            if identity(&path) == identity(&kept) {
-                let _ = std::fs::remove_file(&kept);
+            if identity(path) == identity(kept) {
+                let _ = std::fs::remove_file(kept);
             }
         }
+        self.record(&self.recorded);
     }
+
+    /// Saves `record`, unless the account has it already. An old one could
+    /// pass a person's setting off as the home's, so one that can't be saved
+    /// is removed. Without a record the next launch only keeps more.
+    fn record(&self, record: &BTreeMap<String, Settings>) {
+        let path = self.directory.join(RECORD_FILE);
+        if *record == read_record(&path) {
+            return;
+        }
+        if save(&path, record).is_err() {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+/// The record at `path`, empty when there is none that can be read.
+fn read_record(path: &Path) -> BTreeMap<String, Settings> {
+    read_settings_file(path)
+        .ok()
+        .flatten()
+        .and_then(|(content, _)| serde_json::from_slice(&content).ok())
+        .unwrap_or_default()
 }
 
 fn save(path: &Path, record: &BTreeMap<String, Settings>) -> Result<(), String> {
