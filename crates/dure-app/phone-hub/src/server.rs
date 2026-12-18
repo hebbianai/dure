@@ -980,13 +980,14 @@ impl LiveConnections {
         }
     }
 
-    /// Whether the connection is there and the hub is not ending it.
+    /// Whether the connection is there and the hub is ending neither it nor all.
     fn serves(&self, id: usize) -> bool {
         let entries = self
             .entries
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        entries.iter().any(|entry| entry.id == id && !entry.let_go)
+        !self.closed.load(Ordering::Acquire)
+            && entries.iter().any(|entry| entry.id == id && !entry.let_go)
     }
 
     fn is_ending(&self, id: usize) -> bool {
@@ -2666,6 +2667,13 @@ mod tests {
         assert!(!of_removed.says_so() && of_left.says_so());
         drop(left);
         assert!(!of_left.says_so());
+
+        // Nor once the hub is turned off.
+        let (_three, stays) = dial("device-3");
+        let of_stays = stays.still_asked();
+        assert!(of_stays.says_so());
+        connections.close_all();
+        assert!(!of_stays.says_so());
     }
 
     /// What a connection has open elsewhere is let go without the list's lock: the

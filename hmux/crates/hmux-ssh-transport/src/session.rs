@@ -659,10 +659,6 @@ pub(crate) async fn open_exec(
     // ONLCR would rewrite \n inside a frame payload, ^C would be interpreted
     // rather than delivered, and the 8-bit-clean byte stream the frame codec
     // requires would be gone. An exec channel without a PTY is a raw pipe.
-    config
-        .still_wanted
-        .or_refuse()
-        .map_err(OpenExecError::Exec)?;
     let (channel, events) = start_exec(channel, config)
         .await
         .map_err(OpenExecError::Exec)?;
@@ -1039,6 +1035,10 @@ async fn start_exec(
     mut channel: russh::Channel<Msg>,
     config: &SshExecConfig,
 ) -> Result<(russh::Channel<Msg>, Vec<ChannelEvent>), SshTransportError> {
+    if let Err(given_up) = config.still_wanted.or_refuse() {
+        let _ = channel.close().await;
+        return Err(given_up);
+    }
     channel
         .exec(true, config.command.as_bytes())
         .await

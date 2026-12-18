@@ -582,7 +582,14 @@ fn a_connection_nobody_wants_signs_in_to_no_jump_host() {
         "hmux_ssh_not_wanted"
     );
 
-    let slow = scripted_ssh(lab.directory.path(), "sleep 0.6; exec ssh \"$@\"");
+    let asked = lab.path("asked");
+    let slow = scripted_ssh(
+        lab.directory.path(),
+        &format!(
+            "echo \"$*\" >> '{}'; sleep 0.6; exec ssh \"$@\"",
+            asked.display()
+        ),
+    );
     let reason = loop {
         let began = Instant::now();
         let wanted = move || began.elapsed() < Duration::from_millis(250);
@@ -596,8 +603,10 @@ fn a_connection_nobody_wants_signs_in_to_no_jump_host() {
         }
     };
     assert_eq!(reason, "given up");
-    // The look-up goes on by itself for a while. A login would come right after it.
+    // The look-up goes on by itself for a while. The way there would come right after.
     thread::sleep(Duration::from_millis(1_500));
+    let asked = std::fs::read_to_string(asked).unwrap();
+    assert!(asked.contains("-G") && !asked.contains("-W"), "{asked}");
     assert_eq!(lab.logins(), 0);
 }
 

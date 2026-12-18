@@ -340,8 +340,8 @@ fn a_paste_the_session_does_not_take_leaves_no_folder() {
 
 const PHONE_REMOVED: &str = "(session_file_phone_removed)";
 
-/// A picture that was read whole when its phone was removed is saved nowhere: not
-/// here, not on a server, and not for an older phone.
+/// A removed phone's picture is saved nowhere: not here, not on a server, and not for
+/// an older phone.
 #[test]
 fn the_paste_of_a_removed_phone_is_not_saved() {
     use crate::host::remote_box_tests::REMOTE_BOX;
