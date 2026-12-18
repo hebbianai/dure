@@ -1,0 +1,573 @@
+//! Made-up conversations in temporary homes only.
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::process::{Child, Command, Stdio};
+
+use super::*;
+use crate::{create_account_profile_directory, remove_account_profile_directory_at_app_root};
+
+const AGY: &str = "antigravity";
+const STATE: &str = ".gemini/antigravity-cli";
+const FIRST: &str = "11111111-2222-4333-8444-555555555555";
+const SECOND: &str = "66666666-7777-4888-9999-000000000000";
+const PERSONS: &str = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+
+/// A home with the person's own conversation, and one account from before
+/// accounts shared conversations, with two of its own.
+struct Fixture {
+    root: tempfile::TempDir,
+}
+
+fn write(path: &Path, text: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+fn conversation(state: &Path, id: &str, text: &str) {
+    write(&state.join(format!("conversations/{id}.db")), text);
+    write(&state.join(format!("brain/{id}/plan.md")), text);
+    write(&state.join(format!("annotations/{id}.pbtxt")), text);
+    write(&state.join(format!("presence/{id}.lock")), "");
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let fixture = Self {
+            root: tempfile::tempdir().unwrap(),
+        };
+        conversation(&fixture.shared(), PERSONS, "the person's");
+        for id in [FIRST, SECOND] {
+            conversation(&fixture.state(), id, &format!("{id} on the account"));
+        }
+        write(
+            &fixture.state().join("antigravity-oauth-token-unified"),
+            "made-up login",
+        );
+        write(&fixture.state().join("conversation_summaries.db"), "index");
+        fixture
+    }
+
+    fn home(&self) -> PathBuf {
+        self.root.path().canonicalize().unwrap()
+    }
+
+    fn account(&self) -> PathBuf {
+        self.home().join(".dure/accounts/antigravity-work")
+    }
+
+    fn state(&self) -> PathBuf {
+        self.account().join(STATE)
+    }
+
+    fn shared(&self) -> PathBuf {
+        self.home().join(STATE)
+    }
+
+    fn share(&self) -> Result<(), String> {
+        share_conversations(AGY, &self.home(), &self.account())
+    }
+
+    fn check(&self, moving: Option<&str>) -> Result<(), String> {
+        check_shareable(AGY, &self.home(), &self.account(), moving)
+    }
+
+    /// Stops the change at the `nth` time it reaches `step`, as a crash does:
+    /// nothing after it runs, not even taking copies back.
+    fn interrupt(&self, step: &'static str, nth: usize) {
+        let account = Account::of(AGY, &self.home(), &self.account())
+            .unwrap()
+            .unwrap();
+        let seen = std::cell::Cell::new(0);
+        let stopped = catch_unwind(AssertUnwindSafe(|| {
+            account.share(&|reached| {
+                if reached == step {
+                    seen.set(seen.get() + 1);
+                    assert!(seen.get() != nth, "interrupted");
+                }
+            })
+        }));
+        assert!(stopped.is_err(), "{step} {nth} was never reached");
+    }
+}
+
+fn read(path: PathBuf) -> String {
+    std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+/// Everything below a folder by path, links not followed.
+fn contents(folder: &Path) -> BTreeMap<PathBuf, String> {
+    let mut found = BTreeMap::new();
+    let mut folders = vec![folder.to_path_buf()];
+    while let Some(next) = folders.pop() {
+        for entry in std::fs::read_dir(&next).unwrap() {
+            let path = entry.unwrap().path();
+            let metadata = std::fs::symlink_metadata(&path).unwrap();
+            let text = if metadata.is_dir() {
+                folders.push(path.clone());
+                "folder".into()
+            } else if metadata.file_type().is_symlink() {
+                format!("link {}", std::fs::read_link(&path).unwrap().display())
+            } else {
+                read(path.clone())
+            };
+            found.insert(path.strip_prefix(folder).unwrap().to_path_buf(), text);
+        }
+    }
+    found
+}
+
+/// Another process that holds a conversation's lock, as a running agy does.
+struct Holder(Child);
+
+impl Holder {
+    fn of(lock: &Path) -> Self {
+        use std::io::BufRead;
+        let mut child = Command::new("python3")
+            .args([
+                "-c",
+                "import fcntl,sys,time\nf=open(sys.argv[1],'a')\nfcntl.flock(f,fcntl.LOCK_EX)\nprint('held',flush=True)\ntime.sleep(120)",
+            ])
+            .arg(lock)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        assert_eq!(line, "held\n");
+        Self(child)
+    }
+
+    fn kill(&mut self) {
+        self.0.kill().unwrap();
+        self.0.wait().unwrap();
+    }
+}
+
+impl Drop for Holder {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn an_account_shares_the_persons_conversations_and_keeps_its_own_folders() {
+    let fixture = Fixture::new();
+    let before = contents(&fixture.state());
+    let kept = own_conversations_kept_in(AGY, &fixture.home(), &fixture.account()).unwrap();
+    assert_eq!(kept, Some(fixture.state().join("before-sharing")));
+    fixture.check(Some(FIRST)).unwrap();
+    assert_eq!(
+        contents(&fixture.state()),
+        before,
+        "a check changes nothing"
+    );
+
+    fixture.share().unwrap();
+
+    for id in [PERSONS, FIRST, SECOND] {
+        for file in [
+            format!("conversations/{id}.db"),
+            format!("brain/{id}/plan.md"),
+            format!("annotations/{id}.pbtxt"),
+        ] {
+            // Through the account's link and in the shared folder: one file.
+            assert_eq!(
+                read(fixture.state().join(&file)),
+                read(fixture.shared().join(&file))
+            );
+        }
+    }
+    // The old folders are whole, and are no second name for a shared file.
+    let after = contents(&fixture.state());
+    for (path, text) in &before {
+        let top = path.iter().next().unwrap().to_str().unwrap();
+        if ["presence", "brain", "annotations", "conversations"].contains(&top) {
+            assert_eq!(
+                after.get(&Path::new("before-sharing").join(path)),
+                Some(text),
+                "{path:?}"
+            );
+        } else {
+            assert_eq!(
+                after.get(path),
+                Some(text),
+                "{path:?} stays the account's own"
+            );
+        }
+    }
+    write(
+        &fixture.state().join(format!("conversations/{FIRST}.db")),
+        "a later turn",
+    );
+    assert_eq!(
+        read(
+            fixture
+                .state()
+                .join(format!("before-sharing/conversations/{FIRST}.db"))
+        ),
+        format!("{FIRST} on the account")
+    );
+    // The login and the index never reach the shared folder.
+    let shared = contents(&fixture.shared());
+    assert!(!shared.keys().any(|path| {
+        let path = path.to_str().unwrap();
+        path.contains("token") || path.contains("summaries") || path.contains(".dure-sharing")
+    }));
+    assert_eq!(
+        own_conversations_kept_in(AGY, &fixture.home(), &fixture.account()),
+        Ok(None)
+    );
+    fixture.share().unwrap();
+    assert_eq!(contents(&fixture.shared()).len(), shared.len());
+}
+
+#[test]
+fn copies_keep_their_times_and_links() {
+    let fixture = Fixture::new();
+    let scratch = fixture.state().join(format!("brain/{FIRST}/scratch"));
+    std::fs::create_dir_all(&scratch).unwrap();
+    std::os::unix::fs::symlink("../plan.md", scratch.join("plan")).unwrap();
+    let database = format!("conversations/{FIRST}.db");
+    let old = SystemTimeOf(1_700_000_000).time();
+    File::options()
+        .write(true)
+        .open(fixture.state().join(&database))
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    fixture.share().unwrap();
+    let copy = fixture.shared().join(&database);
+    assert_eq!(std::fs::metadata(copy).unwrap().modified().unwrap(), old);
+    assert_eq!(
+        std::fs::read_link(fixture.shared().join(format!("brain/{FIRST}/scratch/plan"))).unwrap(),
+        Path::new("../plan.md")
+    );
+}
+
+struct SystemTimeOf(u64);
+
+impl SystemTimeOf {
+    fn time(&self) -> std::time::SystemTime {
+        std::time::UNIX_EPOCH + std::time::Duration::from_secs(self.0)
+    }
+}
+
+#[test]
+fn going_back_loses_no_conversation_written_after_the_change() {
+    const LATER: &str = "12345678-1234-4234-8234-123456789abc";
+    let fixture = Fixture::new();
+    let before = contents(&fixture.state());
+    fixture.share().unwrap();
+    // Work goes on through the account: an old conversation and a new one.
+    write(
+        &fixture.state().join(format!("conversations/{FIRST}.db")),
+        "a later turn",
+    );
+    conversation(&fixture.state(), LATER, "new after the change");
+
+    for name in ["presence", "brain", "annotations", "conversations"] {
+        let place = fixture.state().join(name);
+        std::fs::remove_file(&place).unwrap();
+        std::fs::rename(fixture.state().join("before-sharing").join(name), &place).unwrap();
+    }
+    std::fs::remove_dir(fixture.state().join("before-sharing")).unwrap();
+
+    assert_eq!(
+        contents(&fixture.state()),
+        before,
+        "the account is as it was"
+    );
+    let shared = fixture.shared();
+    assert_eq!(
+        read(shared.join(format!("conversations/{FIRST}.db"))),
+        "a later turn"
+    );
+    assert_eq!(
+        read(shared.join(format!("conversations/{LATER}.db"))),
+        "new after the change"
+    );
+    assert_eq!(
+        read(shared.join(format!("brain/{LATER}/plan.md"))),
+        "new after the change"
+    );
+}
+
+#[test]
+fn a_database_goes_with_the_files_beside_it_or_not_at_all() {
+    let fixture = Fixture::new();
+    for side in ["db-wal", "db-shm"] {
+        write(
+            &fixture
+                .state()
+                .join(format!("conversations/{FIRST}.{side}")),
+            side,
+        );
+    }
+    fixture.share().unwrap();
+    for side in ["db-wal", "db-shm"] {
+        assert_eq!(
+            read(
+                fixture
+                    .shared()
+                    .join(format!("conversations/{FIRST}.{side}"))
+            ),
+            side
+        );
+    }
+
+    // The shared folder has the database with other content: neither it nor
+    // the files beside it change.
+    let fixture = Fixture::new();
+    write(
+        &fixture
+            .state()
+            .join(format!("conversations/{FIRST}.db-wal")),
+        "wal",
+    );
+    write(
+        &fixture.shared().join(format!("conversations/{FIRST}.db")),
+        "someone else's",
+    );
+    let (account, shared) = (contents(&fixture.state()), contents(&fixture.shared()));
+    for refused in [
+        fixture.check(None),
+        fixture.check(Some(FIRST)),
+        fixture.share(),
+    ] {
+        let refused = refused.unwrap_err();
+        assert!(
+            refused.starts_with("account_conversations_conflict: "),
+            "{refused}"
+        );
+    }
+    assert_eq!(contents(&fixture.state()), account);
+    let mut after = contents(&fixture.shared());
+    after.retain(|path, _| shared.contains_key(path));
+    assert_eq!(after, shared);
+    assert!(
+        !fixture
+            .shared()
+            .join(format!("conversations/{FIRST}.db-wal"))
+            .exists()
+    );
+}
+
+#[test]
+fn a_file_that_is_no_conversation_never_refuses_the_change() {
+    let fixture = Fixture::new();
+    write(
+        &fixture.state().join("conversations/.DS_Store"),
+        "the account's",
+    );
+    write(
+        &fixture.shared().join("conversations/.DS_Store"),
+        "the person's",
+    );
+    fixture.share().unwrap();
+    assert_eq!(
+        read(fixture.shared().join("conversations/.DS_Store")),
+        "the person's"
+    );
+    assert_eq!(
+        read(
+            fixture
+                .state()
+                .join("before-sharing/conversations/.DS_Store")
+        ),
+        "the account's"
+    );
+}
+
+#[test]
+fn an_open_conversation_refuses_the_change_until_its_process_is_gone() {
+    let fixture = Fixture::new();
+    let lock = fixture.state().join(format!("presence/{SECOND}.lock"));
+    let mut holder = Holder::of(&lock);
+    assert!(conversation_is_open(AGY, &fixture.account(), SECOND));
+    assert!(!conversation_is_open(AGY, &fixture.account(), FIRST));
+    let before = contents(&fixture.state());
+    for refused in [fixture.check(Some(FIRST)), fixture.share()] {
+        let refused = refused.unwrap_err();
+        assert!(
+            refused.starts_with("account_conversations_in_use: "),
+            "{refused}"
+        );
+    }
+    // Only the switch's own source may still have its conversation open, and
+    // only until it stopped.
+    fixture.check(Some(SECOND)).unwrap();
+    assert!(fixture.share().is_err());
+    assert_eq!(contents(&fixture.state()), before);
+
+    // A killed provider leaves its file, which holds nothing back.
+    holder.kill();
+    assert!(lock.exists());
+    assert!(!conversation_is_open(AGY, &fixture.account(), SECOND));
+    fixture.share().unwrap();
+    assert!(!conversation_is_open(AGY, &fixture.home(), SECOND));
+}
+
+#[test]
+fn a_lock_that_cannot_be_tried_counts_as_held() {
+    let fixture = Fixture::new();
+    let lock = fixture.state().join(format!("presence/{FIRST}.lock"));
+    std::fs::remove_file(&lock).unwrap();
+    assert!(!conversation_is_open(AGY, &fixture.account(), FIRST));
+    std::os::unix::fs::symlink("elsewhere", &lock).unwrap();
+    assert!(conversation_is_open(AGY, &fixture.account(), FIRST));
+    std::fs::remove_file(&lock).unwrap();
+    std::fs::create_dir(&lock).unwrap();
+    assert!(conversation_is_open(AGY, &fixture.account(), FIRST));
+}
+
+#[test]
+fn an_interrupted_change_stays_readable_and_the_next_launch_finishes_it() {
+    for (step, nth) in [
+        ("copied", 1),
+        ("marked", 1),
+        ("published", 1),
+        ("published", 4),
+        ("published", 6),
+        ("linked", 1),
+        ("linked", 2),
+        ("linked", 3),
+        ("linked", 4),
+    ] {
+        let fixture = Fixture::new();
+        fixture.interrupt(step, nth);
+        let readable = |when: &str| {
+            for id in [FIRST, SECOND] {
+                for file in [
+                    format!("conversations/{id}.db"),
+                    format!("brain/{id}/plan.md"),
+                    format!("annotations/{id}.pbtxt"),
+                ] {
+                    assert_eq!(
+                        read(fixture.state().join(&file)),
+                        format!("{id} on the account"),
+                        "{file} {when} {step} {nth}"
+                    );
+                }
+            }
+            assert_eq!(
+                read(fixture.shared().join(format!("conversations/{PERSONS}.db"))),
+                "the person's"
+            );
+        };
+        readable("after");
+        finish_interrupted(AGY, &fixture.home(), &fixture.account());
+        readable("finished after");
+        let own = own_conversations_kept_in(AGY, &fixture.home(), &fixture.account()).unwrap();
+        // Before the mark nothing had a name in the shared folder yet, and a
+        // launch never begins a change by itself.
+        assert_eq!(own.is_some(), step == "copied", "{step} {nth}");
+        fixture.share().unwrap();
+        readable("shared after");
+        assert!(!fixture.state().join(MARKER).exists());
+        assert!(
+            !fixture
+                .shared()
+                .join(".dure-sharing-antigravity-work")
+                .exists()
+        );
+        assert_eq!(
+            read(
+                fixture
+                    .state()
+                    .join(format!("before-sharing/conversations/{FIRST}.db"))
+            ),
+            format!("{FIRST} on the account")
+        );
+    }
+}
+
+#[test]
+fn a_launch_never_starts_a_change() {
+    let fixture = Fixture::new();
+    let before = contents(&fixture.state());
+    finish_interrupted(AGY, &fixture.home(), &fixture.account());
+    assert_eq!(contents(&fixture.state()), before);
+}
+
+#[test]
+fn removing_an_account_leaves_what_is_behind_its_links() {
+    let fixture = Fixture::new();
+    fixture.share().unwrap();
+    let shared = contents(&fixture.shared());
+    assert_eq!(
+        remove_account_profile_directory_at_app_root(
+            AGY,
+            &fixture.home().join(".dure"),
+            "antigravity-work"
+        ),
+        Ok(true)
+    );
+    assert!(!fixture.account().exists());
+    assert_eq!(contents(&fixture.shared()), shared);
+}
+
+#[test]
+fn a_new_account_shares_from_the_start_and_an_old_one_is_left_alone() {
+    let fixture = Fixture::new();
+    let home = fixture.home();
+    let new = create_account_profile_directory(AGY, home.to_str().unwrap(), "new").unwrap();
+    assert_eq!(own_conversations_kept_in(AGY, &home, &new), Ok(None));
+    assert!(!new.join(STATE).join("before-sharing").exists());
+    assert_eq!(
+        read(new.join(STATE).join(format!("conversations/{PERSONS}.db"))),
+        "the person's"
+    );
+    // Signing in again to an account from before keeps it as it is.
+    let before = contents(&fixture.state());
+    create_account_profile_directory(AGY, home.to_str().unwrap(), "work").unwrap();
+    assert_eq!(contents(&fixture.state()), before);
+}
+
+#[test]
+fn a_folder_that_is_a_link_elsewhere_is_refused() {
+    let fixture = Fixture::new();
+    let conversations = fixture.state().join("conversations");
+    std::fs::remove_dir_all(&conversations).unwrap();
+    std::os::unix::fs::symlink(fixture.root.path(), &conversations).unwrap();
+    for refused in [fixture.check(None), fixture.share()] {
+        let refused = refused.unwrap_err();
+        assert!(
+            refused.starts_with("account_conversations_untrusted: "),
+            "{refused}"
+        );
+    }
+}
+
+#[test]
+fn refusals_name_no_path_and_fit_one_line() {
+    let fixture = Fixture::new();
+    write(
+        &fixture.shared().join(format!("brain/{FIRST}/plan.md")),
+        "other",
+    );
+    let refused = fixture.check(None).unwrap_err();
+    for refusal in [refused, in_use()] {
+        let (_, message) = refusal.split_once(": ").unwrap();
+        assert!(
+            message.len() <= 240 && !message.contains(['/', '~', '\n']),
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn other_providers_have_no_such_folders() {
+    let fixture = Fixture::new();
+    for provider in ["claude", "codex", "kimi", "gemini", ""] {
+        assert_eq!(
+            own_conversations_kept_in(provider, &fixture.home(), &fixture.account()),
+            Ok(None)
+        );
+        share_conversations(provider, &fixture.home(), &fixture.account()).unwrap();
+        assert!(!conversation_is_open(provider, &fixture.home(), PERSONS));
+    }
+    assert!(!fixture.state().join("before-sharing").exists());
+}
