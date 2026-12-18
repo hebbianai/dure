@@ -47,6 +47,30 @@ fn attach(session: &LocalSession) -> TerminalSurfaceAttachment {
     .unwrap()
 }
 
+/// Waits until every client that attached has written its last record. A
+/// confirmed detach reaches the client just before the Host counts its
+/// connection worker out, and that record is written after it.
+fn wait_for_attached_clients_to_leave(diagnostics: &Path) {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let events = fs::read_to_string(diagnostics)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter_map(|record| record["event"].as_str().map(str::to_owned))
+            .collect::<Vec<_>>();
+        let count = |event: &str| events.iter().filter(|name| *name == event).count();
+        if count("attach_ready") > 0 && count("attach_ready") == count("attach_detached") {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "an attached client did not leave: {events:?}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
@@ -135,6 +159,8 @@ fn assert_listener_recovers(fault_environment: &str, failure_code: &str) {
             .unwrap();
         assert_eq!(wait_for_file(&first), "FIRST_OK");
         surface.detach_confirmed(WAIT).unwrap();
+        let diagnostics = discovery.join(".diagnostics/runtime-v1/runtime.jsonl");
+        wait_for_attached_clients_to_leave(&diagnostics);
 
         let accept_fault = fault_environment == "HMUX_RUNTIME_TEST_ACCEPT_FAILURE";
         let failures = if accept_fault { 3 } else { 1 };
@@ -196,8 +222,7 @@ fn assert_listener_recovers(fault_environment: &str, failure_code: &str) {
         eprintln!("rendered marker: {:?}", surface.current_frame().text());
         surface.detach_confirmed(WAIT).unwrap();
         assert!(session.descriptor().same_generation(&source));
-        let diagnostics =
-            fs::read_to_string(discovery.join(".diagnostics/runtime-v1/runtime.jsonl")).unwrap();
+        let diagnostics = fs::read_to_string(&diagnostics).unwrap();
         let rejection = diagnostics
             .lines()
             .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
