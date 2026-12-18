@@ -1,11 +1,11 @@
-// dure whoami: the Agent this process runs for, as the app's Agent list
-// names it. The Agent a Chat agent's tool shell names comes first
-// (callerClaim), then the managed Session the process runs in; outside both,
-// an explicit or legacy name or the nearest worktree. A missing or ambiguous
-// owner fails, and no other identity is substituted for it.
+// dure whoami: the Agent this process runs for (callerAgent), as the app's
+// Agent list or else its Run record names it; outside a Chat agent's tool
+// shell and a managed Session, an explicit or legacy name or the nearest
+// worktree. A missing or ambiguous owner fails, and no other identity is
+// substituted for it.
 import { isAbsolute, relative, resolve as resolvePath, sep } from "node:path";
+import { callerAgent } from "./caller-agent.mjs";
 import { agentDisplayName, agentsInSession, matchingAgents } from "./client-registry.mjs";
-import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { CommandExit } from "./process-exit.mjs";
 
 export const WHOAMI_HELP = `dure whoami — print the current agent's latest IDE identity
@@ -19,8 +19,11 @@ Usage:
 
 The command identifies the current agent by the Agent a Chat agent's tool shell
 names (DURE_AGENT_ID), else by HMUX_SESSION_ID (or the legacy HEBBIAN_SESSION),
-then reads the latest Dure registry. A missing or ambiguous owner fails; it
-never substitutes another agent, from --agent or the working directory.
+then reads the latest Dure registry. An agent it does not have is named by the
+Run that started it, when this computer's backend has one; --json then gives
+what that record and the session say, and null for the rest. A missing or
+ambiguous owner fails; it never substitutes another agent, from --agent or the
+working directory.
 Outside a session and a Chat tool shell, --agent, a unique legacy name or the
 unique nearest worktree can identify an agent. JSON includes source:
 caller_agent, session, strict_session, explicit_agent, legacy_agent or
@@ -40,28 +43,28 @@ function failWhoami(fail, code, message, json) {
   fail(`${code}: ${message}`);
 }
 
-/** The Agent a Chat agent's tool shell names comes first (callerClaim): there
- * HMUX_SESSION_ID, when set, is the runtime's own Session. Then a managed
- * Session is authoritative; hints cannot replace an unknown owner. */
-function resolveSelf(reg, opts, { fail, environment, cwd }) {
-  const unique = (matches, source) => {
+/** The Agent this process runs for (callerAgent) is authoritative: hints
+ * cannot replace one that is not known. */
+async function resolveSelf(opts, { loadRegistry, loadRegistryOptional, fail, environment, cwd }) {
+  const unique = (matches, source, unread) => {
     if (matches.length !== 1) {
       failWhoami(fail, `dure_whoami_${source}_${matches.length === 0 ? "unregistered" : "ambiguous"}`,
-        `Could not identify one agent from ${source}. Check dure diagnostics --json and dure ls; no other identity was substituted.`, opts.json);
+        `Could not identify one agent from ${source}.${unread ? ` This computer's backend could not say either (${unread}).` : ""} ` +
+          "Check dure diagnostics --json and dure ls; no other identity was substituted.", opts.json);
     }
     return { agent: matches[0], source };
   };
-  const claimed = callerClaim(environment)?.agentId;
-  if (claimed) return unique(reg.agents.filter((agent) => agent.id === claimed), "caller_agent");
+  const caller = await callerAgent({ loadRegistry: loadRegistryOptional, environment });
   const managed = environment.HMUX_SESSION_ID;
   const legacy = environment.HEBBIAN_SESSION;
-  if (managed && legacy && managed !== legacy) {
+  if (caller.source !== "caller_agent" && managed && legacy && managed !== legacy) {
     failWhoami(fail, "dure_whoami_session_conflict", "Managed and legacy session identities disagree. Inspect the current session; no agent was selected.", opts.json);
   }
-  const sess = managed || legacy;
-  if (sess) {
-    return unique(agentsInSession(reg, sess), "session");
-  }
+  if (caller.agents.length === 1) return unique(caller.agents, caller.source);
+  // Every other answer needs the list, and a list that cannot be read fails.
+  const reg = loadRegistry();
+  if (caller.source) return unique(caller.agents, caller.source, caller.unread);
+  if (legacy) return unique(agentsInSession(reg, legacy), "session");
   if (opts.agent) return unique(matchingAgents(reg, opts.agent), "explicit_agent");
   if (environment.HEBBIAN_AGENT) {
     return unique(reg.agents.filter(
@@ -140,16 +143,20 @@ function resolveStrictSessionIdentity(reg, sessionId, json, fail) {
 }
 
 /** Prints the Agent this process runs for: its display name, or with --json
- * its stable identity fields and how it was found (`source`). */
-export function runWhoamiCommand(reg, opts, {
+ * its stable identity fields, null where nothing says, and how it was found
+ * (`source`). `loadRegistry` fails the command when the app's Agent list
+ * cannot be read; `loadRegistryOptional` returns none. */
+export async function runWhoamiCommand(opts, {
+  loadRegistry,
+  loadRegistryOptional,
   fail,
   environment = process.env,
   cwd = process.cwd(),
 }) {
   const strict = opts.strictSession !== undefined;
   const { agent, source } = strict
-    ? { agent: resolveStrictSessionIdentity(reg, opts.strictSession, opts.json, fail), source: "strict_session" }
-    : resolveSelf(reg, opts, { fail, environment, cwd });
+    ? { agent: resolveStrictSessionIdentity(loadRegistry(), opts.strictSession, opts.json, fail), source: "strict_session" }
+    : await resolveSelf(opts, { loadRegistry, loadRegistryOptional, fail, environment, cwd });
   const displayName = agentDisplayName(agent);
   if (opts.json) {
     process.stdout.write(
@@ -158,11 +165,11 @@ export function runWhoamiCommand(reg, opts, {
           id: agent.id ?? null,
           displayName,
           name: agent.name,
-          project: agent.project,
-          provider: agent.provider,
-          sessionId: agent.sessionId,
-          worktree: agent.worktree,
-          branch: agent.branch,
+          project: agent.project ?? null,
+          provider: agent.provider ?? null,
+          sessionId: agent.sessionId ?? null,
+          worktree: agent.worktree ?? null,
+          branch: agent.branch ?? null,
           source,
           ...(strict ? { kind: agent.kind } : {}),
         },

@@ -1,9 +1,11 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { listen, localBackendServer, managedLocalCatalog } from "./fixtures/local-backend.mjs";
+import { runOf } from "./fixtures/send-backend.mjs";
 
 const cliPath = fileURLToPath(new URL("../cli/dure.mjs", import.meta.url));
 const temporaryRoots = [];
@@ -15,9 +17,11 @@ afterEach(() => {
 });
 
 function fixture() {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "dure-whoami-")));
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "dure-whoami-"));
+  const root = fs.realpathSync(temporary);
   temporaryRoots.push(root);
-  const appRoot = path.join(root, "app-home");
+  // Not the real path, which on macOS is longer than a backend socket's may be.
+  const appRoot = path.join(temporary, "app");
   fs.mkdirSync(appRoot, { recursive: true });
   const agentsPath = path.join(appRoot, "agents.json");
   fs.writeFileSync(
@@ -67,6 +71,25 @@ function run(args, environment, cwd) {
     env: environment,
     cwd,
   });
+}
+
+/** `run` while this process answers as the computer's backend, which records
+ * `runs`. */
+async function runWithBackend(args, environment, cwd, runs) {
+  const { profile, socketPath } = managedLocalCatalog(environment.DURE_HOME, ["agent_spawn.list"]);
+  const { server, requests } = localBackendServer(profile, ({ body }) => ({ schemaVersion: 1, nextCursor: null,
+    runs: runs.filter((entry) => entry.agentId === body.selector) }));
+  await listen(server, socketPath);
+  try {
+    const child = spawn(process.execPath, [cliPath, ...args], { env: environment, cwd });
+    const result = { stdout: "", stderr: "", requests };
+    child.stdout.on("data", (chunk) => { result.stdout += chunk; });
+    child.stderr.on("data", (chunk) => { result.stderr += chunk; });
+    result.status = await new Promise((resolve, reject) => child.once("error", reject).once("close", resolve));
+    return result;
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
 }
 
 function strictFailure(result) {
@@ -181,10 +204,34 @@ describe("dure whoami", () => {
     },
   );
 
+  // The app lists an Agent in this very folder, or has no list at all, as on
+  // a computer without it; the backend's Run record names the caller (#2023).
+  it.each([["lists other Agents", true], ["has no Agent list", false]])(
+    "names a Chat Run from its backend's record where the app %s", async (_case, appLists) => {
+      const { agent, agentsPath, root, environment } = fixture();
+      if (appLists) fs.writeFileSync(agentsPath, JSON.stringify({ agents: [{ ...agent, worktree: root }] }));
+      else fs.rmSync(agentsPath);
+      const chatRun = { ...environment, HMUX_SESSION_ID: "claude-chat-relay", DURE_AGENT_ID: "agent-headless" };
+      const runs = [runOf({ agentId: "agent-headless", name: "release-lead" })];
+
+      const json = await runWithBackend(["whoami", "--json"], chatRun, root, runs);
+      expect(json.status, json.stderr).toBe(0);
+      expect(JSON.parse(json.stdout)).toEqual({ id: "agent-headless", displayName: "release-lead", name: "release-lead",
+        project: null, provider: "claude", sessionId: null, worktree: null, branch: null, source: "caller_agent" });
+      expect((await runWithBackend(["whoami"], chatRun, root, runs)).stdout).toBe("release-lead\n");
+
+      const unknown = await runWithBackend(["whoami", "--json"], chatRun, root, []);
+      expect(unknown.status).toBe(1);
+      expect(unknown.stdout).toBe("");
+      expect(unknown.stderr).toContain(appLists ? "dure_whoami_caller_agent_unregistered" : "Cannot read the agent registry");
+      expect(unknown.requests.map((request) => request.operation)).toEqual(["agent_spawn.list"]);
+    },
+  );
+
   it.each([["logs", "--help"], ["logs", "-h"], ["help", "logs"]])(
     "shows offline logs help for %j", (...args) => {
       const { root, environment } = fixture();
-      fs.rmSync(path.join(root, "app-home", "agents.json"));
+      fs.rmSync(path.join(root, "app", "agents.json"));
       const result = run(args, environment);
       expect(result.status, result.stderr).toBe(0);
       expect(result.stdout).toContain("dure logs <name>");
