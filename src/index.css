@@ -1314,8 +1314,9 @@
 /* Chat pane running-state shimmer — state carried by light moving through
    the verb text, not by spinners or pulsing dots. Chartered by SOUL §5.3's
    live-work carve-out: one quiet text-shimmer while an agent is actually
-   working, in the pane in focus; elsewhere the line is still, muted text
-   (text-shimmer.tsx says why). Reduced motion collapses it to the same.
+   working, in the pane in focus or the one conversation outside a pane; in
+   other panes the line is still, muted text (text-shimmer.tsx says why).
+   Reduced motion collapses it to the same.
 
    A soft-edged window crosses the muted text, and the brighter copy inside it
    moves back by the same distance. The copy therefore stays exactly on the
