@@ -419,15 +419,24 @@ impl Hosting {
     }
 
     /// See whether a phone is paired, while the list says so. One that is gone or
-    /// can't be read changes nothing: it counts as it last was.
+    /// can't be read changes nothing: it counts as it last was. A phone may also
+    /// pair over a link that runs while the home reads broken.
     fn look_for_phones(&mut self, home: &HubHome) {
-        let HomeState::Hosted(identity) = &self.state else {
-            return;
+        let list = match &self.state {
+            HomeState::Absent => return,
+            HomeState::Broken(_) => {
+                if !kept_file::is_own_folder(&home.directory()).unwrap_or(false) {
+                    return;
+                }
+                DeviceRegistry::new(&home.directory()).recorded()
+            }
+            HomeState::Hosted(identity) => identity.registry.recorded(),
         };
-        if let Ok(Some(list)) = identity.registry.recorded() {
+        if let Ok(Some(list)) = list {
             self.no_phone = list.devices.is_empty();
         }
-        if home.notes_no_phone() == self.no_phone {
+        // Nothing is written into a home that can't be read.
+        if matches!(self.state, HomeState::Broken(_)) || home.notes_no_phone() == self.no_phone {
             return;
         }
         let noted = home.note_no_phone(&self.lock, self.no_phone);
@@ -444,6 +453,18 @@ impl Hosting {
         match identity.registry.recorded() {
             Ok(Some(list)) => !list.devices.is_empty(),
             Ok(None) | Err(_) => !self.no_phone,
+        }
+    }
+
+    /// Whether the home can't say what to do for its phones, while it may have
+    /// one: it reads broken, or it has no record. A copy of a home has none
+    /// either: its phones come once the person turns it on here, and go by what
+    /// was kept for them. Then everything stays as it is.
+    fn cannot_say(&self) -> bool {
+        match &self.state {
+            HomeState::Absent => false,
+            HomeState::Broken(_) => !self.no_phone,
+            HomeState::Hosted(identity) => identity.record.is_none() && self.paired(identity),
         }
     }
 
@@ -479,14 +500,13 @@ impl Hosting {
 
     /// Whether anything may be kept for phones.
     fn kept_switch(&self) -> Switch {
-        match &self.state {
-            HomeState::Broken(_) => Switch::Unknown,
-            // Its phones come once the person turns it on here, and go by it.
-            HomeState::Hosted(identity) if identity.copied && self.paired(identity) => {
-                Switch::Unknown
-            }
-            _ if self.phone_may_come() => Switch::On,
-            _ => Switch::Off,
+        let broken = matches!(self.state, HomeState::Broken(_));
+        if self.cannot_say() || (broken && self.codes.any_open()) {
+            Switch::Unknown
+        } else if self.phone_may_come() {
+            Switch::On
+        } else {
+            Switch::Off
         }
     }
 
@@ -972,8 +992,8 @@ impl PhoneHubService {
                     .codes
                     .draw(request.label)
                     .map_err(|error| BackendDispatchError::from(error.to_string()))?;
-                // A full Host's own hub that nobody reached for a while has
-                // no link: the code names the relay it registers with now.
+                // A hub without a phone has no link: the code names the relay it
+                // registers with now.
                 self.start_wanted_link(hosting);
                 let mut answer = computer(hosting, identity);
                 answer["deviceId"] = json!(code.device_id);
@@ -981,7 +1001,7 @@ impl PhoneHubService {
                 answer["redeemableForMs"] = json!(
                     u64::try_from(pairing_codes::CODE_LIFETIME.as_millis()).unwrap_or(u64::MAX)
                 );
-                // From now on the code keeps a full Host's own hub's link up.
+                // From now on the code keeps the link up.
                 hosting.wanted_until = None;
                 Ok(answer)
             }
@@ -1130,12 +1150,11 @@ impl PhoneHubService {
     /// Keep the relay link up exactly while it is wanted
     /// ([`Hosting::link_wanted`]): a code runs out and a phone is removed
     /// with nobody asking the hub anything. The relay stays in its record, so
-    /// the next pairing goes where the last one did. A home that can't be read
-    /// says nothing of its phones, so its link goes on as it is, unless the home
-    /// last had none.
+    /// the next pairing goes where the last one did. Where the home can't say
+    /// ([`Hosting::cannot_say`]), the link goes on as it is.
     async fn tend_link(&self, hosting: &mut Hosting) {
         hosting.look_for_phones(&self.home);
-        if matches!(hosting.state, HomeState::Broken(_)) && !hosting.no_phone {
+        if hosting.cannot_say() {
             return;
         }
         if hosting.link_wanted() {

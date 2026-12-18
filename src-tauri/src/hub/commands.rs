@@ -302,7 +302,7 @@ pub(super) fn resume_in_app(app: &tauri::AppHandle) -> Result<(), String> {
         return Ok(());
     }
     // An older app pairs a phone without saying so here.
-    remember_turned_off(&root, false);
+    a_phone_may_come(app);
     // 기억한 주소가 없어졌으면 지금 있는 것 중 가장 나은 것으로 켠다. 거기서
     // 포기하면 "항상 켜짐" 이 "네트워크가 바뀌기 전까지" 가 된다.
     let Some(address) = super::autostart::address_to_resume(
@@ -351,22 +351,18 @@ pub(super) fn end_without_a_phone(app: &tauri::AppHandle) -> Result<Phones, Stri
     Ok(phones)
 }
 
-/// Whether a phone may come to the hub in this app. That none may is remembered,
-/// for when the device list can't say so.
+/// Whether a phone may come to the hub in this app ([`Phones::seen`]).
 fn see_phones(app: &tauri::AppHandle) -> Result<Phones, String> {
     let state = app.state::<HubState>();
-    let root = hub_root(app)?;
-    let turned_off = super::autostart::load(&root).is_some_and(|record| record.turned_off);
-    let phones = Phones::of(&*state.registry(app)?, &state.codes, turned_off);
-    if phones == Phones::None {
-        remember_turned_off(&root, true);
-    }
-    Ok(phones)
+    let registry = state.registry(app)?;
+    Ok(Phones::seen(&hub_root(app)?, &registry, &state.codes))
 }
 
-fn remember_turned_off(root: &std::path::Path, turned_off: bool) {
-    if let Err(error) = super::autostart::remember_turned_off(root, turned_off) {
-        eprintln!("[hub] Could not remember whether a phone is paired: {error}");
+/// A phone was paired with the hub in this app, or may be now.
+fn a_phone_may_come(app: &tauri::AppHandle) {
+    match hub_root(app) {
+        Ok(root) => super::last_phone::remember_turned_off(&root, false),
+        Err(error) => eprintln!("[hub] Could not remember that a phone may come: {error}"),
     }
 }
 
@@ -639,7 +635,7 @@ impl PhoneHost for InAppHub<'_> {
             .registry()?
             .register(label)
             .map_err(|error| error.to_string())?;
-        remember_turned_off(&hub_root(self.app)?, false);
+        a_phone_may_come(self.app);
         Ok(Granted {
             device_id: device.device_id,
             grant: OfferGrant::Token(device.token),
@@ -656,8 +652,8 @@ impl PhoneHost for InAppHub<'_> {
             .codes
             .draw(label)
             .map_err(|error| error.to_string())?;
-        remember_turned_off(&hub_root(self.app)?, false);
         super::last_phone::look_after(self.app, CODE_LIFETIME);
+        a_phone_may_come(self.app);
         Ok(Some(Granted {
             device_id: code.device_id,
             grant: OfferGrant::Secret(code.secret),

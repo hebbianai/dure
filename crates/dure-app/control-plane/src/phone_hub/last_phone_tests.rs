@@ -299,11 +299,27 @@ async fn a_list_lost_after_the_last_phone_turns_nothing_on() {
     }
     service.shutdown().await;
 
+    // The next host goes by the note: a crash may have left what was kept.
     std::fs::remove_file(&list).unwrap();
-    let service = hosting(dure_home.path()).await;
-    paced(&service).await;
-    assert!(!link_runs(&service).await);
-    service.shutdown().await;
+    let left = [home.join("screen-layout.json"), home.join("alerts.json")];
+    let noted = std::fs::read(&note).unwrap();
+    for with_note in [false, true] {
+        std::fs::remove_file(&note).unwrap_or_default();
+        if with_note {
+            crate::private_record::write_bytes(&note, &noted).unwrap();
+        }
+        for file in &left {
+            crate::private_record::write_bytes(file, b"{}").unwrap();
+        }
+        let service = hosting(dure_home.path()).await;
+        paced(&service).await;
+        service.kept_layout().await.unwrap().flush();
+        assert!(!link_runs(&service).await);
+        for file in &left {
+            assert_eq!(file.exists(), !with_note, "{}", file.display());
+        }
+        service.shutdown().await;
+    }
     crate::private_record::write_bytes(&list, &empty).unwrap();
 
     let service = hosting(dure_home.path()).await;
@@ -347,5 +363,56 @@ async fn a_note_that_a_phone_outdates_goes() {
     let service = hosting(dure_home.path()).await;
     assert!(!note.exists());
     assert!(link_runs(&service).await);
+    service.shutdown().await;
+}
+
+/// A home whose folder others may read is broken until that is put right. A
+/// phone that pairs meanwhile, over the link its code keeps up, is not cut off.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_that_pairs_while_the_home_is_broken_stays() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dure_home = tempfile::tempdir().unwrap();
+    let home = dure_home.path().join("phone-hub");
+    let mode = |mode| std::fs::set_permissions(&home, std::fs::Permissions::from_mode(mode));
+    let service = hosting_on_relay(dure_home.path(), PushService::new(None)).await;
+    let label = json!({ "schemaVersion": 1, "label": "My phone" });
+    let code = operation(&service, DRAW_CODE, label).await;
+    mode(0o755).unwrap();
+    let status = operation(&service, STATUS, json!({ "schemaVersion": 1 })).await;
+    assert_eq!(status["home"], "broken");
+    let phone = Phone::redeeming(&code, "My phone").await.unwrap();
+    turned_on_long_ago(&service).await;
+    paced(&service).await;
+    assert!(link_runs(&service).await);
+    mode(0o700).unwrap();
+    phone.catalog().await;
+    service.shutdown().await;
+}
+
+/// A home that lost its record says nothing of its relay. That ends nothing for
+/// a paired phone, and keeps nothing for nobody.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_record_that_is_lost_cuts_nobody_off() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let home = dure_home.path().join("phone-hub");
+    let service = hosting_on_relay(dure_home.path(), PushService::new(None)).await;
+    let phone = Phone::pair(&service).await;
+    let kept = service.kept_layout().await.unwrap();
+    kept.publish(work_sidebar());
+    kept.flush();
+    std::fs::remove_file(home.join("hub-autostart.json")).unwrap();
+    operation(&service, STATUS, json!({ "schemaVersion": 1 })).await;
+    paced(&service).await;
+    kept.flush();
+    assert!(link_runs(&service).await);
+    assert!(home.join("screen-layout.json").exists());
+    phone.catalog().await;
+
+    revoke(&service, &phone).await;
+    turned_on_long_ago(&service).await;
+    paced(&service).await;
+    kept.flush();
+    assert!(!link_runs(&service).await);
+    assert!(!home.join("screen-layout.json").exists());
     service.shutdown().await;
 }

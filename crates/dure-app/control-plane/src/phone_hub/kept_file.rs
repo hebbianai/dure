@@ -367,12 +367,7 @@ impl<T: Kept> Record<T> {
     /// a link to another hub's home and another user's folder are not this
     /// hub's to read or to change.
     fn has_home(&self) -> Result<bool, ControlPlaneError> {
-        match fs::symlink_metadata(&self.directory) {
-            // SAFETY: geteuid has no preconditions.
-            Ok(home) => Ok(home.is_dir() && home.uid() == unsafe { libc::geteuid() }),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-            Err(error) => Err(error.into()),
-        }
+        Ok(is_own_folder(&self.directory)?)
     }
 
     fn require_home(&self) -> Result<(), ControlPlaneError> {
@@ -462,6 +457,16 @@ fn read<T: Kept>(path: &Path) -> Result<(T, bool), ControlPlaneError> {
     match private_record::read_bounded(path, T::MAX_FILE_BYTES)? {
         None => Ok((T::nothing(), true)),
         Some(file) => T::read(&file).map_err(ControlPlaneError::Invalid),
+    }
+}
+
+/// Whether `directory` is a folder of this user's, and no link to one.
+pub(super) fn is_own_folder(directory: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(directory) {
+        // SAFETY: geteuid has no preconditions.
+        Ok(home) => Ok(home.is_dir() && home.uid() == unsafe { libc::geteuid() }),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
     }
 }
 

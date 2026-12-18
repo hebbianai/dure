@@ -1737,6 +1737,18 @@ async fn a_record_that_had_to_go_is_not_read_again() {
     assert!(left().contains(&finished("1").event_id), "it records again");
 }
 
+/// A home that is a link to another is not this hub's to clear.
+#[test]
+fn a_linked_homes_record_is_left_alone() {
+    let hub = Hub::new();
+    std::fs::write(hub.file(), "{}").unwrap();
+    let beside = tempfile::tempdir().unwrap();
+    let link = beside.path().join("phone-hub");
+    std::os::unix::fs::symlink(hub.home.path(), &link).unwrap();
+    AlertOwner::new(&link).tend(Switch::Off, false);
+    assert!(hub.file().exists());
+}
+
 /// One file that can't be deleted keeps none of the others.
 #[tokio::test]
 async fn everything_beside_the_record_goes_with_it() {

@@ -530,6 +530,12 @@ impl AlertOwner {
     /// of one being written. What can't be deleted is emptied where that can be
     /// done: the next host does not know that it had to go.
     fn delete(&self) -> std::io::Result<()> {
+        // What is there is another's, as for the other files kept for phones.
+        if let Some(home) = self.path.parent()
+            && !super::kept_file::is_own_folder(home)?
+        {
+            return Ok(());
+        }
         let mut deleted = Ok(());
         let mut gone = |path: &Path| match std::fs::remove_file(path) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => {

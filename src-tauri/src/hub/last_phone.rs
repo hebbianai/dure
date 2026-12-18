@@ -6,10 +6,12 @@
 //! phone, so each of them has this looked at once ([`look_after`]), in the task
 //! that a pairing runs in too: a pairing under way is never cut off.
 
+use super::autostart;
 use super::commands::end_without_a_phone;
 use dure_phone_hub::app_host::Route;
 use dure_phone_hub::devices::DeviceRegistry;
 use dure_phone_hub::pairing_codes::PairingCodes;
+use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -50,9 +52,20 @@ pub(super) enum Phones {
 }
 
 impl Phones {
-    /// `turned_off`: the hub turned itself off with its last phone, and none was
-    /// paired since.
-    pub(super) fn of(registry: &DeviceRegistry, codes: &PairingCodes, turned_off: bool) -> Self {
+    /// Whether one may come to the hub that keeps its data in `root`. That none may
+    /// is remembered there, for when the device list can't say so.
+    pub(super) fn seen(root: &Path, registry: &DeviceRegistry, codes: &PairingCodes) -> Self {
+        let turned_off = autostart::load(root).is_some_and(|record| record.turned_off);
+        let phones = Self::of(registry, codes, turned_off);
+        if phones == Self::None {
+            remember_turned_off(root, true);
+        }
+        phones
+    }
+
+    /// `turned_off`: the hub turned itself off with its last phone, and since then
+    /// none was paired and no code drawn.
+    fn of(registry: &DeviceRegistry, codes: &PairingCodes, turned_off: bool) -> Self {
         if codes.any_open() {
             return Self::MayCome;
         }
@@ -62,6 +75,12 @@ impl Phones {
             Err(_) if turned_off => Self::None,
             Err(_) => Self::Unknown,
         }
+    }
+}
+
+pub(super) fn remember_turned_off(root: &Path, turned_off: bool) {
+    if let Err(error) = autostart::remember_turned_off(root, turned_off) {
+        eprintln!("[hub] Could not remember whether a phone is paired: {error}");
     }
 }
 
@@ -88,7 +107,10 @@ pub(super) fn look_after(app: &tauri::AppHandle, wait: Duration) {
         match looked {
             Ok(Phones::Unknown) => look_after(&app, AGAIN),
             Ok(Phones::MayCome | Phones::None) => {}
-            Err(error) => eprintln!("[hub] Could not see whether a phone is left: {error}"),
+            Err(error) => {
+                eprintln!("[hub] Could not see whether a phone is left: {error}");
+                look_after(&app, AGAIN);
+            }
         }
     });
 }
@@ -113,6 +135,28 @@ mod tests {
         assert_eq!(Phones::of(&registry, &codes, false), Phones::MayCome);
         codes.revoke(&registry, &phone.device_id).unwrap();
         assert_eq!(Phones::of(&registry, &codes, false), Phones::None);
+    }
+
+    #[test]
+    fn a_hub_without_a_phone_stays_off_when_its_list_is_damaged() {
+        let root = tempfile::tempdir().unwrap();
+        let (registry, codes) = (DeviceRegistry::new(root.path()), PairingCodes::default());
+        let seen = || Phones::seen(root.path(), &registry, &codes);
+        let damage = || std::fs::write(root.path().join("hub-devices.json"), "{").unwrap();
+        autostart::remember_hub(root.path(), "192.168.0.2").unwrap();
+        let phone = registry.register("My phone".into()).unwrap();
+        assert_eq!(seen(), Phones::MayCome);
+        let paired = std::fs::read(root.path().join("hub-devices.json")).unwrap();
+        damage();
+        assert_eq!(seen(), Phones::Unknown, "the phone is not cut off");
+
+        std::fs::write(root.path().join("hub-devices.json"), paired).unwrap();
+        codes.revoke(&registry, &phone.device_id).unwrap();
+        assert_eq!(seen(), Phones::None);
+        damage();
+        assert_eq!(seen(), Phones::None);
+        remember_turned_off(root.path(), false);
+        assert_eq!(seen(), Phones::Unknown, "a phone paired since");
     }
 
     #[test]

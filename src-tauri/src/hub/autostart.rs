@@ -7,16 +7,17 @@
 //! on either screen said why, because from the laptop's point of view nothing
 //! had failed.
 //!
-//! So this records the choice, not the state. It is written when somebody turns
-//! the hub on, by pairing a phone, which is the whole reason it can be replayed
-//! without asking again: replaying it opens nothing the person did not already
-//! open.
+//! So this records the choice, not whether the hub runs. It is written when
+//! somebody turns the hub on, by pairing a phone, which is the whole reason it can
+//! be replayed without asking again: replaying it opens nothing the person did not
+//! already open. Removing the last phone is the choice to turn it off again.
 //!
 //! The relay endpoint rides along for the same reason. A hub that comes back
 //! without its relay registration is reachable on the desk and nowhere else,
 //! and "my phone works at home but not outside" is a worse failure than the one
 //! this file exists to remove.
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -37,7 +38,8 @@ pub(crate) struct Autostart {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) relay_endpoint: Option<String>,
     /// The hub turned itself off, with the last phone (#2485). A device list
-    /// that can't be read then turns nothing on. Pairing a phone ends it.
+    /// that can't be read then keeps nothing on. A phone that pairs ends it, and
+    /// so does a code that is drawn, since its phone is seen only when it ends.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) turned_off: bool,
 }
@@ -111,9 +113,12 @@ pub(crate) fn remember_relay(root: &Path, endpoint: &str) -> std::io::Result<()>
 }
 
 fn write(root: &Path, record: &Autostart) -> std::io::Result<()> {
-    let bytes = serde_json::to_vec_pretty(record)
-        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-    std::fs::write(path(root), bytes)
+    // Whole or not at all: without it the hub does not come back for its phones.
+    let mut temporary = tempfile::NamedTempFile::new_in(root)?;
+    temporary.write_all(&serde_json::to_vec_pretty(record)?)?;
+    temporary.as_file().sync_all()?;
+    temporary.persist(path(root)).map_err(|error| error.error)?;
+    Ok(())
 }
 
 /// The address to bring the hub back on.
@@ -158,11 +163,11 @@ mod tests {
                 hub_autostart_version: AUTOSTART_VERSION,
                 address: "100.64.0.1".to_string(),
                 relay_endpoint: None,
+                turned_off: false,
             })
         );
     }
 
-    /// 허브 없이 릴레이만 기억되는 상태는 만들 수 없다.
     /// Turning the hub on begins a pairing, which may fail, so only a phone or a
     /// code ends that it turned itself off.
     #[test]
@@ -183,6 +188,7 @@ mod tests {
         assert_eq!(record.relay_endpoint.as_deref(), Some("relay:1"));
     }
 
+    /// 허브 없이 릴레이만 기억되는 상태는 만들 수 없다.
     #[test]
     fn the_relay_alone_is_not_a_record() {
         let root = tempfile::tempdir().unwrap();
