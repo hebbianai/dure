@@ -45,7 +45,7 @@ function failWhoami(fail, code, message, json) {
 
 /** The Agent this process runs for (callerAgent) is authoritative: hints
  * cannot replace one that is not known. */
-async function resolveSelf(opts, { loadRegistry, loadRegistryOptional, fail, environment, cwd }) {
+async function resolveSelf(opts, { loadRegistry, fail, environment, cwd }) {
   const unique = (matches, source, unread) => {
     if (matches.length !== 1) {
       failWhoami(fail, `dure_whoami_${source}_${matches.length === 0 ? "unregistered" : "ambiguous"}`,
@@ -54,16 +54,15 @@ async function resolveSelf(opts, { loadRegistry, loadRegistryOptional, fail, env
     }
     return { agent: matches[0], source };
   };
-  const caller = await callerAgent({ loadRegistry: loadRegistryOptional, environment });
+  // A list that is there but cannot be read may name the caller, so it fails.
+  const caller = await callerAgent({ loadRegistry: () => loadRegistry({ mayBeAbsent: true }), environment });
   const managed = environment.HMUX_SESSION_ID;
   const legacy = environment.HEBBIAN_SESSION;
   if (caller.source !== "caller_agent" && managed && legacy && managed !== legacy) {
     failWhoami(fail, "dure_whoami_session_conflict", "Managed and legacy session identities disagree. Inspect the current session; no agent was selected.", opts.json);
   }
-  if (caller.agents.length === 1) return unique(caller.agents, caller.source);
-  // Every other answer needs the list, and a list that cannot be read fails.
-  const reg = loadRegistry();
   if (caller.source) return unique(caller.agents, caller.source, caller.unread);
+  const reg = loadRegistry();
   if (legacy) return unique(agentsInSession(reg, legacy), "session");
   if (opts.agent) return unique(matchingAgents(reg, opts.agent), "explicit_agent");
   if (environment.HEBBIAN_AGENT) {
@@ -145,10 +144,9 @@ function resolveStrictSessionIdentity(reg, sessionId, json, fail) {
 /** Prints the Agent this process runs for: its display name, or with --json
  * its stable identity fields, null where nothing says, and how it was found
  * (`source`). `loadRegistry` fails the command when the app's Agent list
- * cannot be read; `loadRegistryOptional` returns none. */
+ * cannot be read, or with `mayBeAbsent` only when there is one. */
 export async function runWhoamiCommand(opts, {
   loadRegistry,
-  loadRegistryOptional,
   fail,
   environment = process.env,
   cwd = process.cwd(),
@@ -156,7 +154,7 @@ export async function runWhoamiCommand(opts, {
   const strict = opts.strictSession !== undefined;
   const { agent, source } = strict
     ? { agent: resolveStrictSessionIdentity(loadRegistry(), opts.strictSession, opts.json, fail), source: "strict_session" }
-    : await resolveSelf(opts, { loadRegistry, loadRegistryOptional, fail, environment, cwd });
+    : await resolveSelf(opts, { loadRegistry, fail, environment, cwd });
   const displayName = agentDisplayName(agent);
   if (opts.json) {
     process.stdout.write(

@@ -163,9 +163,11 @@ function prepareInvocation() {
 }
 
 // Callers take a name's one match as the Agent: a registry read in part is none.
-function loadRegistry() {
+// With `mayBeAbsent`, a computer where no app wrote one has undefined.
+function loadRegistry({ mayBeAbsent = false } = {}) {
   const { state, registry } = readAgentRegistryFile(REG);
   if (state === "available") return registry;
+  if (state === "absent" && mayBeAbsent) return undefined;
   fail(state === "partial" ? `The agent registry could only be read in part: ${REG}\nRestart the Dure app so it writes it again.`
     : `Cannot read the agent registry: ${REG}\nLaunch the Dure app once to create it.`);
 }
@@ -4461,7 +4463,7 @@ async function main() {
   }
   if (cmd === "attach") return await cmdAttach(opts);
   if (cmd === "tui") return await cmdTui(opts);
-  if (cmd === "whoami" || cmd === "name") return await runWhoamiCommand(opts, { loadRegistry, loadRegistryOptional, fail });
+  if (cmd === "whoami" || cmd === "name") return await runWhoamiCommand(opts, { loadRegistry, fail });
   if (cmd === "logs") {
     const reg = loadRegistry();
     return await cmdLogs(reg, await resolve(reg, opts.rest[0], "logs"), opts.lines || 2000);

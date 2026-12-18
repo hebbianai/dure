@@ -223,8 +223,31 @@ describe("dure whoami", () => {
       const unknown = await runWithBackend(["whoami", "--json"], chatRun, root, []);
       expect(unknown.status).toBe(1);
       expect(unknown.stdout).toBe("");
-      expect(unknown.stderr).toContain(appLists ? "dure_whoami_caller_agent_unregistered" : "Cannot read the agent registry");
+      expect(strictFailure(unknown).code).toBe("dure_whoami_caller_agent_unregistered");
       expect(unknown.requests.map((request) => request.operation)).toEqual(["agent_spawn.list"]);
+    },
+  );
+
+  it("says why the backend could not name a caller on a computer without an Agent list", () => {
+    const { agentsPath, environment } = fixture();
+    fs.rmSync(agentsPath);
+    managedLocalCatalog(environment.DURE_HOME, ["agent_spawn.list"]);
+    expect(strictFailure(run(["whoami", "--json"], { ...environment, DURE_AGENT_ID: "agent-headless" }))).toMatchObject({
+      code: "dure_whoami_caller_agent_unregistered",
+      message: expect.stringContaining("This computer's backend could not say either (backend_transport_unavailable).") });
+  });
+
+  it.each([["in part", (agents) => JSON.stringify({ agents: [...agents, "not an agent"] }), "could only be read in part"],
+    ["not at all", () => "{ not json", "Cannot read the agent registry"]])(
+    "fails on an Agent list it can read %s, which may name the caller, rather than answer by its Run", async (_case, written, refusal) => {
+      const { agent, agentsPath, root, environment } = fixture();
+      fs.writeFileSync(agentsPath, written([agent]));
+      const result = await runWithBackend(["whoami", "--json"], { ...environment, DURE_AGENT_ID: "agent-1" }, root,
+        [runOf({ agentId: "agent-1", name: "run-name" })]);
+      expect(result.status).toBe(1);
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toContain(refusal);
+      expect(result.requests).toEqual([]);
     },
   );
 
