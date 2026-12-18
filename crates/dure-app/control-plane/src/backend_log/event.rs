@@ -16,6 +16,7 @@ use std::panic::Location;
 use std::path::{Component, Path};
 use std::time::Duration;
 
+use dure_provider_profile::WriteStep;
 use serde_json::Value;
 
 /// A value an event may hold. Sealed: this file alone says what counts.
@@ -258,6 +259,46 @@ log_codes! {
     }
 }
 
+log_codes! {
+    /// Whose account it is.
+    AccountProvider {
+        Codex => "codex",
+        Claude => "claude",
+    }
+
+    /// The step of writing an account's settings files that the disk or the
+    /// folder refused.
+    SettingsStep {
+        Stage => "write_new",
+        Backup => "back_up_old",
+        Keep => "keep_old",
+        Publish => "replace_old",
+        Sync => "sync_folder",
+    }
+}
+
+impl AccountProvider {
+    pub(crate) fn of(provider_id: &str) -> Option<Self> {
+        match provider_id {
+            "codex" => Some(Self::Codex),
+            "claude" => Some(Self::Claude),
+            _ => None,
+        }
+    }
+}
+
+impl From<WriteStep> for SettingsStep {
+    fn from(step: WriteStep) -> Self {
+        match step {
+            WriteStep::Stage => Self::Stage,
+            WriteStep::Backup => Self::Backup,
+            WriteStep::Keep => Self::Keep,
+            WriteStep::Publish => Self::Publish,
+            WriteStep::Sync => Self::Sync,
+        }
+    }
+}
+
 log_events! {
     /// This backend panicked at a place in its code.
     backend_panicked(place: Option<CodePlace>);
@@ -268,6 +309,15 @@ log_events! {
 
     /// A Claude Chat helper is gone that should still run.
     chat_helper_gone(stage: HelperStage, end: HelperEnd, code: Option<SystemCode>);
+
+    /// An account's settings files could not be written again from the
+    /// provider's home, or an old one could not be kept. The agent started
+    /// with the files the account had.
+    account_settings_not_written(
+        provider: Option<AccountProvider>,
+        step: SettingsStep,
+        code: Option<SystemCode>,
+    );
 
     /// This many events were not written: too many at once, or the disk
     /// refused them.

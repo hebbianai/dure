@@ -62,7 +62,9 @@ When such a file exists there, what you change inside an account's session is re
 
 Dure keeps the last five copies of `config.toml`, `hooks.json`, `settings.json`, `settings.local.json` and `CLAUDE.md` in each account, and makes none when nothing you set would be lost. Comments alone and a project that is only marked as trusted don't count. A copy can hold tokens, so don't share it.
 
-If the files can't be written or kept, for example because the disk is full, the agent starts with the account's files as they are. Changes you made in `~/.codex` or `~/.claude` since then reach the account at a later start. On an SSH Host without a Dure backend, the files are still replaced without a copy.
+If the files can't be written, or an old one can't be kept, for example because Dure may not write in the account's folder, an account that already has them starts with its files as they are. [The backend's log](/en/troubleshooting#backend-log) notes it. A new account that still lacks one of the files doesn't start. What you changed in `~/.codex` or `~/.claude` in the meantime reaches the account once Dure can write its files again.
+
+On an SSH Host without a Dure backend, the files are still replaced without a copy.
 
 ## Read usage and limits
 
