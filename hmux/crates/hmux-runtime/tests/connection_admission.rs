@@ -210,6 +210,7 @@ fn active_observers_cannot_consume_the_priority_reserve() {
     let state = tempfile::tempdir().unwrap();
     let (fixture, mut created) = RuntimeFixture::create(state.path(), "active-admission");
     let controller = created.connect_controller().unwrap();
+    wait_for_creator_to_leave(&fixture);
     let ordinary = (0..56)
         .map(|_| {
             fixture
@@ -253,6 +254,7 @@ fn the_closing_record_counts_only_the_connections_still_there() {
     let state = tempfile::tempdir().unwrap();
     let (fixture, mut created) = RuntimeFixture::create(state.path(), "active-admission");
     let controller = created.connect_controller().unwrap();
+    wait_for_creator_to_leave(&fixture);
 
     assert!(matches!(
         fixture.session.connect(LocalAttachRole::Controller, None),
@@ -271,6 +273,15 @@ fn the_closing_record_counts_only_the_connections_still_there() {
     let _controller = flood_attached_clients(controller);
     drop(unread);
     closing_record(&fixture, "attach_detached", 1);
+}
+
+/// The client that created the session can still be leaving when the controller
+/// attaches, and is counted until then.
+fn wait_for_creator_to_leave(fixture: &RuntimeFixture) {
+    wait_for_resource_snapshot(fixture, |snapshot| {
+        snapshot["activeConnections"].as_u64() == Some(1)
+            && snapshot["connectionWorkers"].as_u64() == Some(1)
+    });
 }
 
 /// Waits for the newest reading to be a closing record, which must count the
