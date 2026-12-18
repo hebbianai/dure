@@ -313,9 +313,10 @@ backend answers, pins its identity and writes an owner-only SSH profile usable a
 `--backend ID`. It installs nothing: with no backend on the host it reports that and
 stops. Run it again to refresh the pin after that backend is upgraded. When the app's
 connections to the Host follow its SSH config alias, so does the profile: each
-connection dials the `HostName` and `Port` that `ssh -G <alias>` gives at that moment,
-as the saved user, with no other SSH config and only the pinned keys (`HostKeyAlias`
-points them at the saved address). The alias is kept in `backend-ssh-routes.json`
+connection, `dure attach` included, takes the alias's whole route from Hmux at that
+moment, through its `ProxyJump` hosts or `ProxyCommand`. It logs in as the saved user,
+with no other SSH config and only the pinned keys, and every jump host must already be
+in your own known_hosts. The alias is kept in `backend-ssh-routes.json`
 beside the profiles. A profile added earlier starts following it after
 `dure profiles add` runs again with the same ID.
 

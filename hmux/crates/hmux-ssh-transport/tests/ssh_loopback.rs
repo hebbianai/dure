@@ -655,8 +655,8 @@ fn bounded_command_rejects_output_pressure_and_stall() {
     assert!(missing.observed.request_bytes.lock().unwrap().is_empty());
 }
 
-/// The keys pinned for a host under the name `HostKeyAlias` gives them,
-/// written as a profile's own owner-only known_hosts file.
+/// The keys pinned for a host under the address it was saved with, written as
+/// a profile's own owner-only known_hosts file.
 fn pinned_under(directory: &std::path::Path, name: &str, key: &str) -> std::path::PathBuf {
     let path = directory.join("known_hosts");
     std::fs::write(&path, format!("{name} {key}\n")).unwrap();
@@ -679,7 +679,7 @@ fn keys_pinned_under_another_address_of_the_host_admit_it_by_that_name() {
         "[192.0.2.1]:2222",
         &fixture.host_public_key,
     );
-    let trust = HostKeyPolicy::from_known_hosts_entry("[192.0.2.1]:2222", &known_hosts).unwrap();
+    let trust = HostKeyPolicy::from_known_hosts_file("192.0.2.1", 2222, &known_hosts).unwrap();
     let mut config = config_trusting(&fixture, trust);
     config.command = "read-only-preflight".to_string();
     let output = execute_bounded_over_ssh(config, Duration::from_secs(2)).unwrap();
@@ -687,7 +687,7 @@ fn keys_pinned_under_another_address_of_the_host_admit_it_by_that_name() {
 
     // A server with another key at that address is refused before it runs anything.
     let stranger = start(Behaviour::BoundedCommand);
-    let trust = HostKeyPolicy::from_known_hosts_entry("[192.0.2.1]:2222", &known_hosts).unwrap();
+    let trust = HostKeyPolicy::from_known_hosts_file("192.0.2.1", 2222, &known_hosts).unwrap();
     let mut config = config_trusting(&stranger, trust);
     config.command = "read-only-preflight".to_string();
     let error = execute_bounded_over_ssh(config, Duration::from_secs(2)).unwrap_err();

@@ -35,6 +35,8 @@ mod pairing;
 mod process_inspection;
 mod remote_managed_attach;
 mod resurrection;
+#[cfg(unix)]
+mod route_end;
 mod runtime_info;
 mod runtime_status;
 mod screen_read;

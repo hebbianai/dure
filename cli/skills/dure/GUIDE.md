@@ -956,8 +956,8 @@ another account, is refused with `backend_transport_ssh_route_refused`, and an
 Hmux too old to follow routes with `backend_transport_ssh_route_unsupported`.
 A profile added before this follows nothing until `profiles add` runs again
 with the same ID and `--host`. A failed connection names the saved
-`user@host:port`, the alias it follows and how ssh exited. `dure attach` still
-dials the address the alias gives now, without its proxy.
+`user@host:port`, the alias it follows and how ssh exited. `dure attach` takes
+the same route, with the same pinned keys and the same refusals.
 When the person stops trusting a key accepted in Dure, or removes or
 re-addresses its host, every profile pinned to that key loses it and stops
 connecting; the app's own connections to it close at once, and a terminal
