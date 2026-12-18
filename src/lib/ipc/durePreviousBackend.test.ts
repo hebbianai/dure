@@ -36,6 +36,8 @@ const payload = (state: string, end: string | null = null) => ({
 		process: null,
 	},
 	end,
+	underWay: end !== null,
+	startingCurrent: false,
 });
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -60,6 +62,8 @@ describe("the older backend the native app shows", () => {
 				process: null,
 			},
 			end: null,
+			underWay: false,
+			startingCurrent: false,
 		});
 		// A state it doesn't know is not shown as another.
 		expect(parseShownPreviousBackend(payload("later"))?.backend).toBeNull();

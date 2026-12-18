@@ -1,11 +1,12 @@
 import { useState } from "react";
 import type { ActionErrorPresentation } from "@/lib/agents/chat/actionErrorPresentation";
+import { currentBackendNotice } from "@/lib/agents/chat/nativeAgentInputFailure";
 import { t } from "@/lib/i18n";
 import { startCurrentBackend } from "@/lib/ipc/durePreviousBackend";
 import { errorMessage } from "@/lib/payloadGuards";
 import { recheckBackends } from "@/lib/platform/backendCompatibilityStore";
 import {
-	previousBackendRuns,
+	previousBackendInTheWay,
 	usePreviousBackendStore,
 } from "@/lib/platform/previousBackend";
 
@@ -27,11 +28,15 @@ export function useStartCurrentBackend(offered: string | undefined) {
 	const [state, setState] = useState<Start>({ phase: "idle" });
 	// An older backend that hung in its way: Settings says what to do.
 	const inTheWay = usePreviousBackendStore(({ shown }) =>
-		previousBackendRuns(shown),
+		previousBackendInTheWay(shown),
 	);
+	// Another Chat or window may have asked for it.
+	const starting =
+		usePreviousBackendStore(({ shown }) => shown.startingCurrent) ||
+		state.phase === "starting";
 	const app = state.phase === "idle" ? offered : state.app;
 	const start = async () => {
-		if (!app || state.phase === "starting") return;
+		if (!app || starting) return;
 		setState({ phase: "starting", app });
 		try {
 			await startCurrentBackend();
@@ -43,11 +48,7 @@ export function useStartCurrentBackend(offered: string | undefined) {
 	};
 	const notice: ActionErrorPresentation | undefined =
 		state.phase === "started"
-			? {
-					message: t("agents.nativeChat.error.currentStarted", {
-						app: state.app,
-					}),
-				}
+			? currentBackendNotice(state.app)
 			: state.phase === "refused"
 				? {
 						message: t("agents.nativeChat.error.startCurrentFailed", {
@@ -61,7 +62,7 @@ export function useStartCurrentBackend(offered: string | undefined) {
 	return {
 		/** The release still to start; undefined where none is, or it runs. */
 		app: state.phase === "started" ? undefined : app,
-		starting: state.phase === "starting",
+		starting,
 		started: state.phase === "started",
 		/** What the start came to, in place of the failure it followed. */
 		notice,

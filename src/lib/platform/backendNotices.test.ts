@@ -4,6 +4,7 @@ import type { AppCompatibility } from "@/lib/platform/backendCompatibility";
 import { backendNotices } from "@/lib/platform/backendNotices";
 import type { BackendStatus } from "@/lib/platform/backendStatus";
 import { NO_PREVIOUS_BACKEND } from "@/lib/platform/previousBackend";
+import { previousBackendFixture } from "@/test/previousBackendFixture";
 
 const noticesOf = (
 	compatibility: AppCompatibility | null,
@@ -125,24 +126,11 @@ describe("backendNotices", () => {
 	});
 
 	it("leads with an older backend in this computer's way, until it is gone", () => {
-		const previous = (end: "asking" | "starting" | null) => ({
-			appVersion: "0.2.86",
-			backend: {
-				state: "hung" as const,
-				release: "0.2.80",
-				processId: 4242,
-				startedAtMs: null,
-				executable: null,
-				checks: [],
-				process: null,
-			},
-			end,
-		});
 		for (const end of [null, "asking"] as const) {
 			const notices = noticesOf(
 				compatibility("current"),
 				[outdated("vm", "features")],
-				previous(end),
+				previousBackendFixture({}, end),
 			);
 			expect(notices.map(({ id }) => id)).toEqual([
 				"previous-backend",
@@ -154,7 +142,13 @@ describe("backendNotices", () => {
 				action: { settingsPage: "backends" },
 			});
 		}
-		expect(noticesOf(null, [], previous("starting"))).toEqual([]);
+		expect(
+			noticesOf(null, [], previousBackendFixture({}, "starting")),
+		).toEqual([]);
+		// One that serves on is not why the new one hasn't started.
+		expect(
+			noticesOf(null, [], previousBackendFixture({ state: "answers" })),
+		).toEqual([]);
 	});
 
 	it("marks an incompatible native backend as critical", () => {

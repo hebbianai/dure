@@ -1,6 +1,6 @@
 //! One app-wide recovery authority; the channel-pinned CLI owns lifecycle writes.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use tokio::sync::{mpsc, oneshot, watch, Notify};
@@ -53,6 +53,8 @@ struct Shared {
     attempts: AtomicU64,
     /// Ends the pause before the next attempt.
     retry: Notify,
+    /// The next attempt activates this app's own backend, in a recovery too.
+    activate_next: AtomicBool,
 }
 
 #[derive(Clone)]
@@ -67,6 +69,7 @@ fn coordinator_channel(phase: Phase) -> (ManagedBackendCoordinatorHandle, mpsc::
         requests,
         attempts: AtomicU64::new(0),
         retry: Notify::new(),
+        activate_next: AtomicBool::new(false),
     }));
     (handle, receiver)
 }
@@ -235,9 +238,12 @@ impl ManagedBackendCoordinatorHandle {
         self.0.attempts.fetch_add(1, Ordering::SeqCst) + 1
     }
 
-    /// Starts the next attempt now instead of after its pause, and names the
-    /// last one that may have started before this.
-    pub(crate) fn retry_now(&self) -> u64 {
+    /// What was in the way of this app's own backend is gone: activates it now
+    /// instead of after the pause, and names the last attempt that may have
+    /// started before this. A recovery would follow whichever backend the
+    /// descriptor names, and so start the older one again.
+    pub(crate) fn activate_now(&self) -> u64 {
+        self.0.activate_next.store(true, Ordering::SeqCst);
         let last = self.0.attempts.load(Ordering::SeqCst);
         self.0.retry.notify_one();
         last
@@ -279,6 +285,10 @@ impl ManagedBackendCoordinatorHandle {
 
     fn publish(&self, phase: Phase) {
         if let Ok(_transition) = self.0.transition.lock() {
+            if matches!(phase, Phase::Ready(..)) {
+                // It is in place; a later recovery follows it.
+                self.0.activate_next.store(false, Ordering::SeqCst);
+            }
             self.0.phase.send_replace(phase);
         }
     }
@@ -380,7 +390,8 @@ where
 {
     loop {
         let number = handle.next_attempt();
-        match attempt(expected.clone()).await {
+        let activate = handle.0.activate_next.swap(false, Ordering::SeqCst);
+        match attempt(expected.clone().filter(|_| !activate)).await {
             Ok(reconciled) => return reconciled,
             Err(error) => {
                 if expected.is_none() {
@@ -427,7 +438,7 @@ async fn serve<F, Fut, After, AfterFut>(
     start_current: Option<oneshot::Sender<Result<(), String>>>,
     failures: &mut u32,
     mut attempt: F,
-    mut after_failure: After,
+    after_failure: After,
 ) -> ReconciledBackendAuthority
 where
     F: FnMut(Option<BackendProfile>) -> Fut,
@@ -436,17 +447,15 @@ where
     AfterFut: std::future::Future<Output = ()>,
 {
     if let Some(done) = start_current {
-        let number = handle.next_attempt();
-        match attempt(None).await {
-            Ok(started) => {
-                let _ = done.send(Ok(()));
-                return started;
-            }
-            Err(error) => {
-                eprintln!("dure: the current backend did not start: {}", error.message);
-                after_failure(number).await;
-                let _ = done.send(Err(error.message));
-            }
+        handle.next_attempt();
+        let started = attempt(None).await;
+        let _ = done.send(match &started {
+            Ok(_) => Ok(()),
+            Err(error) => Err(error.message.clone()),
+        });
+        match started {
+            Ok(started) => return started,
+            Err(error) => eprintln!("dure: the current backend did not start: {}", error.message),
         }
     }
     reconcile_until(handle, Some(authority), failures, attempt, after_failure).await
@@ -456,8 +465,11 @@ where
 #[tauri::command(async)]
 pub(crate) async fn dure_backend_start_current(
     coordinator: tauri::State<'_, DureBackendCoordinator>,
+    previous: tauri::State<'_, PreviousBackend>,
 ) -> Result<(), String> {
-    coordinator.handle.start_current().await
+    previous
+        .while_starting_current(coordinator.handle.start_current())
+        .await
 }
 
 async fn run(
@@ -654,12 +666,48 @@ mod tests {
         for number in 1..=2 {
             let told = tokio::time::timeout(Duration::from_secs(3), told.recv()).await;
             assert_eq!(told.expect("an attempt waited out its pause"), Some(number));
-            assert_eq!(handle.retry_now(), number);
+            assert_eq!(handle.activate_now(), number);
         }
         tokio::time::timeout(Duration::from_secs(3), worker)
             .await
             .expect("the last attempt waited out its pause")
             .unwrap();
+    }
+
+    /// A recovery follows the backend that runs. Once the older one in the way
+    /// is gone, following it would start that one again.
+    #[tokio::test]
+    async fn a_recovery_activates_once_what_was_in_the_way_is_gone() {
+        let older = local_backend("older");
+        let current = local_backend("current");
+        let (handle, _requests) = coordinator_channel(Phase::Starting);
+        let asked = std::cell::RefCell::new(Vec::new());
+        let worker = handle.clone();
+        let recovered = reconcile_until(
+            &handle,
+            Some(older.clone()),
+            &mut 20,
+            |expected| {
+                asked.borrow_mut().push(expected.is_none());
+                let result = match expected {
+                    None => Ok(reconciled(&current)),
+                    Some(_) => Err(failed()),
+                };
+                async move { result }
+            },
+            |_| {
+                worker.activate_now();
+                async {}
+            },
+        )
+        .await;
+        assert_eq!(recovered.managed_authority.as_ref(), Some(&current));
+        assert_eq!(*asked.borrow(), [false, true]);
+
+        // A request that came too late doesn't carry over to a later recovery.
+        handle.activate_now();
+        handle.publish(Phase::Ready(Some(current), 1));
+        assert!(!handle.0.activate_next.load(Ordering::SeqCst));
     }
 
     /// Asked for this app's own backend, the worker activates it; when it
@@ -703,7 +751,8 @@ mod tests {
             .await;
             let expected = if takes_over { &current } else { &older };
             assert_eq!(served.managed_authority.as_ref(), Some(expected));
-            assert_eq!(looked.get(), usize::from(!takes_over));
+            // The older one answers, so nothing is in the way to look for.
+            assert_eq!(looked.get(), 0);
             assert_eq!(asking.await.unwrap().is_ok(), takes_over);
         }
     }

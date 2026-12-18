@@ -49,6 +49,8 @@ export interface BackendFailureContext {
 	/** The backend runs an older release than this app, when the main
 	 * window's release check knows it (#1136). */
 	readonly older?: OlderBackend;
+	/** The release it runs, once that is this app's or a newer one. */
+	readonly current?: string;
 }
 
 /** This computer's backend as an older one, when its status says it runs a
@@ -86,5 +88,9 @@ export function useBackendFailureContext(
 	const appVersion = useBackendCompatibilityStore(
 		(state) => state.compatibility?.backend?.packageVersion,
 	);
-	return { answeredSince, older: olderBackend(local, appVersion) };
+	return {
+		answeredSince,
+		older: olderBackend(local, appVersion),
+		current: local?.kind === "current" ? local.version : undefined,
+	};
 }

@@ -117,6 +117,15 @@ fn an_end_says_each_stage_and_how_it_went() {
             r#""outcome":"refused","reason":"starting""#,
             Some(End::BackendStarting),
         ),
+        // It was told to stop before it was refused.
+        (
+            r#""outcome":"refused","reason":"unverified","signal":"SIGTERM""#,
+            Some(End::StillRunning),
+        ),
+        (
+            r#""outcome":"refused","reason":"changed","signal":"SIGTERM""#,
+            None,
+        ),
         // What is found of it says these.
         (r#""outcome":"refused","reason":"unverified""#, None),
         (r#""outcome":"refused","reason":"unreachable""#, None),
@@ -130,7 +139,65 @@ fn reported(outcome: EndOutcome, reason: Option<&str>) -> Result<EndReport, Stri
     Ok(EndReport {
         outcome,
         reason: reason.map(Into::into),
+        signal: None,
     })
+}
+
+/// What was read of it before the backend became ready is over by then.
+#[tokio::test]
+async fn a_look_that_ends_after_the_backend_is_ready_shows_nothing() {
+    let previous = PreviousBackend::default();
+    let ready = previous.clone();
+    previous
+        .look(None, move || {
+            ready.backend_ready();
+            Ok(Some(hung()))
+        })
+        .await;
+    assert_eq!(previous.tracked().shown, ShownPreviousBackend::default());
+    previous.look(None, || Ok(Some(hung()))).await;
+    assert_eq!(previous.tracked().shown, shown(Some(hung()), None));
+}
+
+/// The CLI can be missing or fail; the new backend did not start all the same.
+#[tokio::test]
+async fn a_failed_activation_is_said_even_when_nothing_can_be_read() {
+    let previous = PreviousBackend::default();
+    previous.update(|tracked| {
+        tracked.shown = shown(Some(hung()), Some(End::Starting));
+        tracked.last_attempt = 3;
+    });
+    let end_after = |attempt| {
+        let previous = previous.clone();
+        async move {
+            previous
+                .look(Some(attempt), || Err("the CLI is gone".into()))
+                .await;
+            let end = previous.tracked().shown.end;
+            end
+        }
+    };
+    assert_eq!(end_after(3).await, Some(End::Starting));
+    assert_eq!(end_after(4).await, Some(End::NotStarted));
+    previous.update(|tracked| tracked.shown.end = Some(End::Answered));
+    assert_eq!(end_after(5).await, None);
+}
+
+#[tokio::test]
+async fn every_window_hears_that_the_current_backend_is_being_started() {
+    let previous = PreviousBackend::default();
+    let seen = previous.clone();
+    let started = previous
+        .while_starting_current(async {
+            assert!(seen.tracked().shown.starting_current);
+            let again = seen.while_starting_current(async { Ok(()) }).await;
+            assert!(again.is_err(), "it was started twice");
+            assert!(seen.tracked().shown.starting_current);
+            Err("it could not take over".to_string())
+        })
+        .await;
+    assert_eq!(started, Err("it could not take over".into()));
+    assert!(!previous.tracked().shown.starting_current);
 }
 
 /// How an end went is said together with what is there now.
@@ -187,6 +254,24 @@ fn one_that_ended_after_all_leaves_the_new_one_to_start() {
         )),
         (Some(End::StillRunning), None)
     );
+}
+
+#[test]
+fn a_window_gets_one_flat_record() {
+    let told = |end| serde_json::to_value(ToldPreviousBackend::from(&shown(None, end))).unwrap();
+    assert_eq!(
+        told(Some(End::StillRunning)),
+        serde_json::json!({
+            "appVersion": env!("CARGO_PKG_VERSION"),
+            "backend": null,
+            "end": "stillRunning",
+            "startingCurrent": false,
+            "underWay": false,
+        })
+    );
+    for end in [End::Asking, End::Ending, End::Starting, End::Answered] {
+        assert_eq!(told(Some(end))["underWay"], true, "{end:?}");
+    }
 }
 
 #[test]

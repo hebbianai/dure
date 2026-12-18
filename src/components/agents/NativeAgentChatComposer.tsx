@@ -220,7 +220,7 @@ export function NativeAgentChatComposer({
 	}, [sendErrorOver, setSendError]);
 	const error =
 		sendError && !sendErrorOver
-			? presentNativeAgentInputFailure(sendError, backend.older, isFullWindow())
+			? presentNativeAgentInputFailure(sendError, backend, isFullWindow())
 			: undefined;
 	const current = useStartCurrentBackend(error?.startCurrent);
 	const sendable =
@@ -434,7 +434,7 @@ export function NativeAgentChatComposer({
 					{error && (
 						<ChatAlert
 							className="mb-2 items-center"
-							tone={current.started ? "neutral" : "destructive"}
+							tone={current.started || error.over ? "neutral" : "destructive"}
 							role="alert"
 							action={
 								error.retry &&

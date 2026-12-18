@@ -24,6 +24,12 @@ import {
 	persistedSlice,
 } from "@/lib/persistence/persistedAppState";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
+import {
+	NO_PREVIOUS_BACKEND,
+	usePreviousBackendStore,
+} from "@/lib/platform/previousBackend";
+import { onOpenSettings } from "@/lib/settings/settingsBus";
+import { previousBackendFixture } from "@/test/previousBackendFixture";
 import { useStore } from "@/store";
 import {
 	managedAgentFixture,
@@ -582,6 +588,8 @@ describe("Pro conversation view", () => {
 				compatibility: null,
 				localBackend: null,
 			});
+			usePreviousBackendStore.setState({ shown: NO_PREVIOUS_BACKEND });
+			mocks.startCurrent.mockReset();
 		});
 
 		// This computer's backend runs an older release than this app.
@@ -737,6 +745,43 @@ describe("Pro conversation view", () => {
 			fireEvent.click(retry() as HTMLElement);
 			await screen.findByText(t("agents.nativeChat.reason.pending"));
 			expect(screen.queryByRole("alert")).toBeNull();
+		});
+
+		it("shows a start another Chat asked for, and where an older one in the way is settled", async () => {
+			olderBackend();
+			mocks.send.mockRejectedValueOnce({
+				code: "backend_transport_capability_missing",
+			});
+			render(view());
+			showConversation();
+			await screen.findByText("First answer");
+			const alert = await failSend("Are you there?");
+			act(() =>
+				usePreviousBackendStore.setState({
+					shown: previousBackendFixture(null, null, true),
+				}),
+			);
+			fireEvent.click(
+				within(alert).getByRole("button", {
+					name: t("agents.nativeChat.error.startingCurrent", {
+						app: "0.2.116",
+					}),
+				}),
+			);
+			expect(mocks.startCurrent).not.toHaveBeenCalled();
+
+			act(() =>
+				usePreviousBackendStore.setState({ shown: previousBackendFixture() }),
+			);
+			const opened: (string | undefined)[] = [];
+			const stop = onOpenSettings((page) => opened.push(page));
+			fireEvent.click(
+				within(alert).getByRole("button", {
+					name: t("agents.nativeChat.error.showBackends"),
+				}),
+			);
+			stop();
+			expect(opened).toEqual(["backends"]);
 		});
 
 		it("keeps a refusal until the next send, whatever the backend answers", async () => {

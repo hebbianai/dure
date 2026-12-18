@@ -17,7 +17,7 @@ import {
 	type PreviousBackend,
 } from "@/lib/ipc/durePreviousBackend";
 import {
-	previousBackendRuns,
+	previousBackendInTheWay,
 	previousBackendView,
 	usePreviousBackendStore,
 } from "@/lib/platform/previousBackend";
@@ -38,6 +38,9 @@ export function ThisComputerRow() {
 	const [open, setOpen] = useState(false);
 	const [looking, setLooking] = useState(false);
 	const view = previousBackendView(shown);
+	// The question is about one process: once another is there, or an end runs
+	// in any window, it is over, and doesn't come back by itself.
+	if (confirming !== null && confirming !== view?.endable) setConfirming(null);
 	const { backend, appVersion: app } = shown;
 	if (!view || !backend) return null;
 	const older = backend.release
@@ -56,7 +59,7 @@ export function ThisComputerRow() {
 				title={text("title")}
 				desc={
 					<span className="flex flex-col gap-1.5">
-						{previousBackendRuns(shown) && (
+						{previousBackendInTheWay(shown) && (
 							<span className="font-medium text-status-warn">
 								{text("heading")}
 							</span>
@@ -64,11 +67,11 @@ export function ThisComputerRow() {
 						<span
 							aria-live="polite"
 							className={cn(
-								view.underWay && "flex items-center gap-2",
+								shown.underWay && "flex items-center gap-2",
 								view.line === "end.failed" && "text-destructive",
 							)}
 						>
-							{view.underWay && <DureLoader decorative />}
+							{shown.underWay && <DureLoader decorative />}
 							{text(view.line, {
 								older,
 								app,
@@ -121,9 +124,7 @@ export function ThisComputerRow() {
 					)}
 				</div>
 			)}
-			{/* Only for the process it was opened for: once another is there, or
-			    an end runs, there is nothing left to confirm. */}
-			{confirming !== null && confirming === view.endable && (
+			{confirming !== null && (
 				<EndDialog
 					backend={backend}
 					onClose={() => setConfirming(null)}

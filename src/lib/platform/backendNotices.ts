@@ -7,7 +7,7 @@ import {
 	type BackendStatus,
 	MINIMUM_BACKEND_RELEASE,
 } from "@/lib/platform/backendStatus";
-import { previousBackendRuns } from "@/lib/platform/previousBackend";
+import { previousBackendInTheWay } from "@/lib/platform/previousBackend";
 
 export interface BackendNotice {
 	readonly id: string;
@@ -97,7 +97,7 @@ function backendReleaseNotice(
 function previousBackendNotice(
 	previous: ShownPreviousBackend,
 ): BackendNotice | null {
-	if (!previousBackendRuns(previous)) return null;
+	if (!previousBackendInTheWay(previous)) return null;
 	return {
 		id: "previous-backend",
 		label: t("workspace.previousBackend.label"),

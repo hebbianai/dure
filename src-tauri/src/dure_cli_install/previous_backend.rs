@@ -85,7 +85,7 @@ enum End {
     BackendStarting,
     /// It was told to stop and still holds its lock.
     StillRunning,
-    /// It is gone, but the app's own backend did not start.
+    /// It is gone, but the app's own backend has not started.
     NotStarted,
     /// The CLI could not say how it went.
     Failed,
@@ -109,6 +109,9 @@ pub(crate) struct ShownPreviousBackend {
     app_version: &'static str,
     backend: Option<OlderBackend>,
     end: Option<End>,
+    /// A person asked for this app's own backend in place of an older one that
+    /// serves, and it is being started.
+    starting_current: bool,
 }
 
 impl Default for ShownPreviousBackend {
@@ -117,6 +120,26 @@ impl Default for ShownPreviousBackend {
             app_version: env!("CARGO_PKG_VERSION"),
             backend: None,
             end: None,
+            starting_current: false,
+        }
+    }
+}
+
+/// The same as a window gets it.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ToldPreviousBackend {
+    #[serde(flatten)]
+    shown: ShownPreviousBackend,
+    /// Whether the end is under way still, so no other is offered.
+    under_way: bool,
+}
+
+impl From<&ShownPreviousBackend> for ToldPreviousBackend {
+    fn from(shown: &ShownPreviousBackend) -> Self {
+        Self {
+            shown: shown.clone(),
+            under_way: shown.end.is_some_and(End::runs),
         }
     }
 }
@@ -127,6 +150,8 @@ struct Tracked {
     /// The activation that was under way when the older backend was gone. Only
     /// a later one says whether the app's own backend starts.
     last_attempt: u64,
+    /// How often the backend became ready: what was seen before that is over.
+    readied: u64,
 }
 
 impl Tracked {
@@ -149,6 +174,18 @@ impl Tracked {
             _ => {}
         }
         *backend = found;
+    }
+
+    /// An older backend was looked for after failed activation `attempt`, and
+    /// nothing could be read. The new backend did not start all the same.
+    fn unread(&mut self, attempt: Option<u64>) {
+        if attempt.is_some_and(|attempt| attempt > self.last_attempt) {
+            match self.shown.end {
+                Some(End::Starting) => self.shown.end = Some(End::NotStarted),
+                Some(End::Answered) => self.shown.end = None,
+                _ => {}
+            }
+        }
     }
 
     fn asked_to_end(&mut self) -> bool {
@@ -175,7 +212,7 @@ impl PreviousBackend {
     pub(crate) fn tell_windows_of_changes(&self, app: &tauri::AppHandle) {
         let app = app.clone();
         let _ = self.0.tell.set(Box::new(move |shown| {
-            if let Err(error) = app.emit(CHANGED_EVENT, shown) {
+            if let Err(error) = app.emit(CHANGED_EVENT, ToldPreviousBackend::from(shown)) {
                 eprintln!("[previous-backend] windows were not told of a change: {error}");
             }
         }));
@@ -203,23 +240,55 @@ impl PreviousBackend {
 
     /// Looks for an older backend after activation `attempt` failed.
     pub(crate) async fn activation_failed(&self, attempt: u64) {
-        self.look(Some(attempt)).await;
+        self.look(Some(attempt), read_older_backend).await;
     }
 
     /// The app's backend is ready: nothing is in its way.
     pub(crate) fn backend_ready(&self) {
-        self.update(|tracked| tracked.shown = ShownPreviousBackend::default());
+        self.update(|tracked| {
+            tracked.shown = ShownPreviousBackend::default();
+            tracked.readied += 1;
+        });
     }
 
-    async fn look(&self, attempt: Option<u64>) {
-        if matches!(self.tracked().shown.end, Some(End::Asking | End::Ending)) {
-            return;
+    /// Says in every window that this app's own backend is being started,
+    /// while `start` does; one at a time.
+    pub(crate) async fn while_starting_current(
+        &self,
+        start: impl std::future::Future<Output = Result<(), String>>,
+    ) -> Result<(), String> {
+        if self.update(|tracked| std::mem::replace(&mut tracked.shown.starting_current, true)) {
+            return Err("this computer's backend is being started already".into());
         }
-        match tauri::async_runtime::spawn_blocking(read_older_backend).await {
-            Ok(Ok(found)) => self.update(|tracked| tracked.found(found, attempt)),
-            Ok(Err(error)) => eprintln!("[previous-backend] could not be read: {error}"),
-            Err(error) => eprintln!("[previous-backend] could not be read: {error}"),
-        }
+        let started = start.await;
+        self.update(|tracked| tracked.shown.starting_current = false);
+        started
+    }
+
+    async fn look(
+        &self,
+        attempt: Option<u64>,
+        read: impl FnOnce() -> Result<Option<OlderBackend>, String> + Send + 'static,
+    ) {
+        let readied = {
+            let tracked = self.tracked();
+            if matches!(tracked.shown.end, Some(End::Asking | End::Ending)) {
+                return;
+            }
+            tracked.readied
+        };
+        let found = tauri::async_runtime::spawn_blocking(read)
+            .await
+            .unwrap_or_else(|error| Err(error.to_string()));
+        self.update(|tracked| match found {
+            // It is from before the backend became ready.
+            _ if tracked.readied != readied => {}
+            Ok(found) => tracked.found(found, attempt),
+            Err(error) => {
+                eprintln!("[previous-backend] could not be read: {error}");
+                tracked.unread(attempt);
+            }
+        });
     }
 
     /// Ends the older backend's process, unless an end is under way. `end` runs
@@ -249,7 +318,7 @@ impl PreviousBackend {
             if next.is_some_and(End::runs) {
                 // The activation finishes the replacement, at once rather
                 // than after its usual pause.
-                tracked.last_attempt = backend.retry_now();
+                tracked.last_attempt = backend.activate_now();
             }
         });
         // One already under way may have made the backend ready before that.
@@ -291,8 +360,8 @@ fn after_end(
 #[tauri::command]
 pub(crate) fn dure_previous_backend(
     previous: tauri::State<'_, PreviousBackend>,
-) -> ShownPreviousBackend {
-    previous.tracked().shown.clone()
+) -> ToldPreviousBackend {
+    (&previous.tracked().shown).into()
 }
 
 /// Looks at the older backend again; the answer comes as a change.
@@ -300,7 +369,7 @@ pub(crate) fn dure_previous_backend(
 pub(crate) async fn dure_previous_backend_check(
     previous: tauri::State<'_, PreviousBackend>,
 ) -> Result<(), String> {
-    previous.look(None).await;
+    previous.look(None, read_older_backend).await;
     Ok(())
 }
 
@@ -384,6 +453,8 @@ fn read_older_backend() -> Result<Option<OlderBackend>, String> {
 struct EndReport {
     outcome: EndOutcome,
     reason: Option<String>,
+    /// The signal a refusal came after.
+    signal: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
@@ -403,8 +474,13 @@ impl EndReport {
             // It ended by itself meanwhile.
             (EndOutcome::Refused, Some("none")) => Some(End::Starting),
             (EndOutcome::Refused, Some("answers")) => Some(End::Answered),
-            (EndOutcome::Refused, Some("changed")) => Some(End::Changed),
             (EndOutcome::Refused, Some("starting")) => Some(End::BackendStarting),
+            // The one that was shown was told to stop, and another took its
+            // place.
+            (EndOutcome::Refused, Some("changed")) if self.signal.is_some() => None,
+            (EndOutcome::Refused, Some("changed")) => Some(End::Changed),
+            // It was told to stop, whatever can be said of it now.
+            (EndOutcome::Refused, _) if self.signal.is_some() => Some(End::StillRunning),
             (EndOutcome::Refused, _) => None,
         }
     }

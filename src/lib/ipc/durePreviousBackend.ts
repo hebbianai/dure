@@ -51,6 +51,11 @@ export interface ShownPreviousBackend {
 	/** Null while nothing is in the way. */
 	readonly backend: PreviousBackend | null;
 	readonly end: PreviousBackendEnd | null;
+	/** Whether the end is under way still, so nothing else is offered. */
+	readonly underWay: boolean;
+	/** This app's own backend is being started in place of an older one that
+	 * serves, as a person asked. */
+	readonly startingCurrent: boolean;
 }
 
 const text = (value: unknown) =>
@@ -100,6 +105,8 @@ export function parseShownPreviousBackend(
 		appVersion: shown.appVersion,
 		backend: parseBackend(shown.backend),
 		end: ENDS.find((known) => known === shown.end) ?? null,
+		underWay: shown.underWay === true,
+		startingCurrent: shown.startingCurrent === true,
 	};
 }
 

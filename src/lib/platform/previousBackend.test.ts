@@ -1,45 +1,23 @@
 import { describe, expect, it } from "vitest";
-import type {
-	PreviousBackend,
-	PreviousBackendEnd,
-	ShownPreviousBackend,
-} from "@/lib/ipc/durePreviousBackend";
 import {
 	NO_PREVIOUS_BACKEND,
-	previousBackendRuns,
+	previousBackendInTheWay,
 	previousBackendView,
 } from "@/lib/platform/previousBackend";
+import { previousBackendFixture as shown } from "@/test/previousBackendFixture";
 
-const TOKEN = "macos-proc-unique-v3:42:1765670400:12";
-const hung: PreviousBackend = {
-	state: "hung",
-	release: "0.2.140",
-	processId: 4242,
-	startedAtMs: 1_765_670_400_000,
-	executable: "/opt/dure/bin/dure-control-plane",
-	checks: [{ check: "lock", ok: true, recorded: null, found: null }],
-	process: TOKEN,
-};
-const shown = (
-	backend: Partial<PreviousBackend>,
-	end: PreviousBackendEnd | null = null,
-): ShownPreviousBackend => ({
-	appVersion: "0.2.144",
-	backend: { ...hung, ...backend },
-	end,
-});
+const TOKEN = shown().backend?.process;
 
 describe("what this computer's row shows", () => {
 	it("is nothing while no older backend is in the way", () => {
 		expect(previousBackendView(NO_PREVIOUS_BACKEND)).toBeNull();
-		expect(previousBackendRuns(NO_PREVIOUS_BACKEND)).toBe(false);
+		expect(previousBackendInTheWay(NO_PREVIOUS_BACKEND)).toBe(false);
 	});
 
 	it("offers an end only for the process every check held for", () => {
 		expect(previousBackendView(shown({}))).toEqual({
 			line: "state.hung",
 			failedCheck: null,
-			underWay: false,
 			endable: TOKEN,
 			details: true,
 		});
@@ -70,7 +48,6 @@ describe("what this computer's row shows", () => {
 		for (const end of ["asking", "ending", "starting", "answered"] as const)
 			expect(previousBackendView(shown({}, end))).toMatchObject({
 				line: `end.${end}`,
-				underWay: true,
 				endable: null,
 				details: false,
 			});
@@ -80,7 +57,6 @@ describe("what this computer's row shows", () => {
 		for (const end of ["changed", "backendStarting", "failed"] as const)
 			expect(previousBackendView(shown({}, end))).toMatchObject({
 				line: `end.${end}`,
-				underWay: false,
 				endable: TOKEN,
 				details: true,
 			});
@@ -99,7 +75,7 @@ describe("what this computer's row shows", () => {
 		});
 	});
 
-	it("counts it as running until it is gone", () => {
+	it("counts it as in the way until it is gone, unless it just serves on", () => {
 		for (const end of [
 			null,
 			"asking",
@@ -107,8 +83,10 @@ describe("what this computer's row shows", () => {
 			"answered",
 			"stillRunning",
 		] as const)
-			expect(previousBackendRuns(shown({}, end))).toBe(true);
+			expect(previousBackendInTheWay(shown({}, end))).toBe(true);
 		for (const end of ["starting", "notStarted"] as const)
-			expect(previousBackendRuns(shown({}, end))).toBe(false);
+			expect(previousBackendInTheWay(shown({}, end))).toBe(false);
+		// It is healthy: the new one didn't start for a reason of its own.
+		expect(previousBackendInTheWay(shown({ state: "answers" }))).toBe(false);
 	});
 });

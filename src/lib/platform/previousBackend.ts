@@ -13,6 +13,8 @@ export const NO_PREVIOUS_BACKEND: ShownPreviousBackend = Object.freeze({
 	appVersion: "",
 	backend: null,
 	end: null,
+	underWay: false,
+	startingCurrent: false,
 });
 
 export const usePreviousBackendStore = create<{
@@ -26,26 +28,24 @@ export function startPreviousBackendWatch(): () => void {
 	);
 }
 
-/** An end under way: nothing else is offered meanwhile. */
-const UNDER_WAY: ReadonlySet<PreviousBackendEnd> = new Set([
-	"asking",
-	"ending",
-	"starting",
-	"answered",
-]);
-
 /** The older backend has ended; what is left is this app's own to start. */
 const GONE: ReadonlySet<PreviousBackendEnd> = new Set([
 	"starting",
 	"notStarted",
 ]);
 
-/** Whether the older backend's process is still there, as far as Dure knows. */
-export function previousBackendRuns({
+/** Whether the older backend keeps this app's own from taking over. One that
+ * answers doesn't: it serves until the new one, which hasn't started, can. */
+export function previousBackendInTheWay({
 	backend,
 	end,
+	underWay,
 }: ShownPreviousBackend): boolean {
-	return backend !== null && !(end && GONE.has(end));
+	return (
+		backend !== null &&
+		!(end && GONE.has(end)) &&
+		(underWay || backend.state !== "answers")
+	);
 }
 
 type PreviousBackendLine =
@@ -60,13 +60,12 @@ const ENDED_NOTHING: ReadonlySet<PreviousBackendEnd> = new Set([
 	"failed",
 ]);
 
-export interface PreviousBackendView {
+interface PreviousBackendView {
 	/** What the row says: how the end goes, else what stands in the way. */
 	readonly line: PreviousBackendLine;
 	/** The check that failed, for `state.unverified`; null when it changed
 	 * while it was read. */
 	readonly failedCheck: PreviousBackend["checks"][number]["check"] | null;
-	readonly underWay: boolean;
 	/** The process an end is offered for; null offers none. */
 	readonly endable: string | null;
 	/** Whether what is known of the process can still be looked at. */
@@ -77,16 +76,15 @@ export interface PreviousBackendView {
 export function previousBackendView({
 	backend,
 	end,
+	underWay,
 }: ShownPreviousBackend): PreviousBackendView | null {
 	if (!backend) return null;
-	const underWay = end !== null && UNDER_WAY.has(end);
 	const gone = end !== null && GONE.has(end);
 	const saysEnd =
 		end !== null && (backend.state === "hung" || !ENDED_NOTHING.has(end));
 	return {
 		line: saysEnd ? `end.${end}` : `state.${backend.state}`,
 		failedCheck: backend.checks.find(({ ok }) => !ok)?.check ?? null,
-		underWay,
 		// One that was told to stop and still runs takes no second try: only
 		// what it holds, or a restart, settles that.
 		endable:

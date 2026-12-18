@@ -31,6 +31,7 @@ import {
 import { useStore } from "@/store";
 import type { SshHostConfig } from "@/types";
 import { BackendsPage } from "./BackendsPage";
+import { previousBackendFixture } from "@/test/previousBackendFixture";
 import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
 
 vi.mock("@/lib/platform/externalOpen", () => ({
@@ -534,24 +535,10 @@ describe("BackendsPage with SSH Hosts", () => {
 		const { container } = await showRead([pinned()], [linked], [build]);
 		expect(container.textContent).toContain(unreadable);
 		act(() =>
-			usePreviousBackendStore.setState({
-				shown: {
-					appVersion: "0.2.117",
-					backend: {
-						state: "hung",
-						release: "0.2.110",
-						processId: 4242,
-						startedAtMs: null,
-						executable: null,
-						checks: [],
-						process: null,
-					},
-					end: null,
-				},
-			}),
+			usePreviousBackendStore.setState({ shown: previousBackendFixture() }),
 		);
 		expect(container.textContent).not.toContain(unreadable);
-		expect(container.textContent).toContain("so 0.2.117 can't take over");
+		expect(container.textContent).toContain("so 0.2.144 can't take over");
 		expect(row("build")?.textContent).toContain("Up to date");
 		act(() =>
 			usePreviousBackendStore.setState({ shown: NO_PREVIOUS_BACKEND }),

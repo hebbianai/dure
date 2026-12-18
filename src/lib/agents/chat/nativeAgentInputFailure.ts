@@ -93,6 +93,8 @@ interface NativeAgentInputNotice extends ActionErrorPresentation {
 	/** The release this window can start in place of this computer's older
 	 * backend (#1995). */
 	readonly startCurrent?: string;
+	/** What failed it is over: sending it again gets through. */
+	readonly over?: true;
 }
 
 const ACTIVATE_COMMAND = "dure backend activate";
@@ -116,6 +118,13 @@ function olderBackendSentence(
 			})}`;
 }
 
+/** This app's own backend, or a newer one, runs now. */
+export function currentBackendNotice(release: string): ActionErrorPresentation {
+	return {
+		message: t("agents.nativeChat.error.currentStarted", { app: release }),
+	};
+}
+
 /** A catalogued token reads as its translated sentence, one the backend
  * explains as the backend's state, any other token as the message its error
  * carried, and a bare unknown token verbatim. The token stays as the
@@ -123,11 +132,14 @@ function olderBackendSentence(
  * that this window may start this computer's backend: a full one. */
 export function presentNativeAgentInputFailure(
 	failure: NativeAgentInputFailure,
-	older?: OlderBackend,
+	{ older, current }: Pick<BackendFailureContext, "older" | "current"> = {},
 	mayStart = false,
 ): NativeAgentInputNotice {
 	const { code, message, atMs } = failure;
 	const cause = backendFailureCause(code);
+	// It was too old for the send, and a current one runs in its place now.
+	if (cause === "older" && current)
+		return { ...currentBackendNotice(current), atMs, retry: true, over: true };
 	if (cause) {
 		// Known to be older only where it is this computer's own.
 		const startCurrent = mayStart ? older?.appVersion : undefined;

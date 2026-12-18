@@ -29,7 +29,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.previous.state.hung": "{older} 仍在运行但没有响应，因此 {app} 无法接管。",
 	"settings.backends.previous.state.unverified": "Dure 无法确认这是同一个进程：{check}。因此不会结束它；如果它一直存在，重启这台计算机会结束它。",
 	"settings.backends.previous.state.unreachable": "Dure 无法连接到它，因此无法判断它是否卡住，也不提供结束选项。如果它一直存在，重启这台计算机会结束它。",
-	"settings.backends.previous.state.answers": "它又有响应了，下一次尝试会按常规方式停止它。",
+	"settings.backends.previous.state.answers": "{older} 仍有响应，但 {app} 还没有启动。Dure 会继续尝试。",
 	"settings.backends.previous.check.process": "无法读取它的进程，或者它不是 Dure 记录的那个",
 	"settings.backends.previous.check.owner": "它属于另一个用户",
 	"settings.backends.previous.check.executable": "它运行的是另一个程序",

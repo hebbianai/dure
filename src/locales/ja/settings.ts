@@ -29,7 +29,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.previous.state.hung": "{older} がまだ動いていて応答しないため、{app} が引き継げません。",
 	"settings.backends.previous.state.unverified": "同じプロセスだと確認できません: {check}。そのため終了しません。残り続ける場合は、このコンピューターを再起動すると終了します。",
 	"settings.backends.previous.state.unreachable": "接続できず、固まったのか判断できないため、終了は提示しません。残り続ける場合は、このコンピューターを再起動すると終了します。",
-	"settings.backends.previous.state.answers": "再び応答しています。次の試行で通常どおり停止します。",
+	"settings.backends.previous.state.answers": "{older} はまだ応答していますが、{app} がまだ起動していません。Dure が試行を続けます。",
 	"settings.backends.previous.check.process": "プロセスを読み取れないか、Dure が記録したものと違います",
 	"settings.backends.previous.check.owner": "別のユーザーのものです",
 	"settings.backends.previous.check.executable": "別のプログラムを実行しています",

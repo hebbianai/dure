@@ -174,12 +174,12 @@ describe("a send the backend failed", () => {
 			atMs: AT,
 			retry: true,
 		};
-		expect(presentNativeAgentInputFailure(STARTUP_FAILED, OLDER)).toEqual({
+		expect(presentNativeAgentInputFailure(STARTUP_FAILED, { older: OLDER })).toEqual({
 			...notice,
 			message: `${older} ${command}`,
 		});
 		// A full window starts it itself.
-		expect(presentNativeAgentInputFailure(STARTUP_FAILED, OLDER, true)).toEqual(
+		expect(presentNativeAgentInputFailure(STARTUP_FAILED, { older: OLDER }, true)).toEqual(
 			{
 				...notice,
 				message: older,
@@ -209,9 +209,28 @@ describe("a send the backend failed", () => {
 		expect(
 			presentNativeAgentInputFailure(
 				failed("backend_transport_capability_missing"),
-				{ ...OLDER, version: null },
+				{ older: { ...OLDER, version: null } },
 			).message,
 		).toBe(`${olderRelease} ${command}`);
+	});
+
+	it("says that a current backend runs now, wherever it was started", () => {
+		const current = { current: "0.2.116" };
+		expect(
+			presentNativeAgentInputFailure(
+				failed("backend_transport_capability_missing"),
+				current,
+			),
+		).toEqual({
+			message: t("agents.nativeChat.error.currentStarted", { app: "0.2.116" }),
+			atMs: AT,
+			retry: true,
+			over: true,
+		});
+		// What its release can't explain stays as it was.
+		expect(presentNativeAgentInputFailure(STARTUP_FAILED, current).message).toBe(
+			t("agents.nativeChat.error.backendUnreachable"),
+		);
 	});
 
 	it("is over once the backend answers again, unless it is older than this app", () => {

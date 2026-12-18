@@ -29,7 +29,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.previous.state.hung": "{older} ainda está em execução e não responde, então {app} não pode assumir.",
 	"settings.backends.previous.state.unverified": "O Dure não consegue confirmar que é o mesmo processo: {check}. Por isso não vai encerrá-lo; se ele continuar, reiniciar este computador o encerra.",
 	"settings.backends.previous.state.unreachable": "O Dure não consegue se conectar a ele, então não sabe se ele travou e não oferece encerrá-lo. Se ele continuar, reiniciar este computador o encerra.",
-	"settings.backends.previous.state.answers": "Ele voltou a responder, então a próxima tentativa o encerra do modo habitual.",
+	"settings.backends.previous.state.answers": "{older} ainda responde, mas {app} ainda não iniciou. O Dure continua tentando.",
 	"settings.backends.previous.check.process": "o processo não pode ser lido ou não é o que o Dure registrou",
 	"settings.backends.previous.check.owner": "ele pertence a outro usuário",
 	"settings.backends.previous.check.executable": "ele executa outro programa",

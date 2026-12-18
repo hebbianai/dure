@@ -29,7 +29,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.previous.state.hung": "{older} 백엔드가 아직 실행 중이지만 응답하지 않아 {app} 백엔드가 이어받지 못합니다.",
 	"settings.backends.previous.state.unverified": "같은 프로세스인지 확인할 수 없습니다: {check}. 그래서 끝내지 않으며, 계속 남아 있으면 이 컴퓨터를 재시동해야 끝납니다.",
 	"settings.backends.previous.state.unreachable": "연결할 수 없어 멈췄는지 알 수 없으므로 끝내기를 제공하지 않습니다. 계속 남아 있으면 이 컴퓨터를 재시동해야 끝납니다.",
-	"settings.backends.previous.state.answers": "다시 응답합니다. 다음 시도에서 평소처럼 종료합니다.",
+	"settings.backends.previous.state.answers": "{older} 백엔드는 아직 응답하지만 {app} 백엔드가 아직 시작되지 않았습니다. Dure가 계속 시도합니다.",
 	"settings.backends.previous.check.process": "프로세스를 읽을 수 없거나 Dure가 기록한 것과 다릅니다",
 	"settings.backends.previous.check.owner": "다른 사용자의 프로세스입니다",
 	"settings.backends.previous.check.executable": "다른 프로그램을 실행하고 있습니다",

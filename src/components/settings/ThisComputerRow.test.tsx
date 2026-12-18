@@ -15,12 +15,12 @@ import {
 	checkPreviousBackend,
 	endPreviousBackend,
 	type PreviousBackend,
-	type PreviousBackendEnd,
 } from "@/lib/ipc/durePreviousBackend";
 import {
 	NO_PREVIOUS_BACKEND,
 	usePreviousBackendStore,
 } from "@/lib/platform/previousBackend";
+import { previousBackendFixture } from "@/test/previousBackendFixture";
 import { ThisComputerRow } from "./ThisComputerRow";
 
 vi.mock("@/lib/ipc/durePreviousBackend", () => ({
@@ -29,27 +29,12 @@ vi.mock("@/lib/ipc/durePreviousBackend", () => ({
 	followPreviousBackend: vi.fn(),
 }));
 
-const TOKEN = "macos-proc-unique-v3:42:1765670400:12";
-const hung: PreviousBackend = {
-	state: "hung",
-	release: "0.2.140",
-	processId: 4242,
-	startedAtMs: 1_765_670_400_000,
-	executable: "/Users/someone/.dure/versions/0.2.140/bin/dure-control-plane",
-	checks: [{ check: "lock", ok: true, recorded: null, found: null }],
-	process: TOKEN,
-};
-const show = (
-	backend: Partial<PreviousBackend> | null,
-	end: PreviousBackendEnd | null = null,
-) =>
+const hung = previousBackendFixture().backend as PreviousBackend;
+const TOKEN = hung.process;
+const show = (...args: Parameters<typeof previousBackendFixture>) =>
 	act(() =>
 		usePreviousBackendStore.setState({
-			shown: {
-				appVersion: "0.2.144",
-				backend: backend && { ...hung, ...backend },
-				end,
-			},
+			shown: previousBackendFixture(...args),
 		}),
 	);
 const button = (name: string) => screen.queryByRole("button", { name });
@@ -123,8 +108,14 @@ describe("this computer's row", () => {
 		fireEvent.click(button("End it…") as HTMLElement);
 		show({ process: "macos-proc-unique-v3:43:1765670400:12" });
 		expect(screen.queryByRole("dialog")).toBeNull();
-		// And doesn't come back by itself.
+		// And doesn't come back by itself, for the same process either: another
+		// window's end of it can fail.
+		show({});
+		expect(screen.queryByRole("dialog")).toBeNull();
+		fireEvent.click(button("End it…") as HTMLElement);
 		show({}, "asking");
+		show({}, "failed");
+		expect(button("End it…")).not.toBeNull();
 		expect(screen.queryByRole("dialog")).toBeNull();
 	});
 
@@ -181,12 +172,26 @@ describe("this computer's row", () => {
 		expect(button("Details")).not.toBeNull();
 	});
 
+	it("doesn't blame one that serves on for a new one that hasn't started", () => {
+		render(<ThisComputerRow />);
+		show({ state: "answers", process: null });
+		expect(
+			screen.getByText(
+				"Dure 0.2.140 still answers, but 0.2.144 hasn't started yet. Dure keeps trying.",
+			),
+		).toBeTruthy();
+		expect(
+			screen.queryByText("An older Dure backend is still running"),
+		).toBeNull();
+		expect(button("End it…")).toBeNull();
+	});
+
 	it("no longer says it runs once it is gone", () => {
 		render(<ThisComputerRow />);
 		show({ release: null }, "notStarted");
 		expect(
 			screen.getByText(
-				"An older Dure was ended, but 0.2.144 hasn't started yet. Dure keeps trying.",
+				"An older Dure has ended, but 0.2.144 hasn't started yet. Dure keeps trying.",
 			),
 		).toBeTruthy();
 		expect(
