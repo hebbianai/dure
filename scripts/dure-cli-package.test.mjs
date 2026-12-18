@@ -59,6 +59,7 @@ mod app_channel {
 impl DureCliInstallScope { fn for_channel(channel: &str) -> Self { if channel == "stable" { Self::StableGlobal } else { Self::ChannelPinned } } }
 fn read_cli_identity(_: &Path) -> Result<(), String> { Ok(()) }
 fn install_failure_message(_: &[u8]) -> Option<String> { None }
+fn bootstrap_installed(stdout: &[u8]) -> bool { !String::from_utf8_lossy(stdout).contains("\\"status\\":\\"current\\"") }
 mod hebbian_bounded_process {
   use std::process::ExitStatus;
   pub struct CommandSpec(std::cell::RefCell<std::process::Command>);

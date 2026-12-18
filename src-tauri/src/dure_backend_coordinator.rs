@@ -1,5 +1,6 @@
 //! One app-wide recovery authority; the channel-pinned CLI owns lifecycle writes.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use tokio::sync::{mpsc, watch};
@@ -11,6 +12,9 @@ use crate::dure_cli_install::{BackendReconcileError, ReconciledBackendAuthority}
 const STABLE_RESET_AFTER: Duration = Duration::from_secs(30);
 const RECOVERY_JOIN_TIMEOUT: Duration = Duration::from_secs(45);
 const RETRY_DELAYS: [u64; 6] = [1, 2, 4, 8, 16, 30];
+/// How long after an update's first start the older releases are removed: the
+/// panes come back first, and the replaced backend has ended by then.
+const RELEASE_CLEANUP_DELAY: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct RecoveryTicket {
@@ -255,20 +259,23 @@ impl DureBackendCoordinator {
     }
 }
 
+/// `installed` is set when an attempt put a new release in place, which a later
+/// attempt of the same start no longer does.
 async fn reconcile(
     expected: Option<BackendProfile>,
     resource_dir: std::path::PathBuf,
     instance: &'static crate::app_instance::AppInstance,
+    installed: Arc<AtomicBool>,
 ) -> Result<ReconciledBackendAuthority, BackendReconcileError> {
     tauri::async_runtime::spawn_blocking(move || {
         let channel = &instance.channel().name;
         if expected.is_none() {
-            crate::dure_cli_install::prepare_startup_channel(channel, &resource_dir).map_err(
-                |message| BackendReconcileError {
+            let new = crate::dure_cli_install::prepare_startup_channel(channel, &resource_dir)
+                .map_err(|message| BackendReconcileError {
                     code: "backend_reconcile_cli_bootstrap_failed",
                     message,
-                },
-            )?;
+                })?;
+            installed.fetch_or(new, Ordering::Relaxed);
         }
         let reconciled = crate::dure_cli_install::reconcile_backend_from_current_channel(
             channel,
@@ -336,6 +343,19 @@ async fn prepare_and_publish_startup<F, Fut>(
     handle.publish(Phase::Ready(startup.managed_authority, 0));
 }
 
+/// Removes what earlier updates left, beside everything else the app does. A
+/// failure is logged, and the next update tries again.
+async fn remove_older_releases(channel: &'static str) {
+    tokio::time::sleep(RELEASE_CLEANUP_DELAY).await;
+    let said = tauri::async_runtime::spawn_blocking(move || {
+        crate::dure_cli_install::remove_unused_releases(channel)
+    })
+    .await
+    .unwrap_or_else(|error| Err(format!("the Dure release cleanup task failed: {error}")))
+    .unwrap_or_else(|error| error);
+    eprintln!("dure: older releases: {said}");
+}
+
 async fn run(
     handle: ManagedBackendCoordinatorHandle,
     mut receiver: mpsc::Receiver<RecoveryTicket>,
@@ -344,13 +364,19 @@ async fn run(
     on_ready: impl FnOnce() + Send + 'static,
 ) {
     let mut failures = 0;
-    prepare_and_publish_startup(
-        &handle,
-        &mut failures,
-        |expected| reconcile(expected, resource_dir.clone(), instance),
-        on_ready,
-    )
-    .await;
+    let installed = Arc::new(AtomicBool::new(false));
+    let attempt = |expected| {
+        reconcile(
+            expected,
+            resource_dir.clone(),
+            instance,
+            installed.clone(),
+        )
+    };
+    prepare_and_publish_startup(&handle, &mut failures, attempt, on_ready).await;
+    if installed.load(Ordering::Relaxed) {
+        tauri::async_runtime::spawn(remove_older_releases(&instance.channel().name));
+    }
     let mut ready_since = Instant::now();
     while let Some(ticket) = receiver.recv().await {
         failures = if ready_since.elapsed() >= STABLE_RESET_AFTER {
@@ -360,10 +386,7 @@ async fn run(
         };
         tokio::time::sleep(retry_delay(failures)).await;
         let recovered =
-            reconcile_until(&handle, Some(ticket.authority), &mut failures, |expected| {
-                reconcile(expected, resource_dir.clone(), instance)
-            })
-            .await;
+            reconcile_until(&handle, Some(ticket.authority), &mut failures, attempt).await;
         handle.publish(Phase::Ready(recovered.managed_authority, ticket.incident));
         ready_since = Instant::now();
     }

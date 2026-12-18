@@ -1,6 +1,7 @@
 // `dure backend releases`: the Dure releases installed on this computer, why
 // each one stays, and the removal of the unused ones. `dure backend install`
-// and `update` run the removal on the host and report it in the same words.
+// and `update` run the removal on the host and report it in the same words, and
+// the app runs it on its own computer after it installed a new release.
 
 import { BACKEND_COMMANDS } from "./backend-commands-help.mjs";
 import { commandUsage } from "./command-help.mjs";

@@ -423,9 +423,9 @@ describe("when Dure cannot tell what is in use", () => {
       echo '{"schemaVersion":1,"processes":{"${fixture.old}":[9]},"sessions":{}}'`);
     expect(usesOf(removeUnusedReleases(fixture.store), fixture.old)).toEqual(["process"]);
 
-    controlPlane("echo 'dure-control-plane: which processes name a path can only be read on Linux' >&2; exit 1");
+    controlPlane("echo 'dure-control-plane: the process list could not be read' >&2; exit 1");
     expect(removeUnusedReleases(fixture.store).unknown).toBe(
-      "which processes name a path can only be read on Linux",
+      "the process list could not be read",
     );
 
     controlPlane("echo not-json");
@@ -546,7 +546,7 @@ describe("removing an installed release", () => {
     expect(fixture.versions()).toHaveLength(3);
   });
 
-  it("is done on Linux, by the installed release only", () => {
+  it("is done on Linux and macOS, by the installed release only", () => {
     const fixture = account();
     const store = (cliScriptPath, platform = "linux") =>
       installedReleaseStore({ cliScriptPath, environment: { HOME: fixture.home }, platform });
@@ -562,7 +562,9 @@ describe("removing an installed release", () => {
     ]) {
       expect(() => store(script)).toThrow("this dure is not an installed release");
     }
-    expect(() => store(fixture.path(fixture.current, "bin/dure.mjs"), "darwin")).toThrow("only on Linux");
+    const current = fixture.path(fixture.current, "bin/dure.mjs");
+    for (const platform of ["linux", "darwin"]) expect(store(current, platform).homeDirectory).toBe(fixture.home);
+    expect(() => store(current, "win32")).toThrow("only on Linux and macOS");
   });
 });
 

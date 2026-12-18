@@ -18,6 +18,8 @@ const MAX_INSTALL_METADATA_BYTES: u64 = 16 * 1024;
 const MAX_INSTALL_OUTPUT_BYTES: usize = 64 * 1024;
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(30);
 const BACKEND_RECONCILE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Long enough to check and delete dozens of releases on a slow disk.
+const RELEASE_CLEANUP_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const MAX_LOGGED_FAILURE_CHARS: usize = 512;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -74,6 +76,12 @@ impl DureCliInstallScope {
 struct DureCliInstallFailureReceipt {
     schema_version: u32,
     error: CliFailure,
+}
+
+/// What the bundled bootstrap prints: it has no status when it installed.
+#[derive(Deserialize)]
+struct BootstrapReceipt {
+    status: Option<String>,
 }
 
 /// The `error` of a CLI failure receipt.
@@ -151,26 +159,28 @@ pub(crate) async fn install_dure_cli(app: tauri::AppHandle) -> Result<(), String
         let channel = &instance.channel().name;
         let home = dirs::home_dir()
             .ok_or_else(|| "resolve home for Dure CLI install failed".to_string())?;
-        install_for_channel(channel, &home, &resource_dir)
+        install_for_channel(channel, &home, &resource_dir).map(drop)
     })
     .await
     .map_err(|error| format!("Dure CLI install task failed: {error}"))?
 }
 
-pub(crate) fn prepare_startup_channel(channel: &str, resource_dir: &Path) -> Result<(), String> {
+/// Puts the release this app carries in place, and says whether that installed
+/// one, as the first start after an update does.
+pub(crate) fn prepare_startup_channel(channel: &str, resource_dir: &Path) -> Result<bool, String> {
     if channel != "stable" {
-        return Ok(());
+        return Ok(false);
     }
     let home =
         dirs::home_dir().ok_or_else(|| "resolve home for Dure CLI bootstrap failed".to_string())?;
     install_for_channel(channel, &home, resource_dir)
 }
 
-fn install_for_channel(channel: &str, home: &Path, resource_dir: &Path) -> Result<(), String> {
+fn install_for_channel(channel: &str, home: &Path, resource_dir: &Path) -> Result<bool, String> {
     // Manual retries use the same verified bundle as startup, even when the
     // installed CLI is missing or predates the current metadata schema.
     let Some(bundle) = commands::startup_bundle(channel, resource_dir) else {
-        return install_channel_cli(channel, home);
+        return install_channel_cli(channel, home).map(|()| false);
     };
     let node = bundle.join("bin/node");
     validate_executable_file(&node, "bundled Dure Node runtime")?;
@@ -186,7 +196,7 @@ fn install_for_channel(channel: &str, home: &Path, resource_dir: &Path) -> Resul
         return Err(format!("Dure CLI bootstrap exited with {}", output.status));
     }
     read_cli_identity(&required_channel_cli(channel, home)?)?;
-    Ok(())
+    Ok(bootstrap_installed(&output.stdout))
 }
 
 fn install_channel_cli(channel: &str, home: &Path) -> Result<(), String> {
@@ -382,6 +392,38 @@ fn validate_backend_reconcile_receipt(receipt: &BackendReconcileReceipt) -> Resu
     Ok(())
 }
 
+/// Removes the releases earlier updates left and nothing on this computer uses
+/// any more, and returns what the installed CLI says about it. The CLI alone
+/// decides (`cli/lib/installed-releases.mjs`).
+pub(crate) fn remove_unused_releases(channel: &str) -> Result<String, String> {
+    let home = dirs::home_dir()
+        .ok_or_else(|| "resolve home for the Dure release cleanup failed".to_string())?;
+    let (app_root, _) = crate::app_home::app_root_resolution()?;
+    let command =
+        release_cleanup_command(&required_channel_cli(channel, &home)?, channel, &app_root);
+    let output =
+        hebbian_bounded_process::run(&command, RELEASE_CLEANUP_TIMEOUT, MAX_INSTALL_OUTPUT_BYTES)
+            .map_err(|error| format!("run the Dure release cleanup failed: {}", error.stage()))?;
+    // Exit 1 says in words what it left, and 2 on stderr why it could not look.
+    let said = if output.stdout.is_empty() {
+        &output.stderr
+    } else {
+        &output.stdout
+    };
+    Ok(String::from_utf8_lossy(said).trim().to_string())
+}
+
+fn release_cleanup_command(cli: &Path, channel: &str, app_root: &Path) -> CommandSpec {
+    let mut command = CommandSpec::new(cli);
+    command
+        .args(["backend", "releases", "prune", "--yes"])
+        .capture_stderr(true)
+        .background_priority(true);
+    command.env(crate::app_channel::APP_CHANNEL_ENV, channel);
+    use_app_catalog(&mut command, app_root);
+    command
+}
+
 fn install_status_from_current_channel() -> Result<DureCliInstallStatus, String> {
     let home =
         dirs::home_dir().ok_or_else(|| "resolve home for Dure CLI status failed".to_string())?;
@@ -409,6 +451,14 @@ fn install_status_for_channel(channel: &str, home: &Path) -> Result<DureCliInsta
 fn required_channel_cli(channel: &str, home: &Path) -> Result<PathBuf, String> {
     resolve_channel_dure_payload(channel, home)?
         .ok_or_else(|| format!("Dure CLI payload is unavailable for app channel `{channel}`"))
+}
+
+/// Whether the bundled bootstrap installed the release it carries: its receipt
+/// says `current` when that one was in place already. Only a cleanup follows
+/// from it, so one that can't be read says no and fails nothing.
+fn bootstrap_installed(stdout: &[u8]) -> bool {
+    serde_json::from_slice::<BootstrapReceipt>(stdout)
+        .is_ok_and(|receipt| receipt.status.as_deref() != Some("current"))
 }
 
 fn install_failure_message(stdout: &[u8]) -> Option<String> {
@@ -542,6 +592,33 @@ mod tests {
             .filter_map(|(key, value)| Some((key.to_str()?, value.to_str()?)))
             .filter(|(key, _)| matches!(*key, "DURE_HOME" | "DURE_ORCHESTRATION_HOME"))
             .collect()
+    }
+
+    #[test]
+    fn only_a_bootstrap_that_installed_a_release_says_so() {
+        assert!(bootstrap_installed(
+            br#"{"schemaVersion":1,"buildId":"0.2.3+a","retainedAppBackups":[]}"#
+        ));
+        for other in [
+            &br#"{"schemaVersion":1,"status":"current","buildId":"0.2.3+a"}"#[..],
+            b"",
+        ] {
+            assert!(!bootstrap_installed(other));
+        }
+    }
+
+    #[test]
+    fn the_release_cleanup_reads_the_home_the_app_uses() {
+        let command =
+            release_cleanup_command(Path::new("/cli/dure"), "stable", Path::new("/app/home"));
+        assert_eq!(
+            command.arguments(),
+            ["backend", "releases", "prune", "--yes"]
+        );
+        assert_eq!(
+            app_catalog_environment(&command),
+            [("DURE_HOME", "/app/home"), ("DURE_ORCHESTRATION_HOME", "")]
+        );
     }
 
     #[test]

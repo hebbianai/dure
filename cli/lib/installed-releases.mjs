@@ -46,9 +46,9 @@ export class InstalledReleasesError extends Error {
 /**
  * The installed releases of this account, as the CLI at `cliScriptPath` finds
  * them from its own folder. Only the release `current` names may remove
- * others: an older one would apply older rules. Only Linux shows what its
- * processes use (`processes_naming` in crates/hebbian-process-sampler), and
- * only releases count: a development channel's install has its own hooks,
+ * others: an older one would apply older rules. What processes use can be read
+ * on Linux and macOS (`processes_naming` in crates/hebbian-process-sampler),
+ * and only releases count: a development channel's install has its own hooks,
  * which release-uses.mjs does not read.
  */
 export function installedReleaseStore({
@@ -56,10 +56,10 @@ export function installedReleaseStore({
   environment = process.env,
   platform = process.platform,
 }) {
-  if (platform !== "linux") {
+  if (platform !== "linux" && platform !== "darwin") {
     throw new InstalledReleasesError(
       "releases_unsupported",
-      "Dure can tell which installed releases are in use only on Linux",
+      "Dure can tell which installed releases are in use only on Linux and macOS",
     );
   }
   const own = dirname(dirname(realpathSync(cliScriptPath)));
