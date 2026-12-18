@@ -453,14 +453,6 @@ fn required_channel_cli(channel: &str, home: &Path) -> Result<PathBuf, String> {
         .ok_or_else(|| format!("Dure CLI payload is unavailable for app channel `{channel}`"))
 }
 
-/// Whether the bundled bootstrap installed the release it carries: its receipt
-/// says `current` when that one was in place already. Only a cleanup follows
-/// from it, so one that can't be read says no and fails nothing.
-fn bootstrap_installed(stdout: &[u8]) -> bool {
-    serde_json::from_slice::<BootstrapReceipt>(stdout)
-        .is_ok_and(|receipt| receipt.status.as_deref() != Some("current"))
-}
-
 fn install_failure_message(stdout: &[u8]) -> Option<String> {
     let receipt: DureCliInstallFailureReceipt = serde_json::from_slice(stdout).ok()?;
     if receipt.schema_version != 1
@@ -470,6 +462,14 @@ fn install_failure_message(stdout: &[u8]) -> Option<String> {
         return None;
     }
     Some(receipt.error.message.trim().to_string())
+}
+
+/// Whether the bundled bootstrap installed the release it carries: its receipt
+/// says `current` when that one was in place already. Only a cleanup follows
+/// from it, so one that can't be read says no and fails nothing.
+fn bootstrap_installed(stdout: &[u8]) -> bool {
+    serde_json::from_slice::<BootstrapReceipt>(stdout)
+        .is_ok_and(|receipt| receipt.status.as_deref() != Some("current"))
 }
 
 fn channel_install_root(channel: &str, home: &Path) -> PathBuf {

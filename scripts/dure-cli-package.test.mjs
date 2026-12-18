@@ -90,7 +90,10 @@ fn main() {
     }
     return;
   }
-  if let Err(error) = prepare_startup_channel("stable", &resources) { eprintln!("{error}"); std::process::exit(1); }
+  match prepare_startup_channel("stable", &resources) {
+    Ok(installed) => eprintln!("installed a new release: {installed}"),
+    Err(error) => { eprintln!("{error}"); std::process::exit(1); }
+  }
   println!("{}", required_channel_cli("stable", &dirs::home_dir().unwrap()).unwrap().display());
 }
 `;
@@ -323,6 +326,9 @@ packagedTest("advances an older managed stable install to the shipped payload an
   expect(result.status, result.stderr).toBe(0);
   const cli = result.stdout.trim();
   expect(path.dirname(path.dirname(cli))).not.toBe(oldVersion);
+  // The app removes older releases after a start that installed one, not after the next.
+  expect(result.stderr).toContain("installed a new release: true");
+  expect(runStartup().stderr).toContain("installed a new release: false");
   expect(fs.readFileSync(path.join(oldVersion, "install.json"), "utf8")).toBe(oldMetadata);
   const version = spawnSync(path.join(home, ".local", "bin", "dure"), ["version", "--json"], {
     env: environment, encoding: "utf8", timeout: 60_000,
