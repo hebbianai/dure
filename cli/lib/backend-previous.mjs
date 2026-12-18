@@ -40,7 +40,7 @@ const STAGES = Object.freeze({
 const REFUSALS = Object.freeze({
   none: "No older backend is in the way. Nothing was ended.",
   starting: "A backend is starting on this computer. Nothing was ended; try again shortly.",
-  ending: "The app or another terminal is ending the older backend already, or still asks it. This ended nothing.",
+  ending: "The app or another terminal is ending it already, or still asks it. This ended nothing.",
   unreachable: "The older backend still listens, but this shell can't reach its socket to ask whether it hung. " +
     "Nothing was ended; try from another terminal.",
   answers: "The older backend answers. `dure backend activate` stops it the usual way.",
@@ -116,6 +116,7 @@ function formatPreviousBackend(previous) {
     return [...facts, "It still listens, but this shell can't reach its socket, so Dure can't tell whether it hung.",
       "Run this from another terminal, outside any sandbox."].join("\n");
   }
+  if (previous.beingEnded) return [...facts, REFUSALS.ending].join("\n");
   if (previous.state === "hung") {
     return [
       ...facts,

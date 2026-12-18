@@ -95,10 +95,14 @@ impl Tracked {
     }
 
     /// An older backend was looked for: after failed activation `attempt`, or
-    /// because a person asked.
-    pub(crate) fn found(&mut self, found: Option<OlderBackend>, attempt: Option<u64>) {
+    /// because a person asked. Whether an activation has to go on now.
+    pub(crate) fn found(&mut self, found: Option<OlderBackend>, attempt: Option<u64>) -> bool {
         let later = self.is_later(attempt);
-        self.shown.found(found, later);
+        let activates = self.shown.found(found, later);
+        if activates {
+            self.activate_next();
+        }
+        activates
     }
 
     /// The same, and nothing could be read.
@@ -397,15 +401,19 @@ impl ManagedBackendCoordinatorHandle {
         let found = tauri::async_runtime::spawn_blocking(read)
             .await
             .unwrap_or_else(|error| Err(error.to_string()));
-        self.update(|tracked| match found {
+        let activates = self.update(|tracked| match found {
             // It is from before the backend became ready.
-            _ if tracked.readied != readied => {}
+            _ if tracked.readied != readied => false,
             Ok(found) => tracked.found(found, attempt),
             Err(error) => {
                 eprintln!("[previous-backend] could not be read: {error}");
                 tracked.unread(attempt);
+                false
             }
         });
+        if activates {
+            self.0.retry.notify_one();
+        }
     }
 
     /// Ends the older backend's process, unless an end is under way. `end` runs

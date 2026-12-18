@@ -74,6 +74,12 @@ keep running; a Chat reply it was still running stops. It is asked once more fir
     });
   });
 
+  it("offers no second end while one is under way", async () => {
+    const { out } = await run(runBackendPreviousCommand, ["previous"], { ...HUNG, beingEnded: true });
+    expect(out).toContain("The app or another terminal is ending it already");
+    expect(out).not.toContain("end-previous");
+  });
+
   it("names the check that failed, and offers no end", async () => {
     const { process: _process, ...unverified } = { ...HUNG, state: "unverified",
       checks: [{ check: "process", ok: true }, { check: "start", ok: false, recorded: "1000", found: "5000" }] };
@@ -144,7 +150,7 @@ describe("dure backend end-previous", () => {
       expect(out.trim(), reason).not.toBe("Nothing was ended.");
     }
     expect((await end({ outcome: "refused", reason: "ending" })).out)
-      .toContain("The app or another terminal is ending the older backend already");
+      .toContain("The app or another terminal is ending it already");
     expect((await end({ outcome: "stillRunning" })).code).toBe(1);
     expect(formatEndPrevious({ outcome: "refused", reason: "answers", signal: "SIGTERM" }))
       .toContain("It was sent SIGTERM before that.");

@@ -191,20 +191,26 @@ describe("this computer's row", () => {
 
 	it("says when something else kept it from ending anything", () => {
 		render(<ThisComputerRow />);
-		for (const [end, line] of [
-			[
-				"backendStarting",
+		show({}, "backendStarting");
+		expect(
+			screen.getByText(
 				"Another backend was starting, so Dure ended nothing. Try again in a moment.",
-			],
-			[
-				"alreadyEnding",
-				"It was being ended already, from a terminal, so nothing was ended here.",
-			],
-		] as const) {
-			show({}, end);
-			expect(screen.getByText(line)).toBeTruthy();
-		}
+			),
+		).toBeTruthy();
 		expect(button("End it…")).not.toBeNull();
+	});
+
+	it("follows an end from a terminal", () => {
+		render(<ThisComputerRow />);
+		show({ beingEnded: true });
+		expect(
+			screen.getByText(
+				"It's already being ended from a terminal, so Dure didn't end it here.",
+			),
+		).toBeTruthy();
+		expect(screen.queryAllByRole("button")).toHaveLength(0);
+		show({ beingEnded: true }, "starting");
+		expect(screen.getByText("Starting the new one…")).toBeTruthy();
 	});
 
 	it("no longer says it runs once it is gone", () => {

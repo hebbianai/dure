@@ -45,7 +45,7 @@ export const settingsEnglishTranslations = {
 	"settings.backends.previous.end.answered": "It answered, so Dure is stopping it the usual way…",
 	"settings.backends.previous.end.changed": "A different older backend is running there now, so nothing was ended.",
 	"settings.backends.previous.end.backendStarting": "Another backend was starting, so Dure ended nothing. Try again in a moment.",
-	"settings.backends.previous.end.alreadyEnding": "It was being ended already, from a terminal, so nothing was ended here.",
+	"settings.backends.previous.state.beingEnded": "It's already being ended from a terminal, so Dure didn't end it here.",
 	"settings.backends.previous.end.stillRunning": "Dure told it to stop, but it hasn't ended yet, so {app} can't take over. If it stays, restarting this computer ends it.",
 	"settings.backends.previous.end.notStarted": "{older} has ended, but {app} hasn't started yet. Dure keeps trying.",
 	"settings.backends.previous.end.failed": "Dure couldn't end it this time.",

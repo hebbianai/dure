@@ -42,7 +42,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.previous.end.answered": "応答があったため、通常の方法で停止しています…",
 	"settings.backends.previous.end.changed": "今は別の古いバックエンドが動いているため、何も終了しませんでした。",
 	"settings.backends.previous.end.backendStarting": "別のバックエンドが起動中だったため、何も終了しませんでした。少し待ってからもう一度試してください。",
-	"settings.backends.previous.end.alreadyEnding": "ターミナルからすでに終了処理中だったため、ここでは何も終了しませんでした。",
+	"settings.backends.previous.state.beingEnded": "すでにターミナルから終了しているところなので、ここでは終了しませんでした。",
 	"settings.backends.previous.end.stillRunning": "停止を指示しましたが、まだ終了していないため、{app} が引き継げません。残り続ける場合は、このコンピューターを再起動すると終了します。",
 	"settings.backends.previous.end.notStarted": "{older} は終了しましたが、{app} はまだ起動していません。Dure が試行を続けます。",
 	"settings.backends.previous.end.failed": "今回は終了できませんでした。",

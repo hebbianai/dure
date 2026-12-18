@@ -37,6 +37,12 @@ pub(crate) fn start(root: &Path) -> Result<File, ControlPlaneError> {
     ))
 }
 
+/// Whether an older backend is being ended now.
+pub(crate) fn is_closed(root: &Path) -> bool {
+    // Only an end holds it alone, so a start could share it otherwise.
+    matches!(try_lock(root, libc::LOCK_SH), Ok(None))
+}
+
 /// What closing it came to.
 pub(crate) enum Closing {
     /// Nothing starts until this is dropped.
@@ -55,8 +61,7 @@ pub(crate) async fn close(root: &Path, timeout: Duration) -> Result<Closing, Con
         if let Some(gate) = try_lock(root, libc::LOCK_EX)? {
             return Ok(Closing::Closed(gate));
         }
-        // Only an end holds it alone, so a start could share it otherwise.
-        if try_lock(root, libc::LOCK_SH)?.is_none() {
+        if is_closed(root) {
             return Ok(Closing::Ending);
         }
         if Instant::now() >= deadline {
@@ -80,6 +85,7 @@ mod tests {
             refused => refused,
         };
         assert!(matches!(refused(none).await, Closing::Starting));
+        assert!(!is_closed(root.path()));
         drop(first);
         assert!(matches!(refused(none).await, Closing::Starting));
         drop(second);
@@ -88,6 +94,7 @@ mod tests {
         let a_moment = Duration::from_secs(10);
         let closed = close(root.path(), a_moment).await.unwrap();
         assert!(matches!(closed, Closing::Closed(_)));
+        assert!(is_closed(root.path()));
         assert!(start(root.path()).is_err());
         // Another end is told so at once, however long it would wait.
         let began = Instant::now();

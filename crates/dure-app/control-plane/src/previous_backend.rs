@@ -171,6 +171,9 @@ pub struct PreviousBackendV1 {
     checks: Vec<CheckV1>,
     #[serde(skip_serializing_if = "Option::is_none")]
     process: Option<String>,
+    /// Whether a command ends it now, so another would be refused.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    being_ended: bool,
 }
 
 /// What `dure-control-plane end-previous-backend` prints.
@@ -593,6 +596,7 @@ pub async fn previous_backend(
         executable: None,
         checks: Vec::new(),
         process: None,
+        being_ended: false,
     };
     let backend_root = ensure_backend_root(&options.home)?;
     let root = backend_root.durable();
@@ -626,6 +630,7 @@ pub async fn previous_backend(
         process: (state == PreviousState::Hung)
             .then(|| verified.map(|verified| verified.process.start_marker().to_owned()))
             .flatten(),
+        being_ended: start_gate::is_closed(root),
         generation: Some(previous.generation),
     })
 }

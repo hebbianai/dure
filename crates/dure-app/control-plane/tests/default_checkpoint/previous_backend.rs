@@ -344,7 +344,14 @@ fn a_hung_owner_is_ended_by_the_process_shown_while_activations_keep_retrying() 
         // Asked for twice at the same moment, as by a second press or by the
         // app and a terminal: one acts, and the other says that it didn't.
         let second = scope.spawn(|| home.end_previous(process));
+        // Whoever looks meanwhile sees that one is under way.
+        let looked = scope.spawn(|| {
+            thread::sleep(Duration::from_secs(3));
+            home.previous()
+        });
         let first = home.end_previous(process);
+        let looked = looked.join().unwrap();
+        assert_eq!(looked["beingEnded"], true, "{looked}");
         let second = second.join().unwrap();
         let (ended, refused) = if first.0 == Some(0) {
             (first, second)
