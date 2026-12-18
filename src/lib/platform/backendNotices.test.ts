@@ -3,6 +3,13 @@ import { setLang } from "@/lib/i18n";
 import type { AppCompatibility } from "@/lib/platform/backendCompatibility";
 import { backendNotices } from "@/lib/platform/backendNotices";
 import type { BackendStatus } from "@/lib/platform/backendStatus";
+import { NO_PREVIOUS_BACKEND } from "@/lib/platform/previousBackend";
+
+const noticesOf = (
+	compatibility: AppCompatibility | null,
+	backends: readonly BackendStatus[],
+	previous = NO_PREVIOUS_BACKEND,
+) => backendNotices(compatibility, backends, previous);
 
 function compatibility(
 	mode: AppCompatibility["mode"],
@@ -38,9 +45,9 @@ const outdated = (
 
 describe("backendNotices", () => {
 	it("shows nothing while the app matches and no backend is outdated", () => {
-		expect(backendNotices(null, [])).toEqual([]);
+		expect(noticesOf(null, [])).toEqual([]);
 		expect(
-			backendNotices(compatibility("current"), [
+			noticesOf(compatibility("current"), [
 				{ profileId: "behind", remote, kind: "behind", version: "0.2.80" },
 				{ profileId: "away", remote, kind: "unreachable" },
 				{ profileId: "new", remote, kind: "current", version: "0.2.86" },
@@ -51,7 +58,7 @@ describe("backendNotices", () => {
 
 	it("says why each outdated backend is and opens Settings → Backends", () => {
 		setLang("en");
-		const [notice] = backendNotices(compatibility("current"), [
+		const [notice] = noticesOf(compatibility("current"), [
 			outdated("build-vm", "features", "0.2.63"),
 			{ profileId: "away", remote, kind: "unreachable" },
 			outdated("old-vm", "fix", "0.2.90"),
@@ -80,7 +87,7 @@ describe("backendNotices", () => {
 			remote,
 			kind: "replaced",
 		};
-		expect(backendNotices(compatibility("current"), [replaced])).toEqual([
+		expect(noticesOf(compatibility("current"), [replaced])).toEqual([
 			{
 				id: "backend-release",
 				label: "Backend replaced",
@@ -93,7 +100,7 @@ describe("backendNotices", () => {
 			},
 		]);
 
-		const [both] = backendNotices(compatibility("current"), [
+		const [both] = noticesOf(compatibility("current"), [
 			outdated("build-vm", "features", "0.2.63"),
 			replaced,
 		]);
@@ -106,7 +113,7 @@ describe("backendNotices", () => {
 	});
 
 	it("keeps the app's own skew next to an outdated backend", () => {
-		const notices = backendNotices(compatibility("version-skew"), [
+		const notices = noticesOf(compatibility("version-skew"), [
 			outdated("vm", "features"),
 		]);
 
@@ -117,8 +124,41 @@ describe("backendNotices", () => {
 		expect(notices[0]?.action).toBeUndefined();
 	});
 
+	it("leads with an older backend in this computer's way, until it is gone", () => {
+		const previous = (end: "asking" | "starting" | null) => ({
+			appVersion: "0.2.86",
+			backend: {
+				state: "hung" as const,
+				release: "0.2.80",
+				processId: 4242,
+				startedAtMs: null,
+				executable: null,
+				checks: [],
+				process: null,
+			},
+			end,
+		});
+		for (const end of [null, "asking"] as const) {
+			const notices = noticesOf(
+				compatibility("current"),
+				[outdated("vm", "features")],
+				previous(end),
+			);
+			expect(notices.map(({ id }) => id)).toEqual([
+				"previous-backend",
+				"backend-release",
+			]);
+			expect(notices[0]).toMatchObject({
+				label: "Older backend running",
+				tone: "critical",
+				action: { settingsPage: "backends" },
+			});
+		}
+		expect(noticesOf(null, [], previous("starting"))).toEqual([]);
+	});
+
 	it("marks an incompatible native backend as critical", () => {
-		expect(backendNotices(compatibility("degraded"), [])).toMatchObject([
+		expect(noticesOf(compatibility("degraded"), [])).toMatchObject([
 			{ id: "app-backend", label: "Backend incompatible", tone: "critical" },
 		]);
 	});

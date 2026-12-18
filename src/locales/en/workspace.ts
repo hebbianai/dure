@@ -164,6 +164,8 @@ export const workspaceEnglishTranslations = {
 	"workspace.backendRelease.lacksFix": "Dure {minimum} has a fix {backend} lacks.",
 	"workspace.backendRelease.replaced": "{backend} was replaced on its host. Pin it again to use it here.",
 	"workspace.backendRelease.action": "Click to see your backends.",
+	"workspace.previousBackend.label": "Older backend running",
+	"workspace.previousBackend.detail": "An older Dure backend is still running on this computer, so this app's own can't take over.",
 	"workspace.paneDrop.insertRow": "Insert Row",
 	"workspace.rehost.success": "Rehosted on the current Hmux build",
 	"workspace.paneInfo.description": "Current pane location, session, and connection status.",

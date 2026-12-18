@@ -1,11 +1,13 @@
 //! One app-wide recovery authority; the channel-pinned CLI owns lifecycle writes.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch, Notify};
 use tokio::time::{Duration, Instant};
 
 use crate::dure_backend_transport::BackendProfile;
+use crate::dure_cli_install::previous_backend::PreviousBackend;
 use crate::dure_cli_install::{BackendReconcileError, ReconciledBackendAuthority};
 
 const STABLE_RESET_AFTER: Duration = Duration::from_secs(30);
@@ -31,31 +33,40 @@ pub(crate) struct BackendCoordinatorError(pub(crate) &'static str, pub(crate) &'
 fn startup_error(code: &'static str) -> BackendCoordinatorError {
     BackendCoordinatorError(
         code,
-        "the local backend could not start; check the CLI installation and retry",
+        "this computer's Dure backend has not started yet; Dure keeps trying",
     )
+}
+
+/// What the worker does next for the ready backend.
+pub(crate) struct Request {
+    pub(crate) ticket: RecoveryTicket,
+    /// A person asked for this app's own backend in place of an older one.
+    /// Told why when it could not take over.
+    start_current: Option<oneshot::Sender<Result<(), String>>>,
 }
 
 struct Shared {
     transition: StdMutex<()>,
     phase: watch::Sender<Phase>,
-    requests: mpsc::Sender<RecoveryTicket>,
+    requests: mpsc::Sender<Request>,
+    /// How many activations and recoveries have started.
+    attempts: AtomicU64,
+    /// Ends the pause before the next attempt.
+    retry: Notify,
 }
 
 #[derive(Clone)]
 pub(crate) struct ManagedBackendCoordinatorHandle(Arc<Shared>);
 
-fn coordinator_channel(
-    phase: Phase,
-) -> (
-    ManagedBackendCoordinatorHandle,
-    mpsc::Receiver<RecoveryTicket>,
-) {
+fn coordinator_channel(phase: Phase) -> (ManagedBackendCoordinatorHandle, mpsc::Receiver<Request>) {
     let (requests, receiver) = mpsc::channel(1);
     let (publisher, _) = watch::channel(phase);
     let handle = ManagedBackendCoordinatorHandle(Arc::new(Shared {
         transition: StdMutex::new(()),
         phase: publisher,
         requests,
+        attempts: AtomicU64::new(0),
+        retry: Notify::new(),
     }));
     (handle, receiver)
 }
@@ -71,9 +82,12 @@ impl ManagedBackendCoordinatorHandle {
     }
 
     #[cfg(test)]
-    pub(crate) fn ready_for_test(
-        profile: BackendProfile,
-    ) -> (Self, mpsc::Receiver<RecoveryTicket>) {
+    pub(crate) async fn retried_for_test(&self) {
+        self.0.retry.notified().await;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ready_for_test(profile: BackendProfile) -> (Self, mpsc::Receiver<Request>) {
         coordinator_channel(Phase::Ready(Some(profile), 0))
     }
 
@@ -163,22 +177,78 @@ impl ManagedBackendCoordinatorHandle {
         match phase {
             Phase::Recovering(ticket) if ticket.authority.same_profile_id(profile) => Some(ticket),
             Phase::Ready(Some(authority), completed) if authority.same_profile_id(profile) => {
-                let ticket = RecoveryTicket {
-                    authority,
-                    incident: completed.saturating_add(1),
-                };
-                self.0.phase.send_replace(Phase::Recovering(ticket.clone()));
-                if self.0.requests.try_send(ticket.clone()).is_ok() {
-                    Some(ticket)
-                } else {
-                    self.0
-                        .phase
-                        .send_replace(Phase::Ready(Some(ticket.authority), completed));
-                    None
-                }
+                self.request(authority, completed, None)
             }
             _ => None,
         }
+    }
+
+    /// Hands the worker what to do for `authority`, the ready backend, under
+    /// the transition lock. Requests wait for it as for a recovery.
+    fn request(
+        &self,
+        authority: BackendProfile,
+        completed: u64,
+        start_current: Option<oneshot::Sender<Result<(), String>>>,
+    ) -> Option<RecoveryTicket> {
+        let ticket = RecoveryTicket {
+            authority,
+            incident: completed.saturating_add(1),
+        };
+        self.0.phase.send_replace(Phase::Recovering(ticket.clone()));
+        let request = Request {
+            ticket: ticket.clone(),
+            start_current,
+        };
+        if self.0.requests.try_send(request).is_ok() {
+            Some(ticket)
+        } else {
+            self.0
+                .phase
+                .send_replace(Phase::Ready(Some(ticket.authority), completed));
+            None
+        }
+    }
+
+    /// Puts this app's own backend in the place of the older one that is
+    /// ready, or says why it could not.
+    async fn start_current(&self) -> Result<(), String> {
+        let (done, outcome) = oneshot::channel();
+        {
+            let _transition = self
+                .0
+                .transition
+                .lock()
+                .map_err(|_| "the backend coordinator is unavailable")?;
+            let Phase::Ready(Some(authority), completed) = self.0.phase.borrow().clone() else {
+                return Err("this computer's backend is being started already".into());
+            };
+            self.request(authority, completed, Some(done))
+                .ok_or("this computer's backend is being started already")?;
+        }
+        outcome
+            .await
+            .map_err(|_| "the backend coordinator stopped".to_string())?
+    }
+
+    fn next_attempt(&self) -> u64 {
+        self.0.attempts.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// Starts the next attempt now instead of after its pause, and names the
+    /// last one that may have started before this.
+    pub(crate) fn retry_now(&self) -> u64 {
+        let last = self.0.attempts.load(Ordering::SeqCst);
+        self.0.retry.notify_one();
+        last
+    }
+
+    pub(crate) fn is_ready(&self) -> bool {
+        matches!(*self.0.phase.borrow(), Phase::Ready(..))
+    }
+
+    async fn pause_before_retry(&self, failures: u32) {
+        let _ = tokio::time::timeout(retry_delay(failures), self.0.retry.notified()).await;
     }
 
     pub(crate) async fn wait_for_recovery(
@@ -216,7 +286,7 @@ impl ManagedBackendCoordinatorHandle {
 
 pub(crate) struct DureBackendCoordinator {
     handle: ManagedBackendCoordinatorHandle,
-    receiver: StdMutex<Option<mpsc::Receiver<RecoveryTicket>>>,
+    receiver: StdMutex<Option<mpsc::Receiver<Request>>>,
 }
 
 impl DureBackendCoordinator {
@@ -236,6 +306,7 @@ impl DureBackendCoordinator {
         &self,
         resource_dir: std::path::PathBuf,
         instance: &'static crate::app_instance::AppInstance,
+        previous: PreviousBackend,
         on_ready: impl FnOnce() + Send + 'static,
     ) -> Result<(), String> {
         let receiver = self
@@ -249,6 +320,7 @@ impl DureBackendCoordinator {
             receiver,
             resource_dir,
             instance,
+            previous,
             on_ready,
         ));
         Ok(())
@@ -291,17 +363,23 @@ fn retry_delay(failures: u32) -> Duration {
     })
 }
 
-async fn reconcile_until<F, Fut>(
+/// Attempts until one succeeds. `after_failure` hears the number of each that
+/// did not, once whoever waits for the backend has been told.
+async fn reconcile_until<F, Fut, After, AfterFut>(
     handle: &ManagedBackendCoordinatorHandle,
     expected: Option<BackendProfile>,
     failures: &mut u32,
     mut attempt: F,
+    mut after_failure: After,
 ) -> ReconciledBackendAuthority
 where
     F: FnMut(Option<BackendProfile>) -> Fut,
     Fut: std::future::Future<Output = Result<ReconciledBackendAuthority, BackendReconcileError>>,
+    After: FnMut(u64) -> AfterFut,
+    AfterFut: std::future::Future<Output = ()>,
 {
     loop {
+        let number = handle.next_attempt();
         match attempt(expected.clone()).await {
             Ok(reconciled) => return reconciled,
             Err(error) => {
@@ -313,22 +391,26 @@ where
                     "dure: backend reconcile failed: {}: {}",
                     error.code, error.message
                 );
-                tokio::time::sleep(retry_delay(*failures)).await;
+                after_failure(number).await;
+                handle.pause_before_retry(*failures).await;
             }
         }
     }
 }
 
-async fn prepare_and_publish_startup<F, Fut>(
+async fn prepare_and_publish_startup<F, Fut, After, AfterFut>(
     handle: &ManagedBackendCoordinatorHandle,
     failures: &mut u32,
     attempt: F,
+    after_failure: After,
     on_ready: impl FnOnce(),
 ) where
     F: FnMut(Option<BackendProfile>) -> Fut,
     Fut: std::future::Future<Output = Result<ReconciledBackendAuthority, BackendReconcileError>>,
+    After: FnMut(u64) -> AfterFut,
+    AfterFut: std::future::Future<Output = ()>,
 {
-    let startup = reconcile_until(handle, None, failures, attempt).await;
+    let startup = reconcile_until(handle, None, failures, attempt, after_failure).await;
     // CLI preparation (including automatic downgrade protection) completed.
     // Publish app descriptors/hooks only now, once, off the UI setup thread.
     on_ready();
@@ -336,35 +418,89 @@ async fn prepare_and_publish_startup<F, Fut>(
     handle.publish(Phase::Ready(startup.managed_authority, 0));
 }
 
+/// Puts this app's own backend in the place of `authority` when a person
+/// asked for it. Otherwise, or when it could not take over, follows whichever
+/// compatible backend now runs there.
+async fn serve<F, Fut, After, AfterFut>(
+    handle: &ManagedBackendCoordinatorHandle,
+    authority: BackendProfile,
+    start_current: Option<oneshot::Sender<Result<(), String>>>,
+    failures: &mut u32,
+    mut attempt: F,
+    mut after_failure: After,
+) -> ReconciledBackendAuthority
+where
+    F: FnMut(Option<BackendProfile>) -> Fut,
+    Fut: std::future::Future<Output = Result<ReconciledBackendAuthority, BackendReconcileError>>,
+    After: FnMut(u64) -> AfterFut,
+    AfterFut: std::future::Future<Output = ()>,
+{
+    if let Some(done) = start_current {
+        let number = handle.next_attempt();
+        match attempt(None).await {
+            Ok(started) => {
+                let _ = done.send(Ok(()));
+                return started;
+            }
+            Err(error) => {
+                eprintln!("dure: the current backend did not start: {}", error.message);
+                after_failure(number).await;
+                let _ = done.send(Err(error.message));
+            }
+        }
+    }
+    reconcile_until(handle, Some(authority), failures, attempt, after_failure).await
+}
+
+/// Starts this app's own backend in place of the older one it runs on now.
+#[tauri::command(async)]
+pub(crate) async fn dure_backend_start_current(
+    coordinator: tauri::State<'_, DureBackendCoordinator>,
+) -> Result<(), String> {
+    coordinator.handle.start_current().await
+}
+
 async fn run(
     handle: ManagedBackendCoordinatorHandle,
-    mut receiver: mpsc::Receiver<RecoveryTicket>,
+    mut receiver: mpsc::Receiver<Request>,
     resource_dir: std::path::PathBuf,
     instance: &'static crate::app_instance::AppInstance,
+    previous: PreviousBackend,
     on_ready: impl FnOnce() + Send + 'static,
 ) {
+    let attempt = |expected| reconcile(expected, resource_dir.clone(), instance);
+    let after_failure = |attempt| {
+        let previous = previous.clone();
+        async move { previous.activation_failed(attempt).await }
+    };
     let mut failures = 0;
-    prepare_and_publish_startup(
-        &handle,
-        &mut failures,
-        |expected| reconcile(expected, resource_dir.clone(), instance),
-        on_ready,
-    )
-    .await;
+    prepare_and_publish_startup(&handle, &mut failures, attempt, after_failure, on_ready).await;
+    previous.backend_ready();
     let mut ready_since = Instant::now();
-    while let Some(ticket) = receiver.recv().await {
+    while let Some(request) = receiver.recv().await {
         failures = if ready_since.elapsed() >= STABLE_RESET_AFTER {
             0
         } else {
             failures.saturating_add(1)
         };
-        tokio::time::sleep(retry_delay(failures)).await;
-        let recovered =
-            reconcile_until(&handle, Some(ticket.authority), &mut failures, |expected| {
-                reconcile(expected, resource_dir.clone(), instance)
-            })
-            .await;
+        let Request {
+            ticket,
+            start_current,
+        } = request;
+        if start_current.is_none() {
+            tokio::time::sleep(retry_delay(failures)).await;
+        }
+        let recovered = serve(
+            &handle,
+            ticket.authority,
+            start_current,
+            &mut failures,
+            attempt,
+            after_failure,
+        )
+        .await;
         handle.publish(Phase::Ready(recovered.managed_authority, ticket.incident));
+        previous.backend_ready();
         ready_since = Instant::now();
     }
 }
@@ -420,6 +556,7 @@ mod tests {
                         })
                     }
                 },
+                |_| async {},
                 || {
                     assert!(!matches!(
                         &*worker_handle.0.phase.borrow(),
@@ -463,6 +600,112 @@ mod tests {
         );
         assert!(handle.wait_for_startup().await.is_ok());
         assert_eq!(publications.load(Ordering::SeqCst), 1);
+    }
+
+    fn failed() -> BackendReconcileError {
+        BackendReconcileError {
+            code: "backend_reconcile_failed",
+            message: "an older Dure backend is still running".into(),
+        }
+    }
+
+    fn local_backend(socket: &str) -> BackendProfile {
+        let path = std::path::Path::new("/tmp").join(socket);
+        serde_json::from_value(dure_backend_client::test_support::local_profile(&path)).unwrap()
+    }
+
+    fn reconciled(authority: &BackendProfile) -> ReconciledBackendAuthority {
+        ReconciledBackendAuthority {
+            managed_authority: Some(authority.clone()),
+        }
+    }
+
+    /// After a few failures the pause is long; ending what was in the way
+    /// cuts it short, and each failed attempt is told by its number.
+    #[tokio::test]
+    async fn a_retry_asked_for_starts_at_once() {
+        let (handle, _requests) = coordinator_channel(Phase::Starting);
+        let (tell, mut told) = mpsc::unbounded_channel();
+        let worker_handle = handle.clone();
+        let worker = tokio::spawn(async move {
+            let mut attempts = 0;
+            reconcile_until(
+                &worker_handle,
+                None,
+                &mut 20,
+                |_| {
+                    attempts += 1;
+                    let result = if attempts < 3 {
+                        Err(failed())
+                    } else {
+                        Ok(ReconciledBackendAuthority {
+                            managed_authority: None,
+                        })
+                    };
+                    async move { result }
+                },
+                |number| {
+                    tell.send(number).unwrap();
+                    async {}
+                },
+            )
+            .await
+        });
+        for number in 1..=2 {
+            let told = tokio::time::timeout(Duration::from_secs(3), told.recv()).await;
+            assert_eq!(told.expect("an attempt waited out its pause"), Some(number));
+            assert_eq!(handle.retry_now(), number);
+        }
+        tokio::time::timeout(Duration::from_secs(3), worker)
+            .await
+            .expect("the last attempt waited out its pause")
+            .unwrap();
+    }
+
+    /// Asked for this app's own backend, the worker activates it; when it
+    /// can't take over, the older one that answers keeps serving.
+    #[tokio::test]
+    async fn the_current_backend_takes_over_or_the_older_one_keeps_serving() {
+        let older = local_backend("older");
+        let current = local_backend("current");
+        for takes_over in [true, false] {
+            let (handle, mut requests) =
+                ManagedBackendCoordinatorHandle::ready_for_test(older.clone());
+            let asked = handle.clone();
+            let asking = tokio::spawn(async move { asked.start_current().await });
+            let Request {
+                ticket,
+                start_current,
+            } = requests.recv().await.unwrap();
+            assert!(!handle.is_ready());
+            // A second press meanwhile starts nothing.
+            assert!(handle.start_current().await.is_err());
+            let (older, current) = (older.clone(), current.clone());
+            let looked = std::cell::Cell::new(0);
+            let served = serve(
+                &handle,
+                ticket.authority.clone(),
+                start_current,
+                &mut 0,
+                |expected| {
+                    let result = match &expected {
+                        None if takes_over => Ok(reconciled(&current)),
+                        None => Err(failed()),
+                        Some(_) => Ok(reconciled(&older)),
+                    };
+                    async move { result }
+                },
+                |_| {
+                    looked.set(looked.get() + 1);
+                    async {}
+                },
+            )
+            .await;
+            let expected = if takes_over { &current } else { &older };
+            assert_eq!(served.managed_authority.as_ref(), Some(expected));
+            assert_eq!(looked.get(), usize::from(!takes_over));
+            assert_eq!(asking.await.unwrap().is_ok(), takes_over);
+        }
     }
 
     /// What waits for a usable backend hears of every start and recovery, and

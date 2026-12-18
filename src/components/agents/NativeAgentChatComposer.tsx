@@ -10,9 +10,11 @@ import {
 } from "@/components/agents/chat/ChatComposerShell";
 import { useAgentChatDraft } from "@/components/agents/chat/useAgentChatDraft";
 import { NativeAgentRehostNotice } from "@/components/agents/NativeAgentRehostNotice";
+import { StartCurrentBackend } from "@/components/agents/StartCurrentBackend";
 import type { NativeAgentChatState } from "@/components/agents/useNativeAgentChatState";
 import { useNativeAgentInputWhileWorking } from "@/components/agents/useNativeAgentInputWhileWorking";
 import { usePromptAttachments } from "@/components/agents/usePromptAttachments";
+import { useStartCurrentBackend } from "@/components/agents/useStartCurrentBackend";
 import { Button } from "@/components/ui/button";
 import { TextShimmer } from "@/components/ui/text-shimmer";
 import { ToolbarControl } from "@/components/ui/toolbar-control";
@@ -70,6 +72,7 @@ import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { managedAgentBuildRehostSource } from "@/lib/sessions/managed/managedBuildRehostAuthority";
 import { CHAT_QUIET_ACTION } from "@/lib/ui/chatQuietAction";
 import { isHmuxPaneBinding } from "@/lib/terminal/terminalBinding";
+import { isFullWindow } from "@/lib/workspace/window/windows";
 import type { Agent } from "@/types";
 
 /** The shared composer of a native terminal Agent's conversation, on the
@@ -217,8 +220,12 @@ export function NativeAgentChatComposer({
 	}, [sendErrorOver, setSendError]);
 	const error =
 		sendError && !sendErrorOver
-			? presentNativeAgentInputFailure(sendError, backend.older)
+			? presentNativeAgentInputFailure(sendError, backend.older, isFullWindow())
 			: undefined;
+	const current = useStartCurrentBackend(
+		error?.startCurrent,
+		() => setSendError(undefined),
+	);
 	const sendable =
 		composer.kind === "ready" &&
 		!chatDraft.moving &&
@@ -255,6 +262,7 @@ export function NativeAgentChatComposer({
 			return;
 		}
 		setSendError(undefined);
+		current.reset();
 		setAttachmentError(undefined);
 		setSending(true);
 		let text: string;
@@ -432,19 +440,35 @@ export function NativeAgentChatComposer({
 							role="alert"
 							action={
 								error.retry && (
-									<Button
-										type="button"
-										size="xs"
-										variant="outline"
-										disabled={!sendable}
-										onClick={() => void submit()}
-									>
-										{t("common.retry")}
-									</Button>
+									<span className="flex flex-wrap justify-end gap-1.5">
+										{error.startCurrent && (
+											<StartCurrentBackend
+												app={error.startCurrent}
+												starting={current.starting}
+												inTheWay={current.inTheWay}
+												onStart={current.start}
+											/>
+										)}
+										<Button
+											type="button"
+											size="xs"
+											variant="outline"
+											disabled={!sendable || current.starting}
+											onClick={() => void submit()}
+										>
+											{t("common.retry")}
+										</Button>
+									</span>
 								)
 							}
 						>
-							<ActionErrorText presentation={error} />
+							<ActionErrorText
+								presentation={
+									current.failure
+										? { ...current.failure, atMs: error.atMs }
+										: error
+								}
+							/>
 						</ChatAlert>
 					)}
 				</>

@@ -1,11 +1,13 @@
 // The title bar's backend notices: each says what is out of step and the next
 // step, and none shows while everything matches.
 import { t } from "@/lib/i18n";
+import type { ShownPreviousBackend } from "@/lib/ipc/durePreviousBackend";
 import type { AppCompatibility } from "@/lib/platform/backendCompatibility";
 import {
 	type BackendStatus,
 	MINIMUM_BACKEND_RELEASE,
 } from "@/lib/platform/backendStatus";
+import { previousBackendRuns } from "@/lib/platform/previousBackend";
 
 export interface BackendNotice {
 	readonly id: string;
@@ -90,11 +92,31 @@ function backendReleaseNotice(
 	};
 }
 
+/** An older backend that keeps this app's own from taking over (#1995): until
+ * it is gone, nothing here reaches a backend on this computer. */
+function previousBackendNotice(
+	previous: ShownPreviousBackend,
+): BackendNotice | null {
+	if (!previousBackendRuns(previous)) return null;
+	return {
+		id: "previous-backend",
+		label: t("workspace.previousBackend.label"),
+		detail: [t("workspace.previousBackend.detail")],
+		tone: "critical",
+		action: {
+			settingsPage: "backends",
+			hint: t("workspace.backendRelease.action"),
+		},
+	};
+}
+
 export function backendNotices(
 	compatibility: AppCompatibility | null,
 	backends: readonly BackendStatus[],
+	previous: ShownPreviousBackend,
 ): BackendNotice[] {
 	return [
+		previousBackendNotice(previous),
 		appBackendNotice(compatibility),
 		backendReleaseNotice(backends, compatibility?.backend?.packageVersion),
 	].filter((notice): notice is BackendNotice => notice !== null);

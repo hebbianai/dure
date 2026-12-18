@@ -42,6 +42,7 @@ const mocks = vi.hoisted(() => ({
 	mounted: vi.fn(),
 	unmounted: vi.fn(),
 	rehost: vi.fn(),
+	startCurrent: vi.fn(),
 	// What the provider adapter and the agent's Host say about typed input
 	// during a turn.
 	inputWhileWorking: "idle_only" as AgentInputWhileWorking,
@@ -64,6 +65,10 @@ vi.mock("@/components/agents/useNativeAgentInputWhileWorking", () => ({
 }));
 vi.mock("@/lib/sessions/managed/managedBuildRehostWorkflow", () => ({
 	rehostManagedBuild: (...args: unknown[]) => mocks.rehost(...args),
+}));
+vi.mock("@/lib/ipc/durePreviousBackend", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/ipc/durePreviousBackend")>()),
+	startCurrentBackend: mocks.startCurrent,
 }));
 vi.mock("@/lib/ipc/dureAgentNativeInput", () => ({
 	sendNativeAgentPrompt: (...args: unknown[]) => mocks.send(...args),
@@ -579,6 +584,36 @@ describe("Pro conversation view", () => {
 			});
 		});
 
+		// This computer's backend runs an older release than this app.
+		const olderBackend = () =>
+			act(() =>
+				useBackendCompatibilityStore.setState({
+					compatibility: {
+						mode: "current",
+						comparisonBasis: "runtime-fingerprint",
+						frontendBuildId: "0.2.116+front",
+						frontendSourceRevision: null,
+						frontendWorktreeOverlay: "unknown",
+						frontendRuntimeFingerprint: null,
+						backend: {
+							name: "dure-backend",
+							packageVersion: "0.2.116",
+							protocolVersion: 1,
+							buildId: "0.2.116+back",
+							runtimeFingerprint: null,
+							features: [],
+						},
+						missingFeatures: [],
+					},
+					localBackend: {
+						profileId: "local",
+						remote: null,
+						kind: "behind",
+						version: "0.2.99",
+					},
+				}),
+			);
+
 		it("says when and why, offers Try again, and goes once the backend answers", async () => {
 			mocks.send
 				.mockRejectedValueOnce(startupFailed)
@@ -618,33 +653,7 @@ describe("Pro conversation view", () => {
 		});
 
 		it("names an older backend and its fix, and stays until a send gets through", async () => {
-			act(() =>
-				useBackendCompatibilityStore.setState({
-					compatibility: {
-						mode: "current",
-						comparisonBasis: "runtime-fingerprint",
-						frontendBuildId: "0.2.116+front",
-						frontendSourceRevision: null,
-						frontendWorktreeOverlay: "unknown",
-						frontendRuntimeFingerprint: null,
-						backend: {
-							name: "dure-backend",
-							packageVersion: "0.2.116",
-							protocolVersion: 1,
-							buildId: "0.2.116+back",
-							runtimeFingerprint: null,
-							features: [],
-						},
-						missingFeatures: [],
-					},
-					localBackend: {
-						profileId: "local",
-						remote: null,
-						kind: "behind",
-						version: "0.2.99",
-					},
-				}),
-			);
+			olderBackend();
 			mocks.send.mockRejectedValueOnce({
 				code: "backend_transport_capability_missing",
 				message: "the selected backend does not declare a required capability",
@@ -657,7 +666,6 @@ describe("Pro conversation view", () => {
 				t("agents.nativeChat.error.backendOlder", {
 					version: "0.2.99",
 					app: "0.2.116",
-					command: "dure backend activate",
 				}),
 			);
 			// It keeps answering what it can; that does not end it, nor does
@@ -673,6 +681,49 @@ describe("Pro conversation view", () => {
 			);
 			await screen.findByText(t("agents.nativeChat.reason.pending"));
 			expect(screen.queryByRole("alert")).toBeNull();
+		});
+
+		it("starts the current backend in the older one's place", async () => {
+			olderBackend();
+			mocks.send.mockRejectedValueOnce({
+				code: "backend_transport_capability_missing",
+			});
+			let started!: () => void;
+			mocks.startCurrent
+				.mockRejectedValueOnce("an older Dure backend is still running")
+				.mockReturnValueOnce(
+					new Promise<void>((resolve) => {
+						started = resolve;
+					}),
+				);
+			render(view());
+			showConversation();
+			await screen.findByText("First answer");
+			const alert = await failSend("Are you there?");
+			expect(alert.textContent).not.toContain("dure backend activate");
+			const start = () =>
+				within(alert).getByRole("button", {
+					name: t("agents.nativeChat.error.startCurrent", { app: "0.2.116" }),
+				});
+
+			// It can't take over: that is said here, in the CLI's words.
+			fireEvent.click(start());
+			await within(alert).findByText(
+				t("agents.nativeChat.error.startCurrentFailed", { app: "0.2.116" }),
+			);
+			expect(alert.textContent).toContain(
+				"an older Dure backend is still running",
+			);
+
+			fireEvent.click(start());
+			await within(alert).findByRole("button", {
+				name: t("agents.nativeChat.error.startingCurrent", { app: "0.2.116" }),
+			});
+			await act(async () => started());
+			// The draft waits, ready to send.
+			await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+			expect(composer().value).toBe("Are you there?");
+			expect(send().disabled).toBe(false);
 		});
 
 		it("keeps a refusal until the next send, whatever the backend answers", async () => {

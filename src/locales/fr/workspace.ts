@@ -161,6 +161,8 @@ export const workspace: Record<string, string> = {
 	"workspace.backendRelease.lacksFix": "Dure {minimum} contient un correctif qui manque à {backend}.",
 	"workspace.backendRelease.replaced": "{backend} a été remplacé sur son hôte. Épinglez-le de nouveau pour l'utiliser ici.",
 	"workspace.backendRelease.action": "Cliquez pour voir vos backends.",
+	"workspace.previousBackend.label": "Ancien backend actif",
+	"workspace.previousBackend.detail": "Un ancien backend Dure est toujours en cours d'exécution sur cet ordinateur, celui de cette application ne peut donc pas prendre le relais.",
 	"workspace.paneDrop.insertRow": "Insérer comme ligne",
 	"workspace.rehost.success": "Réhébergé sur le build Hmux actuel",
 	"workspace.paneInfo.description": "Emplacement, session et état de connexion du panneau actuel.",

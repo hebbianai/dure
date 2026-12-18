@@ -90,43 +90,56 @@ interface NativeAgentInputNotice extends ActionErrorPresentation {
 	/** The backend kept it from being sent, so sending it again is the
 	 * remedy. */
 	readonly retry: boolean;
+	/** The release this window can start in place of this computer's older
+	 * backend (#1995). */
+	readonly startCurrent?: string;
 }
 
 const ACTIVATE_COMMAND = "dure backend activate";
 
-/** A backend on an older release, and the command that starts the current
- * one instead (#1724). */
-function olderBackendSentence(older: OlderBackend | undefined): string {
-	return older?.version
+/** A backend on an older release, and, unless a button starts the current one
+ * instead, the command that does (#1724). */
+function olderBackendSentence(
+	older: OlderBackend | undefined,
+	button: boolean,
+): string {
+	const sentence = older?.version
 		? t("agents.nativeChat.error.backendOlder", {
 				version: older.version,
 				app: older.appVersion,
-				command: ACTIVATE_COMMAND,
 			})
-		: t("agents.nativeChat.error.backendOlderRelease", {
+		: t("agents.nativeChat.error.backendOlderRelease");
+	return button
+		? sentence
+		: `${sentence} ${t("agents.nativeChat.error.backendOlderCommand", {
 				command: ACTIVATE_COMMAND,
-			});
+			})}`;
 }
 
 /** A catalogued token reads as its translated sentence, one the backend
  * explains as the backend's state, any other token as the message its error
  * carried, and a bare unknown token verbatim. The token stays as the
- * diagnostic detail whenever it is not already the message. */
+ * diagnostic detail whenever it is not already the message. `mayStart` says
+ * that this window may start this computer's backend: a full one. */
 export function presentNativeAgentInputFailure(
 	failure: NativeAgentInputFailure,
 	older?: OlderBackend,
+	mayStart = false,
 ): NativeAgentInputNotice {
 	const { code, message, atMs } = failure;
 	const cause = backendFailureCause(code);
 	if (cause) {
+		// Known to be older only where it is this computer's own.
+		const startCurrent = mayStart ? older?.appVersion : undefined;
 		return {
 			message:
 				cause === "older" || older
-					? olderBackendSentence(older)
+					? olderBackendSentence(older, startCurrent !== undefined)
 					: t("agents.nativeChat.error.backendUnreachable"),
 			detail: code,
 			atMs,
 			retry: true,
+			...(startCurrent && { startCurrent }),
 		};
 	}
 	const key = INPUT_ERROR_COPY[code];
