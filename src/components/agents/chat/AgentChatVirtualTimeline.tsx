@@ -218,7 +218,12 @@ export function AgentChatVirtualTimeline({
 						callback(instance.scrollOffset ?? 0, false);
 						return;
 					}
-					callback(deviation.scrolled(offset, scrolling), scrolling);
+					// The list's own move is no scrolling: the virtualizer would draw
+					// every row again when it starts and once more when it settles.
+					callback(
+						deviation.scrolled(offset, scrolling),
+						scrolling && !endFollow.echoes(offset),
+					);
 					// The settle report only repeats the last scroll.
 					if (scrolling) endFollow.scrolled(offset, instance.isAtEnd());
 				},

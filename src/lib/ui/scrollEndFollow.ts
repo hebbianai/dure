@@ -32,6 +32,11 @@ export function createScrollEndFollow() {
 		wrote(from: number, to: number) {
 			if (to !== from) echo = to;
 		},
+		/** Whether the next report, at `offset`, is the echo of the list's own
+		 * write: nobody is scrolling. */
+		echoes(offset: number) {
+			return offset === echo;
+		},
 		/** A scroll report at `offset`, which is or is not at the end. */
 		scrolled(offset: number, atEnd: boolean) {
 			const own = offset === echo;

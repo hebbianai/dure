@@ -47,6 +47,16 @@ describe("createScrollEndFollow", () => {
 		expect(follow.following).toBe(false);
 	});
 
+	it("knows the report of its own write, until it has come", () => {
+		const follow = createScrollEndFollow();
+		expect(follow.echoes(1000)).toBe(false);
+		follow.wrote(400, 1000);
+		expect(follow.echoes(700)).toBe(false);
+		expect(follow.echoes(1000)).toBe(true);
+		follow.scrolled(1000, true);
+		expect(follow.echoes(1000)).toBe(false);
+	});
+
 	it("expects no echo from a write that did not move the offset", () => {
 		const follow = createScrollEndFollow();
 		follow.scrolled(1000, true);
