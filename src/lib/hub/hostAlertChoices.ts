@@ -51,7 +51,7 @@ function hostTeller(profileId: string, send: HostAlertChoicesSink): HostTeller {
 	let stopped = false;
 	let failures = 0;
 	let retry: ReturnType<typeof setTimeout> | undefined;
-	// One request at a time: an older one never lands after a newer one.
+	// One request at a time, so a burst of changes is told once, as it ended.
 	const tell = async () => {
 		if (telling) return;
 		telling = true;
@@ -62,6 +62,9 @@ function hostTeller(profileId: string, send: HostAlertChoicesSink): HostTeller {
 				const choices = currentChoices(profileId);
 				const next = JSON.stringify(choices);
 				if (next === told) return;
+				// Its answer may be lost after the Host took it: until one comes,
+				// what the Host follows is not known.
+				told = undefined;
 				await send(profileId, choices);
 				told = next;
 				failures = 0;

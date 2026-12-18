@@ -143,6 +143,29 @@ describe("followHostAlertChoices", () => {
 		choices.stop();
 	});
 
+	it("tells a choice taken back again when the last answer was lost", async () => {
+		withAgents({ "agent-1": { on: SERVER } });
+		// What the Host follows: it takes each one, also when its answer is lost.
+		let follows: readonly string[] = [];
+		let answers = true;
+		const send = vi.fn(async (_to: string, choices: HostAlertChoices) => {
+			follows = choices.muted;
+			if (!answers) throw "backend_transport_timeout";
+		});
+		const choices = followHostAlertChoices(send);
+		choices.opened(SERVER);
+		await settled();
+		answers = false;
+		withAgents({ "agent-1": { on: SERVER, muted: true } });
+		await settled();
+		expect(follows).toEqual(["agent-1"]);
+		answers = true;
+		withAgents({ "agent-1": { on: SERVER } });
+		await settled();
+		expect(follows).toEqual([]);
+		choices.stop();
+	});
+
 	it("tries a Host again that could not be told, until its connection ends", async () => {
 		withAgents({ "agent-1": { on: SERVER, muted: true } });
 		const send = vi

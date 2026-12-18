@@ -84,6 +84,8 @@ pub struct HubState {
     /// The server keys that wait on the person, as this app's own hub serves
     /// them (`ssh::phone`).
     pub(crate) key_asks: Arc<dure_phone_hub::ssh_key_asks::KeyAskState>,
+    /// Who tells each Host's own phone hub the person's choices next.
+    host_turns: super::host_hub::HostTurns,
 }
 
 /// Chat-owned agents the sidebar listed, served from their backend profile.
@@ -1387,8 +1389,10 @@ pub async fn hub_tell_host_alert_choices(
     profile_id: String,
     choices: super::host_hub::AlertChoices,
 ) -> Result<(), String> {
-    super::host_hub::HostHub::on(&app, &profile_id)
-        .follow(&choices)
+    let hub = super::host_hub::HostHub::on(&app, &profile_id);
+    app.state::<HubState>()
+        .host_turns
+        .take(&profile_id, hub.follow(&choices))
         .await
         .map_err(|error| error.wire_code().to_owned())
 }

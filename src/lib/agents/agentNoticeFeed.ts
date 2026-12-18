@@ -5,11 +5,11 @@
 // here again: the desktop shows it as today's message from an agent, under the
 // person's switches and mutes.
 //
-// This computer's own backend raises its phones' part itself. A server's
-// backend has no phones of this person, so this window hands an agent's
-// notice from a server to this computer's backend as well, under the person's
-// name for the server (PR 8c). That backend tells no app of a relayed notice,
-// so none is shown or relayed twice.
+// This computer's own backend raises its phones' part itself. The phones
+// paired with this computer are not a server's, so this window hands an
+// agent's notice from a server to this computer's backend as well, under the
+// person's name for the server (PR 8c). That backend tells no app of a relayed
+// notice, so none is shown or relayed twice.
 
 import { agentManagerBackendProfileId } from "@/lib/agents/agentManagerLinkSync";
 import { notifyAgentEvent } from "@/lib/agents/agentAttentionNotifier";
