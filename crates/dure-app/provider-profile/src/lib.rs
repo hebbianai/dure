@@ -58,6 +58,9 @@ pub fn workspace_trusted(
 }
 #[cfg(test)]
 mod codex_config_tests;
+mod kept_settings;
+#[cfg(test)]
+mod kept_settings_tests;
 mod overlay_topology;
 #[cfg(test)]
 mod refresh_tests;
@@ -74,6 +77,7 @@ mod app_home {
 use dure_app::provider_credential_environment_policy_v1;
 use fs2::FileExt;
 use hmux_runtime_contract::ProviderStateEnvironment;
+use kept_settings::SettingsFile;
 use overlay_topology::{SharedEntries, SharedEntry};
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
@@ -105,6 +109,20 @@ const CODEX_SPAWN_SYNC_FILES: &[&str] = &[
     "models_cache.json",
     "version.json",
 ];
+const CODEX_SETTINGS_FILES: &[SettingsFile] = &[
+    SettingsFile {
+        name: "config.toml",
+        provider_state: &[
+            &["notice", "external_config_migration_prompts"],
+            &["tui", "model_availability_nux"],
+            &["tui", "screen_reader_detection_done"],
+        ],
+    },
+    SettingsFile {
+        name: "hooks.json",
+        provider_state: &[],
+    },
+];
 const CLAUDE_SHARED_DIRECTORIES: &[&str] = &[
     "agents",
     "commands",
@@ -123,6 +141,20 @@ const CLAUDE_SHARED_DIRECTORIES: &[&str] = &[
 ];
 const CLAUDE_APPEND_FILES: &[&str] = &["history.jsonl"];
 const CLAUDE_SPAWN_SYNC_FILES: &[&str] = &["CLAUDE.md", "settings.json", "settings.local.json"];
+const CLAUDE_SETTINGS_FILES: &[SettingsFile] = &[
+    SettingsFile {
+        name: "CLAUDE.md",
+        provider_state: &[],
+    },
+    SettingsFile {
+        name: "settings.json",
+        provider_state: &[],
+    },
+    SettingsFile {
+        name: "settings.local.json",
+        provider_state: &[],
+    },
+];
 
 pub struct OverlayPolicy {
     pub canonical_directory_name: &'static str,
@@ -132,6 +164,9 @@ pub struct OverlayPolicy {
     pub shared_tooling_directories: &'static [&'static str],
     pub append_files: &'static [&'static str],
     pub spawn_sync_files: &'static [&'static str],
+    /// The spawn-synced files a person's changes are saved in, and not the
+    /// provider's caches and markers.
+    settings_files: &'static [SettingsFile],
 }
 
 pub struct PreparedProviderProfileLaunch {
@@ -167,6 +202,7 @@ const CODEX_OVERLAY_POLICY: OverlayPolicy = OverlayPolicy {
     shared_tooling_directories: CODEX_SHARED_TOOLING_DIRECTORIES,
     append_files: CODEX_APPEND_FILES,
     spawn_sync_files: CODEX_SPAWN_SYNC_FILES,
+    settings_files: CODEX_SETTINGS_FILES,
 };
 const CLAUDE_OVERLAY_POLICY: OverlayPolicy = OverlayPolicy {
     canonical_directory_name: ".claude",
@@ -176,6 +212,7 @@ const CLAUDE_OVERLAY_POLICY: OverlayPolicy = OverlayPolicy {
     shared_tooling_directories: &[],
     append_files: CLAUDE_APPEND_FILES,
     spawn_sync_files: CLAUDE_SPAWN_SYNC_FILES,
+    settings_files: CLAUDE_SETTINGS_FILES,
 };
 static OVERLAY_TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 const MAX_TRANSFER_CREDENTIAL_BYTES: u64 = 4 * 1024 * 1024;
@@ -792,6 +829,8 @@ fn lock_profile(account_root: &Path, profile_name: &str) -> Result<ProfileLock, 
 struct Replacement {
     published: PublishedPath,
     backup: PathBuf,
+    /// Where the replaced file stays after the commit, instead of going.
+    kept: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -893,7 +932,42 @@ impl OverlayTransaction {
     }
 
     fn record_replacement(&mut self, published: PublishedPath, backup: PathBuf) {
-        self.replacements.push(Replacement { published, backup });
+        self.replacements.push(Replacement {
+            published,
+            backup,
+            kept: None,
+        });
+    }
+
+    fn replacement(&self, path: &Path) -> Option<&Replacement> {
+        self.replacements
+            .iter()
+            .find(|replacement| replacement.published.path == path)
+    }
+
+    /// The file this transaction replaced at `path`, as it was.
+    fn replaced(&self, path: &Path) -> Option<&Path> {
+        self.replacement(path)
+            .map(|replacement| replacement.backup.as_path())
+    }
+
+    /// Whether `path` still holds exactly what this transaction published.
+    fn still_publishes(&self, path: &Path) -> bool {
+        self.replacement(path)
+            .map(|replacement| &replacement.published)
+            .or_else(|| self.created.iter().find(|created| created.path == path))
+            .is_some_and(PublishedPath::is_current)
+    }
+
+    /// Keeps the file replaced at `path` as `kept` once the transaction commits.
+    fn keep_replaced(&mut self, path: &Path, kept: PathBuf) {
+        if let Some(replacement) = self
+            .replacements
+            .iter_mut()
+            .find(|replacement| replacement.published.path == path)
+        {
+            replacement.kept = Some(kept);
+        }
     }
 
     fn commit(mut self) -> Result<(), String> {
@@ -902,11 +976,15 @@ impl OverlayTransaction {
         self.committed = true;
         let mut cleanup_error = None;
         for replacement in &self.replacements {
-            if let Err(error) = std::fs::remove_file(&replacement.backup) {
+            let settled = match &replacement.kept {
+                Some(kept) => std::fs::rename(&replacement.backup, kept),
+                None => std::fs::remove_file(&replacement.backup),
+            };
+            if let Err(error) = settled {
                 cleanup_error.get_or_insert_with(|| {
                     typed_error(
                         "credential_overlay_io",
-                        format!("remove transaction backup: {error}"),
+                        format!("settle transaction backup: {error}"),
                     )
                 });
             } else {
@@ -1566,7 +1644,15 @@ fn prepare_reviewed_overlay(
     {
         created.push("config.toml".to_string());
     }
+    kept_settings::keep_replaced(
+        policy.settings_files,
+        &canonical,
+        &account_directory,
+        &mut transaction,
+        &mut fault,
+    )?;
     transaction.commit()?;
+    kept_settings::prune(policy.settings_files, &account_directory);
     Ok(created)
 }
 
@@ -1618,8 +1704,8 @@ fn sync_codex_overlay_config(
 ) -> Result<bool, String> {
     let path = account_directory.join("config.toml");
     let canonical_path = home.join(".codex/config.toml");
-    let canonical = read_codex_config(&canonical_path)?;
-    let previous = read_codex_config(&path)?;
+    let canonical = read_owned_file(&canonical_path)?;
+    let previous = read_owned_file(&path)?;
     let current = previous
         .as_ref()
         .map_or(&[][..], |(content, _)| content.as_slice());
@@ -1688,7 +1774,7 @@ fn sync_codex_overlay_config(
 
 /// Read only an owned regular file; pin its generation across composition so a
 /// provider's concurrent approval write is not silently replaced by stale data.
-fn read_codex_config(path: &Path) -> Result<Option<(Vec<u8>, FileGeneration)>, String> {
+fn read_owned_file(path: &Path) -> Result<Option<(Vec<u8>, FileGeneration)>, String> {
     if !canonical_entry_exists(path)? {
         return Ok(None);
     }
@@ -1704,7 +1790,7 @@ fn read_codex_config(path: &Path) -> Result<Option<(Vec<u8>, FileGeneration)>, S
     if !metadata.is_file() || metadata.uid() != unsafe { libc::geteuid() } {
         return Err(typed_error(
             "credential_overlay_source_untrusted",
-            "Codex config must be an owned regular file",
+            "settings must be an owned regular file",
         ));
     }
     let mut content = Vec::new();
