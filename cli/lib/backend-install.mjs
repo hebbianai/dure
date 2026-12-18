@@ -18,7 +18,8 @@ import {
   hostSteps,
   installSpace,
   installedBuild,
-  olderBackendInTheWay,
+  olderBackendCommand,
+  olderBackendState,
   parseHostFacts,
   stepOutput,
   stepRefusal,
@@ -81,8 +82,9 @@ import {
 const API_VERSION = "dure.backend-install/v1";
 const FACTS_DEADLINE_MS = 60_000;
 const INSTALL_DEADLINE_MS = 30 * 60_000;
-// It first asks the installed `dure` about an older backend, for up to 15 s.
-const ROLLBACK_DEADLINE_MS = 75_000;
+const ROLLBACK_DEADLINE_MS = 60_000;
+// Above the 15 s the command itself takes at most.
+const OLDER_BACKEND_DEADLINE_MS = 20_000;
 const READINESS_DEADLINE_MS = 20 * 60_000;
 const MAX_FACTS_BYTES = 16 * 1024;
 const MAX_OUTPUT_BYTES = 1024 * 1024;
@@ -323,36 +325,42 @@ async function withReleaseFormat(arch, version, attempt) {
   }
 }
 
+const RESTORED = "The host's previous Dure commands were restored.";
+
 /** Put back the global commands install `token` replaced; says what
- * happened, and what the host's script printed. A connection refused before it
- * dialled, as when the app stopped trusting the host's key meanwhile, restores
- * nothing and says why. */
+ * happened. A connection refused before it dialled, as when the app stopped
+ * trusting the host's key meanwhile, restores nothing and says why. */
 async function rollBack(run, token) {
   let exchange;
   try {
     exchange = await runScript(run, hostRollbackScript(token), ROLLBACK_DEADLINE_MS);
   } catch (error) {
-    return { restored: false, said: "", outcome:
-      `Restoring the host's previous Dure commands was not tried (${error?.code ?? "unavailable"}); run dure backend activate there.` };
+    return `Restoring the host's previous Dure commands was not tried (${error?.code ?? "unavailable"}); run dure backend activate there.`;
   }
   const said = exchange?.kind === "success" ? exchange.stdout.toString("utf8") : "";
-  if (/^restored$/m.test(said)) {
-    return { restored: true, said, outcome: "The host's previous Dure commands were restored." };
+  if (said.includes("restored")) return RESTORED;
+  if (said.includes("superseded")) {
+    return "Another install there has replaced them since, so they were left as it put them.";
   }
-  return { restored: false, said, outcome: /^superseded$/m.test(said)
-    ? "Another install there has replaced them since, so they were left as it put them."
-    : "Restoring the host's previous Dure commands failed; run dure backend activate there." };
+  return "Restoring the host's previous Dure commands failed; run dure backend activate there.";
 }
 
-/** Why an activation that an older backend kept from finishing failed, with
- * the command that shows it on `server`, where the person has to run it. */
-function olderBackendMessage({ hung, command }, { server, action }, { restored, outcome }) {
-  return [
-    `An older Dure backend on ${server} is still running${hung ? " and doesn't answer" : ""}, ` +
-      `so the ${action} didn't finish. To see it${hung ? " and end it" : ""}, run this on ${server}:`,
-    `  ${command}`,
-    ...(restored ? [] : [outcome]),
-  ].join("\n");
+/** What kept the activation from finishing, when that was an older backend on
+ * `server`, with the command that shows it there; null for any other failure. */
+async function olderBackendInTheWay(run, steps, { server, action }) {
+  const command = olderBackendCommand(steps);
+  if (command === null) return null;
+  let exchange;
+  try {
+    exchange = await runScript(run, `${command} --json </dev/null 2>/dev/null\n`, OLDER_BACKEND_DEADLINE_MS);
+  } catch {
+    return null;
+  }
+  const state = exchange?.kind === "success" ? olderBackendState(exchange.stdout) : null;
+  if (state === null) return null;
+  const hung = state === "hung";
+  return `An older Dure backend on ${server} is still running${hung ? " and doesn't answer" : ""}, ` +
+    `so the ${action} didn't finish. To see it${hung ? " and end it" : ""}, run this on ${server}:\n  ${command}`;
 }
 
 /** Stream the `data` byte range of `file` to the host and install the
@@ -386,19 +394,19 @@ async function installOnHost(run, file, data, token, { root, allowDowngrade, ...
     const failure = output ? `${last} step: ${output}` : `${last} step exited with ${exchange.code}`;
     if (!stepRollsBack(last)) fail("backend_install_host_failed", { detail: failure });
     const undone = await rollBack(run, token);
-    const older = last === "activate" ? olderBackendInTheWay(steps, undone.said) : null;
-    if (older) fail("backend_install_host_failed", { message: olderBackendMessage(older, named, undone) });
-    fail("backend_install_host_failed", { detail: `${failure} ${undone.outcome}` });
+    const older = last === "activate" ? await olderBackendInTheWay(run, steps, named) : null;
+    if (older === null) fail("backend_install_host_failed", { detail: `${failure} ${undone}` });
+    fail("backend_install_host_failed", { message: undone === RESTORED ? older : `${older}\n${undone}` });
   }
   const build = installedBuild(steps);
   if (build === null) {
     fail("backend_install_host_failed", {
-      detail: `the host did not report the installed build. ${(await rollBack(run, token)).outcome}`,
+      detail: `the host did not report the installed build. ${await rollBack(run, token)}`,
     });
   }
   if (!build.current) {
     fail("backend_install_backend_mismatch", {
-      detail: `${build.runningExecutable ?? "no backend"} runs instead of ${build.buildId}. ${(await rollBack(run, token)).outcome}`,
+      detail: `${build.runningExecutable ?? "no backend"} runs instead of ${build.buildId}. ${await rollBack(run, token)}`,
     });
   }
   return build;

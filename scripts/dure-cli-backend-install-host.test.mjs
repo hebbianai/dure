@@ -30,7 +30,8 @@ import {
   installedBuild,
   parseHostFacts,
   installSpace,
-  olderBackendInTheWay,
+  olderBackendCommand,
+  olderBackendState,
   stepRefusal,
   stepRollsBack,
 } from "../cli/lib/backend-install-host.mjs";
@@ -231,14 +232,13 @@ case "$1 $2" in
     echo "\${DURE_TEST_LOGIN_VARIABLE:-unset}" > "$HOME/activate-login-variable"
     echo "$*" >> "$HOME/activate-arguments"
     echo x >> "$HOME/activate-tries"
-    if [ -f "$HOME/activate-fails" ]; then echo "local_backend_root_unsafe"; exit 1; fi
+    if [ -f "$HOME/activate-fails" ]; then cat "$HOME/activate-fails"; exit 1; fi
     if [ "$(wc -l < "$HOME/activate-tries")" -le "$(cat "$HOME/activate-recovering" 2>/dev/null || echo 0)" ]; then
       echo '{"error":{"code":"recovering"}}'; exit 2
     fi
     mkdir -p "$HOME/.dure/backend"
     echo '{"generation":"${GENERATION}","controlPlaneIdentity":{"executablePath":"'"$HOME"'/.local/share/hebbian-ide-cli/versions/new/bin/dure-control-plane"}}' > "$HOME/.dure/backend/control-plane.json"
     echo '{"status":"ready","authority":{"generation":"${GENERATION}"}}' ;;
-  "backend previous") cat "$HOME/older-backend" 2>/dev/null ;;
   "backend prepare")
     echo "\${XDG_RUNTIME_DIR:-unset}" > "$HOME/prepare-runtime-directory"
     echo '{"dependencies":[{"id":"claude-chat-runtime","label":"Claude chat runtime","ok":true}]}' ;;
@@ -480,7 +480,7 @@ describe("the host scripts under a real shell", () => {
     const root = scratch("dure-backend-install-sh-");
     const home = hostHome(root);
     const installRoot = homeWithOldInstall(home);
-    writeFileSync(join(home, "activate-fails"), "");
+    writeFileSync(join(home, "activate-fails"), "local_backend_root_unsafe");
     const before = {
       current: readlinkSync(join(installRoot, "current")),
       dure: readlinkSync(join(home, ".local", "bin", "dure")),
@@ -507,40 +507,42 @@ describe("the host scripts under a real shell", () => {
     expect(readdirSync(join(home, ".cache"))).toEqual([LOCK]);
   });
 
-  it("asks the build it installed about an older backend before it puts the old commands back", () => {
+  it("names the installed build's own command after its activation waited for an older backend", () => {
     const root = scratch("dure-backend-install-sh-");
     // A quote and a space, as a home can have: the command has to survive a paste.
     const place = join(root, "it's a host");
     mkdirSync(place);
     const home = hostHome(place);
     homeWithOldInstall(home);
-    writeFileSync(join(home, "activate-fails"), "");
-    // Longer than a fact that a person reads may be.
-    const checks = Array.from({ length: 5 }, () => ({ check: "lock", ok: true, recorded: "x".repeat(400) }));
-    const older = (state) => {
-      const payload = join(root, state);
+    const failedWith = (answer) => {
+      writeFileSync(join(home, "activate-fails"), answer);
+      const payload = join(root, String(answer.length));
       mkdirSync(payload);
-      writeFileSync(join(home, "older-backend"), `${JSON.stringify({ state, checks }, null, 2)}\n`);
-      const installed = hostShell(home, HOST_INSTALL_SCRIPT, packageData(payload));
-      const rolledBack = hostShell(home, undefined, HOST_ROLLBACK_SCRIPT);
-      expect(rolledBack.stdout.toString()).toMatch(/^previous=.*\nrestored\n$/);
-      return olderBackendInTheWay(hostSteps(installed.stdout).steps, rolledBack.stdout.toString());
+      const { steps } = hostSteps(hostShell(home, HOST_INSTALL_SCRIPT, packageData(payload)).stdout);
+      expect(hostShell(home, undefined, HOST_ROLLBACK_SCRIPT).stdout.toString()).toBe("restored\n");
+      return olderBackendCommand(steps);
     };
 
-    const hung = older("hung");
-    expect(hung.hung).toBe(true);
+    const command = failedWith('{"error":{"code":"local_backend_login_environment_unavailable"}}');
+    expect(command).toBeNull();
+    const held = failedWith('{"error":{"code":"recovering"}}');
     const dure = join(home, ".local/share/hebbian-ide-cli/versions/new/bin/dure");
     writeFileSync(dure, '#!/bin/sh\necho "ran: $*"\n', { mode: 0o755 });
-    expect(spawnSync("/bin/sh", ["-c", hung.command], { encoding: "utf8" }).stdout).toBe("ran: backend previous\n");
-    expect(older("unreachable")).toEqual({ hung: false, command: hung.command });
-    expect(older("none")).toBeNull();
+    expect(spawnSync("/bin/sh", ["-c", `${held} --json`], { encoding: "utf8" }).stdout).toBe("ran: backend previous --json\n");
+  });
+
+  it("takes an older backend for the cause only while nothing can stop it the usual way", () => {
+    const states = ["hung", "unreachable", "unverified", "answers", "none"];
+    expect(states.map((state) => olderBackendState(Buffer.from(JSON.stringify({ state }))))).toEqual(
+      ["hung", "unreachable", "unverified", null, null]);
+    expect(olderBackendState(Buffer.from("Unknown command: dure backend previous"))).toBeNull();
   });
 
   it("leaves what another install backed up since alone, in its rollback and its check", () => {
     const root = scratch("dure-backend-install-sh-");
     const home = hostHome(root);
     const installRoot = homeWithOldInstall(home);
-    writeFileSync(join(home, "activate-fails"), "");
+    writeFileSync(join(home, "activate-fails"), "local_backend_root_unsafe");
     expect(hostShell(home, HOST_INSTALL_SCRIPT, packageData(root), OTHER_RUN).status).not.toBe(0);
 
     const rolledBack = hostShell(home, undefined, HOST_ROLLBACK_SCRIPT);
@@ -749,7 +751,7 @@ describe("starting the backend when the host boots", () => {
   it("changes nothing about the start at boot when the install fails", () => {
     const root = scratch("dure-backend-install-boot-");
     const home = hostHome(root);
-    writeFileSync(join(home, "activate-fails"), "");
+    writeFileSync(join(home, "activate-fails"), "local_backend_root_unsafe");
 
     expect(hostShell(home, HOST_INSTALL_SCRIPT, packageData(root)).status).not.toBe(0);
     hostShell(home, undefined, HOST_ROLLBACK_SCRIPT);

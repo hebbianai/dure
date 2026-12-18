@@ -86,14 +86,17 @@ keep running; a Chat reply it was still running stops. It is asked once more fir
     const environment = { HOME: root, DURE_APP_CHANNEL: "stable" };
     const there = { cliScriptPath: updated.scriptPath, environment };
     const dure = `'${join(dirname(updated.scriptPath), "dure")}'`;
+    const again = "To finish the update, run it again from your own computer.\n";
     const end = (answer) => run(runBackendEndPreviousCommand, ["end-previous", "--process", TOKEN], answer, there);
 
     expect((await run(runBackendPreviousCommand, ["previous"], HUNG, there)).out)
       .toContain(`\n  ${dure} backend end-previous --process ${TOKEN}\n`);
     expect((await end({ outcome: "refused", reason: "changed" })).out).toContain(`\`${dure} backend previous\` shows it.`);
     expect((await end({ outcome: "ended", release: "0.2.146", signal: "SIGKILL" })).out)
-      .toBe("Ended the older backend (Dure 0.2.146) with SIGKILL. " +
-        "To finish the update, run it again from your own computer.\n");
+      .toBe(`Ended the older backend (Dure 0.2.146) with SIGKILL. ${again}`);
+    // Activating from here would leave the older `dure` beside a newer backend.
+    expect((await run(runBackendPreviousCommand, ["previous"], { ...HUNG, state: "answers" }, there)).out).toContain(`It answers. ${again}`);
+    expect((await end({ outcome: "refused", reason: "answers" })).out).toBe(`The older backend answers. ${again}`);
 
     // A Session from before an update keeps its older CLI, and `dure` is newer.
     selectLauncherVersion({ commandDirectory: join(root, "bin"), installRoot, versionRoot: updated.versionRoot });
