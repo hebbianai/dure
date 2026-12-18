@@ -16,10 +16,7 @@ import { comparePackageVersions } from "./package-version.mjs";
 // cleaned of control characters before it reaches a report or a terminal.
 
 const STEP_MARKER = "dure-backend-install step ";
-/** Where the install puts the program files, as the host's shell expands it. */
-export const INSTALL_ROOT = "$HOME/.local/share/hebbian-ide-cli";
-/** Where its global commands are linked. */
-export const COMMAND_FOLDER = "$HOME/.local/bin";
+const INSTALL_ROOT = "$HOME/.local/share/hebbian-ide-cli";
 const ROLLBACK = "$HOME/.cache/dure-backend-install-rollback";
 /** Held while one computer installs or updates the host, so another can't
  * interleave with it. The install, its rollback and the readiness check that
@@ -147,6 +144,10 @@ function newerRelease(left, right) {
 function refusal(code, detail) {
   return { refusal: { code, detail } };
 }
+
+/** The pointer to the release a host runs, as its shell expands it: there
+ * while a release is activated. */
+export const ACTIVE_RELEASE = `${INSTALL_ROOT}/current`;
 
 /**
  * Whether this release can go on the host: Linux on x86_64 or ARM64 with a

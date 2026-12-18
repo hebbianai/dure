@@ -4,8 +4,8 @@
 // an active release is in the home, with every folder on the way readable.
 // What was left half removed, or can't be read, is not gone.
 
-import { COMMAND_FOLDER, INSTALL_ROOT } from "./backend-install-host.mjs";
-import { SSH_STDIN_SHELL } from "./backend-transport.mjs";
+import { ACTIVE_RELEASE } from "./backend-install-host.mjs";
+import { DURE_CONTROL_PLANE_GATEWAY, SSH_STDIN_SHELL } from "./backend-transport.mjs";
 import { HOST_PATH_CHECKS } from "./host-path-checks.mjs";
 
 const DEADLINE_MS = 15_000;
@@ -13,7 +13,7 @@ const GONE = "backend=gone";
 
 /** Reads only, and prints one line. */
 const BACKEND_GONE_SCRIPT = `# dure-backend-gone
-${HOST_PATH_CHECKS}for path in "${COMMAND_FOLDER}/dure-control-plane" "${INSTALL_ROOT}/current"; do
+${HOST_PATH_CHECKS}for path in "${DURE_CONTROL_PLANE_GATEWAY.replace("~", "$HOME")}" "${ACTIVE_RELEASE}"; do
   if closed "$HOME" || closed "\${path%/*}"; then echo backend=unknown; exit 0; fi
   if present "$path"; then echo backend=present; exit 0; fi
 done
