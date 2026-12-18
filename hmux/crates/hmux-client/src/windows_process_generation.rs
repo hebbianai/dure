@@ -134,7 +134,7 @@ fn process_creation_time(process: &ProcessHandle) -> io::Result<u64> {
     Ok(creation_time)
 }
 
-fn process_object_disappeared(error: &io::Error) -> bool {
+pub(crate) fn process_object_disappeared(error: &io::Error) -> bool {
     // Windows reports either code while a terminated process object is being
     // removed. Permission and query failures remain distinguishable errors.
     matches!(
@@ -154,17 +154,17 @@ fn process_inspection_refused(reason: io::Error) -> ClientError {
     )
 }
 
-struct ProcessHandle(HANDLE);
+pub(crate) struct ProcessHandle(HANDLE);
 
 impl ProcessHandle {
-    fn open(process_id: u32) -> io::Result<Self> {
+    pub(crate) fn open(process_id: u32) -> io::Result<Self> {
         let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process_id) };
         (!handle.is_null())
             .then_some(Self(handle))
             .ok_or_else(io::Error::last_os_error)
     }
 
-    fn raw(&self) -> HANDLE {
+    pub(crate) fn raw(&self) -> HANDLE {
         self.0
     }
 }

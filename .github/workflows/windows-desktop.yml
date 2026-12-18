@@ -216,6 +216,11 @@ jobs:
           path: ${{ runner.temp }}/windows-installer/*.exe
           if-no-files-found: error
           retention-days: 14
+      - name: Hand files to a terminal that runs ssh.exe
+        # With a real ssh.exe in a real Hmux terminal (#2469).
+        run: >-
+          cargo test --locked --manifest-path hmux/Cargo.toml --package hmux-runtime
+          --test windows_native_runtime session_files
       - name: Install and cold-launch the packaged app
         env:
           DURE_HOME: ${{ runner.temp }}/dure-windows-home-${{ github.run_id }}
