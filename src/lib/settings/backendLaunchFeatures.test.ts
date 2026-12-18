@@ -132,6 +132,29 @@ const permissionsOnly: ProviderLaunchDefaultsDocumentV1 = {
 	fingerprint: fingerprint(3),
 };
 
+describe("one backend reached through two profiles", () => {
+	it("shows a change made through one in the other at once", async () => {
+		fakeBackend("box", { ...permissionsOnly });
+		const first = renderHook(() =>
+			useBackendLaunchFeature("twin-a", "claude", CODE_MODE_FEATURE),
+		);
+		const second = renderHook(() =>
+			useBackendLaunchFeature("twin-b", "claude", CODE_MODE_FEATURE),
+		);
+		await waitFor(() => {
+			expect(first.result.current.state).toBe("off");
+			expect(second.result.current.state).toBe("off");
+		});
+
+		await act(() => first.result.current.set(true));
+		expect(first.result.current.state).toBe("on");
+		expect(second.result.current.state).toBe("on");
+		await act(() => second.result.current.set(false));
+		expect(first.result.current.state).toBe("off");
+		expect(second.result.current.state).toBe("off");
+	});
+});
+
 describe("where a launch feature stands on a backend", () => {
 	const projection = (
 		features: string[] | undefined,

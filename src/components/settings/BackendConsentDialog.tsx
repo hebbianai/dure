@@ -24,6 +24,7 @@ const REFUSALS: Readonly<Record<string, string>> = {
 	client_link_consent_paused: "paused",
 	client_link_consent_unavailable: "unavailable",
 	client_link_consent_host_mismatch: "hostMismatch",
+	client_link_consent_same_backend: "sameBackend",
 	client_link_profile_not_remote: "notRemote",
 	client_link_profile_unavailable: "profileUnavailable",
 	client_link_key_unavailable: "keyUnavailable",

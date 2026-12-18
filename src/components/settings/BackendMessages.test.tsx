@@ -114,11 +114,11 @@ afterEach(() => {
 describe("BackendMessages", () => {
 	it("says which Host of the same backend has its messages on, and offers no second turn on", () => {
 		show(consents("presence"), backend, "Build box");
-		expect(
-			screen.getByText(
-				"Messages from this backend are on for Build box. To turn them on here, turn them off there first.",
-			),
-		).toBeTruthy();
+		const line = document.querySelector("[data-backend-messages]");
+		expect(line?.textContent).toBe(
+			"Messages from this backend are on for Build box. To turn them on here, turn them off there first.",
+		);
+		expect(line?.querySelector(".whitespace-nowrap")?.textContent).toBe("Build box");
 		expect(screen.queryByRole("button")).toBeNull();
 		cleanup();
 		// A consent of its own that lapsed can still be taken back.

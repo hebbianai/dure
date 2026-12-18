@@ -107,6 +107,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.relays.dialog.direction": "이 컴퓨터를 거쳐 한 방향으로만 갑니다. 반대 방향도 켜지 않으면 {to}의 에이전트는 이 길로 답할 수 없습니다. 메시지는 받는 에이전트에게 신뢰할 수 없는 텍스트로 도착하며, 어떤 질문에도 답하지 않고 아무것도 승인하지 않습니다.",
 	"settings.backends.relays.dialog.hostMismatch": "메시지가 가는 {to}의 호스트가 아닙니다. 아무것도 바뀌지 않았습니다.",
 	"settings.backends.messages.failed.relayNeedsConsents": "먼저 두 백엔드 모두의 메시지를 켜야 합니다. 아무것도 바뀌지 않았습니다.",
+	"settings.backends.messages.failed.sameBackend": "이 백엔드의 메시지는 다른 호스트에서 이미 켜져 있습니다. 그곳에서 먼저 끄세요. 아무것도 바뀌지 않았습니다.",
 	"settings.backends.messages.failed.relaySameBackend": "두 프로필이 한 백엔드, 또는 한 백엔드 홈의 복사본 두 개를 가리킵니다. 메시지는 한 백엔드에서 다른 백엔드로 갑니다. 아무것도 바뀌지 않았습니다.",
 	"settings.backends.messages.failed.relayWordsTooLong": "두 서버와 프로필의 이름이 너무 길어 이 Mac의 확인 창에 다 보여줄 수 없습니다. 프로필 이름을 줄이면 들어갈 수 있습니다. 아무것도 바뀌지 않았습니다.",
 	"settings.backends.status.replaced": "교체됨",

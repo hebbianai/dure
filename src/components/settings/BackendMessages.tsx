@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { KeepWhole } from "@/components/common/KeepWhole";
 import {
 	BackendConsentDialog,
 	refusalText,
@@ -167,9 +168,14 @@ export function BackendMessages({
 			<div className="flex items-start justify-between gap-3">
 				<p className="flex min-w-0 flex-col gap-0.5 text-xs text-muted-foreground">
 					<span className="text-foreground">
-						{onFor === undefined
-							? lineText(consent, consents.keyUsable)
-							: t("settings.backends.messages.onFor", { host: onFor })}
+						{onFor === undefined ? (
+							lineText(consent, consents.keyUsable)
+						) : (
+							<KeepWhole
+								text={t("settings.backends.messages.onFor", { host: onFor })}
+								name={onFor}
+							/>
+						)}
 					</span>
 					{consent && state === "on" && (
 						<>

@@ -186,6 +186,8 @@ interface RowLine {
 	readonly tone?: "progress" | "done" | "waiting" | "failed";
 	/** A command `text` names, set whole in the code face. */
 	readonly code?: string;
+	/** A Host `text` names, kept on one line. */
+	readonly host?: string;
 	/** A command to run next, on its own line to copy, after `text`. */
 	readonly command?: string;
 }
@@ -364,8 +366,10 @@ function StepLine({ step }: { step: RowLine }) {
 		>
 			<KeepWhole
 				text={step.text}
-				name={step.code}
-				className="rounded-sm bg-surface-sunken px-1 font-mono text-[0.88em]"
+				name={step.code ?? step.host}
+				className={
+					step.code && "rounded-sm bg-surface-sunken px-1 font-mono text-[0.88em]"
+				}
 			/>
 			{docs && !command && <> {docs}</>}
 		</span>
@@ -597,6 +601,7 @@ function HostRow({
 						`settings.backends.host.${note.reason}`,
 						"twin" in note ? { twin: note.twin } : undefined,
 					),
+					host: "twin" in note ? note.twin : undefined,
 				}
 			: null) ??
 		(setup.kind === "offer" && stopsAtLogout

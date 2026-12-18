@@ -10,7 +10,8 @@ import type { Provider } from "@/types";
 
 /**
  * What this window last read of other backends' launch defaults
- * (`provider_launch_defaults.get`), one entry per backend profile. Each
+ * (`provider_launch_defaults.get`), one entry per backend profile; two of
+ * one backend say the same. Each
  * backend owns its own (#2263): one that starts a Claude agent applies its
  * document, whichever computer asked. Settings → Backends and the New agent
  * dialog share these entries, so both say the same of a backend. This
@@ -54,6 +55,24 @@ function patch(
 	});
 }
 
+/** The other profiles whose entry is of the backend `projection` is of, as a
+ * server registered as two Hosts has, and not newer. It is one setting, so
+ * each of its rows says the same. */
+function othersOf(
+	profileId: string,
+	{ backend, document }: ProviderLaunchDefaultsProjectionV1,
+): string[] {
+	return Object.entries(useEntries.getState()).flatMap(([other, entry]) => {
+		const held = entry.projection;
+		return other !== profileId &&
+			held?.backend.id === backend.id &&
+			held.backend.generation === backend.generation &&
+			held.document.revision <= document.revision
+			? [other]
+			: [];
+	});
+}
+
 /** The read each entry waits for: an older one answering later is dropped. */
 const latest = new Map<string, number>();
 const inFlight = new Map<string, Promise<void>>();
@@ -68,8 +87,10 @@ function read(profileId: string): Promise<void> {
 	const done = readBackendProviderLaunchDefaults(profileId)
 		.then(
 			(projection) => {
-				if (latest.get(profileId) === started)
-					patch(profileId, { projection, reading: false, failed: false });
+				if (latest.get(profileId) !== started) return;
+				patch(profileId, { projection, reading: false, failed: false });
+				for (const other of othersOf(profileId, projection))
+					patch(other, { projection });
 			},
 			() => {
 				if (latest.get(profileId) === started)
@@ -89,9 +110,11 @@ function project(
 	profileId: string,
 	projection: ProviderLaunchDefaultsProjectionV1,
 ) {
-	latest.set(profileId, ++reads);
-	inFlight.delete(profileId);
-	patch(profileId, { projection, reading: false, failed: false });
+	for (const shown of [profileId, ...othersOf(profileId, projection)]) {
+		latest.set(shown, ++reads);
+		inFlight.delete(shown);
+		patch(shown, { projection, reading: false, failed: false });
+	}
 }
 
 const pair = (provider: Provider, feature: string) => `${provider}/${feature}`;

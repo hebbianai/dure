@@ -383,6 +383,7 @@ describe("dure profiles messages <A> relay <B>", () => {
     for (const [remote, code, words] of [
       ["client_link_relay_needs_consents", "profile_messages_relay_needs_consents", /turn them on for build-box and gpu-box first/],
       ["client_link_relay_same_backend", "profile_messages_relay_same_backend", /reach one backend/],
+      ["client_link_consent_same_backend", "profile_messages_same_backend", /Turn them off there first/],
       ["client_link_relay_words_too_long", "profile_messages_relay_words_too_long", /too long for this Mac's prompt/],
     ]) {
       const request = vi.fn(async (_profile, { operation }) => {

@@ -263,6 +263,10 @@ const renderBody = (props: Partial<Parameters<typeof AddAgentBody>[0]> = {}) =>
 		/>,
 	);
 
+/** Matches the paragraph that says exactly `text`, with a Host's name in an
+ * element of its own (`KeepWhole`). */
+const sentence = (text: string) => (_: string, element: Element | null) =>
+	element?.tagName === "P" && element.textContent === text;
 const submitButton = () =>
 	screen.getByRole("button", {
 		name: new RegExp(`${t("agents.add.submit")}|${t("common.retry")}`),
@@ -795,7 +799,7 @@ describe("managed runtime creation", () => {
 				provider: "claude",
 				status: 127,
 			})));
-			await screen.findByText(message);
+			await screen.findByText(sentence(message));
 			fireEvent.click(screen.getByText(t("agents.add.installationGuide")));
 			screen.getByText(t("agents.add.installationGuideHintHost", { host: host.name }));
 			const command = providerInstallCommand("claude", "linux")!;
@@ -1154,7 +1158,7 @@ describe("an SSH Host with a Dure backend", () => {
 		await waitForSubmitEnabled();
 		fireEvent.click(submitButton());
 
-		await screen.findByText(t("agents.hostBackend.unreachable", { host: host.name }));
+		await screen.findByText(sentence(t("agents.hostBackend.unreachable", { host: host.name })));
 		expect(onClose).not.toHaveBeenCalled();
 		expect(addAgent).not.toHaveBeenCalled();
 	});

@@ -107,6 +107,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.relays.dialog.direction": "Dans un seul sens, en passant par cet ordinateur : les agents de {to} ne peuvent pas répondre par ce chemin, sauf si vous l'activez aussi. Chaque message arrive à l'agent qu'il nomme comme texte non fiable : il ne répond à rien et n'approuve rien.",
 	"settings.backends.relays.dialog.hostMismatch": "Ce n'est pas l'hôte de {to}, où vont les messages. Rien n'a été modifié.",
 	"settings.backends.messages.failed.relayNeedsConsents": "Activez d'abord les messages des deux backends. Rien n'a été modifié.",
+	"settings.backends.messages.failed.sameBackend": "Les messages de ce backend sont déjà activés pour un autre hôte. Désactivez-les d'abord là-bas. Rien n'a été modifié.",
 	"settings.backends.messages.failed.relaySameBackend": "Ces deux profils mènent à un même backend, ou à deux copies du dossier d'un même backend : les messages passent d'un backend à un autre. Rien n'a été modifié.",
 	"settings.backends.messages.failed.relayWordsTooLong": "Les noms des deux serveurs et de leurs profils sont trop longs pour que l'invite de ce Mac les affiche en entier ; des noms de profil plus courts peuvent tenir. Rien n'a été modifié.",
 	"settings.backends.status.replaced": "Remplacé",
