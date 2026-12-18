@@ -36,6 +36,27 @@ describe("backend presentation target", () => {
 		});
 	});
 
+	it("reads the registered Host the backend is linked to, only for an SSH target", () => {
+		const target = {
+			source: "ssh",
+			hostId: "remote-a",
+			appHostId: "ssh-V1StGXR8_Z5jdHi6B-myT",
+			remote: { host: "dev.example.test", port: 2222, user: "dev" },
+		};
+		expect(parseBackendPresentationTarget(target, fail)).toEqual(target);
+		for (const appHostId of ["", "--host", "ssh.abc", 7, null]) {
+			expect(() =>
+				parseBackendPresentationTarget({ ...target, appHostId }, fail),
+			).toThrow("appHostId is invalid");
+		}
+		expect(() =>
+			parseBackendPresentationTarget(
+				{ source: "local", hostId: "local", appHostId: target.appHostId },
+				fail,
+			),
+		).toThrow("backend source identity is inconsistent");
+	});
+
 	it("accepts an SSH user that starts with an underscore, as backend profiles do", () => {
 		const target = {
 			source: "ssh",
@@ -66,6 +87,32 @@ describe("backend presentation target", () => {
 			),
 		).toThrow(
 			expect.objectContaining({ code: "client_backend_host_mismatch" }),
+		);
+	});
+
+	it("places a linked backend on its own Host among those at its address", () => {
+		const twin = { ...host, id: "registered-host-2" };
+		const elsewhere = { ...host, id: "registered-host-3", port: 22 };
+		const target = {
+			source: "ssh" as const,
+			hostId: "backend-profile-a",
+			remote: { host: host.host, port: host.port, user: host.user },
+		};
+		const placed = (appHostId: string, hosts: SshHostConfig[]) =>
+			resolveBackendPresentationSshHost({ ...target, appHostId }, hosts, fail);
+
+		for (const linked of [host, twin]) {
+			expect(placed(linked.id, [host, twin, elsewhere])).toBe(linked);
+		}
+		// The link outranks a Host that only has the profile's name.
+		const named = { ...host, id: target.hostId };
+		expect(placed(twin.id, [named, twin])).toBe(twin);
+		// Its Host is gone, or has another address now: the address decides, as
+		// without a link.
+		expect(placed("registered-host-gone", [host, elsewhere])).toBe(host);
+		expect(placed(elsewhere.id, [host, elsewhere])).toBe(host);
+		expect(() => placed(elsewhere.id, [host, twin, elsewhere])).toThrow(
+			expect.objectContaining({ code: "client_backend_host_ambiguous" }),
 		);
 	});
 

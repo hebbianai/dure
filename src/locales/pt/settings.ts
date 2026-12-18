@@ -182,7 +182,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.host.password": "Entra com uma senha que só este aplicativo guarda. Para configurar um backend, use um arquivo de chave ou o agente SSH.",
 	"settings.backends.host.unreadable": "Agora não é possível ler os perfis de backend deste computador, então não dá para saber se este host tem um.",
 	"settings.backends.host.moved": "O backend dele foi configurado para o endereço que ele tinha antes. Configure de novo para usá-lo aqui.",
-	"settings.backends.host.shared": "{twin} tem o mesmo endereço, então este aplicativo não consegue saber em qual dos dois os agentes rodam. Remova um deles para usar este backend.",
+	"settings.backends.host.shared": "{twin} tem o mesmo endereço, e o backend que está lá não foi configurado para este host. Configure aqui para iniciar agentes por ele.",
 	"settings.backends.host.ambiguous": "Mais de um perfil de backend chega a ele e nenhum foi escolhido. Configure para escolher um.",
 	"settings.backends.host.stopsAtLogout": "Os agentes deste host param ao sair da sessão. A configuração pede que ele os mantenha em execução; se só um administrador puder permitir isso, execute {command} lá como {user}.",
 	"settings.backends.setupSteps": "Como configurar",

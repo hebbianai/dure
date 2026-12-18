@@ -182,7 +182,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.host.password": "它用只有此应用保存的密码登录。要设置后端，请为它改用密钥文件或 SSH 代理。",
 	"settings.backends.host.unreadable": "现在无法读取这台计算机的后端配置，因此无法判断这台主机是否有后端。",
 	"settings.backends.host.moved": "它的后端是按之前的地址设置的。要在这里使用，请重新设置。",
-	"settings.backends.host.shared": "{twin} 的地址与它相同，此应用无法分辨代理在其中哪一台上运行。要使用这个后端，请移除其中一台。",
+	"settings.backends.host.shared": "{twin} 的地址与它相同，但那里的后端没有为这台主机设置。要通过它启动代理，请在这里设置。",
 	"settings.backends.host.ambiguous": "有多个后端配置连到这台主机，但尚未选定其中一个。请通过设置选择一个。",
 	"settings.backends.host.stopsAtLogout": "此主机上的代理会在注销时停止。设置会请它让代理继续运行；如果只有管理员能允许，请在那里以 {user} 身份运行 {command}。",
 	"settings.backends.setupSteps": "如何设置",

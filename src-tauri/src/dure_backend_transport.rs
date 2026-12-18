@@ -520,9 +520,9 @@ pub(super) fn app_root() -> Result<PathBuf, DureBackendTransportError> {
         })
 }
 
-/// Saved connection names, the computer each backend runs on, the app SSH
-/// Host each one is the backend of, the update another computer made that
-/// its profile followed, and what it lacks of what this app asks for;
+/// Saved connection names, the computer each backend runs on with the app SSH
+/// Host it is the backend of, the update another computer made that its
+/// profile followed, and what it lacks of what this app asks for;
 /// credentials and socket paths stay native.
 #[tauri::command]
 pub fn dure_backend_profiles() -> Result<Value, DureBackendTransportError> {
@@ -551,10 +551,8 @@ struct ProfileSummary<'a> {
     id: &'a str,
     default: bool,
     kind: &'static str,
+    /// As a route to the profile names it, with its linked Host.
     target: route_authority::DureBackendPresentationTargetV1,
-    /// The app SSH Host the profile was pinned for (`backend-hosts.json`).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    host_id: Option<&'a str>,
     /// The update another computer made to its backend that `dure backend
     /// repin --if-updated` followed for the generation it pins now (#1995).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -573,8 +571,7 @@ impl<'a> ProfileSummary<'a> {
                 ProfileTransport::Local { .. } => "local",
                 ProfileTransport::Ssh { .. } => "ssh",
             },
-            target: route_authority::target_for(profile),
-            host_id: link.map(|link| link.host_id.as_str()),
+            target: route_authority::target_for(profile, link.map(|link| link.host_id.as_str())),
             last_automatic_repin: link
                 .and_then(|link| link.automatic_repin_of(&profile.expected.generation)),
             fit: profile_fit::profile_fit(&profile.expected),
@@ -814,11 +811,12 @@ mod tests {
         };
         let links = [link("remote-other", "ssh-other"), link("remote-build", "ssh-build")];
         let summary = serde_json::to_value(ProfileSummary::of(&selected.profile, &links)).unwrap();
-        assert_eq!(summary["hostId"], "ssh-build");
+        assert_eq!(summary["target"]["appHostId"], "ssh-build");
+        assert_eq!(summary["target"]["hostId"], "remote-build");
         assert!(summary.get("lastAutomaticRepin").is_none());
         let unlinked =
             serde_json::to_value(ProfileSummary::of(&selected.profile, &links[..1])).unwrap();
-        assert!(unlinked.get("hostId").is_none());
+        assert!(unlinked["target"].get("appHostId").is_none());
     }
 
     /// A profile whose CLI followed another computer's update of its backend

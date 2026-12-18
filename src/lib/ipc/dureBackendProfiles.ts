@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import {
 	type BackendPresentationTarget,
 	parseBackendPresentationTarget,
+	reachesSshHost,
 	resolveBackendPresentationSshHost,
 } from "@/lib/cli/backendPresentationTarget";
 import {
@@ -11,10 +12,7 @@ import {
 } from "@/lib/ipc/dureBackend";
 import { isBackendReleaseVersion } from "@/lib/ipc/dureBackendRelease";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
-import {
-	isDureBackendProfileIdV1,
-	isDureSshHostIdV1,
-} from "@/lib/ipc/dureProtocolIdentity";
+import { isDureBackendProfileIdV1 } from "@/lib/ipc/dureProtocolIdentity";
 import { asRecord } from "@/lib/payloadGuards";
 import type { SshHostConfig } from "@/types";
 
@@ -26,12 +24,10 @@ export interface DureBackendProfileChoice {
 }
 
 export interface DureBackendProfileSummary extends DureBackendProfileChoice {
-	/** The computer the profile's backend runs on. */
+	/** The computer the profile's backend runs on, with the registered SSH
+	 * Host the profile was pinned for, as the CLI recorded it
+	 * (`backend-hosts.json`): absent for one pinned before that, or by hand. */
 	target: BackendPresentationTarget;
-	/** The registered SSH Host the profile was pinned for, as the CLI recorded
-	 * it (`backend-hosts.json`); absent for one pinned before that, or by
-	 * hand. */
-	hostId?: string;
 	/** The update another computer made to its backend that this computer's
 	 * CLI followed by itself (`dure backend repin --if-updated`, #1995): the
 	 * release it runs since, and when it was pinned. Absent once a person
@@ -61,11 +57,6 @@ function capabilityList(value: unknown): readonly string[] | undefined {
 
 function invalidProfileList(): never {
 	throw new Error("backend_profiles_response_invalid");
-}
-
-function linkedHostId(value: unknown): { hostId?: string } {
-	if (value === undefined) return {};
-	return isDureSshHostIdV1(value) ? { hostId: value } : invalidProfileList();
 }
 
 function followedUpdate(
@@ -125,7 +116,6 @@ export async function listDureBackendProfiles(): Promise<
 			default: entry.default,
 			kind: target.source,
 			target,
-			...linkedHostId(entry.hostId),
 			...followedUpdate(entry.lastAutomaticRepin),
 			missingCapabilities,
 			protocolSupported: entry.protocolSupported,
@@ -148,26 +138,26 @@ export async function listDureBackendProfilesIfAny(
 }
 
 /** What tells which registered SSH Host a profile is the backend of. */
-type ProfileHostEvidence = Pick<
-	DureBackendProfileSummary,
-	"id" | "target" | "hostId"
->;
+type ProfileHostEvidence = Pick<DureBackendProfileSummary, "id" | "target">;
+
+/** The registered SSH Host `profile` was pinned for, as the CLI recorded it;
+ * undefined for one it recorded none for. */
+export function linkedHostId({
+	target,
+}: Pick<ProfileHostEvidence, "target">): string | undefined {
+	return target.source === "ssh" ? target.appHostId : undefined;
+}
 
 /** What runs on a registered SSH Host, as the catalog says: no backend; the
  * profile that is its backend; several profiles pinned before Hosts were
  * recorded, none of them chosen; the profile pinned for it, which still
- * dials the address the Host had then; or a backend at an address another
- * registered Host has too (`twinHostId`), whose runs this app can't place
- * on one Host. `pinned` says whether that one was pinned for this Host. */
+ * dials the address the Host had then; or a backend at its address that is
+ * another Host's there (`twinHostId`), or could be either's, so no profile is
+ * this Host's until it is set up here too. */
 export type HostBackend =
 	| { readonly kind: "none" }
 	| { readonly kind: "one" | "moved"; readonly profileId: string }
-	| {
-			readonly kind: "shared";
-			readonly profileId: string;
-			readonly pinned: boolean;
-			readonly twinHostId: string;
-	  }
+	| { readonly kind: "shared"; readonly twinHostId: string }
 	| { readonly kind: "ambiguous"; readonly profileIds: readonly string[] };
 
 /** What runs on SSH Host `hostId`, by `profiles`, the whole catalog. The
@@ -177,76 +167,41 @@ export function hostBackend(
 	profiles: readonly ProfileHostEvidence[],
 	hosts: readonly SshHostConfig[],
 ): HostBackend {
-	const pinned = profiles.find((profile) => profile.hostId === hostId);
-	if (pinned && !pinnedForHost(pinned, hosts))
-		return { kind: "moved", profileId: pinned.id };
-	const shared = sharedAddress(hostId, pinned, profiles, hosts);
-	if (shared) return shared;
-	if (pinned) return { kind: "one", profileId: pinned.id };
+	const pinned = profiles.find((profile) => linkedHostId(profile) === hostId);
+	if (pinned)
+		return {
+			kind: pinnedForHost(pinned, hosts) ? "one" : "moved",
+			profileId: pinned.id,
+		};
 	const reaching = profiles.filter(
 		(profile) => sshHostOfProfile(profile, profiles, hosts)?.id === hostId,
 	);
-	if (reaching.length === 0) return { kind: "none" };
+	if (reaching.length === 0) {
+		const twin = twinOnBackend(hostId, profiles, hosts);
+		return twin ? { kind: "shared", twinHostId: twin.id } : { kind: "none" };
+	}
 	return reaching.length === 1
 		? { kind: "one", profileId: reaching[0].id }
 		: { kind: "ambiguous", profileIds: reaching.map((profile) => profile.id) };
 }
 
-
-/** The backend at SSH Host `hostId`'s address when another registered Host
- * has that address too. A run is placed on a Host by the address its
- * backend dials (`resolveBackendPresentationSshHost`), which then names two
- * Hosts: an agent started there would run where this app can't show it. The
- * profile pinned for the Host, else one pinned for none, else one pinned for
- * the other Host, that dials it. */
-function sharedAddress(
+/** Another registered Host at SSH Host `hostId`'s address, when a backend
+ * runs there. */
+function twinOnBackend(
 	hostId: string,
-	pinned: ProfileHostEvidence | undefined,
 	profiles: readonly ProfileHostEvidence[],
 	hosts: readonly SshHostConfig[],
-): HostBackend | undefined {
+): SshHostConfig | undefined {
 	const host = hosts.find((candidate) => candidate.id === hostId);
-	if (!host) return undefined;
-	const dials = (profile: ProfileHostEvidence, candidate: SshHostConfig) =>
-		pinnedForHost({ ...profile, hostId: candidate.id }, [candidate]) !==
-		undefined;
-	const dialling = profiles.filter((candidate) => dials(candidate, host));
-	const profile =
-		pinned ??
-		dialling.find((candidate) => candidate.hostId === undefined) ??
-		dialling[0];
-	if (!profile || placementFailure(profile.target, hosts) !== AMBIGUOUS)
-		return undefined;
-	const twin = hosts.find(
-		(candidate) => candidate.id !== hostId && dials(profile, candidate),
+	const backend =
+		host && profiles.find(({ target }) => reachesSshHost(target, host));
+	return (
+		backend &&
+		hosts.find(
+			(candidate) =>
+				candidate.id !== hostId && reachesSshHost(backend.target, candidate),
+		)
 	);
-	return twin
-		? {
-				kind: "shared",
-				profileId: profile.id,
-				pinned: profile === pinned,
-				twinHostId: twin.id,
-			}
-		: undefined;
-}
-
-const AMBIGUOUS = "client_backend_host_ambiguous";
-
-/** Why runs on `target`'s backend can't be placed on one registered Host,
- * by the rule run placement uses; undefined when they can. */
-function placementFailure(
-	target: BackendPresentationTarget,
-	hosts: readonly SshHostConfig[],
-): string | undefined {
-	if (target.source !== "ssh") return undefined;
-	try {
-		resolveBackendPresentationSshHost(target, hosts, (code) => {
-			throw Object.assign(new Error(code), { code });
-		});
-		return undefined;
-	} catch (error) {
-		return asRecord(error)?.code as string | undefined;
-	}
 }
 
 /** The registered Host `target` names, when its coordinates agree with the
@@ -274,7 +229,7 @@ export function sshHostOfProfile(
 	profiles: readonly ProfileHostEvidence[],
 	hosts: readonly SshHostConfig[],
 ): SshHostConfig | undefined {
-	if (profile.hostId !== undefined) return pinnedForHost(profile, hosts);
+	if (linkedHostId(profile) !== undefined) return pinnedForHost(profile, hosts);
 	const host = presentedHost(profile.target, hosts);
 	return host &&
 		!profiles.some((other) => pinnedForHost(other, [host]) !== undefined)
@@ -284,21 +239,22 @@ export function sshHostOfProfile(
 
 /** The Host `profile` was pinned for, while their addresses agree. */
 function pinnedForHost(
-	{ target, hostId }: ProfileHostEvidence,
+	profile: ProfileHostEvidence,
 	hosts: readonly SshHostConfig[],
 ): SshHostConfig | undefined {
-	const host = hosts.find((candidate) => candidate.id === hostId);
-	return host && target.source === "ssh"
-		? presentedHost({ ...target, hostId: host.id }, [host])
-		: undefined;
+	const hostId = linkedHostId(profile);
+	return hosts.find(
+		(host) => host.id === hostId && reachesSshHost(profile.target, host),
+	);
 }
 
 /** The route of the one backend profile that serves a registered SSH Host
  * (`hostBackend`). Undefined when none does, or several profiles pinned
  * before Hosts were recorded reach it and none was chosen. Rejects when the
  * Host's profile can't be used, also when it was pinned for the Host's
- * earlier address, so that a Host whose backend needs attention never reads
- * as a Host without a backend. */
+ * earlier address, and when the backend there is another Host's at its
+ * address, so that a Host whose backend needs attention never reads as a
+ * Host without a backend. */
 export async function resolveSshHostDureBackendRouteAuthority(
 	hostId: string,
 	hosts: readonly SshHostConfig[],
@@ -325,7 +281,7 @@ export async function resolveSshHostDureBackendRouteAuthority(
 			);
 		case "shared":
 			throw Object.assign(
-				new Error("another registered Host has the address of this Host's backend"),
+				new Error("the backend at this Host's address is not set up for it"),
 				{ code: HOST_BACKEND_SHARED_CODE },
 			);
 		default:

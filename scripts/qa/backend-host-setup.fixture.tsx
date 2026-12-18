@@ -10,7 +10,7 @@
 // `lingering` has that Host's row after it, a Set up and an Update the host
 // refused to let keep running, `add-host` opens Add Host, `remove-host` shows
 // the SSH sidebar, where removing build-box asks first, and `shared` has a
-// second Host at build-box's address. `pins-one` has build-box's profile pin
+// second Host at build-box's address, which has no backend of its own. `pins-one` has build-box's profile pin
 // no host key (#2232), `pins-many` three such profiles (one Pin again…
 // waiting on the key card, one the CLI refused, one linked to no Host), and
 // `pins-card` the corner's key card Pin again… waits on. `?lang=ko` reads it
@@ -112,9 +112,9 @@ function catalogEntry(
 		target: {
 			source: "ssh",
 			hostId: profileId,
+			...(linked ? { appHostId: hostOf.id } : {}),
 			remote: { host: address, port: hostOf.port, user: hostOf.user },
 		},
-		...(linked ? { hostId: hostOf.id } : {}),
 		missingCapabilities: [],
 		protocolSupported: true,
 	};

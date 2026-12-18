@@ -182,7 +182,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.host.password": "이 앱만 가진 비밀번호로 로그인합니다. 백엔드를 설정하려면 키 파일이나 SSH 에이전트를 쓰세요.",
 	"settings.backends.host.unreadable": "지금은 이 컴퓨터의 백엔드 프로필을 읽을 수 없어, 이 호스트에 백엔드가 있는지 알 수 없습니다.",
 	"settings.backends.host.moved": "백엔드가 예전 주소로 설정되어 있습니다. 여기서 연결하려면 다시 설정하세요.",
-	"settings.backends.host.shared": "{twin} 호스트와 주소가 같아서 이 앱은 에이전트가 둘 중 어느 쪽에서 실행되는지 알 수 없습니다. 이 백엔드를 쓰려면 둘 중 하나를 제거하세요.",
+	"settings.backends.host.shared": "{twin} 호스트와 주소가 같지만, 그곳의 백엔드가 이 호스트용으로는 설정되어 있지 않습니다. 그 백엔드로 에이전트를 시작하려면 여기서 설정하세요.",
 	"settings.backends.host.ambiguous": "여러 백엔드 프로필이 이 호스트에 연결되는데 하나도 고르지 않았습니다. 설정해서 하나를 고르세요.",
 	"settings.backends.host.stopsAtLogout": "이 호스트의 에이전트는 로그아웃하면 멈춥니다. 설정은 호스트에 계속 실행되도록 허용해 달라고 요청합니다. 관리자만 허용할 수 있다면 그곳에서 {user} 계정으로 {command} 명령을 실행하세요.",
 	"settings.backends.setupSteps": "설정하는 방법",

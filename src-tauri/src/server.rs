@@ -117,8 +117,11 @@ const SERVER_CAPABILITY_FEATURES: CapabilityFeatures = CapabilityFeatures(&[
         // A Run pane presentation may carry `workerColumnFloor: true`: a new
         // worker whose lead's column has no readable cell left then continues
         // without a pane, and the answer carries the registered Agent with
-        // `reason: "worker_column_full"` (#1304).
-        &["worker_column_floor_v1"],
+        // `reason: "worker_column_full"` (#1304). With `app_host_target_v1`
+        // any Run or Agent presentation of an SSH backend may carry
+        // `appHostId`, the registered Host that backend is linked to, which
+        // tells two Hosts at one address apart (#2245).
+        &["worker_column_floor_v1", "app_host_target_v1"],
     ),
     (
         "ssh_hosts.get_v1",
@@ -2419,7 +2422,7 @@ mod tests {
         assert_eq!(
             serde_json::to_value(SERVER_CAPABILITY_FEATURES).unwrap(),
             serde_json::json!({
-                "agent.run_background_v1": ["worker_column_floor_v1"],
+                "agent.run_background_v1": ["worker_column_floor_v1", "app_host_target_v1"],
                 "ssh_hosts.get_v1": ["trusted_keys_v1", "profile_pins_v1"],
                 "ssh_hosts.add_v1": ["key_check_v1", "given_fingerprint_v1", "key_v1", "key_wait_v1", "asked_by_v1", "ports_v1"],
             })
@@ -3028,7 +3031,7 @@ mod tests {
         assert_eq!(
             contents["capabilityFeatures"],
             serde_json::json!({
-                "agent.run_background_v1": ["worker_column_floor_v1"],
+                "agent.run_background_v1": ["worker_column_floor_v1", "app_host_target_v1"],
                 "ssh_hosts.get_v1": ["trusted_keys_v1", "profile_pins_v1"],
                 "ssh_hosts.add_v1": ["key_check_v1", "given_fingerprint_v1", "key_v1", "key_wait_v1", "asked_by_v1", "ports_v1"],
             })

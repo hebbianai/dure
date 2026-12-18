@@ -3,6 +3,7 @@ import {
 	type DureBackendRouteAuthorityV1,
 	parseDureBackendRouteAuthority,
 	resolveExactDureBackendSshHost,
+	sameDureBackendRouteAuthority,
 } from "@/lib/ipc/dureBackendRoute";
 import type { SshHostConfig } from "@/types";
 
@@ -56,6 +57,28 @@ describe("Dure backend route authority", () => {
 				target: { ...authority.target, unexpected: true },
 			}),
 		).toEqual(authority);
+	});
+
+	it("keeps naming one route whichever Host its profile is linked to", () => {
+		const linkedTo = (appHostId: string) =>
+			parseDureBackendRouteAuthority({
+				...authority,
+				target: { ...authority.target, appHostId },
+			})!;
+		const linked = linkedTo("project-host-a");
+		expect(linked.target).toEqual({ ...authority.target, appHostId: "project-host-a" });
+		// One an earlier version saved without a Host, and one held while the
+		// link was rewritten, are the same route.
+		expect(sameDureBackendRouteAuthority(authority, linked)).toBe(true);
+		expect(
+			sameDureBackendRouteAuthority(linkedTo("project-host-b"), linked),
+		).toBe(true);
+		expect(
+			sameDureBackendRouteAuthority(
+				{ ...linked, revision: `sha256:${"b".repeat(64)}` },
+				linked,
+			),
+		).toBe(false);
 	});
 
 	it("maps a backend profile id by exact coordinates rather than id equality", () => {

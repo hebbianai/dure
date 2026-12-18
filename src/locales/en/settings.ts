@@ -185,7 +185,7 @@ export const settingsEnglishTranslations = {
 	"settings.backends.host.password": "Signs in with a password, which only this app holds. To set up a backend, use a key file or the SSH agent for it.",
 	"settings.backends.host.unreadable": "This computer's backend profiles can't be read now, so it can't tell whether this Host has a backend.",
 	"settings.backends.host.moved": "Its backend was set up for the address it had before. Set it up again to reach it here.",
-	"settings.backends.host.shared": "{twin} has the same address, so this app can't tell which of the two its agents run on. Remove one of them to use this backend.",
+	"settings.backends.host.shared": "{twin} has the same address, and the backend there isn't set up for this Host. Set it up here to start agents through it.",
 	"settings.backends.host.ambiguous": "More than one backend profile reaches it, and none was chosen. Set it up to choose one.",
 	"settings.backends.host.stopsAtLogout": "Agents on this Host stop at logout. Set up asks it to keep them running; where only an administrator can allow that, run {command} there as {user}.",
 	"settings.backends.setupSteps": "How to set one up",

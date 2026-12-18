@@ -76,6 +76,9 @@ export function parseDureBackendRouteAuthority(
 	};
 }
 
+/** Whether both name one route, as the native client compares them: which
+ * registered Host the app shows it on is no part of that, so a link written
+ * since, or an authority an earlier version saved without one, keeps it. */
 export function sameDureBackendRouteAuthority(
 	left: DureBackendRouteAuthorityV1,
 	right: DureBackendRouteAuthorityV1,
@@ -89,6 +92,8 @@ export function sameDureBackendRouteAuthority(
 	);
 }
 
+/** Whether both name one backend profile on one computer, whichever of its
+ * registered Hosts it is linked to. */
 export function sameDureBackendRouteTarget(
 	left: BackendPresentationTarget,
 	right: BackendPresentationTarget,
@@ -104,8 +109,8 @@ export function sameDureBackendRouteTarget(
 	);
 }
 
-/** Resolves one exact or uniquely coordinate-matched registered SSH host from
- * the parsed backend route. */
+/** Resolves the one registered SSH host the parsed backend route is shown on
+ * (`resolveBackendPresentationSshHost`). */
 export function resolveDureBackendSshHost(
 	authority: DureBackendRouteAuthorityV1,
 	hosts: readonly SshHostConfig[],

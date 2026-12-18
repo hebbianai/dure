@@ -379,6 +379,77 @@ fn exact_route_stays_valid_when_only_timeout_policy_changes() {
     assert_eq!(route_authority::authority_for(&selected), captured);
 }
 
+/// A route names the app SSH Host its profile is linked to, so the app can
+/// tell two Hosts at one address apart. The link is no part of which route it
+/// is: one written since, or an authority an earlier app saved without a
+/// Host, keeps it.
+#[test]
+fn a_route_names_the_linked_host_and_outlives_a_rewritten_link() {
+    let temporary = tempfile::Builder::new()
+        .prefix("dure-route-app-host-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = temporary.path();
+    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    write_ssh_reference_fixture(root);
+    write_catalog(root, remote_profile("remote-a", true));
+    let select = || selected_profile(root, &RuntimeConfig::default(), Some("remote-a")).unwrap();
+    let link = |host_id: &str| {
+        let next = root.join("backend-hosts.next.json");
+        let catalog = json!({
+            "schemaVersion": 1,
+            "kind": "dure.backend_hosts",
+            "links": [
+                { "profileId": "remote-b", "hostId": "ssh-other" },
+                { "profileId": "remote-a", "hostId": host_id },
+            ],
+        });
+        write_owner_file(&next, catalog.to_string().as_bytes(), false);
+        std::fs::rename(next, root.join(host_links::HOST_LINKS_FILE)).unwrap();
+    };
+
+    let unlinked = select();
+    let captured = route_authority::authority_for(&unlinked);
+    let target = |selected: &SelectedProfile| {
+        serde_json::to_value(route_authority::authority_for(selected)).unwrap()["target"].clone()
+    };
+    assert!(target(&unlinked).get("appHostId").is_none());
+    for host_id in ["ssh-build", "ssh-build-2"] {
+        link(host_id);
+        let linked = route_authority::select(
+            root,
+            &RuntimeConfig::default(),
+            &DureBackendRouteV1::Exact {
+                authority: captured.clone(),
+            },
+        )
+        .unwrap();
+        assert_eq!(target(&linked)["appHostId"], host_id);
+        assert_eq!(target(&linked)["hostId"], "remote-a");
+        assert!(linked.same_connection_identity(&unlinked));
+        // As a window holds it: read back with the Host it names.
+        let held = route_authority::authority_for(&linked);
+        let sent = serde_json::to_value(&held).unwrap();
+        assert_eq!(
+            serde_json::from_value::<DureBackendRouteAuthorityV1>(sent).unwrap(),
+            held
+        );
+    }
+
+    // Links this release can't read name no Host, and refuse no request.
+    write_owner_file(
+        &root.join("backend-hosts.unreadable.json"),
+        b"not json",
+        false,
+    );
+    std::fs::rename(
+        root.join("backend-hosts.unreadable.json"),
+        root.join(host_links::HOST_LINKS_FILE),
+    )
+    .unwrap();
+    assert!(target(&select()).get("appHostId").is_none());
+}
+
 #[test]
 fn ssh_reference_material_replacement_before_connect_fails_closed() {
     let temporary = tempfile::Builder::new()
@@ -802,6 +873,7 @@ async fn ssh_child_failure_is_typed_as_auth_or_transport_failure() {
             identity_file: None,
             ssh_config_alias: None,
         }),
+        app_host_id: None,
         catalog_profile_ids: BTreeSet::from(["remote".into()]),
     };
     let config = RuntimeConfig {

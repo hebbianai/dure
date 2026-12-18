@@ -182,7 +182,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.host.password": "このアプリだけが持つパスワードでサインインします。バックエンドを設定するには、鍵ファイルか SSH エージェントを使ってください。",
 	"settings.backends.host.unreadable": "今はこのコンピューターのバックエンドプロファイルを読めないため、このホストにバックエンドがあるかわかりません。",
 	"settings.backends.host.moved": "バックエンドは以前のアドレスで設定されています。ここから使うには設定し直してください。",
-	"settings.backends.host.shared": "{twin} と同じアドレスなので、このアプリはエージェントがどちらで動いているか区別できません。このバックエンドを使うには、どちらかを削除してください。",
+	"settings.backends.host.shared": "{twin} と同じアドレスですが、そこのバックエンドはこのホスト用に設定されていません。そのバックエンドでエージェントを開始するには、ここで設定してください。",
 	"settings.backends.host.ambiguous": "複数のバックエンドプロファイルがこのホストにつながり、どれも選ばれていません。設定して 1 つ選んでください。",
 	"settings.backends.host.stopsAtLogout": "このホストのエージェントはログアウトすると止まります。設定は動かし続けるようホストに求めます。管理者しか許可できない場合は、そこで {user} として {command} を実行してください。",
 	"settings.backends.setupSteps": "設定する方法",
