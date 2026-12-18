@@ -37,6 +37,39 @@ describe("agent pending-request presentation", () => {
 		});
 	});
 
+	it("sorts the files a request changes as the backend placed them", () => {
+		const files = (presentation: object) =>
+			parsePendingPermissionPresentation({ presentation }).files;
+		const none = { outside: [], inside: [], moreOutside: 0, moreInside: 0 };
+		expect(files({})).toBeUndefined();
+		expect(files({ files: [] })).toEqual(none);
+		expect(
+			files({
+				files: [
+					{
+						path: "/w/link",
+						target: "/etc/a",
+						change: "add",
+						outsideWorkspace: true,
+						shortened: true,
+					},
+					{ path: "/w/b", change: "rewrite", movedTo: "/w/c" },
+					{ path: " " },
+				],
+				moreFilesOutside: 2,
+				moreFilesInside: "7",
+			}),
+		).toEqual({
+			outside: [
+				{ path: "/w/link", target: "/etc/a", change: "add", shortened: true },
+			],
+			inside: [{ path: "/w/b", change: "update", movedTo: "/w/c" }],
+			// One without a path is one nobody could place.
+			moreOutside: 3,
+			moreInside: 0,
+		});
+	});
+
 	it("says that a request is whole, and how long Allow holds, only when the backend does", () => {
 		const parse = (presentation: unknown) =>
 			parsePendingPermissionPresentation({ presentation });

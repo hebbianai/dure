@@ -137,15 +137,22 @@ fn asked(method: &str, params: &Value) -> Option<Map<String, Value>> {
 }
 
 /// The pending request's payload. `file_changes` are those of the running tool
-/// a file approval is about. `presentation.whole` says that the presentation
+/// a file approval is about, and `files` what its card says of the files
+/// (`files_presentation`). `presentation.whole` says that the presentation
 /// and the input are everything Allow allows.
 pub(super) fn pending_payload(
     method: &str,
     id: &Value,
     params: &Value,
     file_changes: Option<&Value>,
+    files: Option<Value>,
 ) -> Value {
     let mut payload = normalized_pending_payload(method, id, params);
+    if let (Some(Value::Object(mut files)), Some(presentation)) =
+        (files, payload["presentation"].as_object_mut())
+    {
+        presentation.append(&mut files);
+    }
     if let Some(changes) = file_changes {
         payload["input"] = changes.clone();
     }
@@ -197,7 +204,7 @@ mod tests {
     const MCP: &str = "mcpServer/elicitation/request";
 
     fn payload(method: &str, params: Value, file_changes: Option<&Value>) -> Value {
-        pending_payload(method, &json!(1), &params, file_changes)
+        pending_payload(method, &json!(1), &params, file_changes, None)
     }
 
     #[test]

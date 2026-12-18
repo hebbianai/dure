@@ -1,0 +1,70 @@
+name: Codex permission settings
+
+# Codex drops values it once took, and then a Chat no longer starts. This asks
+# the newest release each day, and the oldest one a Chat can connect to,
+# whether they take what Dure sends for each permission mode.
+on:
+  schedule:
+    - cron: "37 5 * * *"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Codex version or npm tag to ask instead of the newest
+        default: latest
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codex-permission-settings
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Codex ${{ matrix.version }}
+    if: github.repository == 'hebbianai/dure'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # 0.125.0 is the first release whose app-server opens the socket that
+        # a Chat connects to.
+        version: ["${{ inputs.version || 'latest' }}", "0.125.0"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Install Codex
+        env:
+          VERSION: ${{ matrix.version }}
+        run: |
+          npm install --prefix "$RUNNER_TEMP/codex" "@openai/codex@$VERSION"
+          echo "$RUNNER_TEMP/codex/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Ask it for every permission mode
+        run: node scripts/qa/codex-permission-settings.mjs
+
+  report:
+    name: Report a failed night
+    needs: check
+    if: >-
+      ${{ always() && github.event_name == 'schedule' &&
+      github.repository == 'hebbianai/dure' && needs.check.result != 'success' }}
+    # What the called workflow asks for, also at its top: GitHub refuses to start
+    # a run whose caller grants less.
+    permissions:
+      contents: read
+      issues: write
+    uses: ./.github/workflows/report-failed-night.yml
+    with:
+      title: Codex no longer takes a permission mode as Dure sends it
+      body: >-
+        The [daily check](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
+        of the newest Codex, and of the oldest one a Chat can connect to, failed. Its log names the permission mode
+        and the value. What Dure sends is in crates/dure-app/testdata/codex-permission-settings-v1.json;
+        `pnpm test:codex-permission-settings` asks the Codex on your PATH.

@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::agent_conversation::AgentConversationService;
@@ -6,7 +6,9 @@ use crate::codex_connection_driver_protocol::{
     THREAD_ATTACH_METHOD, supports_thread_attach, thread_attach_params,
 };
 use crate::codex_timeline_bridge::CodexTimelineBridge;
-use crate::json_rpc_socket_client::{JsonRpcSocketClient, MAX_MESSAGE_BYTES};
+use crate::json_rpc_socket_client::{
+    JsonRpcSocketClient, JsonRpcSocketClientError, MAX_MESSAGE_BYTES,
+};
 use crate::managed_provider_connection::{AttachedProviderConnection, ManagedProviderConnection};
 use crate::managed_structured_runtime::{conflict, error, launch_failed, safe_token, unavailable};
 use crate::provider_credential_profile::provider_state_directory;
@@ -54,6 +56,35 @@ fn thread_config(agent_id: &AgentIdV1, orchestration_home: Option<&Path>) -> ser
     serde_json::Value::Object(config)
 }
 
+/// The folders a turn may write to without leaving its workspace: `cwd`, and
+/// those the person's Codex configuration adds. Auto-edit sends a sandbox of
+/// its own with each turn, which has none of these.
+fn writable_folders(
+    cwd: &Path,
+    thread: &serde_json::Value,
+    settings: &ProviderTurnSettings,
+) -> Vec<PathBuf> {
+    let configured = thread
+        .pointer("/sandbox/writableRoots")
+        .and_then(serde_json::Value::as_array)
+        .filter(|_| !settings.sends_its_own_sandbox());
+    std::iter::once(cwd.to_path_buf())
+        .chain(
+            configured
+                .into_iter()
+                .flatten()
+                .filter_map(serde_json::Value::as_str)
+                .map(PathBuf::from),
+        )
+        .collect()
+}
+
+/// A launch that failed at `step`, with what the app-server or its connection
+/// said: a Codex that no longer takes something names it there (#2569).
+fn failed_at(step: &'static str) -> impl Fn(JsonRpcSocketClientError) -> Error {
+    move |error| launch_failed().with_detail(Some(format!("{step}: {}", error.detail)))
+}
+
 pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
     binding: &AgentInteractionBindingV1,
     endpoint: &Path,
@@ -64,7 +95,7 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
 ) -> Result<AttachedProviderConnection, Error> {
     let (client, incoming) = JsonRpcSocketClient::connect(endpoint)
         .await
-        .map_err(|_| launch_failed())?;
+        .map_err(failed_at("connect"))?;
     // What arrives before the replies, as a busy turn's notifications and
     // those the connection driver kept while no backend was attached, is
     // taken out while the attach waits: a full incoming channel stops the
@@ -75,7 +106,7 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
         let initialized = client
             .initialize_codex()
             .await
-            .map_err(|_| launch_failed())?;
+            .map_err(failed_at("initialize"))?;
         let driver_thread_attach = supports_thread_attach(&initialized);
         if expected_codex_home.as_ref().is_some_and(|expected| {
             initialized
@@ -92,7 +123,7 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
         let account = client
             .request("account/read", serde_json::json!({ "refreshToken": false }))
             .await
-            .map_err(|_| launch_failed())?;
+            .map_err(failed_at("account/read"))?;
         if !dure_provider_adapter::codex_account_confirmed(&account) {
             return Err(error(
                 ErrorKind::CredentialUnavailable,
@@ -105,7 +136,7 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
                 serde_json::json!({ "cwd": cwd, "includeLayers": false }),
             )
             .await
-            .map_err(|_| launch_failed())?;
+            .map_err(failed_at("config/read"))?;
         let configuration: InstructionConfiguration =
             serde_json::from_value(configuration).map_err(|_| launch_failed())?;
         let context = crate::agent_goal::tool_instructions(&binding.agent_id);
@@ -142,7 +173,7 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
         } else {
             client.request_ordered(thread_method, thread_params).await
         }
-        .map_err(|_| launch_failed())?;
+        .map_err(failed_at(thread_method))?;
         let response = reply.result;
         if response
             .get("cwd")
@@ -152,6 +183,7 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
         {
             return Err(conflict());
         }
+        let writable_folders = writable_folders(cwd, &response, settings);
         let thread_id = response
             .pointer("/thread/id")
             .and_then(serde_json::Value::as_str)
@@ -175,6 +207,7 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
                 binding.clone(),
                 client,
                 thread_id,
+                writable_folders,
                 provider_home,
                 settings.clone(),
                 Arc::clone(&conversation_service),
@@ -415,6 +448,7 @@ mod tests {
             binding.clone(),
             client,
             "thread-history".into(),
+            Vec::new(),
             None,
             ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None),
             Arc::clone(service),
@@ -518,6 +552,37 @@ mod tests {
             .map(|word| format!("w{word}"))
             .collect::<Vec<_>>()
             .join(" ")
+    }
+
+    /// A launch the app-server refuses says what it refused and why, rather
+    /// than only that it failed (#2569).
+    #[tokio::test]
+    async fn a_refused_launch_names_its_reason() {
+        let (temporary, service, mut binding) =
+            conversation_fixture("codex", "thread-history").await;
+        binding.provider_conversation_ref = None;
+        let socket_path = temporary.path().join("app.sock");
+        let server = app_server(
+            &socket_path,
+            temporary.path(),
+            json!([]),
+            Streaming::default(),
+        );
+        let refused = attach(
+            &binding,
+            &socket_path,
+            temporary.path(),
+            None,
+            &ProviderTurnSettings::new(ProviderPermissionModeV1::AutoEdit, None, None),
+            service,
+        )
+        .await
+        .err()
+        .unwrap();
+        server.abort();
+        assert_eq!(refused.code, "managed_provider_launch_failed");
+        // What the server answered `thread/start`.
+        assert_eq!(refused.detail.as_deref(), Some("thread/start: unavailable"));
     }
 
     /// An attach whose app-server sends far more than the client's incoming

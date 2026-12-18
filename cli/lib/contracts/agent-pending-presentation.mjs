@@ -1,6 +1,28 @@
 const record = (value) => value !== null && typeof value === "object" && !Array.isArray(value) ? value : undefined;
 const nonEmptyText = (value) => typeof value === "string" && value.trim() ? value : undefined;
 
+const positive = (value) => Number.isSafeInteger(value) && value > 0 ? value : 0;
+
+/** The files a request changes, as the backend lists them: it decides what is
+ * outside the workspace. None of it when the request says nothing of files. */
+function parsePendingPermissionFiles(presentation) {
+  if (!Array.isArray(presentation?.files)) return undefined;
+  const files = { outside: [], inside: [], moreOutside: positive(presentation.moreFilesOutside), moreInside: positive(presentation.moreFilesInside) };
+  for (const value of presentation.files) {
+    const file = record(value);
+    const path = nonEmptyText(file?.path);
+    // One that cannot be read is one nobody could place.
+    if (!path) { files.moreOutside += 1; continue; }
+    const target = nonEmptyText(file.target);
+    const movedTo = nonEmptyText(file.movedTo);
+    files[file.outsideWorkspace === true ? "outside" : "inside"].push({
+      path, change: ["add", "delete"].includes(file.change) ? file.change : "update",
+      ...(target ? { target } : {}), ...(movedTo ? { movedTo } : {}), ...(file.shortened === true ? { shortened: true } : {}),
+    });
+  }
+  return files;
+}
+
 export function parsePendingPermissionPresentation(payload) {
   const request = record(payload);
   const presentation = record(request?.presentation);
@@ -8,9 +30,11 @@ export function parsePendingPermissionPresentation(payload) {
   const description = nonEmptyText(presentation?.description);
   const blockedPath = nonEmptyText(presentation?.blockedPath);
   const decisionReason = nonEmptyText(presentation?.decisionReason);
+  const files = parsePendingPermissionFiles(presentation);
   return {
     ...(title ? { title } : {}), ...(description ? { description } : {}),
     ...(blockedPath ? { blockedPath } : {}), ...(decisionReason ? { decisionReason } : {}),
+    ...(files ? { files } : {}),
     ...(presentation?.whole === true ? { whole: true } : {}),
     ...(presentation?.allowScope === "turn" ? { allowScope: "turn" } : {}),
   };

@@ -8,11 +8,33 @@ export interface PendingQuestionPresentation {
   isSecret: boolean;
 }
 
+/** A file that a request changes. Its paths are written as they are shown:
+ * what nobody would see in them is written as its code. */
+export interface PendingPermissionFile {
+  path: string;
+  change: "add" | "update" | "delete";
+  /** Where the file is, when a link leads out of the workspace to it. */
+  target?: string;
+  movedTo?: string;
+  /** One of its paths was too long to show whole. */
+  shortened?: true;
+}
+
+/** What a request says of the files it changes; all empty when the provider
+ * did not name them. `more` counts those that are not listed. */
+export interface PendingPermissionFiles {
+  outside: PendingPermissionFile[];
+  inside: PendingPermissionFile[];
+  moreOutside: number;
+  moreInside: number;
+}
+
 export interface PendingPermissionPresentation {
   title?: string;
   description?: string;
   blockedPath?: string;
   decisionReason?: string;
+  files?: PendingPermissionFiles;
   /** These texts and the request's `input` say everything that Allow allows.
    * A backend that predates this never says it. */
   whole?: true;

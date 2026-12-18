@@ -104,15 +104,36 @@ where
                     return Ok(());
                 }
             };
+        let (file_changes, files) = {
+            let projection = self.timeline_projection.lock().await;
+            let (thread_id, method) = (&self.thread_id, &event.method);
+            (
+                projection
+                    .file_approval_input(thread_id, method, &event.params)
+                    .cloned(),
+                projection.approval_files(thread_id, method, &event.params),
+            )
+        };
+        let files = match files {
+            Some(files) => {
+                let folders = self.writable_folders.clone();
+                // It reads where links lead.
+                let presentation =
+                    tokio::task::spawn_blocking(move || files_presentation(&files, &folders));
+                Some(
+                    presentation
+                        .await
+                        .unwrap_or_else(|_| json!({ "files": [] })),
+                )
+            }
+            None => None,
+        };
         let payload = pending_payload(
             &event.method,
             &id,
             &event.params,
-            self.timeline_projection.lock().await.file_approval_input(
-                &self.thread_id,
-                &event.method,
-                &event.params,
-            ),
+            file_changes.as_ref(),
+            files,
         );
         let created_at_ms = event
             .params
@@ -182,6 +203,10 @@ where
                 turn.limit_resets_at_ms = turn.limit_resets_at_ms.max(Some(reset));
             }
             return Ok(());
+        }
+        if matches!(method, "item/started" | "item/completed") {
+            let mut projection = self.timeline_projection.lock().await;
+            projection.observe_edit(method, params);
         }
         let active = self.active_turn.lock().await.clone();
         if method != "serverRequest/resolved"

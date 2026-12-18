@@ -163,7 +163,9 @@ function transcriptEntry(row, epoch) {
         fail("agent_transcript_response_invalid", "A confirmed answer row is invalid.");
       }
       const presentation = presentPendingAnswer(request, body.answer);
+      const files = presentation.permission?.files;
       const text = [presentation.decision, presentation.permission?.title, presentation.permission?.description,
+        files && [...files.outside, ...files.inside].map(({ path }) => path).join("\n"),
         ...presentation.questions.map(({ question, answer }) => `${question}\n${answer ?? "[hidden]"}`),
       ].filter(Boolean).join("\n\n");
       return { ...base, kind: "pending_answer", text };

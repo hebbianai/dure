@@ -22,6 +22,12 @@ impl ProviderTurnSettings {
         }
     }
 
+    /// Whether a Codex turn gets its sandbox from Dure, so that the folders the
+    /// person's own configuration adds to it don't count.
+    pub(crate) fn sends_its_own_sandbox(&self) -> bool {
+        self.permission_mode == ProviderPermissionModeV1::AutoEdit
+    }
+
     pub(crate) fn bypasses_approvals(&self) -> bool {
         self.permission_mode == ProviderPermissionModeV1::SkipPermissions
     }

@@ -212,6 +212,25 @@ test("a request says its reason, its place and its description, and a command on
   assert.equal(other.calls.writes[0].text.split("npm test").length, 2);
 });
 
+test("a request names the files outside the working folder, and offers Allow only when it names them all", async (t) => {
+  const outside = { path: "/etc/a", change: "add", outsideWorkspace: true };
+  const input = { changes: [{ path: "/etc/a", kind: { type: "add" }, diff: "1" }] };
+  for (const [files, said, offered] of [
+    [{ files: [outside, { path: "/qa/b", change: "update" }] }, "Files outside the working folder:\n/etc/a\n\n", ["Deny", "Allow once"]],
+    [{ files: [{ ...outside, path: "/qa/link", target: "/etc/a" }, { ...outside, movedTo: "/etc/c" }] },
+      "Files outside the working folder:\n/qa/link\n  actual location: /etc/a\n/etc/a\n  new location: /etc/c\n\n", ["Deny", "Allow once"]],
+    [{ files: [{ path: "/qa/b", change: "update" }], moreFilesInside: 2 }, undefined, ["Deny", "Allow once"]],
+    [{ files: [outside], moreFilesOutside: 2 }, "/etc/a\nand 2 more\n\n", ["Deny"]],
+    [{ files: [{ ...outside, shortened: true }] }, "/etc/a\n\n", ["Deny"]],
+    [{ files: [] }, "The provider did not say which files this changes.\n\n", ["Deny"]],
+  ]) {
+    const f = await fixture(t, permission({ input, presentation: { ...files, whole: true } }));
+    assert.deepEqual(answersOffered(f), offered, JSON.stringify(files));
+    const { text } = f.calls.writes[0];
+    if (said) assert.ok(text.includes(said), text); else assert.ok(!text.includes("outside"), text);
+  }
+});
+
 test("characters that are not drawn are written as codes, and emoji stay", async (t) => {
   const code = (point) => String.fromCodePoint(point);
   const hidden = [0x7, 0x9, 0xad, 0xa0, 0x61c, 0x200b, 0x200d, 0x2028, 0x202e, 0x2066, 0x2800, 0x3000, 0x3164, 0xfe0f, 0xfeff, 0xfffc, 0xe0041];
