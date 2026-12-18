@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::io;
 use std::sync::{Arc, RwLock};
@@ -173,7 +173,10 @@ struct BoundRuntime {
 #[derive(Default)]
 pub struct AgentConversationRuntimeRegistry {
     runtimes: RwLock<BTreeMap<AgentInteractionSessionIdV1, BoundRuntime>>,
-    command_blocks: RwLock<BTreeMap<AgentInteractionSessionIdV1, BTreeSet<OperationIdV1>>>,
+    /// Per conversation, each admitted close and the runtime it closes.
+    command_blocks: RwLock<
+        BTreeMap<AgentInteractionSessionIdV1, BTreeMap<OperationIdV1, AgentProviderRuntimeFenceV1>>,
+    >,
     /// Signalled by each registration: input that waits for a runtime can
     /// start, whoever launched it (runtime recovery, a client's recover,
     /// startup restore).
@@ -248,18 +251,21 @@ impl AgentConversationRuntimeRegistry {
 
     /// Projects a durable runtime-close admission into the command hot path.
     /// Registration remains allowed so a recovered provider process can be
-    /// attached solely for exact stop, but no further user command resolves.
+    /// attached solely for exact stop, but no further user command resolves
+    /// for the runtime `binding` names. A runtime bound later in the same
+    /// conversation, as when a kept Agent is resumed, is not the one closed,
+    /// and resolves (#2558).
     pub fn block_commands_for_close(
         &self,
-        interaction_session_id: &AgentInteractionSessionIdV1,
+        binding: &AgentInteractionBindingV1,
         operation_id: &OperationIdV1,
     ) -> Result<(), AgentConversationApiErrorV1> {
         self.command_blocks
             .write()
             .map_err(|_| AgentConversationApiErrorV1::RuntimeUnavailable)?
-            .entry(interaction_session_id.clone())
+            .entry(binding.interaction_session_id.clone())
             .or_default()
-            .insert(operation_id.clone());
+            .insert(operation_id.clone(), binding.runtime.clone());
         Ok(())
     }
 
@@ -295,7 +301,8 @@ impl AgentConversationRuntimeRegistry {
             .command_blocks
             .read()
             .map_err(|_| AgentConversationApiErrorV1::RuntimeUnavailable)?
-            .contains_key(&binding.interaction_session_id)
+            .get(&binding.interaction_session_id)
+            .is_some_and(|closes| closes.values().any(|closed| *closed == binding.runtime))
         {
             return Err(AgentConversationApiErrorV1::NotFound);
         }
@@ -1301,16 +1308,10 @@ mod tests {
         assert!(registry.resolve(&binding).is_ok());
 
         registry
-            .block_commands_for_close(
-                &binding.interaction_session_id,
-                &OperationIdV1::new("runtime-close-1").unwrap(),
-            )
+            .block_commands_for_close(&binding, &OperationIdV1::new("runtime-close-1").unwrap())
             .unwrap();
         registry
-            .block_commands_for_close(
-                &binding.interaction_session_id,
-                &OperationIdV1::new("runtime-close-2").unwrap(),
-            )
+            .block_commands_for_close(&binding, &OperationIdV1::new("runtime-close-2").unwrap())
             .unwrap();
         registry
             .register(binding.clone(), Arc::new(FakeCommands))
@@ -1338,6 +1339,49 @@ mod tests {
             )
             .unwrap();
         assert!(registry.resolve(&binding).is_ok());
+    }
+
+    /// A kept Agent resumed after its stop gets a new runtime in the same
+    /// conversation: commands resolve for it, while the closed runtime stays
+    /// refused (#2558). Before, the stop's block named the conversation, so
+    /// every message to the resumed Agent was refused until the backend
+    /// restarted.
+    #[test]
+    fn a_close_blocks_only_the_runtime_it_closes() {
+        let registry = AgentConversationRuntimeRegistry::default();
+        let closed = binding();
+        registry
+            .register(closed.clone(), Arc::new(FakeCommands))
+            .unwrap();
+        registry
+            .block_commands_for_close(&closed, &OperationIdV1::new("runtime-close-1").unwrap())
+            .unwrap();
+        assert!(matches!(
+            registry.resolve(&closed),
+            Err(AgentConversationApiErrorV1::NotFound)
+        ));
+        // The stop retires the closed runtime; `runs resume` binds the next.
+        registry
+            .retire(&closed.interaction_session_id, &closed.runtime)
+            .unwrap();
+
+        let resumed = AgentInteractionBindingV1 {
+            runtime: AgentProviderRuntimeFenceV1 {
+                runtime_generation: "runtime-2".into(),
+                provider_epoch: "provider-2".into(),
+            },
+            binding_revision: 2,
+            ..binding()
+        };
+        registry
+            .register(resumed.clone(), Arc::new(FakeCommands))
+            .unwrap();
+
+        assert!(registry.resolve(&resumed).is_ok());
+        assert!(matches!(
+            registry.resolve(&closed),
+            Err(AgentConversationApiErrorV1::NotFound)
+        ));
     }
 
     /// A store holding one Agent and its conversation, [`binding`].
