@@ -2,6 +2,7 @@
 // the account folder it runs on (#2046): to keep the conversation, both
 // accounts share the person's. An account with conversations of its own is
 // changed by the first switch that needs it, and only when the person agreed.
+import { backendUpdateAdvice } from "./backend-release-record.mjs";
 import { PROVIDERS } from "./contracts/provider-catalog.mjs";
 
 /** The flag that agrees to it. Confirming the restart never does. */
@@ -23,15 +24,33 @@ export function accountsToShare({ profiles, sourceAccount, target, labelOf }) {
 /** What the person agrees to with the flag. */
 export function sharingLines({ providerId, sharesConversations = [] }) {
   if (sharesConversations.length === 0) return [];
-  const provider = PROVIDERS[providerId]?.label ?? providerId;
-  const certain = sharesConversations.filter(({ possible }) => !possible);
-  const possible = sharesConversations.filter(({ possible: maybe }) => maybe);
-  const names = (accounts) => accounts.map(({ accountLabel }) => accountLabel).join(", ");
+  const provider = providerLabel(providerId);
+  const names = (wanted) => sharesConversations.filter(({ possible }) => Boolean(possible) === wanted)
+    .map(({ accountLabel }) => accountLabel).join(", ");
+  const [certain, possible] = [names(false), names(true)];
   return [
-    ...(certain.length ? [`To keep the conversation, account ${names(certain)} will share its conversations: from then on ` +
-      `they are listed together with those of your other ${provider} accounts, also in ${provider} outside Dure.`] : []),
-    ...(possible.length ? [`The same goes for the account this stopped Agent last ran on, if it is ${names(possible)}.`] : []),
-    "Its sign-in stays its own. The old folders stay as they were:",
+    `To keep the conversation, this switch makes an account share its conversations: from then on they are listed ` +
+      `together with those of your other ${provider} accounts, also in ${provider} outside Dure.`,
+    ...(certain ? [`It changes: ${certain}.`] : []),
+    ...(possible ? [`It ${certain ? "also " : ""}changes the account this stopped Agent last ran on, if that is ${possible}.`] : []),
+    "Sign-ins stay with their accounts. The old folders stay as they were:",
     ...sharesConversations.map(({ accountLabel, keptFolder }) => `  ${accountLabel}: ${keptFolder}`),
   ];
 }
+
+const providerLabel = (providerId) => PROVIDERS[providerId]?.label ?? providerId;
+
+/** Why a backend that says nothing of its accounts' conversations can't move
+ * one: it predates sharing them, and refuses the switch. */
+export function sharingUnsupported({ providerId, profiles, backend }) {
+  if (!PROVIDERS[providerId]?.accountsThroughDure || profiles.every(({ keptFolder }) => keptFolder !== undefined)) return null;
+  return { code: "account_switch_backend_outdated", message: `This backend keeps each ${providerLabel(providerId)} ` +
+    `conversation on the account it started on. ${backendUpdateAdvice(backend?.profile)}.` };
+}
+
+const SHARING_REFUSED = /^account_conversations?_/;
+/** Whether the backend refused a switch over sharing, before anything stopped. */
+export const isSharingRefusal = (code) => code === SHARING_NOT_AGREED || SHARING_REFUSED.test(code);
+/** Whether sharing parked a switch whose source had stopped, by its
+ * `targetFailure`: the kind, then the code in brackets. */
+export const sharingParked = (targetFailure = "") => isSharingRefusal(/\((\w+)\)$/.exec(targetFailure)?.[1]);

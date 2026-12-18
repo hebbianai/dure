@@ -1,5 +1,6 @@
 //! Made-up conversations in temporary homes only.
 
+use std::os::unix::fs::PermissionsExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::process::{Child, Command, Stdio};
 
@@ -68,7 +69,7 @@ impl Fixture {
     }
 
     fn check(&self, moving: Option<&str>) -> Result<(), String> {
-        check_shareable(AGY, &self.home(), &self.account(), moving)
+        check_shareable(AGY, &self.home(), &[&self.account()], moving)
     }
 
     /// Stops the change at the `nth` time it reaches `step`, as a crash does:
@@ -232,7 +233,7 @@ fn copies_keep_their_times_and_links() {
     std::os::unix::fs::symlink("../plan.md", scratch.join("plan")).unwrap();
     let database = format!("conversations/{FIRST}.db");
     let old = SystemTimeOf(1_700_000_000).time();
-    File::options()
+    std::fs::File::options()
         .write(true)
         .open(fixture.state().join(&database))
         .unwrap()
@@ -458,7 +459,7 @@ fn an_interrupted_change_stays_readable_and_the_next_launch_finishes_it() {
             );
         };
         readable("after");
-        finish_interrupted(AGY, &fixture.home(), &fixture.account());
+        prepare_launch(AGY, &fixture.home(), &fixture.account());
         readable("finished after");
         let own = own_conversations_kept_in(AGY, &fixture.home(), &fixture.account()).unwrap();
         // Before the mark nothing had a name in the shared folder yet, and a
@@ -488,7 +489,7 @@ fn an_interrupted_change_stays_readable_and_the_next_launch_finishes_it() {
 fn a_launch_never_starts_a_change() {
     let fixture = Fixture::new();
     let before = contents(&fixture.state());
-    finish_interrupted(AGY, &fixture.home(), &fixture.account());
+    prepare_launch(AGY, &fixture.home(), &fixture.account());
     assert_eq!(contents(&fixture.state()), before);
 }
 
@@ -570,4 +571,293 @@ fn other_providers_have_no_such_folders() {
         assert!(!conversation_is_open(provider, &fixture.home(), PERSONS));
     }
     assert!(!fixture.state().join("before-sharing").exists());
+}
+
+/// `before-sharing` from an earlier change, for example after an undo that
+/// copied the folder back: refused before anything is copied or stopped.
+#[test]
+fn an_earlier_kept_folder_refuses_the_change_before_it_begins() {
+    let fixture = Fixture::new();
+    write(
+        &fixture.state().join("before-sharing/conversations/old.db"),
+        "kept",
+    );
+    let (account, shared) = (contents(&fixture.state()), contents(&fixture.shared()));
+    for refused in [fixture.check(Some(FIRST)), fixture.share()] {
+        let refused = refused.unwrap_err();
+        assert!(
+            refused.starts_with("account_conversations_kept_exists: "),
+            "{refused}"
+        );
+    }
+    assert_eq!(contents(&fixture.state()), account);
+    assert_eq!(contents(&fixture.shared()), shared);
+}
+
+#[test]
+fn a_persons_folder_that_is_a_link_refuses_the_change_but_no_new_account() {
+    let fixture = Fixture::new();
+    let elsewhere = fixture.home().join("dotfiles");
+    std::fs::rename(fixture.home().join(".gemini"), &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, fixture.home().join(".gemini")).unwrap();
+    let before = contents(&fixture.state());
+    assert!(fixture.check(Some(FIRST)).is_err());
+    assert!(fixture.share().is_err());
+    assert_eq!(contents(&fixture.state()), before);
+
+    let home = fixture.home();
+    let new = create_account_profile_directory(AGY, home.to_str().unwrap(), "new").unwrap();
+    assert!(
+        own_conversations_kept_in(AGY, &home, &new)
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn a_pipe_holds_nothing_to_keep_and_refuses_nothing() {
+    let fixture = Fixture::new();
+    for folder in ["brain".to_string(), format!("brain/{FIRST}")] {
+        let pipe = fixture.state().join(folder).join("s");
+        let pipe = std::ffi::CString::new(pipe.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+    }
+    fixture.check(None).unwrap();
+    fixture.share().unwrap();
+    assert!(!fixture.shared().join("brain/s").exists());
+    assert!(!fixture.shared().join(format!("brain/{FIRST}/s")).exists());
+    assert!(
+        fixture
+            .shared()
+            .join(format!("brain/{FIRST}/plan.md"))
+            .exists()
+    );
+}
+
+#[test]
+fn a_file_that_cannot_be_read_refuses_the_change_and_leaves_no_copies() {
+    if unsafe { libc::geteuid() } == 0 {
+        return; // Root reads every file.
+    }
+    let fixture = Fixture::new();
+    let closed = fixture.state().join(format!("brain/{SECOND}/plan.md"));
+    std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let shared = contents(&fixture.shared());
+    for refused in [fixture.check(None), fixture.share()] {
+        assert!(
+            refused
+                .unwrap_err()
+                .starts_with("account_conversations_io: ")
+        );
+    }
+    let mut after = contents(&fixture.shared());
+    after.retain(|path, _| path.starts_with(".dure-sharing-antigravity-work"));
+    assert!(after.is_empty(), "{after:?}");
+    assert!(
+        shared
+            .keys()
+            .all(|path| fixture.shared().join(path).exists())
+    );
+}
+
+#[test]
+fn a_read_only_conversation_folder_is_shared_as_it_is() {
+    let fixture = Fixture::new();
+    let folder = fixture.state().join(format!("brain/{FIRST}"));
+    let nested = folder.join("scratch/deep");
+    write(&nested.join("a.txt"), "deep");
+    for read_only in [&nested, &folder] {
+        std::fs::set_permissions(read_only, std::fs::Permissions::from_mode(0o555)).unwrap();
+    }
+    // Also after a crash left copies of it behind.
+    fixture.interrupt("copied", 1);
+    fixture.share().unwrap();
+    let shared = fixture.shared().join(format!("brain/{FIRST}"));
+    assert_eq!(read(shared.join("scratch/deep/a.txt")), "deep");
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&shared), 0o555);
+    for opened in [
+        shared.clone(),
+        shared.join("scratch/deep"),
+        fixture
+            .state()
+            .join(format!("before-sharing/brain/{FIRST}")),
+        fixture
+            .state()
+            .join(format!("before-sharing/brain/{FIRST}/scratch/deep")),
+    ] {
+        std::fs::set_permissions(opened, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+#[test]
+fn two_accounts_with_one_conversation_are_refused_before_either_changes() {
+    let fixture = Fixture::new();
+    let other = fixture.home().join(".dure/accounts/antigravity-home");
+    conversation(&other.join(STATE), FIRST, "went on elsewhere");
+    let accounts = [fixture.account(), other];
+    let accounts: Vec<&Path> = accounts.iter().map(PathBuf::as_path).collect();
+    for moving in [None, Some(FIRST), Some(SECOND)] {
+        let refused = check_shareable(AGY, &fixture.home(), &accounts, moving).unwrap_err();
+        assert!(
+            refused.starts_with("account_conversations_conflict: "),
+            "{refused}"
+        );
+    }
+}
+
+/// A file beside a database the shared folder lacks belongs to neither.
+#[test]
+fn a_leftover_beside_a_missing_database_refuses_the_change() {
+    let fixture = Fixture::new();
+    write(
+        &fixture
+            .shared()
+            .join(format!("conversations/{FIRST}.db-wal")),
+        "left over",
+    );
+    for refused in [fixture.check(None), fixture.share()] {
+        let refused = refused.unwrap_err();
+        assert!(
+            refused.starts_with("account_conversations_conflict: "),
+            "{refused}"
+        );
+    }
+}
+
+/// Interrupted between the files of one database, then written to again by a
+/// provider started by hand: the next attempt shares the newer files, and no
+/// file of the older set stays beside them.
+#[test]
+fn half_a_published_database_never_meets_a_newer_one() {
+    let fixture = Fixture::new();
+    let side = fixture
+        .state()
+        .join(format!("conversations/{FIRST}.db-wal"));
+    write(&side, "old wal");
+    // Four entries of brain/ and annotations/, then the first side file.
+    fixture.interrupt("published", 5);
+    let shared = |name: &str| {
+        fixture
+            .shared()
+            .join(format!("conversations/{FIRST}.{name}"))
+    };
+    assert!(shared("db-wal").exists() && !shared("db").exists());
+    std::fs::remove_file(&side).unwrap();
+    write(
+        &fixture.state().join(format!("conversations/{FIRST}.db")),
+        "newer",
+    );
+    prepare_launch(AGY, &fixture.home(), &fixture.account());
+    assert_eq!(
+        own_conversations_kept_in(AGY, &fixture.home(), &fixture.account()),
+        Ok(None)
+    );
+    assert_eq!(read(shared("db")), "newer");
+    assert!(!shared("db-wal").exists());
+}
+
+/// Shares with `at` run once, when `step` is reached the `nth` time.
+fn share_meeting(
+    fixture: &Fixture,
+    step: &'static str,
+    nth: usize,
+    at: impl Fn(),
+) -> Result<(), String> {
+    let seen = std::cell::Cell::new(0);
+    Account::of(AGY, &fixture.home(), &fixture.account())
+        .unwrap()
+        .unwrap()
+        .share(&|reached| {
+            if reached == step {
+                seen.set(seen.get() + 1);
+                if seen.get() == nth {
+                    at();
+                }
+            }
+        })
+}
+
+/// A provider that opened its database before the folders changed places
+/// writes to the one kept aside. The account goes back to its own folders
+/// with that turn, instead of hiding it.
+#[test]
+fn a_turn_written_while_the_folders_change_places_is_not_lost() {
+    let fixture = Fixture::new();
+    let shared = contents(&fixture.shared());
+    let kept = fixture
+        .state()
+        .join(format!("before-sharing/conversations/{FIRST}.db"));
+    let refused = share_meeting(&fixture, "linked", 4, || write(&kept, "one more turn"));
+    assert!(
+        refused
+            .unwrap_err()
+            .starts_with("account_conversations_in_use: ")
+    );
+    assert_eq!(
+        read(fixture.state().join(format!("conversations/{FIRST}.db"))),
+        "one more turn"
+    );
+    assert!(!fixture.state().join("before-sharing").exists());
+    assert!(!fixture.state().join(MARKER).exists());
+    assert_eq!(contents(&fixture.shared()), shared);
+    fixture.share().unwrap();
+    assert_eq!(
+        read(fixture.shared().join(format!("conversations/{FIRST}.db"))),
+        "one more turn"
+    );
+}
+
+/// The person's own provider went on in a conversation that just got its name
+/// there, and then the change is refused: that turn stays where it is.
+#[test]
+fn taking_copies_back_leaves_a_conversation_somebody_went_on_in() {
+    let fixture = Fixture::new();
+    let name = format!("conversations/{FIRST}.db");
+    let refused = share_meeting(&fixture, "published", 6, || {
+        write(&fixture.shared().join(&name), "a turn of the person's");
+        write(
+            &fixture.state().join(format!("conversations/{SECOND}.db")),
+            "and one here",
+        );
+    });
+    assert!(refused.is_err());
+    assert_eq!(read(fixture.shared().join(&name)), "a turn of the person's");
+    assert!(
+        !fixture
+            .shared()
+            .join(format!("conversations/{SECOND}.db"))
+            .exists()
+    );
+    assert_eq!(
+        read(fixture.state().join(&name)),
+        format!("{FIRST} on the account")
+    );
+}
+
+#[test]
+fn a_launch_makes_the_shared_folders_again_where_they_are_gone() {
+    let fixture = Fixture::new();
+    fixture.share().unwrap();
+    std::fs::rename(
+        fixture.home().join(".gemini"),
+        fixture.home().join("moved-away"),
+    )
+    .unwrap();
+    let conversation = fixture.state().join(format!("conversations/{PERSONS}.db"));
+    assert!(std::fs::write(&conversation, "x").is_err());
+    prepare_launch(AGY, &fixture.home(), &fixture.account());
+    std::fs::write(&conversation, "x").unwrap();
+    assert!(fixture.shared().join("presence").is_dir());
+}
+
+#[test]
+fn a_conversation_is_there_by_its_database() {
+    let fixture = Fixture::new();
+    assert!(has_conversation(AGY, &fixture.account(), FIRST));
+    assert!(!has_conversation(AGY, &fixture.home(), FIRST));
+    std::fs::remove_file(fixture.state().join(format!("conversations/{FIRST}.db"))).unwrap();
+    assert!(!has_conversation(AGY, &fixture.account(), FIRST));
+    fixture.share().unwrap();
+    assert!(has_conversation(AGY, &fixture.account(), PERSONS));
 }

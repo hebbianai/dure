@@ -232,10 +232,11 @@ export function agentRanLogins(result, providerId) {
 }
 
 /** Where the backend says each login's own conversations stay once its account
- * shares the person's, by generation. Empty from a backend that says nothing,
- * which changes no account folder either. */
+ * shares the person's, by generation, or null from a backend that predates
+ * sharing them. */
 export function ownConversationFolders(result, providerId) {
-  return new Map((Array.isArray(result?.ownConversations) ? result.ownConversations : [])
+  if (!Array.isArray(result?.ownConversations)) return null;
+  return new Map(result.ownConversations
     .filter((profile) => profile?.providerId === providerId && isDureDomainIdV1(profile.credentialGeneration) &&
       typeof profile.keptFolder === "string" && profile.keptFolder)
     .map((profile) => [profile.credentialGeneration, profile.keptFolder]));

@@ -11,7 +11,8 @@ import { namedMessage, runCommandLine, withAgentId } from "./run-reference.mjs";
 import { runRecoverySteps } from "./run-recovery.mjs";
 import { agentExecutionProfile, agentRuntimeRestartableClosedSource, agentRuntimeSourceUnavailableReason,
   sameAgentExecutionProfile } from "./contracts/agent-runtime.mjs";
-import { accountsToShare, SHARE_CONVERSATIONS_FLAG, sharingLines, SHARING_NOT_AGREED } from "./account-conversation-sharing.mjs";
+import { accountsToShare, isSharingRefusal, SHARE_CONVERSATIONS_FLAG, sharingLines, SHARING_NOT_AGREED,
+  sharingParked, sharingUnsupported } from "./account-conversation-sharing.mjs";
 import { PROVIDERS } from "./contracts/provider-catalog.mjs";
 import { callerIsSource, isSourceBusyRefusal, refusalLabel, retryWhileSourceBusy,
   withSourceBusyGuidance } from "./runtime-source-busy.mjs";
@@ -82,6 +83,8 @@ export async function collectRunAccountSwitch({
       sameAgentExecutionProfile(source.executionProfile, agentExecutionProfile(account, credentialGeneration))) {
     return unchanged;
   }
+  const unsupported = sharingUnsupported({ providerId: run.providerId, profiles, backend });
+  if (unsupported) return failure(unsupported.code, unsupported.message);
   // Read before the switch, which makes it a login an Agent ran on.
   const accountAgentRan = profile?.agentRan;
   const requestId = randomUUID();
@@ -158,7 +161,7 @@ export async function collectRunAccountSwitch({
   }
   // Refused before anything stopped: an account can't share its
   // conversations now, or the backend knows of one this command did not.
-  if (SHARING_REFUSED.test(report.error?.remoteCode)) {
+  if (isSharingRefusal(report.error?.remoteCode)) {
     return { ...applied, ok: false, state: "not_shared", execution: "refused", error: report.error };
   }
   // A target that did not start parks the switch for repair: its source is
@@ -166,7 +169,9 @@ export async function collectRunAccountSwitch({
   if (report.error?.remoteCode === "agent_runtime_repair_required") {
     const reason = report.error.targetFailure ? ` (${report.error.targetFailure})` : "";
     return { ...applied, ok: false, state: "exited", execution: "failed",
-      error: { ...report.error, message: `The provider did not start on the new account${reason}, so nothing is running now. ` +
+      error: { ...report.error, message: (sharingParked(report.error.targetFailure)
+        ? `The old session stopped, but the accounts could not share the conversation${reason}, so nothing is running now. `
+        : `The provider did not start on the new account${reason}, so nothing is running now. `) +
         "Resume restarts this Agent on its previous account with the same conversation; switch again once it runs." },
       continuation: { ...prepared.continuation, resume: resumeCommand(run.agentId, backend) } };
   }
@@ -217,8 +222,6 @@ export async function collectRunAccountSwitch({
     ...(restart.ok && !exitedAgain ? {} : { state: restart.state === "running" ? "running" : "exited", error,
       continuation: { ...completed.continuation, resume: resumeCommand(run.agentId, backend) } }) };
 }
-
-const SHARING_REFUSED = new RegExp(`^(account_conversations_|${SHARING_NOT_AGREED}$)`);
 
 /** The conversation a running terminal session on this computer names. */
 async function runningConversation({ source, backend, native }) {

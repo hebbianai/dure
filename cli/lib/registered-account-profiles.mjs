@@ -6,7 +6,8 @@ import { agentRanLogins, onThisComputer, ownConversationFolders, registeredAccou
  * shows for it. `agentRan` says whether Dure ran an Agent on the profile's
  * login, absent from a backend that does not say; `keptFolder` is where an
  * account that has conversations of its own keeps them once a switch makes it
- * share them, absent from one that shares them. Returns null for an invalid
+ * share them, null for one that needs no change, and absent from a backend
+ * that does not say. Returns null for an invalid
  * response so callers refuse instead of guessing a generation. */
 export async function readRegisteredAccountProfiles({ providerId, backend, requestBackend }) {
   const { result } = await requestBackend(backend.profile, {
@@ -25,7 +26,7 @@ export async function readRegisteredAccountProfiles({ providerId, backend, reque
   return profiles.map(({ referenceId, credentialGeneration }) => ({ referenceId, credentialGeneration,
     ...namesOf({ referenceId, credentialGeneration }),
     ...(agentRan ? { agentRan: agentRan.has(credentialGeneration) } : {}),
-    ...(keptFolders.has(credentialGeneration) ? { keptFolder: keptFolders.get(credentialGeneration) } : {}) }));
+    ...(keptFolders ? { keptFolder: keptFolders.get(credentialGeneration) ?? null } : {}) }));
 }
 
 /** The one login an account ID or name selects, as its profile. An exact ID

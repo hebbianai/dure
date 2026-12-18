@@ -407,19 +407,23 @@ pub(crate) async fn repair(
     .map_err(|_| super::BackendDispatchError::terminal("agent_runtime_repair_request_invalid"))?;
 
     let authorization = match &body.action {
-        AgentRuntimeRepairActionV1::Retry => state
-            .store
-            .authorize_agent_runtime_transition_repair(&AgentRuntimeTransitionRepairRequestV1 {
-                schema_version: AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
-                operation_id: body.operation_id.clone(),
-                expected_journal_revision: body.expected_journal_revision,
-                repair_operation_id,
-                repaired_at_ms: clock_at_least(current.updated_at_ms).map_err(|_| {
-                    super::BackendDispatchError::from("agent_runtime_repair_clock_unavailable")
-                })?,
-            })
-            .await
-            .map_err(repair_store_error)?,
+        AgentRuntimeRepairActionV1::Retry => {
+            // A retry carries no agreement to share conversations either.
+            account_conversations::admit_stopped(state, &current.intent, false).await?;
+            state
+                .store
+                .authorize_agent_runtime_transition_repair(&AgentRuntimeTransitionRepairRequestV1 {
+                    schema_version: AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
+                    operation_id: body.operation_id.clone(),
+                    expected_journal_revision: body.expected_journal_revision,
+                    repair_operation_id,
+                    repaired_at_ms: clock_at_least(current.updated_at_ms).map_err(|_| {
+                        super::BackendDispatchError::from("agent_runtime_repair_clock_unavailable")
+                    })?,
+                })
+                .await
+                .map_err(repair_store_error)?
+        }
         AgentRuntimeRepairActionV1::Supersede {
             target_interaction_profile,
             target_execution_profile,

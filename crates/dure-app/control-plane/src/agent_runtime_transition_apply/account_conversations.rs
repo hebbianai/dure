@@ -34,7 +34,7 @@ pub(super) async fn admit(
     let profiles = [&source.execution_profile, target];
     let accounts = &state.credential_profiles;
     if !accounts
-        .switch_shares_conversations(&source.provider_id, profiles)
+        .switch_shares_conversations(&source.provider_id, profiles, moving)
         .await
         .map_err(refusal)?
     {
@@ -104,7 +104,8 @@ pub(super) async fn share(
         .await
         .map_err(|failure| {
             TargetStartFailure::repair(
-                AgentRuntimeTargetFailureKindV1::CredentialUnavailable,
+                // Not the account's sign-in: its folder, or who still runs there.
+                AgentRuntimeTargetFailureKindV1::RuntimeUnavailable,
                 failure.check_code().to_owned(),
             )
         })

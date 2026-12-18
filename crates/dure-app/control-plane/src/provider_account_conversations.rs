@@ -121,14 +121,47 @@ impl<S: ProviderCredentialProfileStore> ProviderCredentialProfileRegistry<S> {
         found
     }
 
-    /// Whether a switch from `source` to `target` has to change either
-    /// account's folder to keep a conversation.
+    /// Whether a switch between `profiles` has to change either account's
+    /// folder to keep `conversation`. Refuses one whose files neither the
+    /// source nor the person's folder has: the provider would start anew.
     pub(crate) async fn switch_shares_conversations(
         &self,
         provider_id: &ProviderIdV1,
         profiles: [&AgentExecutionProfileV1; 2],
+        conversation: &str,
     ) -> Result<bool, ProviderCredentialLaunchFailureV1> {
+        let provider = provider_id.as_str();
+        let Some(home) = self.sharing_home(provider_id) else {
+            return Ok(false);
+        };
+        let source = self.source_folder(provider_id, profiles[0]).await?;
+        if ![source.as_deref(), Some(home)]
+            .into_iter()
+            .flatten()
+            .any(|root| conversation_sharing::has_conversation(provider, root, conversation))
+        {
+            return Err(failed(
+                "account_conversation_missing: this conversation's files are not where its agent \
+                 runs, so another account can't go on with it"
+                    .into(),
+            ));
+        }
         Ok(!self.unshared(provider_id, profiles).await?.is_empty())
+    }
+
+    /// The folder of the account a switch leaves. One that was removed since
+    /// has none, and the agent's conversation is then the person's.
+    async fn source_folder(
+        &self,
+        provider_id: &ProviderIdV1,
+        source: &AgentExecutionProfileV1,
+    ) -> Result<Option<PathBuf>, ProviderCredentialLaunchFailureV1> {
+        match self.account_folder(provider_id, source).await {
+            Err(failure) if failure.error == ProviderCredentialProfileErrorV1::Unavailable => {
+                Ok(None)
+            }
+            folder => folder,
+        }
     }
 
     async fn unshared(
@@ -140,15 +173,12 @@ impl<S: ProviderCredentialProfileStore> ProviderCredentialProfileRegistry<S> {
         let Some(home) = self.sharing_home(provider_id) else {
             return Ok(folders);
         };
-        for profile in profiles {
-            if let Some(folder) = self.account_folder(provider_id, profile).await?
-                && conversation_sharing::own_conversations_kept_in(
-                    provider_id.as_str(),
-                    home,
-                    &folder,
-                )
-                .map_err(failed)?
-                .is_some()
+        for folder in [
+            self.source_folder(provider_id, profiles[0]).await?,
+            self.account_folder(provider_id, profiles[1]).await?,
+        ] {
+            if let Some(folder) = folder
+                && self.keeps_own(provider_id, home, &folder)?
             {
                 folders.push(folder);
             }
@@ -170,29 +200,35 @@ impl<S: ProviderCredentialProfileStore> ProviderCredentialProfileRegistry<S> {
         let Some(home) = self.sharing_home(provider_id) else {
             return Ok(());
         };
-        let source = self.account_folder(provider_id, source).await?;
+        let source = self.source_folder(provider_id, source).await?;
         let target = self.account_folder(provider_id, target).await?;
-        for (folder, sessions) in [(source, usize::from(source_runs)), (target, 0)] {
-            let Some(folder) = folder else { continue };
-            let provider = provider_id.as_str();
-            if conversation_sharing::own_conversations_kept_in(provider, home, &folder)
-                .map_err(failed)?
-                .is_none()
-            {
-                continue;
-            }
-            conversation_sharing::check_shareable(
-                provider,
-                home,
-                &folder,
-                source_runs.then_some(moving),
-            )
+        let moving = source_runs.then_some(moving);
+        let accounts: Vec<&Path> = [&source, &target]
+            .into_iter()
+            .filter_map(|folder| folder.as_deref())
+            .collect();
+        conversation_sharing::check_shareable(provider_id.as_str(), home, &accounts, moving)
             .map_err(failed)?;
-            if self.sessions_on(provider_id, &folder).await? > sessions {
+        for (folder, sessions) in [(&source, usize::from(source_runs)), (&target, 0)] {
+            let Some(folder) = folder else { continue };
+            if self.keeps_own(provider_id, home, folder)?
+                && self.sessions_on(provider_id, folder).await? > sessions
+            {
                 return Err(failed(conversation_sharing::in_use()));
             }
         }
         Ok(())
+    }
+
+    fn keeps_own(
+        &self,
+        provider_id: &ProviderIdV1,
+        home: &Path,
+        folder: &Path,
+    ) -> Result<bool, ProviderCredentialLaunchFailureV1> {
+        conversation_sharing::own_conversations_kept_in(provider_id.as_str(), home, folder)
+            .map(|kept| kept.is_some())
+            .map_err(failed)
     }
 
     /// Once the source has stopped: waits until nothing has the conversation
@@ -220,12 +256,14 @@ impl<S: ProviderCredentialProfileStore> ProviderCredentialProfileRegistry<S> {
             return Ok(());
         };
         let source = self
-            .account_folder(provider_id, profiles[0])
+            .source_folder(provider_id, profiles[0])
             .await?
             .unwrap_or_else(|| home.to_path_buf());
-        let unshared = self.unshared(provider_id, profiles).await?;
         let deadline = Instant::now() + patience;
-        loop {
+        let unshared = loop {
+            // Read again each time: another switch may share one of them, and
+            // what runs there then holds nothing back.
+            let unshared = self.unshared(provider_id, profiles).await?;
             let held = conversation_sharing::conversation_is_open(provider, &source, conversation)
                 || conversation_sharing::conversation_is_open(provider, home, conversation);
             let mut running = 0;
@@ -233,7 +271,7 @@ impl<S: ProviderCredentialProfileStore> ProviderCredentialProfileRegistry<S> {
                 running += self.sessions_on(provider_id, folder).await?;
             }
             if !held && running == 0 {
-                break;
+                break unshared;
             }
             if Instant::now() >= deadline {
                 return Err(failed(if held {
@@ -243,7 +281,7 @@ impl<S: ProviderCredentialProfileStore> ProviderCredentialProfileRegistry<S> {
                 }));
             }
             sleep(RELEASE_INTERVAL).await;
-        }
+        };
         for folder in unshared {
             let (provider, home) = (provider.to_owned(), home.to_path_buf());
             // Copying a long history takes a while.
@@ -498,5 +536,55 @@ mod tests {
                 .await
                 .is_empty()
         );
+    }
+
+    /// The account a conversation ran on may be gone. The switch then needs
+    /// only the person's folder, and is refused when the conversation is not
+    /// there either.
+    #[tokio::test]
+    async fn a_removed_account_holds_its_agents_back_only_with_their_conversation() {
+        let fixture = fixture().await;
+        let default = AgentExecutionProfileV1::ProviderDefault;
+        let removed = AgentExecutionProfileV1::CredentialReference {
+            reference_id: "removed".into(),
+            credential_generation: Some("credential-v1-removed".into()),
+        };
+        let needs = |source| {
+            fixture.accounts.switch_shares_conversations(
+                &fixture.agy,
+                [source, &default],
+                CONVERSATION,
+            )
+        };
+        assert_eq!(
+            needs(&removed).await.unwrap_err().check_code(),
+            "account_conversation_missing"
+        );
+        assert!(needs(&fixture.work).await.unwrap());
+        fixture.share(RELEASE_TIMEOUT).await.unwrap();
+        assert!(!needs(&removed).await.unwrap());
+        assert!(!needs(&fixture.work).await.unwrap());
+    }
+
+    /// Another switch shared the account and started there while this one
+    /// waited: that process holds nothing back any more.
+    #[tokio::test]
+    async fn a_switch_that_waited_sees_an_account_shared_meanwhile() {
+        let fixture = fixture().await;
+        let folder = fixture.state().join("../..").canonicalize().unwrap();
+        let mut provider = std::process::Command::new("sh")
+            .args(["-c", "sleep 60; :", "agy", "--gemini_dir"])
+            .arg(folder.join(".gemini"))
+            .spawn()
+            .unwrap();
+        let meanwhile = async {
+            sleep(RELEASE_INTERVAL * 3).await;
+            conversation_sharing::share_conversations("antigravity", fixture.root.path(), &folder)
+                .unwrap();
+        };
+        let (shared, ()) = tokio::join!(fixture.share(RELEASE_TIMEOUT * 4), meanwhile);
+        provider.kill().unwrap();
+        provider.wait().unwrap();
+        shared.unwrap();
     }
 }

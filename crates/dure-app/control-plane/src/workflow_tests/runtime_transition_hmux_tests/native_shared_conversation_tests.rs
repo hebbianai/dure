@@ -71,7 +71,7 @@ impl Accounts {
         let launcher = root.path().join("agy-launch.sh");
         write_fixture_executable(
             &launcher,
-            &format!(
+            format!(
                 "#!/bin/sh\nset -u\n{}exec \"$@\"\n",
                 dure_app::provider_account_invocation_v1(AGY)
                     .unwrap()

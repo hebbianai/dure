@@ -1498,12 +1498,13 @@ mod tests {
     #[test]
     fn an_antigravity_conversation_moves_to_another_account() {
         let mut plan = intent();
-        plan.source.provider_id = ProviderIdV1::new("antigravity").unwrap();
         plan.target_interaction_profile = AgentInteractionProfileV1::NativeCli;
         plan.target_execution_profile = AgentExecutionProfileV1::CredentialReference {
             reference_id: "account-home".into(),
             credential_generation: Some("credential-v1".into()),
         };
+        plan.validate().unwrap();
+        plan.source.provider_id = ProviderIdV1::new("antigravity").unwrap();
         plan.validate().unwrap();
         assert!(plan.moves_account());
         // A launch-selection change on the same account still applies.

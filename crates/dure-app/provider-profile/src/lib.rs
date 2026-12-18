@@ -12,6 +12,7 @@ pub mod claude_memory;
 mod claude_permission_mode;
 pub mod claude_settings;
 mod claude_shared_state;
+mod conversation_files;
 pub mod conversation_sharing;
 
 /// Where a provider records the folders a person trusted at its prompt,
@@ -484,7 +485,7 @@ pub fn create_account_profile_directory_at_app_root(
             prepare_claude_overlay(platform_home, &account_directory, None)?;
         }
         _ => {
-            conversation_sharing::share_new_account(provider, platform_home, &account_directory)?;
+            conversation_sharing::share_new_account(provider, platform_home, &account_directory);
         }
     }
     Ok(account_directory)
@@ -1967,7 +1968,7 @@ fn prepare_provider_profile_directory(
             .require_private_login(account_directory)
             .map_err(|refusal| typed_error(refusal.code(), refusal.message()))?;
     }
-    conversation_sharing::finish_interrupted(provider, home, account_directory);
+    conversation_sharing::prepare_launch(provider, home, account_directory);
     match provider {
         "codex" => prepare_codex_overlay(home, account_directory, None, codex_notify_command),
         "claude" => prepare_claude_overlay(home, account_directory, None),

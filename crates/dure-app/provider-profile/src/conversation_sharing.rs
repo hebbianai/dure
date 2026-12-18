@@ -16,24 +16,28 @@
 //!    resolves at any moment. The account's own folder stays as it was, in
 //!    [`KEPT_FOLDER`], and moving it back undoes the change.
 //!
-//! A marker in the account says that 2 began; the next launch on the account
-//! finishes what an interruption left. Sign-ins are never read, moved or
+//! Whatever refuses the change after that puts the account back on its own
+//! folders. A marker in the account names the copies of 2; the next launch on
+//! the account finishes what an interruption left. Sign-ins are never read, moved or
 //! linked: the folder that holds them stays the account's own.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::{CString, OsStr, OsString};
-use std::fs::{File, Metadata, OpenOptions};
-use std::io::{ErrorKind, Read};
+use std::ffi::{OsStr, OsString};
+use std::fs::OpenOptions;
+use std::io::{ErrorKind, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use fs2::FileExt;
 
+use super::conversation_files::{
+    Stamp, copy_entry, entries, exchange, remove_copies, rename_noreplace, same_content, stamps,
+};
 use super::{
     create_or_require_owned_directory, lock_profile, overlay_topology::reserve_directory,
-    require_owned_real_directory, sync_parent_directory, typed_error,
+    require_owned_real_directory, sync_parent_directory, typed_error, unique_sidecar_path,
 };
 
 /// Where an account's own folders stay once it shares the person's.
@@ -53,6 +57,8 @@ struct ConversationFolders {
     locks: &'static str,
     /// The folders whose entries are copied when an account's own are shared.
     records: &'static [&'static str],
+    /// The one among them without which there is no conversation.
+    databases: &'static str,
 }
 
 /// agy (1.5.30 to 1.6.0) continues a conversation by its ID from its database
@@ -63,6 +69,7 @@ const CONVERSATION_FOLDERS: &[ConversationFolders] = &[ConversationFolders {
     state: ".gemini/antigravity-cli",
     locks: "presence",
     records: &["brain", "annotations", "conversations"],
+    databases: "conversations",
 }];
 
 fn folders_of(provider: &str) -> Option<&'static ConversationFolders> {
@@ -74,6 +81,34 @@ fn folders_of(provider: &str) -> Option<&'static ConversationFolders> {
 /// Whether `provider` finds a conversation by the account folder it runs on.
 pub fn keeps_conversations_in_accounts(provider: &str) -> bool {
     folders_of(provider).is_some()
+}
+
+/// One entry of an account's own folder on its way to the shared one.
+struct Copy {
+    own: PathBuf,
+    staged: PathBuf,
+    shared: PathBuf,
+    folder: &'static str,
+    name: OsString,
+    /// The copy as Dure made it; any later write to it changes this.
+    made: Vec<Stamp>,
+}
+
+impl Copy {
+    fn take_back(&self) -> std::io::Result<()> {
+        create_parent(&self.staged)?;
+        rename_noreplace(&self.shared, &self.staged)
+    }
+}
+
+/// What one change does: the state its own folders had, the copies an
+/// interrupted one already published, and those still to publish.
+struct Change {
+    before: Vec<(&'static str, Vec<Stamp>)>,
+    /// The folders the account had none of.
+    absent: Vec<&'static str>,
+    published: Vec<Copy>,
+    copies: Vec<Copy>,
 }
 
 /// What stands at one of an account's conversation folders.
@@ -202,6 +237,79 @@ impl Account {
         ))
     }
 
+    /// Refuses a person's folder that is a link, or not theirs: nothing is
+    /// copied through it.
+    fn require_real_shared(&self) -> Result<(), String> {
+        let mut folder = self.shared_home()?;
+        for component in Path::new(self.folders.state).components() {
+            folder.push(component);
+            if std::fs::symlink_metadata(&folder).is_ok() {
+                require_owned_real_directory(&folder, "the shared conversations' folder")?;
+            }
+        }
+        for name in self.names() {
+            if std::fs::symlink_metadata(self.shared.join(name)).is_ok() {
+                require_owned_real_directory(&self.shared.join(name), "a shared folder")?;
+            }
+        }
+        Ok(())
+    }
+
+    fn kept(&self, name: &str) -> PathBuf {
+        self.state.join(KEPT_FOLDER).join(name)
+    }
+
+    /// Whether the link to the shared folder `name` already waits at the kept
+    /// place, as an interruption leaves it.
+    fn link_waits(&self, name: &str) -> bool {
+        std::fs::read_link(self.kept(name)).is_ok_and(|target| target == self.shared.join(name))
+    }
+
+    /// Refuses when an earlier kept folder holds the place of one that would
+    /// go there.
+    fn require_kept_places(&self) -> Result<(), String> {
+        for name in self.names() {
+            if self.place(name)? == Place::Own
+                && std::fs::symlink_metadata(self.kept(name)).is_ok()
+                && !self.link_waits(name)
+            {
+                return Err(failure(
+                    "account_conversations_kept_exists",
+                    format!(
+                        "the account already keeps an earlier {name} folder in {KEPT_FOLDER}; \
+                         move it out and try again"
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Tries on two empty folders of its own whether this disk lets a folder
+    /// and its link change places in one step.
+    fn require_exchange(&self) -> Result<(), String> {
+        if std::fs::symlink_metadata(&self.state).is_err() {
+            return Ok(());
+        }
+        let probes = [
+            unique_sidecar_path(&self.state.join("probe"), "sharing-a")?,
+            unique_sidecar_path(&self.state.join("probe"), "sharing-b")?,
+        ];
+        let tried = std::fs::create_dir(&probes[0])
+            .and_then(|()| std::fs::create_dir(&probes[1]))
+            .and_then(|()| exchange(&probes[0], &probes[1]));
+        for probe in &probes {
+            let _ = std::fs::remove_dir(probe);
+        }
+        tried.map_err(|_| {
+            failure(
+                "account_conversations_unsupported",
+                "the disk with this account's folder can't exchange two folders in one step, so \
+                 its conversations can't be shared",
+            )
+        })
+    }
+
     /// Refuses while a provider has a conversation of the account's own open,
     /// except `moving`: the source of the switch, which stops first. Asks for
     /// each conversation any own folder names, since an interruption may have
@@ -210,74 +318,31 @@ impl Account {
         let mut conversations = BTreeSet::new();
         for name in self.names() {
             if self.place(name)? == Place::Own {
-                conversations.extend(entries(&self.state.join(name))?.iter().map(|e| group_of(e)));
+                conversations.extend(list(&self.state.join(name))?.iter().map(|e| group_of(e)));
             }
         }
         let locks = self.state.join(self.folders.locks);
         let open = conversations
             .iter()
-            .filter(|conversation| conversation.to_str() != moving || moving.is_none())
+            .filter(|conversation| moving.is_none() || conversation.to_str() != moving)
             .any(|conversation| is_held(&locks.join(lock_name(conversation))));
         if open { Err(in_use()) } else { Ok(()) }
     }
 
-    /// The entries of one own folder to copy, by name. An entry the shared
-    /// folder has with the same content needs none. One of a conversation
-    /// with other content refuses the change; any other stays in the kept
-    /// folder.
-    fn missing(&self, name: &str, moving: Option<&str>) -> Result<Vec<OsString>, String> {
-        let own = self.state.join(name);
-        let shared = self.shared.join(name);
-        let mut groups: BTreeMap<OsString, Vec<OsString>> = BTreeMap::new();
-        for entry in entries(&own)? {
-            groups.entry(group_of(&entry)).or_default().push(entry);
-        }
-        let mut missing = Vec::new();
-        for (group, members) in groups {
-            let (present, absent): (Vec<_>, Vec<_>) = members
-                .into_iter()
-                .partition(|member| std::fs::symlink_metadata(shared.join(member)).is_ok());
-            if present.is_empty() {
-                missing.extend(absent);
-                continue;
-            }
-            // The source of the switch still writes: what it has now proves
-            // nothing about what it will have.
-            let open = group.to_str().is_some() && group.to_str() == moving;
-            let same = !open
-                && present
-                    .iter()
-                    .try_fold(true, |same, member| -> std::io::Result<bool> {
-                        Ok(same && same_content(&own.join(member), &shared.join(member))?)
-                    })
-                    .map_err(io_failure("compare a conversation"))?;
-            if same {
-                missing.extend(absent);
-            } else if is_conversation(&group) {
-                return Err(failure(
-                    "account_conversations_conflict",
-                    format!(
-                        "conversation {} is already in the shared folder with other content, \
-                         so nothing was changed",
-                        group.to_string_lossy()
-                    ),
-                ));
-            }
-        }
-        // A database last: without it, nothing reads the files beside it.
-        missing.sort_by_key(|name| (name.as_bytes().ends_with(b".db"), name.clone()));
-        Ok(missing)
-    }
-
+    /// Everything that can refuse the change, asked before it begins.
     fn check(&self, moving: Option<&str>) -> Result<(), String> {
         if self.is_shared()? {
             return Ok(());
         }
         self.require_one_disk()?;
+        self.require_real_shared()?;
+        self.require_kept_places()?;
+        self.require_exchange()?;
         self.require_closed(moving)?;
         for name in self.folders.records {
             if self.place(name)? == Place::Own {
-                self.missing(name, moving)?;
+                stamps(&self.state.join(name)).map_err(io_failure("read a conversation folder"))?;
+                missing_in(&self.state.join(name), &self.shared.join(name), moving)?;
             }
         }
         Ok(())
@@ -299,85 +364,191 @@ impl Account {
             return self.finish();
         }
         self.require_one_disk()?;
+        self.require_real_shared()?;
+        self.require_kept_places()?;
         self.require_closed(None)?;
-        for (base, state) in [
-            (&self.directory, &self.state),
-            (&self.shared_home()?, &self.shared),
-        ] {
-            create_state_folder(base, state, self.folders.state)?;
-        }
-        for name in self.names() {
-            reserve_directory(&self.shared.join(name))?;
-        }
-
-        let staging = self.staging()?;
-        remove_staging(&staging)?;
-        let mut copies = Vec::new();
-        let mut before = Vec::new();
-        for name in self.folders.records {
-            if self.place(name)? != Place::Own {
-                continue;
+        create_state_folder(&self.directory, &self.state, self.folders.state)?;
+        self.reserve_shared()?;
+        self.clear_staging()?;
+        let change = match self.copy(self.take_up_published()?) {
+            Ok(change) => change,
+            Err(error) => {
+                self.clear_staging()?;
+                return Err(error);
             }
-            let own = self.state.join(name);
-            before.push((own.clone(), stamps(&own)?));
-            for entry in self.missing(name, None)? {
-                let copy = staging.join(name).join(&entry);
-                std::fs::DirBuilder::new()
-                    .recursive(true)
-                    .mode(0o700)
-                    .create(staging.join(name))
-                    .map_err(io_failure("prepare the copies"))?;
-                copy_entry(&own.join(&entry), &copy).map_err(io_failure("copy a conversation"))?;
-                if !same_content(&own.join(&entry), &copy)
-                    .map_err(io_failure("check a copied conversation"))?
-                {
-                    remove_staging(&staging)?;
-                    return Err(in_use());
-                }
-                copies.push((copy, self.shared.join(name).join(&entry)));
-            }
-        }
+        };
         reached("copied");
-
-        self.mark()?;
+        self.mark(&change)?;
         reached("marked");
-        let mut published: Vec<&(PathBuf, PathBuf)> = Vec::new();
-        let result = copies
-            .iter()
-            .try_for_each(|pair| {
-                rename_noreplace(&pair.0, &pair.1).map_err(|error| match error.kind() {
-                    ErrorKind::AlreadyExists => failure(
-                        "account_conversations_conflict",
-                        "a conversation with the same ID reached the shared folder meanwhile, \
-                         so nothing was changed",
-                    ),
-                    _ => io_failure("add a conversation to the shared folder")(error),
-                })?;
-                published.push(pair);
-                reached("published");
-                Ok(())
-            })
-            // Nothing wrote to the account's own files since they were read.
-            .and_then(|()| self.require_closed(None))
-            .and_then(|()| {
-                before.iter().try_for_each(|(own, then)| {
-                    (stamps(own)? == *then).then_some(()).ok_or_else(in_use)
-                })
-            });
-        if let Err(error) = result {
-            // Only this call's copies leave, under the names it gave them.
-            for (copy, name) in published.into_iter().rev() {
-                rename_noreplace(name, copy).map_err(io_failure("take a copy back"))?;
-            }
+        if let Err(error) = self.apply(&change, reached) {
+            self.take_back(&change)?;
             self.finish()?;
             return Err(error);
         }
+        self.finish()
+    }
 
+    fn reserve_shared(&self) -> Result<(), String> {
+        create_state_folder(&self.shared_home()?, &self.shared, self.folders.state)?;
+        for name in self.names() {
+            reserve_directory(&self.shared.join(name))?;
+        }
+        Ok(())
+    }
+
+    /// What an interrupted change already gave its name in the shared
+    /// folders. A conversation of which only some files got there leaves them
+    /// again: without its database, nothing has read them.
+    fn take_up_published(&self) -> Result<Vec<Copy>, String> {
+        let listed = match std::fs::read(self.marker()) {
+            Ok(listed) => listed,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(io_failure("read the account's mark")(error)),
+        };
+        let mut groups: BTreeMap<(&str, OsString), Vec<Copy>> = BTreeMap::new();
+        for line in listed.split(|byte| *byte == b'\n') {
+            let named = self.folders.records.iter().find_map(|folder| {
+                let name = line.strip_prefix(folder.as_bytes())?.strip_prefix(b"/")?;
+                (!name.is_empty() && !name.contains(&b'/')).then_some((*folder, name))
+            });
+            let Some((folder, name)) = named else {
+                continue;
+            };
+            let name = OsStr::from_bytes(name).to_os_string();
+            groups
+                .entry((folder, group_of(&name)))
+                .or_default()
+                .push(self.copy_of(folder, name)?);
+        }
+        let mut published = Vec::new();
+        for copies in groups.into_values() {
+            let there = |copy: &Copy| std::fs::symlink_metadata(&copy.shared).is_ok();
+            if copies.iter().all(there) {
+                published.extend(copies);
+            } else {
+                for copy in copies.iter().filter(|copy| there(copy)) {
+                    copy.take_back().map_err(io_failure("take a copy back"))?;
+                }
+            }
+        }
+        Ok(published)
+    }
+
+    fn copy_of(&self, folder: &'static str, name: OsString) -> Result<Copy, String> {
+        Ok(Copy {
+            own: self.state.join(folder).join(&name),
+            staged: self.staging()?.join(folder).join(&name),
+            shared: self.shared.join(folder).join(&name),
+            folder,
+            name,
+            made: Vec::new(),
+        })
+    }
+
+    /// Copies what the shared folders lack, each copy compared with its
+    /// original. Everything that could refuse is asked before the first copy.
+    fn copy(&self, published: Vec<Copy>) -> Result<Change, String> {
+        let mut change = Change {
+            before: Vec::new(),
+            absent: Vec::new(),
+            published,
+            copies: Vec::new(),
+        };
+        for name in self.names() {
+            if self.place(name)? == Place::Absent {
+                change.absent.push(name);
+            }
+        }
+        for name in self.folders.records {
+            if self.place(name)? == Place::Own {
+                let own = self.state.join(name);
+                let now = stamps(&own).map_err(io_failure("read a conversation folder"))?;
+                change.before.push((name, now));
+                for entry in missing_in(&own, &self.shared.join(name), None)? {
+                    change.copies.push(self.copy_of(name, entry)?);
+                }
+            }
+        }
+        for copy in &mut change.published {
+            copy.made = stamps(&copy.shared).map_err(io_failure("inspect a copy"))?;
+        }
+        for copy in &mut change.copies {
+            create_parent(&copy.staged).map_err(io_failure("prepare the copies"))?;
+            copy_entry(&copy.own, &copy.staged).map_err(io_failure("copy a conversation"))?;
+            if !same_content(&copy.own, &copy.staged)
+                .map_err(io_failure("check a copied conversation"))?
+            {
+                return Err(in_use());
+            }
+            copy.made = stamps(&copy.staged).map_err(io_failure("inspect a copy"))?;
+        }
+        Ok(change)
+    }
+
+    /// Gives the copies their names and puts the links in place. Something
+    /// that wrote to the account's own files meanwhile refuses it, also once
+    /// the links are there: those writes went to the folder kept aside.
+    fn apply(&self, change: &Change, reached: &dyn Fn(&'static str)) -> Result<(), String> {
+        for copy in &change.copies {
+            rename_noreplace(&copy.staged, &copy.shared).map_err(|error| match error.kind() {
+                ErrorKind::AlreadyExists => failure(
+                    "account_conversations_conflict",
+                    "a conversation with the same ID reached the shared folder meanwhile, so \
+                     nothing was changed",
+                ),
+                _ => io_failure("add a conversation to the shared folder")(error),
+            })?;
+            reached("published");
+        }
+        self.require_closed(None)?;
+        for (name, before) in &change.before {
+            require_unchanged(&self.state.join(name), before)?;
+        }
         for name in self.names() {
             self.link(name)?;
             reached("linked");
         }
-        self.finish()
+        for (name, before) in &change.before {
+            require_unchanged(&self.kept(name), before)?;
+        }
+        Ok(())
+    }
+
+    /// Puts the account back on its own folders and takes this change's
+    /// copies out of the shared ones. A copy that somebody went on in since
+    /// stays there: only it holds what they wrote.
+    fn take_back(&self, change: &Change) -> Result<(), String> {
+        for name in self.names() {
+            if self.place(name)? == Place::Linked
+                && std::fs::symlink_metadata(self.kept(name)).is_ok_and(|kept| kept.is_dir())
+            {
+                exchange(&self.state.join(name), &self.kept(name))
+                    .map_err(io_failure("put a conversation folder back"))?;
+            }
+            let link = if self.link_waits(name) {
+                self.kept(name)
+            } else if change.absent.contains(&name) && self.place(name)? == Place::Linked {
+                self.state.join(name)
+            } else {
+                continue;
+            };
+            std::fs::remove_file(link).map_err(io_failure("remove a link"))?;
+        }
+        let _ = std::fs::remove_dir(self.state.join(KEPT_FOLDER));
+        let locks = self.shared.join(self.folders.locks);
+        for copy in change.copies.iter().chain(&change.published).rev() {
+            if std::fs::symlink_metadata(&copy.shared).is_err()
+                || is_held(&locks.join(lock_name(&group_of(&copy.name))))
+            {
+                continue;
+            }
+            copy.take_back().map_err(io_failure("take a copy back"))?;
+            if !stamps(&copy.staged).is_ok_and(|now| now == copy.made) {
+                rename_noreplace(&copy.staged, &copy.shared)
+                    .map_err(io_failure("leave a continued conversation shared"))?;
+            }
+        }
+        Ok(())
     }
 
     fn shared_home(&self) -> Result<PathBuf, String> {
@@ -393,52 +564,72 @@ impl Account {
     /// folder going to the kept place in the same step.
     fn link(&self, name: &str) -> Result<(), String> {
         let place = self.state.join(name);
-        let target = self.shared.join(name);
-        let linked = |path: &Path| std::os::unix::fs::symlink(&target, path);
+        let link = |path: &Path| {
+            std::os::unix::fs::symlink(self.shared.join(name), path)
+                .map_err(io_failure("link a conversation folder"))
+        };
         match self.place(name)? {
             Place::Linked => return Ok(()),
-            Place::Absent => linked(&place).map_err(io_failure("link a conversation folder"))?,
+            Place::Absent => link(&place)?,
             Place::Own => {
-                let kept = self.state.join(KEPT_FOLDER);
-                create_or_require_owned_directory(&kept, "kept conversations", 0o700)?;
-                let kept = kept.join(name);
-                match std::fs::read_link(&kept) {
-                    // An interruption left the link ready here.
-                    Ok(left) if left == target => {}
-                    _ => linked(&kept).map_err(|error| match error.kind() {
-                        ErrorKind::AlreadyExists => failure(
-                            "account_conversations_kept_exists",
-                            format!(
-                                "the account already keeps an earlier {name} folder in {KEPT_FOLDER}; \
-                                 move it out and try again"
-                            ),
-                        ),
-                        _ => io_failure("link a conversation folder")(error),
-                    })?,
+                create_or_require_owned_directory(
+                    &self.state.join(KEPT_FOLDER),
+                    "kept conversations",
+                    0o700,
+                )?;
+                if !self.link_waits(name) {
+                    link(&self.kept(name))?;
                 }
-                exchange(&place, &kept).map_err(io_failure("exchange a conversation folder"))?;
-                sync_parent_directory(&kept)?;
+                exchange(&place, &self.kept(name))
+                    .map_err(io_failure("exchange a conversation folder"))?;
+                sync_parent_directory(&self.kept(name))?;
             }
         }
         sync_parent_directory(&place)
     }
 
-    fn mark(&self) -> Result<(), String> {
+    /// Says in the account that its copies get their names now, and which.
+    fn mark(&self, change: &Change) -> Result<(), String> {
+        let mut names = Vec::new();
+        for copy in change.published.iter().chain(&change.copies) {
+            names.extend([copy.folder.as_bytes(), b"/", copy.name.as_bytes(), b"\n"].concat());
+        }
         let marker = self.marker();
         OpenOptions::new()
             .create(true)
-            .append(true)
+            .truncate(true)
+            .write(true)
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
             .open(&marker)
-            .and_then(|file| file.sync_all())
+            .and_then(|mut file| {
+                file.write_all(&names)?;
+                file.sync_all()
+            })
             .map_err(io_failure("mark the account"))?;
         sync_parent_directory(&marker)
     }
 
+    /// Removes copies that never got their name: only Dure's own staging
+    /// folder, and never through a link.
+    fn clear_staging(&self) -> Result<(), String> {
+        let staging = self.staging()?;
+        match std::fs::symlink_metadata(&staging) {
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(io_failure("inspect unfinished copies")(error)),
+            Ok(metadata) if metadata.is_dir() => {
+                remove_copies(&staging).map_err(io_failure("remove unfinished copies"))
+            }
+            Ok(_) => Err(failure(
+                "account_conversations_untrusted",
+                "Dure's folder for unfinished copies is something else",
+            )),
+        }
+    }
+
     /// Nothing of a change is left to finish.
     fn finish(&self) -> Result<(), String> {
-        remove_staging(&self.staging()?)?;
+        self.clear_staging()?;
         match std::fs::remove_file(self.marker()) {
             Err(error) if error.kind() != ErrorKind::NotFound => {
                 Err(io_failure("unmark the account")(error))
@@ -446,6 +637,76 @@ impl Account {
             _ => Ok(()),
         }
     }
+}
+
+/// The entries of `own` that `other` lacks, by name. One `other` has with the
+/// same content needs no copy. A conversation `other` has any other file of
+/// refuses; an entry that names none stays where it is.
+fn missing_in(own: &Path, other: &Path, moving: Option<&str>) -> Result<Vec<OsString>, String> {
+    let grouped = |folder: &Path| -> Result<BTreeMap<OsString, Vec<OsString>>, String> {
+        let mut groups: BTreeMap<OsString, Vec<OsString>> = BTreeMap::new();
+        for entry in list(folder)? {
+            groups.entry(group_of(&entry)).or_default().push(entry);
+        }
+        Ok(groups)
+    };
+    let theirs = grouped(other)?;
+    let mut missing = Vec::new();
+    for (group, members) in grouped(own)? {
+        let Some(present) = theirs.get(&group) else {
+            missing.extend(members);
+            continue;
+        };
+        // The source of the switch still writes: what it has now proves
+        // nothing about what it will have.
+        let open = moving.is_some() && group.to_str() == moving;
+        let same = !open
+            && present
+                .iter()
+                .try_fold(true, |same, member| -> std::io::Result<bool> {
+                    Ok(same
+                        && members.contains(member)
+                        && same_content(&own.join(member), &other.join(member))?)
+                })
+                .map_err(io_failure("compare a conversation"))?;
+        if same {
+            missing.extend(
+                members
+                    .into_iter()
+                    .filter(|member| !present.contains(member)),
+            );
+        } else if is_conversation(&group) {
+            return Err(failure(
+                "account_conversations_conflict",
+                format!(
+                    "conversation {} is already in the shared folder or the other account with \
+                     other content, so nothing was changed",
+                    group.to_string_lossy()
+                ),
+            ));
+        }
+    }
+    // A database last: without it, nothing reads the files beside it.
+    missing.sort_by_key(|name| (name.as_bytes().ends_with(b".db"), name.clone()));
+    Ok(missing)
+}
+
+fn require_unchanged(folder: &Path, before: &[Stamp]) -> Result<(), String> {
+    let now = stamps(folder).map_err(io_failure("read a conversation folder"))?;
+    if now == before { Ok(()) } else { Err(in_use()) }
+}
+
+fn list(folder: &Path) -> Result<Vec<OsString>, String> {
+    entries(folder).map_err(io_failure("list a conversation folder"))
+}
+
+fn create_parent(path: &Path) -> std::io::Result<()> {
+    path.parent().map_or(Ok(()), |parent| {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(parent)
+    })
 }
 
 /// The folder that will keep `account`'s own conversations once it shares the
@@ -462,15 +723,45 @@ pub fn own_conversations_kept_in(
     Ok((!account.is_shared()?).then(|| account.state.join(KEPT_FOLDER)))
 }
 
-/// Whether `account` could share its conversations once the provider that has
-/// `moving` open stops. Nothing is changed.
+/// Whether each of `accounts` could share its conversations once the provider
+/// that has `moving` open in the first one stops. Nothing is changed.
 pub fn check_shareable(
     provider: &str,
     home: &Path,
-    account: &Path,
+    accounts: &[&Path],
     moving: Option<&str>,
 ) -> Result<(), String> {
-    Account::of(provider, home, account)?.map_or(Ok(()), |account| account.check(moving))
+    let mut own: Vec<Account> = Vec::new();
+    for directory in accounts {
+        let Some(account) = Account::of(provider, home, directory)? else {
+            continue;
+        };
+        if account.is_shared()? {
+            continue;
+        }
+        account.check(moving)?;
+        // The first account's copies would be in the way of the second's.
+        for other in &own {
+            for name in account.folders.records {
+                if account.place(name)? == Place::Own && other.place(name)? == Place::Own {
+                    missing_in(&account.state.join(name), &other.state.join(name), moving)?;
+                }
+            }
+        }
+        own.push(account);
+    }
+    Ok(())
+}
+
+/// Whether `root`, an account's folder or the home, reaches `conversation`.
+pub fn has_conversation(provider: &str, root: &Path, conversation: &str) -> bool {
+    folders_of(provider).is_some_and(|folders| {
+        entries(&root.join(folders.state).join(folders.databases)).is_ok_and(|entries| {
+            entries
+                .iter()
+                .any(|entry| group_of(entry) == OsStr::new(conversation))
+        })
+    })
 }
 
 /// Makes `account` share the person's conversations, keeping its own folders
@@ -480,33 +771,47 @@ pub fn share_conversations(provider: &str, home: &Path, account: &Path) -> Resul
 }
 
 /// Starts a new account on the person's conversations: one whose provider has
-/// no folder in it yet, so there is nothing of its own to keep. On another
-/// disk it keeps its own.
-pub(super) fn share_new_account(provider: &str, home: &Path, account: &Path) -> Result<(), String> {
-    match Account::of(provider, home, account)? {
-        Some(account)
-            if std::fs::symlink_metadata(&account.state).is_err()
-                && account.require_one_disk().is_ok() =>
-        {
+/// no folder in it yet, so there is nothing of its own to keep. Where that
+/// can't be, as on another disk, the account keeps its own.
+pub(super) fn share_new_account(provider: &str, home: &Path, account: &Path) {
+    let shared = Account::of(provider, home, account).and_then(|account| match account {
+        Some(account) if std::fs::symlink_metadata(&account.state).is_err() => {
             account.share(&|_| {})
         }
         _ => Ok(()),
+    });
+    report(shared, "a new account keeps its own conversations");
+}
+
+/// Readies `account` for a launch: finishes a change an interruption left,
+/// and makes the shared folders its links name where they are gone. What
+/// can't be done now leaves the account on folders that are whole, so the
+/// launch goes on.
+pub(super) fn prepare_launch(provider: &str, home: &Path, account: &Path) {
+    let Ok(Some(account)) = Account::of(provider, home, account) else {
+        return;
+    };
+    if account.marker().exists() {
+        report(
+            account.share(&|_| {}),
+            "shared conversations are not finished",
+        );
+    }
+    let dangles = |name| {
+        account.place(name) == Ok(Place::Linked)
+            && std::fs::metadata(account.shared.join(name)).is_err()
+    };
+    if account.names().any(dangles) {
+        report(account.reserve_shared(), "a shared folder is missing");
     }
 }
 
-/// Finishes a change an interruption left in `account`. One that can't be
-/// finished now leaves the account on its own folders, which are whole, so a
-/// launch goes on.
-pub(super) fn finish_interrupted(provider: &str, home: &Path, account: &Path) {
-    let finished = Account::of(provider, home, account).and_then(|account| match account {
-        Some(account) if account.marker().exists() => account.share(&|_| {}),
-        _ => Ok(()),
-    });
-    if let Err(error) = finished {
+fn report(result: Result<(), String>, what: &str) {
+    if let Err(error) = result {
         let code = error
             .split_once(':')
             .map_or(error.as_str(), |(code, _)| code);
-        eprintln!("shared conversations not finished: {code}");
+        eprintln!("{what}: {code}");
     }
 }
 
@@ -575,17 +880,6 @@ fn is_conversation(group: &OsStr) -> bool {
             .all(|byte| byte.is_ascii_hexdigit() || *byte == b'-')
 }
 
-fn entries(directory: &Path) -> Result<Vec<OsString>, String> {
-    let read = || -> std::io::Result<Vec<OsString>> {
-        let mut names = std::fs::read_dir(directory)?
-            .map(|entry| entry.map(|entry| entry.file_name()))
-            .collect::<Result<Vec<_>, _>>()?;
-        names.sort();
-        Ok(names)
-    };
-    read().map_err(io_failure("list a conversation folder"))
-}
-
 /// Creates the provider's state folder in `base` where it is missing. One
 /// that is there keeps its mode; a link in its place is refused.
 fn create_state_folder(base: &Path, state: &Path, relative: &str) -> Result<(), String> {
@@ -602,186 +896,6 @@ fn create_state_folder(base: &Path, state: &Path, relative: &str) -> Result<(), 
         }
     }
     debug_assert_eq!(folder, state);
-    Ok(())
-}
-
-/// Removes copies that never got their name: only Dure's own staging folder,
-/// and never through a link.
-fn remove_staging(staging: &Path) -> Result<(), String> {
-    match std::fs::symlink_metadata(staging) {
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(io_failure("inspect unfinished copies")(error)),
-        Ok(metadata) if metadata.is_dir() => {
-            std::fs::remove_dir_all(staging).map_err(io_failure("remove unfinished copies"))
-        }
-        Ok(_) => Err(failure(
-            "account_conversations_untrusted",
-            "Dure's folder for unfinished copies is something else",
-        )),
-    }
-}
-
-/// A socket or pipe holds nothing to keep.
-fn is_content(metadata: &Metadata) -> bool {
-    let kind = metadata.file_type();
-    kind.is_file() || kind.is_dir() || kind.is_symlink()
-}
-
-/// Copies one entry with its modes and times. The standard copy clones the
-/// file where the disk can, so it takes no space there.
-fn copy_entry(source: &Path, copy: &Path) -> std::io::Result<()> {
-    copy_tree(source, copy)?;
-    // The contents of a folder aren't synced one by one: the original stays.
-    if std::fs::symlink_metadata(copy)?.is_file() {
-        File::open(copy)?.sync_all()?;
-    }
-    Ok(())
-}
-
-fn copy_tree(source: &Path, copy: &Path) -> std::io::Result<()> {
-    let metadata = std::fs::symlink_metadata(source)?;
-    let kind = metadata.file_type();
-    if kind.is_symlink() {
-        return std::os::unix::fs::symlink(std::fs::read_link(source)?, copy);
-    }
-    if kind.is_dir() {
-        std::fs::DirBuilder::new().mode(0o700).create(copy)?;
-        for entry in std::fs::read_dir(source)? {
-            let entry = entry?;
-            if is_content(&entry.metadata()?) {
-                copy_tree(&entry.path(), &copy.join(entry.file_name()))?;
-            }
-        }
-    } else if kind.is_file() {
-        std::fs::copy(source, copy)?;
-    } else {
-        return Ok(());
-    }
-    let times = std::fs::FileTimes::new()
-        .set_accessed(metadata.accessed()?)
-        .set_modified(metadata.modified()?);
-    // A read-only file takes its times through a read handle too.
-    File::open(copy)?.set_times(times)?;
-    std::fs::set_permissions(copy, metadata.permissions())
-}
-
-/// Whether two entries hold the same: names, kinds, link targets and bytes.
-fn same_content(left: &Path, right: &Path) -> std::io::Result<bool> {
-    let (one, two) = (
-        std::fs::symlink_metadata(left)?,
-        std::fs::symlink_metadata(right)?,
-    );
-    let (kind, other) = (one.file_type(), two.file_type());
-    if kind.is_symlink() || other.is_symlink() {
-        return Ok(kind.is_symlink()
-            && other.is_symlink()
-            && std::fs::read_link(left)? == std::fs::read_link(right)?);
-    }
-    if kind.is_dir() && other.is_dir() {
-        let names = |directory: &Path| -> std::io::Result<Vec<OsString>> {
-            let mut names = Vec::new();
-            for entry in std::fs::read_dir(directory)? {
-                let entry = entry?;
-                if is_content(&entry.metadata()?) {
-                    names.push(entry.file_name());
-                }
-            }
-            names.sort();
-            Ok(names)
-        };
-        let names_left = names(left)?;
-        if names_left != names(right)? {
-            return Ok(false);
-        }
-        for name in names_left {
-            if !same_content(&left.join(&name), &right.join(&name))? {
-                return Ok(false);
-            }
-        }
-        return Ok(true);
-    }
-    if !kind.is_file() || !other.is_file() {
-        // Two entries that were not copied, a socket for one, hold nothing.
-        return Ok(kind.is_socket() == other.is_socket() && kind.is_fifo() == other.is_fifo());
-    }
-    if one.len() != two.len() {
-        return Ok(false);
-    }
-    let (mut one, mut two) = (File::open(left)?, File::open(right)?);
-    let (mut a, mut b) = (vec![0; 256 * 1024], vec![0; 256 * 1024]);
-    loop {
-        let read = one.read(&mut a)?;
-        if read == 0 {
-            return Ok(two.read(&mut b)? == 0);
-        }
-        if two.read_exact(&mut b[..read]).is_err() || a[..read] != b[..read] {
-            return Ok(false);
-        }
-    }
-}
-
-/// What a write to any file below `directory` changes.
-fn stamps(directory: &Path) -> Result<Vec<(PathBuf, u64, u64, i64, i64)>, String> {
-    fn walk(
-        directory: &Path,
-        found: &mut Vec<(PathBuf, u64, u64, i64, i64)>,
-    ) -> std::io::Result<()> {
-        for entry in std::fs::read_dir(directory)? {
-            let path = entry?.path();
-            let metadata = std::fs::symlink_metadata(&path)?;
-            if metadata.is_dir() {
-                walk(&path, found)?;
-            }
-            found.push((
-                path,
-                metadata.ino(),
-                metadata.len(),
-                metadata.mtime(),
-                metadata.mtime_nsec(),
-            ));
-        }
-        Ok(())
-    }
-    let mut found = Vec::new();
-    walk(directory, &mut found).map_err(io_failure("inspect the account's conversations"))?;
-    found.sort();
-    Ok(found)
-}
-
-fn rename_noreplace(from: &Path, to: &Path) -> std::io::Result<()> {
-    #[cfg(target_os = "macos")]
-    return rename_with(from, to, libc::RENAME_EXCL);
-    #[cfg(not(target_os = "macos"))]
-    return rename_with(from, to, libc::RENAME_NOREPLACE);
-}
-
-/// Two entries change places in one step.
-fn exchange(one: &Path, other: &Path) -> std::io::Result<()> {
-    #[cfg(target_os = "macos")]
-    return rename_with(one, other, libc::RENAME_SWAP);
-    #[cfg(not(target_os = "macos"))]
-    return rename_with(one, other, libc::RENAME_EXCHANGE);
-}
-
-fn rename_with(from: &Path, to: &Path, flags: libc::c_uint) -> std::io::Result<()> {
-    let from = CString::new(from.as_os_str().as_bytes())?;
-    let to = CString::new(to.as_os_str().as_bytes())?;
-    #[cfg(target_os = "macos")]
-    let result = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), flags) };
-    #[cfg(not(target_os = "macos"))]
-    let result = unsafe {
-        libc::syscall(
-            libc::SYS_renameat2,
-            libc::AT_FDCWD,
-            from.as_ptr(),
-            libc::AT_FDCWD,
-            to.as_ptr(),
-            flags,
-        )
-    };
-    if result == -1 {
-        return Err(std::io::Error::last_os_error());
-    }
     Ok(())
 }
 

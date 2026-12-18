@@ -650,7 +650,7 @@ describe("Run account switching", () => {
       if (request.operation === "agent_spawn.list") return { result: f.page };
       if (request.operation === "agent_runtime.projection.inspect") return { result: f.runtime };
       if (request.operation === "provider_recovery.get") return { result: { schemaVersion: 1, profiles: [profile], policy: null,
-        ...(agentRan === undefined ? {} : { agentRan: agentRan ? [profile] : [] }) } };
+        ownConversations: [], ...(agentRan === undefined ? {} : { agentRan: agentRan ? [profile] : [] }) } };
       // As the backend's admission: a source already on the target login is
       // kept with its own selection; anything else selects the next revision.
       if (request.operation === "agent_runtime.transition") return { result: { schemaVersion: 1,
@@ -774,6 +774,8 @@ describe("Run account switching", () => {
 
   describe("an Antigravity switch that makes an account share its conversations (#2046)", () => {
     const kept = (name) => `~/.dure/accounts/antigravity-${name}/.gemini/antigravity-cli/before-sharing`;
+    const EXPLAINED = "To keep the conversation, this switch makes an account share its conversations: from then on they " +
+      "are listed together with those of your other Antigravity accounts, also in Antigravity outside Dure.";
     /** `own` are the accounts that still keep their own conversations. */
     function sharingFixture({ own = ["work"], source = "default", account = "work" } = {}) {
       const f = accountFixture("antigravity");
@@ -800,9 +802,9 @@ describe("Run account switching", () => {
         sharesConversations: [{ account: "work", accountLabel: "work", keptFolder: kept("work") }] } });
       expect(preview.accountSwitch.continuation.start).toContain("--share-conversations");
       const text = formatRunsCommand(preview);
-      expect(text).toContain("To keep the conversation, account work will share its conversations: from then on they are " +
-        "listed together with those of your other Antigravity accounts, also in Antigravity outside Dure.");
-      expect(text).toContain("Its sign-in stays its own. The old folders stay as they were:");
+      expect(text).toContain(EXPLAINED);
+      expect(text).toContain("It changes: work.");
+      expect(text).toContain("Sign-ins stay with their accounts. The old folders stay as they were:");
       expect(text).toContain(`  work: ${kept("work")}`);
       expect(text).toMatch(/Apply: .* --confirm-restart --share-conversations/);
     });
@@ -834,7 +836,17 @@ describe("Run account switching", () => {
       expect(leaving.accountSwitch.sharesConversations.map(({ account }) => account)).toEqual(["home"]);
     });
 
-    it.each([["shared accounts", []], ["an account outside the switch", ["home"]], ["a backend that says nothing", null]])(
+    it("offers no switch on a backend that keeps each conversation on its account", async () => {
+      const f = sharingFixture({ own: null });
+      for (const opts of [{}, { confirmRestart: true, shareConversations: true }]) {
+        const report = await f.run(opts);
+        expect(report).toMatchObject({ ok: false, accountSwitch: { error: { code: "account_switch_backend_outdated" } } });
+        expect(formatRunsCommand(report)).not.toContain("Apply:");
+      }
+      expect(f.sent()).toEqual([]);
+    });
+
+    it.each([["shared accounts", []], ["an account outside the switch", ["home"]]])(
       "asks for nothing more with %s", async (_name, own) => {
         const f = sharingFixture({ own });
         expect((await f.run({})).accountSwitch).not.toHaveProperty("sharesConversations");
@@ -864,11 +876,45 @@ describe("Run account switching", () => {
         stage: "stopped", projectionContext: f.runtime.projectionContext,
         source: { selectionRevision: 4, interactionProfile: "native_cli",
           launchSelection: { model: null, effort: null, permissionMode: "default" } } };
-      const report = await collectRunAccountSwitch({ run: f.entry, observation: closed, account: "work",
-        backend: f.backend, requestBackend: f.requestBackend });
-      expect(report.sharesConversations).toMatchObject([{ account: "home", possible: true }, { account: "work" }]);
-      expect(formatRunAccountSwitch(report, { agentId: f.entry.agentId, name: "worker", selector: "worker" }))
-        .toContain("The same goes for the account this stopped Agent last ran on, if it is home.");
+      const preview = async (requestBackend, account) => {
+        const report = await collectRunAccountSwitch({ run: f.entry, observation: closed, account,
+          backend: f.backend, requestBackend });
+        return [report, formatRunAccountSwitch(report, { agentId: f.entry.agentId, name: "worker", selector: "worker" })];
+      };
+      const [both, text] = await preview(f.requestBackend, "work");
+      expect(both.sharesConversations).toMatchObject([{ account: "home", possible: true }, { account: "work" }]);
+      expect(text).toContain(EXPLAINED);
+      expect(text).toContain("It changes: work.");
+      expect(text).toContain("It also changes the account this stopped Agent last ran on, if that is home.");
+      // Where only the unknown account may change, the person still reads to what they agree.
+      const [only, possible] = await preview(sharingFixture({ own: ["home"] }).requestBackend, "work");
+      expect(only.sharesConversations).toMatchObject([{ account: "home", possible: true }]);
+      expect(possible).toContain(EXPLAINED);
+      expect(possible).toContain("It changes the account this stopped Agent last ran on, if that is home.");
+    });
+
+    it("says that the sharing failed, not the new account's provider, when it parks the switch", async () => {
+      const f = sharingFixture();
+      const answer = f.requestBackend.getMockImplementation();
+      let parked = false;
+      f.requestBackend.mockImplementation(async (profile, request) => {
+        if (request.operation === "agent_runtime.transition") {
+          parked = true;
+          throw new BackendTransportError("backend_transport_remote_error",
+            { details: { code: "agent_runtime_repair_required", disposition: "terminal" } });
+        }
+        if (parked && request.operation === "agent_runtime.projection.inspect") {
+          return { result: { schemaVersion: 1, state: "transitioning", stage: "repair_required", agentId: f.entry.agentId,
+            projectionContext: f.runtime.projectionContext, operationId: "switch-operation", journalRevision: 2,
+            targetInteractionProfile: "native_cli", targetExecutionProfile: { kind: "provider_default" },
+            targetFailure: { kind: "runtime_unavailable", providerCode: "account_conversation_still_open" } } };
+        }
+        return answer(profile, request);
+      });
+      const report = await f.run({ confirmRestart: true, shareConversations: true });
+      expect(report).toMatchObject({ ok: false, accountSwitch: { state: "exited" } });
+      expect(formatRunsCommand(report)).toContain("The old session stopped, but the accounts could not share the " +
+        "conversation (runtime_unavailable (account_conversation_still_open)), so nothing is running now.");
     });
 
     it.each([["without --confirm-restart", ["switch-account", "worker", "--account", "work", "--share-conversations"]],
