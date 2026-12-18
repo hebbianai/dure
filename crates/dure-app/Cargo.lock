@@ -1789,7 +1789,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-ssh-transport"
-version = "0.2.144"
+version = "0.2.145"
 dependencies = [
  "base64 0.23.1",
  "fs2",
