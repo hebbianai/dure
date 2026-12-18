@@ -361,13 +361,13 @@ const report = (store, details) => ({
  * among them. */
 function takeOutUnused(store, checked, letStartsFinish, options) {
   const nothing = (details) => ({ report: report(store, details), unused: [] });
-  if (currentRelease(store.installRoot) !== store.release) {
-    return nothing({ unknown: "another release was installed meanwhile, and removes the older ones itself" });
-  }
   const earlier = leftovers(store);
   const nothingKnown = (unknown) =>
     nothing({ unknown, unfinished: earlier.map((holding) => leave(holding, unknown).unfinished) });
   if (checked.unknown !== null) return nothingKnown(checked.unknown);
+  if (currentRelease(store.installRoot) !== store.release) {
+    return nothing({ unknown: "another release was installed meanwhile, and removes the older ones itself" });
+  }
   let now;
   try {
     // The check took a while, so a release may have come into use since.
