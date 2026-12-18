@@ -1,7 +1,7 @@
 use dure_app::AgentCheckpointBindingAuthorityV1;
 use hmux_client::{
-    LocalSessionCatalog, ManagedStopConversationFence, ManagedStopQuiescenceFence,
-    ManagedStopRequest,
+    LocalSessionCatalog, ManagedStopConversationFence, ManagedStopProviderNotGone,
+    ManagedStopQuiescenceFence, ManagedStopRequest,
 };
 
 use super::{ExactStopFailure, ServiceState, stop_managed_request};
@@ -34,13 +34,14 @@ pub(super) async fn stop_unreachable(
     let request = exact_request(authority, Some(conversation), stop_id, None)?;
     let catalog = LocalSessionCatalog::new(&state.hmux_identity.discovery_root);
     let probe = request.clone();
-    let provider_gone =
-        tokio::task::spawn_blocking(move || catalog.managed_stop_provider_gone(&probe))
-            .await
-            .unwrap_or(false);
-    if !provider_gone {
-        return Err(ExactStopFailure::Unreachable);
-    }
+    tokio::task::spawn_blocking(move || catalog.require_managed_stop_provider_gone(&probe))
+        .await
+        .unwrap_or_else(|error| {
+            Err(ManagedStopProviderNotGone::Unproven(format!(
+                "the process census did not finish: {error}"
+            )))
+        })
+        .map_err(|reason| ExactStopFailure::Unreachable(reason.to_string()))?;
     stop_managed_request(state, workspace, request).await
 }
 
