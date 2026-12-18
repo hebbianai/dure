@@ -56,10 +56,13 @@ describe("WindowMotion", () => {
 		expect(moving(container)).toBe(4);
 		bringToFront(false);
 		expect(moving(container)).toBe(0);
-		// The state still reads: colour, words and the loader's mark stay.
+		// The state still reads: working keeps its colour and its ring, and the
+		// words and the loader's mark stay.
 		expect(
-			container.querySelectorAll('.agent-status-dot[data-agent-tone="live"]'),
-		).not.toHaveLength(0);
+			container.querySelectorAll(
+				'.agent-status-dot[data-agent-tone="live"][data-agent-motion="held"]',
+			),
+		).toHaveLength(1);
 		expect(container.querySelector(".chat-shimmer")?.textContent).toBe(
 			"Responding…",
 		);
@@ -68,26 +71,35 @@ describe("WindowMotion", () => {
 		expect(moving(container)).toBe(4);
 	});
 
-	it("brings a mark back into the breath all marks share", () => {
+	it("breathes on from the held ring, and later marks join that breath", () => {
 		const now = vi.spyOn(performance, "now").mockReturnValue(1_000);
-		const { container } = render(
+		const page = (marks: string[]) => (
 			<WindowMotion>
-				<ActivityDot activity="working" />
-			</WindowMotion>,
+				{marks.map((mark) => (
+					<ActivityDot key={mark} activity="working" />
+				))}
+			</WindowMotion>
 		);
-		const delay = () =>
-			container
-				.querySelector<HTMLElement>(".agent-status-dot")
-				?.style.getPropertyValue("--agent-status-breath-delay");
-		expect(delay()).toBe("-1000ms");
+		const { container, rerender } = render(page(["a", "b"]));
+		/** How far into a breath each mark started, in milliseconds. */
+		const starts = () =>
+			[...container.querySelectorAll<HTMLElement>(".agent-status-dot")].map(
+				(mark) =>
+					Math.abs(
+						Number.parseInt(
+							mark.style.getPropertyValue("--agent-status-breath-delay"),
+							10,
+						),
+					),
+			);
 		bringToFront(false);
-		now.mockReturnValue(3_800);
+		now.mockReturnValue(5_000);
 		bringToFront(true);
-		expect(delay()).toBe("-1000ms");
-		bringToFront(false);
-		now.mockReturnValue(4_000);
-		bringToFront(true);
-		expect(delay()).toBe("-1200ms");
+		// A breath begins where the ring was held: no jump.
+		expect(starts()).toEqual([0, 0]);
+		now.mockReturnValue(5_700);
+		rerender(page(["a", "b", "c"]));
+		expect(starts()).toEqual([0, 0, 700]);
 	});
 
 	it("draws again only what moves", () => {

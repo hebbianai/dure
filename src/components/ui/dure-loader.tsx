@@ -26,7 +26,7 @@ export function DureLoader({
 	decorative?: boolean;
 	className?: string;
 }) {
-	const moves = useContext(EndlessMotion);
+	const rests = useContext(EndlessMotion) === null;
 	const geometry = dureLoaderGeometry(size);
 	const style = {
 		"--dl-size": `${geometry.size}px`,
@@ -39,7 +39,7 @@ export function DureLoader({
 	return (
 		<span
 			{...accessibility}
-			data-still={moves ? undefined : ""}
+			data-still={rests ? "" : undefined}
 			className={cn("dure-loader", className)}
 			style={style}
 		>

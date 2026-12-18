@@ -1,4 +1,4 @@
-import { type ReactNode, useSyncExternalStore } from "react";
+import { type ReactNode, useMemo, useSyncExternalStore } from "react";
 import { EndlessMotion } from "@/components/ui/endless-motion";
 import {
 	currentWindowIsFocused,
@@ -20,7 +20,7 @@ export function WindowMotion({
 		subscribeCurrentWindowFocus,
 		currentWindowIsFocused,
 	);
-	return (
-		<EndlessMotion value={always || inFront}>{children}</EndlessMotion>
-	);
+	const moves = always || inFront;
+	const since = useMemo(() => (moves ? performance.now() : null), [moves]);
+	return <EndlessMotion value={since}>{children}</EndlessMotion>;
 }

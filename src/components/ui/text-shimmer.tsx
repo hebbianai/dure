@@ -27,7 +27,7 @@ export function TextShimmer({
 	children: string;
 }) {
 	const inView = useContext(ShimmerMoves);
-	const moves = useContext(EndlessMotion) && inView;
+	const moves = useContext(EndlessMotion) !== null && inView;
 	return (
 		<span className={cn(active && "chat-shimmer", className)} {...props}>
 			{children}

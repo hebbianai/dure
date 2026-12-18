@@ -13,7 +13,10 @@
    fades, the one ongoing motion besides the streaming shimmer (SOUL §5). It
    is a compositor-only animation (transform and opacity on a pseudo-element)
    that runs only while the state says working; agentBreathStyle locks its
-   phase to the document clock, and reduced motion stills it.
+   phase to one clock. A breath begins and ends at its fullest. Held (the
+   window is not in front, or reduced motion) the ring stays there, so working
+   differs from every other state by more than its green, and the breath goes
+   on from it without a jump.
    The rules sit in the components layer so a caller's size utilities
    (`size-[5px]`) still win. */
 @layer components {
@@ -52,14 +55,17 @@
     border-color: var(--agent-mark);
     background: linear-gradient(to top, var(--agent-mark) 50%, transparent 50%);
 }
-.agent-status-dot[data-agent-motion="breathe"]::after {
+.agent-status-dot:is([data-agent-motion="breathe"], [data-agent-motion="held"])::after {
     content: "";
     position: absolute;
     inset: -1px;
     border-radius: inherit;
     background: var(--agent-mark);
-    opacity: 0;
+    transform: scale(var(--agent-status-breath-scale));
+    opacity: var(--agent-status-breath);
     pointer-events: none;
+}
+.agent-status-dot[data-agent-motion="breathe"]::after {
     /* Period and phase come inline from agentBreathStyle, the one owner of
        the breath's timing. */
     animation: agent-status-breathe var(--agent-status-breath-period)
@@ -70,11 +76,7 @@
 }
 }
 @keyframes agent-status-breathe {
-    0%, 100% { transform: scale(1); opacity: 0; }
-    50% {
-        transform: scale(var(--agent-status-breath-scale));
-        opacity: var(--agent-status-breath);
-    }
+    50% { transform: scale(1); opacity: 0; }
 }
 @keyframes agent-status-pulse {
     50% { opacity: 0.5; }
@@ -82,4 +84,8 @@
 @media (prefers-reduced-motion: reduce) {
     .agent-status-dot[data-agent-motion="pulse"] { animation: none; }
     .agent-status-dot[data-agent-motion="breathe"]::after { animation: none; }
+}
+/* A soft ring is too faint for someone who asked for more contrast. */
+@media (prefers-contrast: more) {
+    .agent-status-dot { --agent-status-breath: 0.7; }
 }

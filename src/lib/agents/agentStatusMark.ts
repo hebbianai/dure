@@ -13,8 +13,11 @@ import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 type AgentStatusTone = "live" | "attention" | "danger" | "rest" | "neutral";
 
 /** `breathe` is the one ongoing motion, for work in progress; `pulse` is a
- *  transition that ends by itself. Reduced motion stills both. */
-type AgentStatusMotion = "breathe" | "pulse" | "still";
+ *  transition that ends by itself. `held` is a breath at rest: the ring stays
+ *  where a breath begins, so a working mark that can't move still differs from
+ *  the others by more than its colour. Reduced motion holds the breath and
+ *  stills the pulse. */
+type AgentStatusMotion = "breathe" | "held" | "pulse" | "still";
 
 export interface AgentStatusMark {
 	readonly tone: AgentStatusTone;
@@ -22,7 +25,7 @@ export interface AgentStatusMark {
 	 *  account is signed out; half says it is on its way, which keeps
 	 *  connecting apart from unknown when reduced motion stills its pulse. */
 	readonly fill: "solid" | "half" | "hollow";
-	readonly motion: AgentStatusMotion;
+	readonly motion: Exclude<AgentStatusMotion, "held">;
 	/** Whether the mark rides on an agent's glyph as a corner badge. A
 	 *  finished turn is the ordinary resting state and draws none. */
 	readonly onGlyph: boolean;
@@ -102,7 +105,7 @@ export const AGENT_STATUS_MARK: Readonly<
 /** The attributes an element carries to draw a state's mark with the
  *  shared stylesheet. Spread onto a React element, or set one by one. A
  *  `still` mark — a summary standing for several agents — keeps the colour
- *  and drops the motion. */
+ *  and drops the motion and the ring. A `held` one only waits to move on. */
 export interface AgentStatusMarkData {
 	readonly "data-agent-tone": AgentStatusTone;
 	readonly "data-agent-fill": AgentStatusMark["fill"];
@@ -111,25 +114,34 @@ export interface AgentStatusMarkData {
 
 export function agentStatusMarkData(
 	state: AgentDisplayState,
-	{ still = false }: { still?: boolean } = {},
+	{ still = false, held = false }: { still?: boolean; held?: boolean } = {},
 ): AgentStatusMarkData {
 	const mark = AGENT_STATUS_MARK[state];
 	return {
 		"data-agent-tone": mark.tone,
 		"data-agent-fill": mark.fill,
-		"data-agent-motion": still ? "still" : mark.motion,
+		"data-agent-motion": still
+			? "still"
+			: held
+				? HELD_MOTION[mark.motion]
+				: mark.motion,
 	};
 }
+
+/** What each motion becomes while nothing may move. */
+const HELD_MOTION: Readonly<Record<AgentStatusMark["motion"], AgentStatusMotion>> =
+	{ breathe: "held", pulse: "still", still: "still" };
 
 /** One breath of a working mark, in milliseconds. */
 export const AGENT_BREATH_MS = 2800;
 
-/** The inline style that locks a breathing mark to the document clock: its
- *  animation starts `nowMs % AGENT_BREATH_MS` into a breath, so a mark drawn
- *  at any moment joins the breath already under way. A list rebuilt on every
- *  poll then does not restart it, and every working mark breathes together.
- *  `nowMs` is the document timeline's time when the mark starts breathing
- *  (`performance.now()`). */
+/** The inline style that locks a breathing mark to a clock all marks share:
+ *  its animation starts `nowMs % AGENT_BREATH_MS` into a breath, so a mark
+ *  drawn at any moment joins the breath already under way. A list rebuilt on
+ *  every poll then does not restart it, and every working mark breathes
+ *  together. `nowMs` is the time when the mark starts breathing: the document
+ *  timeline's (`performance.now()`), or how long ago the window's marks, held
+ *  while it was behind, began to breathe again. */
 export function agentBreathStyle(nowMs: number): Record<string, string> {
 	return {
 		"--agent-status-breath-period": `${AGENT_BREATH_MS}ms`,

@@ -35,13 +35,18 @@ export function ActivityDot({
   decorative?: boolean;
   className?: string;
 }) {
-  const moves = useContext(EndlessMotion) && !still;
-  const data = activity && agentStatusMarkData(activity, { still: !moves });
+  const movesSince = useContext(EndlessMotion);
+  const data =
+    activity &&
+    agentStatusMarkData(activity, { still, held: movesSince === null });
   const breathing = data?.["data-agent-motion"] === "breathe";
   // Taken when the dot starts breathing, so a re-render keeps its phase.
   const breath = useMemo(
-    () => (breathing ? agentBreathStyle(performance.now()) : undefined),
-    [breathing],
+    () =>
+      breathing
+        ? agentBreathStyle(performance.now() - (movesSince ?? 0))
+        : undefined,
+    [breathing, movesSince],
   );
   const label = activity && !decorative ? activityLabel(activity) : undefined;
   return (
