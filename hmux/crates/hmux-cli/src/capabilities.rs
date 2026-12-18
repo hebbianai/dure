@@ -17,9 +17,9 @@ pub(crate) const CLI_CAPABILITIES: &[&str] = &[
     "managed_interactive_attach_v1",
     #[cfg(unix)]
     "ssh_managed_interactive_attach_v1",
-    // `remote-managed-attach --host-key-alias`.
+    // `remote-managed-attach --ssh-config-alias`.
     #[cfg(unix)]
-    "ssh_managed_interactive_attach_host_key_alias_v1",
+    "ssh_managed_interactive_attach_route_v1",
     // `ssh-route-stdio`, an SSH config alias's route as a ProxyCommand.
     #[cfg(unix)]
     ssh_route_stdio::CAPABILITY,
@@ -163,7 +163,7 @@ mod tests {
         const UNIX_ONLY: &[&str] = &[
             "managed_interactive_attach_v1",
             "ssh_managed_interactive_attach_v1",
-            "ssh_managed_interactive_attach_host_key_alias_v1",
+            "ssh_managed_interactive_attach_route_v1",
             "ssh_route_stdio_v1",
             "local_state_gc_v1",
             "local_state_gc_all_eligible_v1",

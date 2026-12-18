@@ -643,15 +643,16 @@ pub(crate) async fn connect_authenticated(
     Ok(session)
 }
 
-/// Refuses the machine that presented `fingerprint` where an alias leads
+/// Refuses the machine that presented `fingerprint` where a Host's alias leads
 /// elsewhere than the Host was saved with, unless that is the saved machine.
-/// No login has been tried there yet.
+/// No login has been tried there yet. A route that takes only the way there
+/// ([`SshRoute::PinnedAlias`]) leaves the machine to the pinned keys.
 fn require_saved_machine(
     config: &SshExecConfig,
     destination: &Destination,
     fingerprint: &str,
 ) -> Result<(), SshTransportError> {
-    let Some(alias) = config.route.alias() else {
+    let SshRoute::ConfigAlias { alias, .. } = &config.route else {
         return Ok(());
     };
     let saved = Saved::of(config);
