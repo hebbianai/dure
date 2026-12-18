@@ -210,7 +210,137 @@ impl<S: AgentTimelineStore + 'static> ManagedProviderConnection for CodexTimelin
 
 #[cfg(test)]
 mod tests {
+    use dure_app::{AgentTimelineItemBodyV1, AgentTimelineMessageRoleV1, ProviderPermissionModeV1};
+    use futures_util::{SinkExt, StreamExt};
+    use serde_json::{Value, json};
+    use tokio::net::UnixListener;
+    use tokio_tungstenite::{accept_async, tungstenite::Message};
+
     use super::*;
+    use crate::timeline_bridge_test_support::{conversation_fixture, newest_page};
+
+    /// A Codex app-server that answers what a Chat launch asks, for each
+    /// connection: thread `thread-history` resumes in `cwd` and pages its
+    /// `turns` back in one page.
+    fn app_server(socket_path: &Path, cwd: &Path, turns: Value) -> tokio::task::JoinHandle<()> {
+        let listener = UnixListener::bind(socket_path).unwrap();
+        let cwd = cwd.to_string_lossy().into_owned();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let (cwd, turns) = (cwd.clone(), turns.clone());
+                tokio::spawn(async move {
+                    let mut socket = accept_async(stream).await.unwrap();
+                    while let Some(Ok(Message::Text(source))) = socket.next().await {
+                        let request: Value = serde_json::from_str(&source).unwrap();
+                        let Some(id) = request.get("id") else {
+                            continue;
+                        };
+                        let reply = match request["method"].as_str() {
+                            Some("initialize") => json!({ "id": id, "result": {} }),
+                            Some("account/read") => {
+                                json!({ "id": id, "result": { "account": { "type": "apiKey" } } })
+                            }
+                            Some("config/read") => json!({ "id": id, "result": { "config": {} } }),
+                            Some("thread/resume") => json!({ "id": id, "result": {
+                                "thread": { "id": "thread-history", "turns": [] },
+                                "cwd": cwd,
+                                "turnsBackwardsCursor": "provider-turn-1",
+                            }}),
+                            Some("thread/turns/list") => json!({ "id": id, "result": {
+                                "data": turns, "nextCursor": null,
+                            }}),
+                            _ => {
+                                json!({ "id": id, "error": { "code": -32601, "message": "unavailable" } })
+                            }
+                        };
+                        socket
+                            .send(Message::Text(reply.to_string().into()))
+                            .await
+                            .unwrap();
+                    }
+                });
+            }
+        })
+    }
+
+    fn turn(answer: &str) -> Value {
+        json!({
+            "id": "provider-turn-1",
+            "status": "completed",
+            "startedAt": 1,
+            "completedAt": 2,
+            "items": [
+                {
+                    "type": "userMessage",
+                    "id": "history-user-1",
+                    "content": [{ "text": "Prompt 1" }],
+                },
+                { "type": "agentMessage", "id": "history-answer-1", "text": answer },
+            ],
+        })
+    }
+
+    /// A Chat launch resumes a conversation whose stored answer differs from
+    /// Codex's snapshot of it, as one a reattach in the middle of a turn
+    /// stored twice (#2467). It keeps the answer as the timeline showed it;
+    /// before, the launch failed on every attempt, so a restart parked the
+    /// Agent for repair and each repair failed the same way.
+    #[tokio::test]
+    async fn a_launch_resumes_a_conversation_whose_stored_answer_differs_from_codex() {
+        let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
+        let socket_path = temporary.path().join("app.sock");
+        let server = app_server(&socket_path, temporary.path(), json!([turn("Answer 1")]));
+        let settings = ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None);
+        let (client, incoming) = JsonRpcSocketClient::connect(&socket_path).await.unwrap();
+        let earlier = CodexTimelineBridge::new(
+            binding.clone(),
+            client,
+            "thread-history".into(),
+            None,
+            settings.clone(),
+            Arc::clone(&service),
+        )
+        .await
+        .unwrap();
+        earlier
+            .reconcile_history(json!({
+                "thread": { "id": "thread-history", "turns": [turn("Answer 1Answer 1")] },
+            }))
+            .await
+            .unwrap();
+        drop((earlier, incoming));
+
+        let attached = attach(
+            &binding,
+            &socket_path,
+            temporary.path(),
+            None,
+            &settings,
+            Arc::clone(&service),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            attached.binding.provider_conversation_ref.as_deref(),
+            Some("thread-history")
+        );
+        let answers = newest_page(&service, &binding)
+            .await
+            .rows
+            .into_iter()
+            .filter_map(|row| match row.item.body {
+                AgentTimelineItemBodyV1::Message {
+                    role: AgentTimelineMessageRoleV1::Assistant,
+                    markdown,
+                } => Some(markdown),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(answers, ["Answer 1Answer 1"]);
+        attached.handler.abort();
+        server.abort();
+    }
 
     #[test]
     fn thread_config_gives_tool_shells_the_agent_id_and_the_mcp_server_its_home() {
