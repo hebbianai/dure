@@ -9,6 +9,8 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { acquireAccountOverlayLock, holdingClaudeSharedState } from "./account-overlay-lock.mjs";
+import { CODEX_MARK, withoutCodexBlock } from "./codex-dure-server.mjs";
+import { keepSettingsCopy, SETTINGS_COPY } from "./kept-settings-copy.mjs";
 import {
   isLifecycleHook,
   LIFECYCLE_SCRIPT,
@@ -17,14 +19,18 @@ import {
   RECEIPT,
   relayEntryLayout,
   removeClaudeServer,
-  removeCodexServer,
   removeHooks,
 } from "./orchestration-integration-entries.mjs";
 
 /** Between a payload's name and the process that set it aside to delete it. */
 const SET_ASIDE = ".remove-";
+/** Between a file's name and the process that writes a new one beside it. */
+const UNFINISHED = ".next-";
+const PROCESS_AND_ID = /^(\d+)-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 /** A provider that writes its settings while Dure does: read them again. */
 const WRITE_ATTEMPTS = 3;
+/** How many files an error names; a remote answer has room for about this. */
+const NAMED_FILES = 3;
 
 /**
  * Checks everything an uninstall of one provider changes and changes nothing:
@@ -40,101 +46,114 @@ export function prepareIntegrationRemoval({ target, global, dureHome, timeoutMs 
   // A folder of its own or a project has no copies, and its receipt, also one
   // that was set aside, is what says that Dure was installed there.
   const everywhere = global && !target.staged;
-  const files = [];
-  if (payload || everywhere) {
-    const edits = entryEdits(target, installRoots, payload?.receipt);
-    files.push(...edits.map(([file, edit]) => ({ file, edit })));
-    for (const account of everywhere ? accountFolders(dureHome, target.provider) : []) {
-      const folder = path.join(dureHome, "accounts", account);
-      files.push(...edits.map(([file, edit]) => ({ account, file: path.join(folder, path.basename(file)), edit })));
-    }
-  }
-  const changes = changeable(files, payload);
+  const settings = () => (payload || everywhere ? settingsFiles(target, installRoots, payload, everywhere && dureHome) : []);
+  assertChangeable(settings(), target, payload);
 
   const remove = () => {
-    removeFromHome(target, payload, changes.filter(({ account }) => account === undefined));
-    removeFromCopies(dureHome, timeoutMs, changes.filter(({ account }) => account !== undefined));
+    // Looked up again: a launch can have written here since the check.
+    const files = settings();
+    removeFromHome(target, payload, files.filter(({ account }) => account === undefined));
+    removeFromCopies(dureHome, timeoutMs, files.filter(({ account }) => account !== undefined));
+    for (const { file } of files) removeUnfinished(file);
   };
   return () => {
-    if (payload || changes.length > 0) {
-      const shared = everywhere && target.adapter.nativeConfig === "claude-json";
-      if (shared) holdingClaudeSharedState({ dureHome, timeoutMs }, remove);
-      else remove();
-    }
+    if (everywhere && target.adapter.nativeConfig === "claude-json") holdingClaudeSharedState({ dureHome, timeoutMs }, remove);
+    else remove();
     for (const left of setAsidePayloads(target)) fs.rmSync(left, { recursive: true, force: true });
   };
 }
 
-/** The provider's two settings files, each with what takes Dure's entries out
- * of its content. */
-function entryEdits(target, installRoots, receipt) {
+/** The provider's two settings files, of the person and of every account in
+ * `dureHome`, each with what takes Dure's entries out of its content. */
+function settingsFiles(target, installRoots, payload, dureHome) {
+  const { provider, adapter } = target;
   const ownsServer = (entry) =>
-    relayEntryLayout(entry)?.provider === target.provider ||
+    relayEntryLayout(entry)?.provider === provider ||
     installRoots.some((root) => entry?.args?.[0] === path.join(root, MCP_SERVER_SCRIPT));
   const ownsHook = (command) =>
-    isLifecycleHook(command, installRoots) || (receipt !== undefined && command === receipt.lifecycleCommand);
+    isLifecycleHook(command, installRoots) || (payload !== null && command === payload.receipt.lifecycleCommand);
   const withoutServer = target.staged
     ? () => "" // the whole file is Dure's
     : {
         "claude-json": (content) => editJson(content, (settings) => removeClaudeServer(settings, ownsServer)),
-        "codex-toml": (content) => removeCodexServer(content, ownsServer),
-      }[target.adapter.nativeConfig];
+        "codex-toml": (content) => withoutCodexBlock(content, ownsServer),
+      }[adapter.nativeConfig];
+  const withoutHook = (content) => editJson(content, (settings) => removeHooks(settings, ownsHook));
+  const config = path.resolve(target.nativeConfigPath);
+  const hooks = path.resolve(target.hookPath);
   return [
-    [path.resolve(target.nativeConfigPath), withoutServer],
-    [path.resolve(target.hookPath), (content) => editJson(content, (settings) => removeHooks(settings, ownsHook))],
+    { file: config, edit: withoutServer, keepsCopy: !target.staged && adapter.nativeConfig === "codex-toml" },
+    { file: hooks, edit: withoutHook },
+    ...(dureHome ? accountFolders(dureHome, provider) : []).flatMap((account) => {
+      const inAccount = (file) => path.join(dureHome, "accounts", account, path.basename(file));
+      return [
+        { account, file: inAccount(config), edit: withoutServer },
+        { account, file: inAccount(hooks), edit: withoutHook },
+      ];
+    }),
   ];
 }
 
-/** The files among `files` that hold Dure's entries. Throws when one of them,
- * or the payload, can't be changed. */
-function changeable(files, payload) {
+function assertChangeable(files, target, payload) {
   const refused = [];
   const check = (location, test) => {
     try {
-      return test();
+      test();
     } catch (error) {
       refused.push(`${location} (${error.message})`);
-      return false;
     }
   };
-  const changes = files.filter(({ file, edit }) => check(file, () => readEntries(file, edit) !== null));
-  if (payload) check(payload.root, () => assertWritable(path.dirname(payload.root)) ?? true);
-  if (refused.length === 0) return changes;
+  for (const { file, edit } of files) check(file, () => readEntries(file, edit));
+  if (payload) {
+    check(payload.root, () => assertWritable(path.dirname(payload.root)));
+    const skill = installedSkill(target, payload);
+    if (skill) check(skill, () => assertReplaceable(skill));
+  }
+  if (refused.length === 0) return;
   throw new Error(
-    `nothing was removed: Dure's integration can't be taken out of ${refused.join(", ")}. Run the command again once it can`,
+    `nothing was removed: Dure's integration can't be taken out of ${listed(refused)}. Run the command again once it can`,
   );
 }
 
-function removeFromHome(target, payload, changes) {
-  const written = [];
-  const skill = path.join(target.skillRoot, "SKILL.md");
+function removeFromHome(target, payload, files) {
+  const undo = [];
   try {
-    for (const { file, edit } of changes) {
-      const before = replaceEntries(file, edit);
-      if (before) written.push({ file, ...before });
+    for (const { file, edit, keepsCopy } of files) {
+      const change = replaceEntries(file, edit, () => keepsCopy && keepSettingsCopy(file));
+      // A newer file than Dure's is the provider's, and stays.
+      if (change) undo.push(() => writeWhole(file, change.before, change.mode, () => holds(file, change.after)));
     }
     if (!payload) return;
-    if (isInstalledSkill(target.skillRoot, skill, payload.root)) {
-      const before = { file: skill, bytes: fs.readFileSync(skill), mode: fs.statSync(skill).mode & 0o7777 };
+    const skill = installedSkill(target, payload);
+    if (skill) {
+      const [before, mode] = [fs.readFileSync(skill), fs.statSync(skill).mode & 0o7777];
       fs.rmSync(skill);
-      written.push(before);
+      undo.push(() => writeWhole(skill, before, mode, () => !fs.existsSync(skill)));
     }
     // While the receipt is in its place, an uninstall that is cut short starts
     // over; once it is set aside, only deleting it is left.
-    if (payload.root === payload.receipt.installRoot) {
-      fs.renameSync(payload.root, `${payload.root}${SET_ASIDE}${process.pid}-${crypto.randomUUID()}`);
-    }
+    if (payload.root === payload.receipt.installRoot) setAside(payload.root);
   } catch (error) {
-    for (const { file, bytes, mode } of written) writeWhole(file, bytes, mode, () => true);
+    for (const putBack of undo.reverse()) putBack();
     throw error;
   }
   if (fs.existsSync(target.skillRoot) && fs.readdirSync(target.skillRoot).length === 0) fs.rmdirSync(target.skillRoot);
 }
 
-function removeFromCopies(dureHome, timeoutMs, changes) {
+function setAside(root) {
+  try {
+    fs.renameSync(root, `${root}${SET_ASIDE}${process.pid}-${crypto.randomUUID()}`);
+  } catch (error) {
+    // Another uninstall got there first.
+    if (error?.code !== "ENOENT" || fs.existsSync(root)) throw error;
+  }
+}
+
+function removeFromCopies(dureHome, timeoutMs, files) {
   const failed = [];
-  for (const { account, file, edit } of changes) {
+  for (const { account, file, edit } of files) {
     try {
+      if (readEntries(file, edit) === null) continue;
       const release = acquireAccountOverlayLock({ dureHome, name: account, label: `account ${account}`, timeoutMs });
       try {
         replaceEntries(file, edit);
@@ -146,7 +165,7 @@ function removeFromCopies(dureHome, timeoutMs, changes) {
     }
   }
   if (failed.length > 0) {
-    throw new Error(`Dure's entries are still in ${failed.join(", ")}. Run the command again to finish`);
+    throw new Error(`Dure's entries are still in ${listed(failed)}. Run the command again to finish`);
   }
 }
 
@@ -179,9 +198,32 @@ function setAsidePayloads(target) {
   if (!fs.existsSync(folder)) return [];
   return fs
     .readdirSync(folder, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && entry.name.startsWith(prefix))
-    .filter(({ name }) => /^\d+-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(name.slice(prefix.length)))
+    .filter((entry) => entry.isDirectory() && entry.name.startsWith(prefix) && PROCESS_AND_ID.test(entry.name.slice(prefix.length)))
     .map(({ name }) => path.join(folder, name));
+}
+
+/** Deletes the new file a process was killed beside `file` before it could put
+ * it in its place: it holds the person's settings. One whose process still runs
+ * is being written. */
+function removeUnfinished(file) {
+  const folder = path.dirname(file);
+  if (!fs.existsSync(folder)) return;
+  for (const name of fs.readdirSync(folder)) {
+    const [written, id = ""] = name.split(UNFINISHED);
+    const [, pid] = PROCESS_AND_ID.exec(id) ?? [];
+    const own = `.${path.basename(file)}`;
+    if (pid === undefined || (written !== own && !written.startsWith(`${own}${SETTINGS_COPY}`)) || isRunning(Number(pid))) continue;
+    fs.rmSync(path.join(folder, name), { force: true });
+  }
+}
+
+function isRunning(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code !== "ESRCH";
+  }
 }
 
 /** The install root by the path Dure uses and by the one an install resolved it
@@ -208,15 +250,17 @@ function accountFolders(dureHome, provider) {
     .sort();
 }
 
-const isInstalledSkill = (folder, skill, payloadRoot) => {
-  const installed = path.join(payloadRoot, "SKILL.md");
-  return (
-    fs.lstatSync(folder, { throwIfNoEntry: false })?.isDirectory() === true &&
+/** The skill file an install wrote, or null when it isn't there as it was. */
+function installedSkill(target, payload) {
+  const skill = path.join(target.skillRoot, "SKILL.md");
+  const installed = path.join(payload.root, "SKILL.md");
+  const isThere =
+    fs.lstatSync(target.skillRoot, { throwIfNoEntry: false })?.isDirectory() === true &&
     fs.lstatSync(skill, { throwIfNoEntry: false })?.isFile() === true &&
     fs.existsSync(installed) &&
-    fs.readFileSync(skill).equals(fs.readFileSync(installed))
-  );
-};
+    holds(skill, fs.readFileSync(installed));
+  return isThere ? skill : null;
+}
 
 /** What `file` holds, and holds without Dure's entries, or null when there are
  * none. One that doesn't name the integration is the person's alone, whatever
@@ -224,27 +268,40 @@ const isInstalledSkill = (folder, skill, payloadRoot) => {
 function readEntries(file, edit) {
   const found = fs.statSync(file, { throwIfNoEntry: false });
   if (!found?.isFile()) return null;
-  const bytes = fs.readFileSync(file);
-  if (!bytes.includes(MCP_NAME) && !bytes.includes(LIFECYCLE_SCRIPT)) return null;
-  const content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  const before = fs.readFileSync(file);
+  if (![MCP_NAME, LIFECYCLE_SCRIPT, CODEX_MARK].some((name) => before.includes(name))) return null;
+  const content = before.toString("utf8");
+  if (!Buffer.from(content).equals(before)) throw new Error("it is not UTF-8 text");
   const next = edit(content);
   if (next === content) return null;
   if (fs.lstatSync(file).isSymbolicLink()) throw new Error("it is a link");
   if (process.getuid && found.uid !== process.getuid()) throw new Error("it belongs to another user");
-  assertWritable(path.dirname(file));
-  return { bytes, next, mode: found.mode & 0o7777 };
+  assertReplaceable(file);
+  return { before, after: Buffer.from(next), mode: found.mode & 0o7777 };
 }
 
+const holds = (file, bytes) => fs.existsSync(file) && fs.readFileSync(file).equals(bytes);
 const assertWritable = (folder) => fs.accessSync(folder, fs.constants.W_OK | fs.constants.X_OK);
 
-/** Takes Dure's entries out of `file`. Returns what it held, or null when there
- * was nothing to take out. */
-function replaceEntries(file, edit) {
+function assertReplaceable(file) {
+  assertWritable(path.dirname(file));
+  try {
+    fs.closeSync(fs.openSync(file, "r+"));
+  } catch (error) {
+    // A read-only file can be replaced; one the system locks can't.
+    if (error?.code === "EPERM") throw new Error("it is locked");
+    if (error?.code !== "EACCES") throw error;
+  }
+}
+
+/** Takes Dure's entries out of `file` after `first`. Returns the change, or null
+ * when there was nothing to take out. */
+function replaceEntries(file, edit, first = () => {}) {
   for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt += 1) {
-    const read = readEntries(file, edit);
-    if (read === null) return null;
-    const unchanged = () => fs.readFileSync(file).equals(read.bytes);
-    if (writeWhole(file, read.next, read.mode, unchanged)) return { bytes: read.bytes, mode: read.mode };
+    const change = readEntries(file, edit);
+    if (change === null) return null;
+    first();
+    if (writeWhole(file, change.after, change.mode, () => holds(file, change.before))) return change;
   }
   throw new Error("it kept changing");
 }
@@ -252,7 +309,10 @@ function replaceEntries(file, edit) {
 /** Writes a new file beside `file` and puts it in its place if `isCurrent`
  * still holds then. Returns whether it did. */
 function writeWhole(file, content, mode, isCurrent) {
-  const temporary = path.join(path.dirname(file), `.${path.basename(file)}.next-${process.pid}-${crypto.randomUUID()}`);
+  const temporary = path.join(
+    path.dirname(file),
+    `.${path.basename(file)}${UNFINISHED}${process.pid}-${crypto.randomUUID()}`,
+  );
   try {
     const descriptor = fs.openSync(temporary, "wx", 0o600);
     try {
@@ -269,6 +329,11 @@ function writeWhole(file, content, mode, isCurrent) {
     fs.rmSync(temporary, { force: true });
   }
 }
+
+const listed = (files) =>
+  files.length <= NAMED_FILES
+    ? files.join(", ")
+    : `${files.slice(0, NAMED_FILES).join(", ")} and ${files.length - NAMED_FILES} more`;
 
 /** `content` as `change` leaves it, or `content` itself when it changed none. */
 function editJson(content, change) {

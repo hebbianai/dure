@@ -2,8 +2,9 @@
 // sets. A provider's settings are the person's: Dure takes its own lines out
 // and leaves every other byte, which parsing and writing the document again
 // would not. A document that can't be read to its end throws, so nothing is
-// ever cut out of one Dure doesn't understand. A key set twice and a date that
-// doesn't exist are read: they don't change where a statement ends.
+// ever cut out of one Dure doesn't understand. A date that doesn't exist and a
+// table set both by its header and by keys are read: they don't change where a
+// statement ends.
 
 const BARE_KEY = /[A-Za-z0-9_-]+/y;
 const SPACE = /[ \t]*/y;
@@ -146,35 +147,60 @@ class Reader {
 /**
  * The tables of `content` in order, each with the `path` its header names, the
  * lines from its header at `start` to the last statement in it at `end`, the
- * `keys` its statements set, each a path below it, and the `values` set directly
- * in it: strings and arrays of strings as they are, anything else as a marker
- * that equals nothing. What comes before the first header has the path `[]`. Comments after a table's last statement are in
- * none, as they can be about the next one. Throws when the document can't be
- * read.
+ * `header` line itself and its `statements`. What comes before the first header
+ * has the path `[]` and an empty header. A statement has the lines from `start` to `end`, the `path` it sets below its
+ * table and the `value`: strings and arrays of strings as they are, anything
+ * else as a marker that equals nothing. The `comments` are the lines that hold
+ * only one, with their `text`; the ones after a table's last statement are in no
+ * table, as they can be about the next one. Throws when the document can't be
+ * read, or sets a table or a key twice.
  */
-export function tomlTables(content) {
+export function tomlStatements(content) {
   const reader = new Reader(content);
-  const tables = [{ path: [], start: 0, end: 0, keys: [], values: new Map() }];
+  const tables = [{ path: [], start: 0, end: 0, header: { start: 0, end: 0 }, statements: [] }];
+  const comments = [];
+  const headers = new Set();
+  let keys = new Set();
+  const once = (seen, path) => {
+    const name = path.map((part) => JSON.stringify(part)).join(".");
+    if (seen.has(name)) reader.fail();
+    seen.add(name);
+    return name;
+  };
   while (reader.at < content.length) {
     const start = reader.at;
     reader.take(SPACE);
-    const blank = /[#\r\n]/.test(content[reader.at] ?? "\n");
-    if (reader.skip("[")) {
+    const text = reader.take(COMMENT);
+    if (text !== null) {
+      reader.endOfLine();
+      comments.push({ text: text.trimEnd(), start, end: reader.at });
+    } else if (reader.skip("[")) {
       const list = reader.skip("[");
       const path = reader.key();
       reader.expect(list ? "]]" : "]");
-      tables.push({ path, start, end: start, keys: [], values: new Map() });
-    } else if (!blank) {
+      if (list) {
+        // Each entry of a list has tables of its own below it.
+        const below = `${path.map((part) => JSON.stringify(part)).join(".")}.`;
+        for (const name of headers) if (name.startsWith(below)) headers.delete(name);
+      } else {
+        once(headers, path);
+      }
+      keys = new Set();
+      reader.endOfLine();
+      tables.push({ path, start, end: reader.at, header: { start, end: reader.at }, statements: [] });
+    } else if (/^[^\r\n]/.test(content[reader.at] ?? "")) {
       const path = reader.key();
       reader.expect("=");
       reader.take(SPACE);
       const value = reader.value();
+      once(keys, path);
+      reader.endOfLine();
       const table = tables.at(-1);
-      table.keys.push(path);
-      if (path.length === 1) table.values.set(path[0], value);
+      table.statements.push({ path, value, start, end: reader.at });
+      table.end = reader.at;
+    } else {
+      reader.endOfLine();
     }
-    reader.endOfLine();
-    if (!blank) tables.at(-1).end = reader.at;
   }
-  return tables;
+  return { tables, comments };
 }

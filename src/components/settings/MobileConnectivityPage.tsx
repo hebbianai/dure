@@ -56,6 +56,7 @@ import {
 	type QrMatrix,
 	homeDir,
 	hubCodeWithdraw,
+	hubConnectionOn,
 	hubDeviceRevoke,
 	hubDevices,
 	hubPairingOffer,
@@ -385,6 +386,9 @@ export function MobileConnectivityPage() {
 		<>
 			<PageTitle title={t("settings.mobilePairing.title")} desc={t("settings.mobile.subtitle")}>
 				{body !== "notice" && <PushServiceNote route={host.route} />}
+				{body !== "notice" && loaded && !readError && devices.length === 0 && !offer && (
+					<ConnectionOffNote route={host.route} />
+				)}
 			</PageTitle>
 			{host.notice && <PhoneConnectionNotice notice={host.notice} />}
 			{body !== "notice" && body !== "readFailed" && (error ?? readError) && (
@@ -539,6 +543,40 @@ function PushServiceNote({ route }: { route: string }) {
 	) : (
 		<p className="text-sm text-muted-foreground">{sentence}</p>
 	);
+}
+
+/** How often the line below reads the connection, while no phone is paired and
+ *  this page is open. */
+const CONNECTION_READ_MS = 5_000;
+
+/**
+ * One quiet line while the phone connection is off. Read from the connection
+ * itself, not from the empty list: it outlives the last phone by a moment, and
+ * a pairing turns it on before there is a phone.
+ */
+function ConnectionOffNote({ route }: { route: string }) {
+	const [off, setOff] = useState(false);
+	useEffect(() => {
+		let alive = true;
+		const read = () =>
+			hubConnectionOn().then(
+				(on) => {
+					if (alive) setOff(!on);
+				},
+				// A note only: without an answer the page says nothing of it.
+				() => {
+					if (alive) setOff(false);
+				},
+			);
+		void read();
+		const reading = setInterval(() => void read(), CONNECTION_READ_MS);
+		return () => {
+			alive = false;
+			clearInterval(reading);
+		};
+	}, [route]);
+	if (!off) return null;
+	return <p className="text-sm text-muted-foreground">{t("settings.mobile.connectionOff")}</p>;
 }
 
 /** 시안의 "1/2" — 단계 수를 세는 줄. */

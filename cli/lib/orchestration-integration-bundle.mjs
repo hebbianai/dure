@@ -93,7 +93,9 @@ export const ORCHESTRATION_DELIVERY_INSTALLER_NAMES = Object.freeze([
   "orchestration-integration-removal.mjs",
   "orchestration-integration-entries.mjs",
   "account-overlay-lock.mjs",
+  "codex-dure-server.mjs",
   "toml-statements.mjs",
+  "kept-settings-copy.mjs",
   "orchestration-integration-bundle.mjs",
   "orchestration-launch-integration.mjs",
 ]);

@@ -1,16 +1,14 @@
 // Dure's entries in a provider's own settings: how to know them among the
 // person's, and how to take them out again. The same entries are in the
 // person's home and in each account's copy of it, so one module reads both.
+// codex-dure-server.mjs does it for the server in a Codex config.
 import path from "node:path";
-import { tomlTables } from "./toml-statements.mjs";
 
 /** The file, beside the payload, that says what an install put there. */
 export const RECEIPT = "install-receipt.json";
 export const MCP_NAME = "dure-orchestration";
 export const MCP_SERVER_SCRIPT = "orchestration-mcp-server.mjs";
 export const LIFECYCLE_SCRIPT = "orchestration-lifecycle.mjs";
-export const CODEX_BLOCK_BEGIN = "# BEGIN DURE ORCHESTRATION MCP";
-export const CODEX_BLOCK_END = "# END DURE ORCHESTRATION MCP";
 
 /** The parts of an entry that starts the relay of an installed release, or
  * null for any other entry. */
@@ -64,11 +62,17 @@ export function lifecycleHookCommand(runtimeExecutable, lifecycleScript) {
   return `${shellQuote(runtimeExecutable)} ${lifecycleHookArguments(lifecycleScript)}`;
 }
 
+/** One word of a shell command as shellQuote writes it. */
+const QUOTED_WORD = /^'(?:[^']|'"'"')*'$/;
+
 /** The hook of the integration in one of `installRoots`, whichever Node an
- * install or update named for it. */
+ * install or update named for it, and nothing a person put in front of it. */
 export const isLifecycleHook = (command, installRoots) =>
   typeof command === "string" &&
-  installRoots.some((root) => command.endsWith(` ${lifecycleHookArguments(path.join(root, LIFECYCLE_SCRIPT))}`));
+  installRoots.some((root) => {
+    const rest = ` ${lifecycleHookArguments(path.join(root, LIFECYCLE_SCRIPT))}`;
+    return command.endsWith(rest) && QUOTED_WORD.test(command.slice(0, -rest.length));
+  });
 
 const lifecycleHookArguments = (script) => `${shellQuote(script)} --event session_start`;
 
@@ -94,52 +98,6 @@ export function removeClaudeServer(settings, isOwned) {
   delete servers[MCP_NAME];
   if (Object.keys(servers).length === 0) delete settings.mcpServers;
   return true;
-}
-
-export function extractCodexBlock(content) {
-  const begin = content.indexOf(CODEX_BLOCK_BEGIN);
-  const end = content.indexOf(CODEX_BLOCK_END);
-  if (begin === -1 && end === -1) return null;
-  if (
-    begin === -1 ||
-    end < begin ||
-    content.indexOf(CODEX_BLOCK_BEGIN, begin + 1) !== -1 ||
-    content.indexOf(CODEX_BLOCK_END, end + 1) !== -1
-  ) {
-    throw new Error("Codex orchestration MCP block is invalid");
-  }
-  return content.slice(begin, end + CODEX_BLOCK_END.length);
-}
-
-const namesServer = ([group, name]) => group === "mcp_servers" && name === MCP_NAME;
-
-/**
- * `content` without Dure's server: the block an install marks, or the plain
- * table the app leaves in an account's copy when it writes that without its
- * comments, if `isOwned` says so. Codex keeps what a person allowed for the
- * server's tools in tables below it and refuses to start when those are there
- * without a server, so they go with it, and so do ones left over from an
- * earlier removal. Returns `content` itself when there is nothing to take out.
- */
-export function removeCodexServer(content, isOwned) {
-  const block = extractCodexBlock(content);
-  let rest = block === null ? content : content.replace(block, "");
-  const all = tomlTables(rest);
-  const tables = all.filter(({ path }) => namesServer(path));
-  const server = tables.find((table) => table.path.length === 2);
-  // A person can also write a server as keys of the table above it.
-  const byKeys = all.some((table) => !namesServer(table.path) && table.keys.some((key) => namesServer([...table.path, ...key])));
-  const owned = server
-    ? isOwned({ type: "stdio", command: server.values.get("command"), args: server.values.get("args") })
-    : tables.length > 0 && !byKeys;
-  if (block === null && !owned) return content;
-  if (owned) {
-    for (const { start, end } of tables.reverse()) {
-      rest = rest.slice(0, start) + rest.slice(end).replace(/^(?:[ \t]*\r?\n)+/, "");
-    }
-  }
-  const without = rest.trim();
-  return without ? `${without}\n` : "";
 }
 
 function shellQuote(value) {

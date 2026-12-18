@@ -60,6 +60,12 @@ const KEY: &str = "hub-certificate-key.der";
 const SERVER_ID: &str = "hub-server-id";
 const DEVICES: &str = "hub-devices.json";
 const RECORD: &str = "hub-autostart.json";
+/// Beside the record: there was no phone when this home's list was last read.
+/// Then a list that is gone, or can't be read, holds none either, and what was
+/// turned off with the last phone stays off (#2485). A file of its own: an older
+/// backend refuses a record with a field it doesn't know.
+const NO_PHONE: &str = "hub-no-phone.json";
+const NO_PHONE_VERSION: u16 = 1;
 /// Beside the home: the fingerprints of the identities Start over set aside
 /// here. Only these prove that a team organization this device founded at
 /// another identity was hosted by this home once (#1422).
@@ -95,7 +101,8 @@ pub(crate) struct HostLock {
 #[serde(deny_unknown_fields)]
 pub(crate) struct HostRecord {
     pub(crate) hub_autostart_version: u16,
-    /// The relay to register with, while the person keeps it on.
+    /// The relay to register with, from the first pairing on. Its link runs while
+    /// a phone may come.
     pub(crate) relay_endpoint: Option<String>,
     /// The app channel whose identity this is, the one that may later attach
     /// to the hub as its screen; [`HOST_OWNER`] for a full Host's own hub.
@@ -505,6 +512,28 @@ impl HubHome {
             fs::remove_dir_all(&path)?;
         }
         ensure_owner_subdirectory(&self.dure_home, name)
+    }
+
+    /// Whether this home notes that it had no phone ([`NO_PHONE`]).
+    pub(crate) fn notes_no_phone(&self) -> bool {
+        fs::symlink_metadata(self.directory().join(NO_PHONE)).is_ok()
+    }
+
+    /// Note that this home has no phone, or that it has one.
+    pub(crate) fn note_no_phone(
+        &self,
+        _lock: &HostLock,
+        no_phone: bool,
+    ) -> Result<(), ControlPlaneError> {
+        let note = self.directory().join(NO_PHONE);
+        if no_phone {
+            let said = serde_json::json!({ "no_phone_version": NO_PHONE_VERSION });
+            return private_record::write(&note, &said);
+        }
+        match fs::remove_file(&note) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.into()),
+            _ => Ok(()),
+        }
     }
 
     /// Remember the relay this host registers with, or that it is off. The

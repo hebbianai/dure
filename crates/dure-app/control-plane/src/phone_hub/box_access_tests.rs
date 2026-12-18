@@ -41,7 +41,9 @@ fn servers(host: &str) -> SidebarLayout {
 }
 
 fn file(dure_home: &Path) -> PathBuf {
-    dure_home.join("phone-hub").join(kept_boxes::FILE)
+    dure_home
+        .join("phone-hub")
+        .join(<Vec<dure_phone_hub::box_access::BoxAccess> as kept_file::Kept>::FILE)
 }
 
 /// Publish `sidebar` from `screen` and wait until the hub took it.
@@ -224,7 +226,11 @@ async fn a_broken_home_is_left_without_how_servers_are_reached() {
             operation(&service, START_OVER, start_over.clone()).await;
             let aside = dure_home.path().join("phone-hub.broken-1");
             assert!(aside.join("hub-devices.json").exists());
-            assert!(!aside.join(kept_boxes::FILE).exists());
+            assert!(
+                !aside
+                    .join(<Vec<dure_phone_hub::box_access::BoxAccess> as kept_file::Kept>::FILE)
+                    .exists()
+            );
         } else {
             off(&service).await.unwrap();
         }
@@ -273,10 +279,10 @@ async fn it_goes_with_the_last_phone() {
     assert!(file(dure_home.path()).exists(), "a phone is left");
     let revoked = device(&service, REVOKE, &last["deviceId"]).await;
     assert_eq!(revoked["revoked"], true);
-    assert!(boxes.boxes().is_empty());
+    assert!(boxes.value().is_empty());
     assert!(!file(dure_home.path()).exists());
     publish(&service, &screen, servers("gate.invalid")).await;
-    assert!(boxes.boxes().is_empty());
+    assert!(boxes.value().is_empty());
     assert!(!file(dure_home.path()).exists());
     service.shutdown().await;
 }
@@ -364,7 +370,7 @@ async fn a_full_hosts_own_hub_keeps_none() {
     let next = hosting(dure_home.path()).await;
     let boxes = next.kept_boxes().await.unwrap();
     boxes.flush();
-    assert!(boxes.boxes().is_empty());
+    assert!(boxes.value().is_empty());
     assert!(!file(dure_home.path()).exists());
     next.shutdown().await;
 }

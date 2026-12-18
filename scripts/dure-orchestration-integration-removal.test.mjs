@@ -13,6 +13,7 @@ const NAME = "dure-orchestration";
 const roots = [];
 
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
 });
 
@@ -189,7 +190,7 @@ describe.skipIf(process.platform === "win32")("dure integration uninstall and ea
   it.each([
     ["isn't valid JSON", "claude", ".claude.json", (text) => `${text}token-secret`, /is not valid JSON/],
     ["isn't valid TOML", "codex", "config.toml", (text) => `${text}token = "secret\n`, /line \d+ is not valid TOML/],
-    ["isn't text", "codex", "hooks.json", (text) => Buffer.concat([Buffer.from(text), Buffer.from([0xff])]), /not valid/],
+    ["isn't text", "codex", "hooks.json", (text) => Buffer.concat([Buffer.from(text), Buffer.from([0xff])]), /not UTF-8 text/],
   ])("removes nothing at all when a copy %s", (_what, provider, name, damage, reason) => {
     const person = installed();
     const file = person[provider](name);
@@ -388,6 +389,135 @@ mutateOrchestrationIntegrations(${JSON.stringify({ ...person.options, action: "u
       spy.mockRestore();
     }
     expect(tree(person.root)).toEqual(before);
+  });
+
+  it("keeps what the provider saved meanwhile, when it has to put the rest back", () => {
+    const person = installed();
+    const config = person.at(".claude.json");
+    const hook = fs.readFileSync(person.at(".claude", "settings.json"), "utf8");
+    const rename = fs.renameSync;
+    vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      rename(from, to);
+      if (to === config) writeJson(config, { ...readJson(config), saved: "by Claude" });
+      if (String(to).includes("orchestration.remove-")) return;
+      if (to === person.at(".claude", "settings.json")) throw new Error("disk full");
+    });
+    expect(() => person.uninstall({ provider: "claude" })).toThrow("disk full");
+    vi.restoreAllMocks();
+    expect(readJson(config).saved).toBe("by Claude");
+    person.uninstall();
+    expect(readJson(config)).toEqual({ mcpServers: { mine: { command: "mine" } }, saved: "by Claude" });
+    expect(fs.readFileSync(person.at(".claude", "settings.json"), "utf8")).not.toBe(hook);
+  });
+
+  it("reads a file again that the provider wrote while Dure did", () => {
+    const person = installed();
+    const file = person.claude("settings.json");
+    const open = fs.openSync;
+    let wrote = false;
+    vi.spyOn(fs, "openSync").mockImplementation((name, ...rest) => {
+      if (!wrote && String(name).startsWith(path.join(path.dirname(file), ".settings.json.next-"))) {
+        wrote = true;
+        writeJson(file, { ...readJson(file), saved: "by Claude" });
+      }
+      return open(name, ...rest);
+    });
+    person.uninstall();
+    expect(wrote).toBe(true);
+    expect(readJson(file).saved).toBe("by Claude");
+    expect(fs.readFileSync(file, "utf8")).not.toContain("orchestration-lifecycle");
+  });
+
+  it("finds an account and an entry that appeared while it waited", () => {
+    const person = installed();
+    const state = fs.readFileSync(person.claude(".claude.json"));
+    const late = person.at(".dure", "accounts", "claude-late");
+    const open = fs.openSync;
+    let there = false;
+    vi.spyOn(fs, "openSync").mockImplementation((name, ...rest) => {
+      if (!there && String(name).endsWith("claude-shared-state-v1.lock")) {
+        there = true;
+        fs.mkdirSync(late);
+        fs.writeFileSync(path.join(late, ".claude.json"), state);
+      }
+      return open(name, ...rest);
+    });
+    person.uninstall();
+    expect(there).toBe(true);
+    expect(readJson(path.join(late, ".claude.json")).mcpServers).toEqual({ mine: { command: "mine" } });
+  });
+
+  it("leaves a command the person put in front of Dure's hook", () => {
+    const person = installed();
+    const settings = person.at(".claude", "settings.json");
+    const before = readJson(settings);
+    const dures = before.hooks.SessionStart.at(-1).hooks[0].command;
+    const both = `/usr/local/bin/my-hook; ${dures}`;
+    before.hooks.SessionStart.push({ matcher: "", hooks: [{ type: "command", command: both }] });
+    writeJson(settings, before);
+    person.uninstall();
+    expect(readJson(settings).hooks.SessionStart.at(-1).hooks[0].command).toBe(both);
+    expect(JSON.stringify(readJson(settings)).split("orchestration-lifecycle.mjs")).toHaveLength(2);
+  });
+
+  it.runIf(process.platform === "darwin")("removes nothing when the system locks a file, for either provider", () => {
+    const person = installed();
+    const locked = person.at(".codex", "hooks.json");
+    expect(spawnSync("chflags", ["uchg", locked]).status).toBe(0);
+    try {
+      const before = tree(person.root);
+      expect(() => person.uninstall()).toThrow(/nothing was removed: .*\.codex\/hooks\.json \(it is locked\)/);
+      expect(tree(person.root)).toEqual(before);
+    } finally {
+      spawnSync("chflags", ["nouchg", locked]);
+    }
+  });
+
+  it.skipIf(process.getuid?.() === 0)("removes nothing when the skill's folder can't be written", () => {
+    const person = installed();
+    const folder = person.at(".codex", "skills", NAME);
+    const before = tree(person.root);
+    fs.chmodSync(folder, 0o500);
+    try {
+      expect(() => person.uninstall()).toThrow(/nothing was removed: .*\.codex\/skills\/dure-orchestration\/SKILL\.md/);
+      expect(tree(person.root)).toEqual(before);
+    } finally {
+      fs.chmodSync(folder, 0o700);
+    }
+  });
+
+  it("goes on with Codex when Claude's can't be finished, and says so", () => {
+    const person = installed();
+    const remove = fs.rmSync;
+    vi.spyOn(fs, "rmSync").mockImplementation((name, ...rest) => {
+      if (String(name).startsWith(person.at(".claude", "dure", "orchestration.remove-"))) throw new Error("can't delete");
+      remove(name, ...rest);
+    });
+    expect(() => person.uninstall()).toThrow("can't delete");
+    vi.restoreAllMocks();
+    expect(codexServers(person.at(".codex", "config.toml"))).toEqual({ mine: { command: "mine" } });
+    expect(fs.existsSync(person.at(".codex", "dure", "orchestration"))).toBe(false);
+  });
+
+  it("deletes the copy of the settings a killed run left half written, and no other", () => {
+    const person = installed();
+    const id = "00000000-0000-4000-8000-000000000000";
+    const gone = spawnSync(process.execPath, ["-e", ""]).pid;
+    const left = person.claude(`.settings.json.next-${gone}-${id}`);
+    const writing = person.claude(`.settings.json.next-${process.pid}-${id}`);
+    const own = person.claude(".settings.json.next-mine");
+    for (const file of [left, writing, own]) fs.writeFileSync(file, "secret");
+    person.uninstall();
+    expect([left, writing, own].map((file) => fs.existsSync(file))).toEqual([false, true, true]);
+  });
+
+  it("names a few files when many can't be changed", () => {
+    const person = installed();
+    for (const name of ["a", "b", "c", "d"]) {
+      fs.mkdirSync(person.at(".dure", "accounts", `claude-${name}`));
+      fs.writeFileSync(person.at(".dure", "accounts", `claude-${name}`, ".claude.json"), `${NAME} {`);
+    }
+    expect(() => person.uninstall({ provider: "claude" })).toThrow(/claude-c\/\.claude\.json \(it is not valid JSON\) and 1 more\. Run/);
   });
 
   it("leaves the copies alone when a project's integration is removed", () => {
