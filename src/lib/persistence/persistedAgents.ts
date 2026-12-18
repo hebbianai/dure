@@ -69,6 +69,7 @@ export function normalizePersistedAgents(
 			managerChoice: rawManagerChoice,
 			notificationsMuted: rawNotificationsMuted,
 			nameSupplied: rawNameSupplied,
+			suggestedName: rawSuggestedName,
 			...persistedAgent
 		} = agent;
 		const canonicalSpawn = parseAgentCanonicalSpawnV1(rawCanonicalSpawn);
@@ -147,6 +148,9 @@ export function normalizePersistedAgents(
 			...(runParent ? { runParent } : {}),
 			...(managerChoice ? { managerChoice } : {}),
 			displayName: normalizeAgentDisplayName(agent.name, agent.displayName),
+			...(typeof rawSuggestedName === "string"
+				? { suggestedName: rawSuggestedName }
+				: {}),
 			// Anything but a boolean is a fact not read yet.
 			...(typeof rawNameSupplied === "boolean"
 				? { nameSupplied: rawNameSupplied }

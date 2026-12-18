@@ -65,10 +65,13 @@ import { watchTextSize } from "../src/textSize";
 // `&keys=one|twice|both|unnamed|problem` has server keys wait on the person
 // (#1787): one to accept here, one the computer checks twice, both on two
 // computers, one with no label or asker, or one whose answer was refused.
-// `&host=on|off|down` pairs a full Host's own hub beside the computer (#2247):
-// both answering, the computer off, or the Host's hub out of reach and the
-// phone's own SSH server bringing that account's rows; `&desktop=host` opens
-// the tab of the Host's own group.
+// `&host=on|off|down|computer` pairs a full Host's own hub beside the computer
+// (#2247), which lists that Host's agents too: both answering, the computer
+// off, or the Host's hub out of reach and that account's rows from the phone's
+// own SSH server or from the computer; `&desktop=host` opens the tab of the
+// Host's own group, `&dismissed=host` has the person dismiss the Host's
+// result by the computer's card, and `&renamed` has them rename the Host's
+// first agent on the computer.
 const query = new URLSearchParams(location.search);
 applyQaLanguage(query);
 await applyQaStore(query);
@@ -110,7 +113,7 @@ const listing: CensusModel = withHost(ahead
 				.slice(0, ahead)
 				.map((hub) => ({ ...hub, newerPhoneFeature: feature })),
 		}
-	: served, query.get("host") as HostScenario | null);
+	: served, query.get("host") as HostScenario | null, query.get("dismissed") === "host", query.has("renamed"));
 const keyScene = query.get("keys");
 const keyAsk = (patch: Partial<HubKeyAsk> = {}): HubKeyAsk => ({
 	host_id: "host-db",

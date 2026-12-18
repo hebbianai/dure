@@ -343,6 +343,9 @@ export function ChatToolBurst({
 	} else {
 		headline = burstSentence(tools.map((tool) => tool.body));
 	}
+	// Capitalised here, not by a style: the shimmer draws a copy of the text, and
+	// a `::first-letter` rule would miss it.
+	headline = headline.charAt(0).toUpperCase() + headline.slice(1);
 
 	return (
 		<ChatDisclosureState value={inheritedDisclosures ?? localDisclosures}>
@@ -360,7 +363,7 @@ export function ChatToolBurst({
 								<TextShimmer
 									active={shimmer}
 									className={cn(
-										"block min-w-0 truncate [&::first-letter]:uppercase",
+										"block min-w-0 truncate",
 										!shimmer &&
 											"text-muted-foreground hover:text-foreground/75",
 									)}

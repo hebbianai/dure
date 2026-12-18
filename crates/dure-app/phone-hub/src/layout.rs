@@ -440,6 +440,7 @@ fn kept_presentation(presentation: &SessionPresentation) -> SessionPresentation 
         host_label,
         provider,
         notifications_muted,
+        title_given,
         agent_id,
         manager_agent_id,
         manager_session_id,
@@ -471,6 +472,7 @@ fn kept_presentation(presentation: &SessionPresentation) -> SessionPresentation 
         host_label,
         provider,
         notifications_muted,
+        title_given,
         agent_id,
         manager_agent_id,
         manager_session_id,
@@ -573,7 +575,7 @@ mod tests {
                     "request": { "toolName": "Bash", "choices": ["approve", "deny"] },
                 },
                 "notificationsMuted": true, "agentSettings": ["mute_notifications"],
-                "agentId": "agent-1", "managerAgentId": "agent-lead", "continuesAtMs": 9,
+                "titleGiven": true, "agentId": "agent-1", "managerAgentId": "agent-lead", "continuesAtMs": 9,
                 "heldReason": "pinned", "heldAccount": "Work", "recoveryPinned": true,
                 "signedOut": true, "switchingAccount": true, "terminalDialog": true,
                 "heldPrompts": 2,
@@ -626,7 +628,7 @@ mod tests {
                     "pinned": true, "projectId": "project-1", "projectName": "dure",
                     "cwd": "/work/dure", "kind": "agent", "hostId": "box-1",
                     "hostLabel": "Box", "provider": "claude", "notificationsMuted": true,
-                    "agentId": "agent-1", "managerAgentId": "agent-lead",
+                    "titleGiven": true, "agentId": "agent-1", "managerAgentId": "agent-lead",
                 }))
                 .unwrap()
             )

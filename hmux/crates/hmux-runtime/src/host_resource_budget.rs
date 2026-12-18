@@ -61,8 +61,11 @@ pub(crate) struct HostResourceSnapshot {
 
 #[derive(Default)]
 struct ConnectionState {
+    /// Worker threads that have not ended, which Host shutdown waits for.
     workers: usize,
-    peak_workers: usize,
+    /// Workers that still hold their connection, which readings report.
+    serving_workers: usize,
+    peak_serving_workers: usize,
     pending: usize,
     active: usize,
     active_ordinary: usize,
@@ -175,8 +178,8 @@ impl HostResourceBudget {
     pub(crate) fn snapshot(&self) -> HostResourceSnapshot {
         let state = self.connection_state();
         HostResourceSnapshot {
-            connection_workers: state.workers,
-            peak_connection_workers: state.peak_workers,
+            connection_workers: state.serving_workers,
+            peak_connection_workers: state.peak_serving_workers,
             pending_connections: state.pending,
             active_connections: state.active,
             peak_pending_connections: state.peak_pending,
@@ -196,10 +199,12 @@ impl HostResourceBudget {
     pub(crate) fn connection_worker_started(self: &Arc<Self>) -> ConnectionWorkerGuard {
         let mut state = self.connection_state();
         state.workers += 1;
-        state.peak_workers = state.peak_workers.max(state.workers);
+        state.serving_workers += 1;
+        state.peak_serving_workers = state.peak_serving_workers.max(state.serving_workers);
         drop(state);
         ConnectionWorkerGuard {
             budget: Arc::clone(self),
+            serving: true,
         }
     }
 
@@ -223,10 +228,24 @@ impl HostResourceBudget {
 
 pub(crate) struct ConnectionWorkerGuard {
     budget: Arc<HostResourceBudget>,
+    serving: bool,
+}
+
+impl ConnectionWorkerGuard {
+    /// Takes this worker out of later readings once its connection is over.
+    /// Nothing is recorded after a worker ends, so its own last record has to
+    /// show the Host without it. Shutdown still waits for the thread.
+    pub(crate) fn stop_serving(&mut self) {
+        if std::mem::take(&mut self.serving) {
+            let mut state = self.budget.connection_state();
+            state.serving_workers = state.serving_workers.saturating_sub(1);
+        }
+    }
 }
 
 impl Drop for ConnectionWorkerGuard {
     fn drop(&mut self) {
+        self.stop_serving();
         let mut state = self.budget.connection_state();
         state.workers = state.workers.saturating_sub(1);
         drop(state);
@@ -418,6 +437,28 @@ mod tests {
         drop(second);
         assert_eq!(budget.snapshot().connection_workers, 0);
         assert_eq!(budget.snapshot().peak_connection_workers, 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_worker_that_stopped_serving_leaves_readings_but_still_holds_shutdown() {
+        let budget = budget(16, 64, 8, 1024);
+        let live = budget.connection_worker_started();
+        let mut leaving = budget.connection_worker_started();
+
+        leaving.stop_serving();
+        leaving.stop_serving();
+        assert_eq!(budget.snapshot().connection_workers, 1);
+        let next = budget.connection_worker_started();
+        assert_eq!(budget.snapshot().connection_workers, 2);
+        assert_eq!(budget.snapshot().peak_connection_workers, 2);
+
+        drop((live, next));
+        assert_eq!(budget.snapshot().connection_workers, 0);
+        assert!(!budget.wait_for_connection_workers(Duration::ZERO));
+        drop(leaving);
+        assert_eq!(budget.snapshot().connection_workers, 0);
+        assert!(budget.wait_for_connection_workers(Duration::ZERO));
     }
 
     #[cfg(unix)]
