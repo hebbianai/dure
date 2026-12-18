@@ -134,6 +134,27 @@ describe("sessionRuntimeStoreSlice", () => {
 		});
 	});
 
+	it("tells a time that only moves in steps, and a new prompt at once", () => {
+		const host = harness();
+		const at = () => host.state.sessionActivity.chat?.at;
+		host.state.setSessionActivity("chat", "Review", 1_000, 15_000);
+		const told = host.state.sessionActivity;
+		host.state.setSessionActivity("chat", "Review", 15_999, 15_000);
+		// A bounded tail that omits the prompt is no new prompt.
+		host.state.setSessionActivity("chat", "", 15_999, 15_000);
+		expect(host.state.sessionActivity).toBe(told);
+		host.state.setSessionActivity("chat", "Review", 16_000, 15_000);
+		expect(at()).toBe(16_000);
+
+		// However little later its sender's clock puts it.
+		host.state.setSessionActivity("chat", "And the tests", 16_001, 15_000);
+		expect(host.state.sessionActivity.chat).toEqual({ text: "And the tests", at: 16_001 });
+
+		// The turn ended: its last moment is exact.
+		host.state.setSessionActivity("chat", "And the tests", 16_500);
+		expect(at()).toBe(16_500);
+	});
+
 	it("keeps the human prompt when internal task notifications arrive or replay", () => {
 		const host = harness();
 		host.state.setSessionActivity("s1", "Analyze the image", 100);

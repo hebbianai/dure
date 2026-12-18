@@ -88,39 +88,6 @@ describe("observedConversationActivity", () => {
 		expect(observedConversationActivity(snapshot)).toEqual({ text: "Review this", at: 200 });
 	});
 
-	it("tells a running turn's time in steps from its prompt, and its end exactly", () => {
-		const START = 1_000_000;
-		const prompt = (sequence: number, at: number, markdown: string) =>
-			activityRow(sequence, at, { type: "message", role: "user", markdown });
-		const tool = (sequence: number, at: number) =>
-			activityRow(sequence, at, { type: "tool", toolCallId: `tool-${sequence}`,
-				name: "Read", state: "completed", input: null, output: null });
-		const running = page([prompt(1, START, "Review this")]);
-		running.activeTurn = { turnId: "turn", clientMessageId: "prompt" };
-		const at = () => observedConversationActivity(running).at! - START;
-		expect(at()).toBe(0);
-
-		// Every streamed word and tool call moves the provider's time; what the
-		// rows, their order and the phone read moves once in fifteen seconds.
-		running.liveText = [{ streamId: "stream", itemId: "answer", kind: "assistant",
-			text: "Reviewing", turnId: "turn", clientMessageId: null,
-			providerMessageId: "response", updatedAtMs: START + 14_999 }];
-		expect(at()).toBe(0);
-		running.rows = [...running.rows, tool(2, START + 31_000)];
-		expect(at()).toBe(30_000);
-
-		// A message sent into the turn is told at once.
-		running.rows = [...running.rows, prompt(3, START + 32_000, "And the tests")];
-		expect(observedConversationActivity(running)).toEqual({
-			text: "And the tests", at: START + 32_000,
-		});
-		running.rows = [...running.rows, tool(4, START + 41_000)];
-		expect(at()).toBe(32_000);
-
-		running.activeTurn = null;
-		expect(at()).toBe(41_000);
-	});
-
 	it("names the person's prompt, not Dure's notice after it", () => {
 		const snapshot = page([
 			{
@@ -163,18 +130,6 @@ describe("observedConversationActivity", () => {
 		});
 	});
 });
-
-function activityRow(
-	sequence: number,
-	createdAtMs: number,
-	body: AgentTimelinePageV1["rows"][number]["item"]["body"],
-): AgentTimelinePageV1["rows"][number] {
-	return {
-		cursor: { epoch: "timeline-1", sequence },
-		item: { itemId: `item-${sequence}`, turnId: "turn", clientMessageId: null,
-			providerMessageId: null, createdAtMs, body },
-	};
-}
 
 function page(rows: AgentTimelinePageV1["rows"]): AgentTimelinePageV1 {
 	return {

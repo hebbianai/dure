@@ -284,15 +284,17 @@ export function AgentChatVirtualTimeline({
 			virtualizer.scrollToEnd();
 	}, [tailKey, virtualizer, endFollow]);
 
-	// From the geometry the virtualizer holds: its own isAtEnd() measures the
-	// scroller, which lays out the whole window again on every render. A view
-	// that follows the end is there once its new rows are laid out.
-	const atEnd =
-		endFollow.following ||
-		virtualizer.getTotalSize() -
-			(virtualizer.scrollRect?.height ?? 0) -
-			(virtualizer.scrollOffset ?? 0) <=
-			END_THRESHOLD_PX;
+	// Measured once the commit's rows are in place, with the layout the next
+	// frame draws from. Measuring during render lays out the whole window once
+	// more, for rows that are about to be replaced.
+	const [atEnd, setAtEnd] = useState(true);
+	useLayoutEffect(() => {
+		const scroller = scrollRef.current;
+		if (!scroller) return;
+		const below =
+			scroller.scrollHeight - scroller.clientHeight - deviation.offset();
+		setAtEnd(below <= END_THRESHOLD_PX);
+	});
 	useEffect(() => onAtEndChange?.(atEnd), [atEnd, onAtEndChange]);
 
 	return (

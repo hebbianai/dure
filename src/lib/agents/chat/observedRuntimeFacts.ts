@@ -11,23 +11,16 @@ export interface ObservedSessionInit {
 
 const EMPTY: ObservedSessionInit = { model: null, permissionMode: null };
 
-/** How far a running turn's activity time may trail its newest word. Every
- * agent row, their order and the phone's list are derived from this time, so
- * each step it takes derives them all again; they show it in minutes. */
-const RUNNING_ACTIVITY_STEP_MS = 15_000;
-
 /** Shared sidebar activity from durable rows and the current live projection.
  * Loading an older page cannot make the latest observed activity go backwards.
  * The text is the last prompt that asked for work: a `/compact`, which a
- * summary stands for, is none. While a turn runs its time moves in steps from
- * the person's latest message, which is told at once, as the turn's end is. */
+ * summary stands for, is none. */
 export function observedConversationActivity(page: AgentTimelinePageV1): {
 	text: string;
 	at: number | undefined;
 } {
 	let text = "";
 	let at: number | undefined;
-	let messagedAt = 0;
 	const summarized = summarizedPrompt(page.rows);
 	for (const row of page.rows) {
 		const body = row.item.body;
@@ -38,18 +31,16 @@ export function observedConversationActivity(page: AgentTimelinePageV1): {
 		at = Math.max(at ?? 0, row.item.createdAtMs);
 		if (
 			row.item.body.type === "message" &&
-			row.item.body.role === "user"
+			row.item.body.role === "user" &&
+			!summarized(row.item)
 		) {
-			messagedAt = Math.max(messagedAt, row.item.createdAtMs);
-			if (!summarized(row.item)) text = row.item.body.markdown;
+			text = row.item.body.markdown;
 		}
 	}
 	for (const live of page.liveText) at = Math.max(at ?? 0, live.updatedAtMs);
 	for (const pending of page.pendingRequests) {
 		at = Math.max(at ?? 0, pending.request.createdAtMs);
 	}
-	if (page.activeTurn && at !== undefined)
-		at -= (at - messagedAt) % RUNNING_ACTIVITY_STEP_MS;
 	return { text, at };
 }
 
