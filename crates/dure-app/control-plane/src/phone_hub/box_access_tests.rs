@@ -374,3 +374,47 @@ async fn a_full_hosts_own_hub_keeps_none() {
     assert!(!file(dure_home.path()).exists());
     next.shutdown().await;
 }
+
+/// Once the app is gone the hub reaches a server itself, by what is kept of it at
+/// that moment, and says why it can't. A phone reads nothing of how.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_is_the_hubs_own_to_reach_once_the_app_is_gone() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting_on_relay(dure_home.path(), PushService::new(None)).await;
+    let phone = Phone::pair(&service).await;
+    let (screen, _) = attach(&service, "stable").await.expect("the owner");
+    publish(&service, &screen, servers("gate.invalid")).await;
+    drop(screen);
+    until("the app is gone", async || {
+        let status = operation(&service, STATUS, json!({ "schemaVersion": 1 })).await;
+        status["screen"]["attached"] == false
+    })
+    .await;
+
+    let catalog = phone.catalog().await;
+    let why = |id: &str| {
+        let mut unreachable = catalog.unreachable.iter();
+        unreachable
+            .find(|it| it.box_id == id)
+            .unwrap()
+            .detail
+            .clone()
+    };
+    // A test has no SSH client to follow the alias with.
+    assert!(why("gate").contains("SSH config"), "{}", why("gate"));
+    assert!(why("vault").contains("password"), "{}", why("vault"));
+    let said = format!("{catalog:?}");
+    for private in PRIVATE {
+        assert!(!said.contains(private), "{private}: {said}");
+    }
+
+    let kept = service.kept_boxes().await.unwrap();
+    use dure_phone_hub::own_boxes::KnownBoxes as _;
+    assert!(kept.access("gate").is_some());
+    device(&service, REVOKE, &json!(phone.field("deviceId"))).await;
+    assert!(
+        kept.access("gate").is_none(),
+        "no phone, nothing to dial with"
+    );
+    service.shutdown().await;
+}

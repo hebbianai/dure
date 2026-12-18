@@ -96,7 +96,7 @@ fn a_box_is_opened_only_with_a_host_key_the_person_trusts() {
     let host = person.key("host", &ED25519);
     let address = address(Some("~/.ssh/id_ed25519"));
     let refused = person.opens(&address, true).unwrap_err();
-    assert!(matches!(refused, Unreached::Untrusted(_)), "{refused:?}");
+    assert!(matches!(refused, Unreached::Untrusted), "{refused:?}");
 
     person.trusts(&[&host]);
     let config = person.opens(&address, true).unwrap();
@@ -147,7 +147,7 @@ fn a_box_without_a_named_key_uses_the_first_usual_one() {
     let host = person.key("host", &ED25519);
     person.trusts(&[&host]);
     let none = person.opens(&address(None), false).unwrap_err();
-    assert!(matches!(none, Unreached::NoKeyFile(_)), "{none:?}");
+    assert!(matches!(none, Unreached::NoKeyFile), "{none:?}");
     person.key(".ssh/id_rsa", &RSA);
     let rsa = person.opens(&address(None), false).err();
     assert_eq!(rsa, Some(Unreached::RsaLogin));
@@ -155,16 +155,30 @@ fn a_box_without_a_named_key_uses_the_first_usual_one() {
     assert!(person.opens(&address(None), false).is_ok());
 }
 
-/// The phone reads why, and never where the person keeps a key.
+/// A phone is told why, and never how the box is reached.
 #[test]
-fn a_missing_key_is_told_without_its_path() {
+fn a_reason_names_nothing_of_how_a_box_is_reached() {
     let person = Person::new();
+    let mut told = address(Some("~/keys/secret-project"));
+    told.ssh_config_alias = Some("build-alias".into());
+    told.known_hosts_name = Some(NAME.into());
+    fs::write(
+        person.path(".ssh/config"),
+        "Host build-alias\n HostName build.test\n Port 2222\n User dev\n",
+    )
+    .unwrap();
+    let mut reasons = vec![person.opens(&told, true).err()];
+    told.ssh_config_alias = None;
+    reasons.push(person.opens(&told, true).err());
     let host = person.key("host", &ED25519);
     person.trusts(&[&host]);
-    let missing = person
-        .opens(&address(Some("~/keys/secret-project")), true)
-        .unwrap_err();
-    assert!(!missing.to_string().contains("secret-project"), "{missing}");
+    reasons.push(person.opens(&told, true).err());
+    for reason in reasons {
+        let reason = reason.unwrap().to_string();
+        for private in ["build", "2222", "dev", "secret-project", "known_hosts"] {
+            assert!(!reason.contains(private), "{private}: {reason}");
+        }
+    }
 }
 
 struct Told(Option<BoxAccess>);

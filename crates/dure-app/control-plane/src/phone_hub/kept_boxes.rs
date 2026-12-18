@@ -13,11 +13,19 @@
 
 use super::kept_file::{Kept, KeptFile};
 use dure_phone_hub::box_access::BoxAccess;
+use dure_phone_hub::own_boxes::KnownBoxes;
 use serde::{Deserialize, Serialize};
 
 pub(super) type KeptBoxes = KeptFile<Vec<BoxAccess>>;
 
 const VERSION: u16 = 1;
+
+/// The hub reaches a box by what is kept of it at that moment.
+impl KnownBoxes for KeptBoxes {
+    fn access(&self, box_id: &str) -> Option<BoxAccess> {
+        self.value().into_iter().find(|access| access.id == box_id)
+    }
+}
 
 #[derive(Serialize)]
 struct WrittenFile<'a> {

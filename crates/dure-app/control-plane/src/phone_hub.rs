@@ -98,13 +98,14 @@ use dure_phone_hub::host::{
     AgentRecovery, ChatAgents, LocalBox, THIS_BOX_ID, UnplacedAgents, this_box_label,
 };
 use dure_phone_hub::layout::LayoutState;
+use dure_phone_hub::own_boxes::{KnownBoxes, PersonsSsh};
 use dure_phone_hub::pairing_codes::{self, PairingCodes};
 use dure_phone_hub::push::{PushEvent, PushService};
 use dure_phone_hub::relay_dial::{self, RelayLink, RelayStatus};
 use dure_phone_hub::roundtrip::ROUND_TRIP_DEADLINE;
 use dure_phone_hub::screen_link::chats::ChatsByProfile;
 use dure_phone_hub::screen_link::hub::HubLink;
-use dure_phone_hub::screen_link::remote_boxes::ScreenBoxes;
+use dure_phone_hub::screen_link::remote_boxes::{HubBoxes, ScreenBoxes};
 use dure_phone_hub::server::{GatewayProcess, HubServices, LocalSessions};
 use dure_phone_hub::session_file::{LocalPastes, PasteBudget};
 use dure_phone_hub::watched_rows::{self, WatchedRows};
@@ -296,6 +297,8 @@ pub(crate) struct PhoneHubService {
     hmux: HmuxToolchainIdentity,
     /// Where this user's agents keep their transcripts.
     transcripts: TranscriptLocations,
+    /// This person's SSH files.
+    ssh: PersonsSsh,
     push: Arc<PushService>,
     /// How long one request of a phone to a chat agent may take.
     pub(crate) chat_deadline: Duration,
@@ -376,6 +379,8 @@ struct Hosting {
     kept: Arc<KeptLayout>,
     /// How its remote servers are reached, while a phone may use it.
     boxes: Arc<KeptBoxes>,
+    /// What it signs in to them with, and whom it trusts, while no app is open.
+    ssh: PersonsSsh,
     /// The one way an alert leaves this backend.
     alerts: Arc<AlertOwner>,
     /// What the hub's readers read of each agent, in memory only.
@@ -602,7 +607,11 @@ impl Hosting {
             layout: self.kept.layout(),
             chats,
             local,
-            remotes: Arc::new(ScreenBoxes::new(Arc::clone(&self.screen.link)).on(this_box_label())),
+            remotes: Arc::new(HubBoxes::new(
+                ScreenBoxes::new(Arc::clone(&self.screen.link)).on(this_box_label()),
+                Arc::clone(&self.boxes) as Arc<dyn KnownBoxes>,
+                self.ssh.clone(),
+            )),
             unplaced,
             rows: Some(Arc::clone(&self.rows)),
             live_states: true,
@@ -628,6 +637,7 @@ impl PhoneHubService {
             team: TeamHome::in_dure_home(dure_home),
             hmux,
             transcripts,
+            ssh: persons_ssh(dure_home),
             push: Arc::new(push),
             chat_deadline: ROUND_TRIP_DEADLINE,
             runtime_root,
@@ -1260,6 +1270,7 @@ impl PhoneHubService {
             screen,
             kept,
             boxes,
+            ssh: self.ssh.clone(),
             alerts,
             rows,
             registrations: Arc::default(),
@@ -1659,6 +1670,16 @@ fn hosted(hosting: &Hosting) -> Result<&HostedIdentity, BackendDispatchError> {
         HomeState::Absent => Err(BackendDispatchError::from("phone_hub_identity_absent")),
         HomeState::Broken(_) => Err(BackendDispatchError::from("phone_hub_identity_broken")),
     }
+}
+
+/// The SSH files this hub reaches remote servers with while no app is open. A
+/// test has none, and no client to read the person's own with.
+fn persons_ssh(dure_home: &Path) -> PersonsSsh {
+    if cfg!(test) {
+        return PersonsSsh::of(dure_home.join("no-ssh"), dure_home.to_path_buf(), dure_home);
+    }
+    let home = user_home().unwrap_or_else(|| dure_home.to_path_buf());
+    PersonsSsh::of("ssh", home, dure_home)
 }
 
 fn user_home() -> Option<PathBuf> {

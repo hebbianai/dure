@@ -47,8 +47,9 @@ pub trait KnownBoxes: Send + Sync {
     fn access(&self, box_id: &str) -> Option<BoxAccess>;
 }
 
-/// Why this hub does not reach a box itself.
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// Why this hub does not reach a box itself. A phone is told it, so it names no
+/// address, account, alias or path: how a box is reached is the hub's alone.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Unreached {
     /// The app did not say how, or it may not be kept any more.
     NotTold,
@@ -59,31 +60,42 @@ pub enum Unreached {
     /// It signs in with an RSA key.
     RsaLogin,
     /// No key file to sign in with could be read.
-    NoKeyFile(String),
+    NoKeyFile,
     /// No host key is trusted for it, or for a jump host on the way.
-    Untrusted(String),
+    Untrusted,
     /// Its SSH configuration leads nowhere this hub follows.
-    Route(String),
+    Route,
+    /// It could not be reached or did not answer, with the transport's code.
+    Failed(&'static str),
 }
 
 impl fmt::Display for Unreached {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::NotTold => formatter.write_str("Open Dure on the computer to reach this server"),
-            Self::Password => formatter.write_str(
-                "This server signs in with a password. Open Dure on the computer to reach it",
-            ),
-            Self::RsaHostKey => formatter.write_str(
+        formatter.write_str(match self {
+            Self::NotTold => "Open Dure on the computer to reach this server",
+            Self::Password => {
+                "This server signs in with a password. Open Dure on the computer to reach it"
+            }
+            Self::RsaHostKey => {
                 "Only an RSA host key is on file for this server. Open Dure on the computer, or \
-                 accept the server's Ed25519 key there",
-            ),
-            Self::RsaLogin => formatter.write_str(
+                 add an Ed25519 key to the server"
+            }
+            Self::RsaLogin => {
                 "This server is signed in to with an RSA key. Open Dure on the computer, or sign \
-                 in with an Ed25519 key",
-            ),
-            Self::NoKeyFile(detail) => write!(formatter, "No SSH key could be read: {detail}"),
-            Self::Untrusted(detail) | Self::Route(detail) => formatter.write_str(detail),
-        }
+                 in with an Ed25519 key"
+            }
+            Self::NoKeyFile => "The computer could not read the SSH key for this server",
+            Self::Untrusted => {
+                "The computer trusts no host key for this server yet. Open Dure there and accept it"
+            }
+            Self::Route => "The computer's SSH config for this server could not be followed",
+            Self::Failed(code) => {
+                return write!(
+                    formatter,
+                    "The computer could not reach this server ({code})"
+                );
+            }
+        })
     }
 }
 
@@ -97,10 +109,17 @@ pub struct PersonsSsh {
 }
 
 impl PersonsSsh {
+    /// The files in the person's `home`, as the client `ssh` reads them, and the
+    /// keys they accepted in the Dure of `dure_home`.
+    #[must_use]
+    pub fn of(ssh: impl Into<PathBuf>, home: PathBuf, dure_home: &Path) -> Self {
+        let openssh = OpenSsh::new(ssh, home.join(".ssh").join("config"));
+        Self::new(openssh, AcceptedKeys::at(dure_home.join("ssh")), home)
+    }
+
     /// `openssh` as this person uses it, also trusting the keys they accepted in
     /// Dure, which the folder `accepted` keeps.
-    #[must_use]
-    pub fn new(openssh: OpenSsh, accepted: AcceptedKeys, home: PathBuf) -> Self {
+    fn new(openssh: OpenSsh, accepted: AcceptedKeys, home: PathBuf) -> Self {
         Self {
             openssh: openssh.with_accepted_keys(accepted.known_hosts()),
             accepted,
@@ -125,32 +144,26 @@ impl PersonsSsh {
             sends_password: false,
         };
         let alias = address.ssh_config_alias.as_deref();
-        let route = |error: &dyn fmt::Display| Unreached::Route(error.to_string());
         let located = self
             .openssh
             .locate_saved_machine(saved, alias, LOOKUP_LIMIT)
             .map_err(|failure| match failure {
-                NotLocated::Route(error) => route(&error),
-                NotLocated::Untrusted { known_host, why } => {
-                    Unreached::Untrusted(why.reason(&known_host.entry, &known_host))
-                }
+                NotLocated::Route(_) => Unreached::Route,
+                NotLocated::Untrusted { .. } => Unreached::Untrusted,
             })?;
         let jump_host = self
             .openssh
             .untrusted_jump_host(&located.destination, LOOKUP_LIMIT)
-            .map_err(|error| route(&error))?;
-        if let Some((hop, why)) = jump_host {
-            let name = format!("the jump host {}", hop.entry);
-            return Err(Unreached::Untrusted(why.reason(&name, &hop)));
+            .map_err(|_| Unreached::Route)?;
+        if jump_host.is_some() {
+            return Err(Unreached::Untrusted);
         }
         // Where it can't be taken out, the person's own key still is the only
         // one that counts for this connection.
         if let Err(error) = self.accepted.retire_superseded(&located.known_host) {
             eprintln!("[phone-hub] A host key Dure kept was not taken out: {error}");
         }
-        let keys = located.trusted_keys().map_err(|why| {
-            Unreached::Untrusted(why.reason(&located.known_host.entry, &located.known_host))
-        })?;
+        let keys = located.trusted_keys().map_err(|_| Unreached::Untrusted)?;
         if keys
             .iter()
             .all(|key| host_key_algorithms_for(&key.key_type).is_empty())
@@ -163,8 +176,8 @@ impl PersonsSsh {
         let authentication = self.key_file(address, named)?;
         let mut config =
             SshExecConfig::new(endpoint, address.user.clone(), authentication, host_key);
-        config.route =
-            SshRoute::for_config_alias(alias, reached, &self.openssh).map_err(|e| route(&e))?;
+        config.route = SshRoute::for_config_alias(alias, reached, &self.openssh)
+            .map_err(|_| Unreached::Route)?;
         Ok(config)
     }
 
@@ -173,17 +186,14 @@ impl PersonsSsh {
     fn key_file(&self, address: &BoxAddress, named: bool) -> Result<SshAuthentication, Unreached> {
         let path = match &address.key_path {
             Some(path) => self.expanded(path),
-            None if named => return Err(Unreached::NoKeyFile("none is named".into())),
+            None if named => return Err(Unreached::NoKeyFile),
             None => USUAL_KEYS
                 .iter()
                 .map(|name| self.home.join(".ssh").join(name))
                 .find(|path| path.is_file())
-                .ok_or_else(|| Unreached::NoKeyFile("there is none in ~/.ssh".into()))?,
+                .ok_or(Unreached::NoKeyFile)?,
         };
-        // The reason only: where a person keeps their keys is not a phone's to
-        // read.
-        let openssh_pem = std::fs::read_to_string(&path)
-            .map_err(|error| Unreached::NoKeyFile(error.kind().to_string()))?;
+        let openssh_pem = std::fs::read_to_string(&path).map_err(|_| Unreached::NoKeyFile)?;
         let key = SshAuthentication::PrivateKey {
             openssh_pem,
             passphrase: None,
@@ -239,7 +249,7 @@ impl RemoteBoxes for OwnBoxes {
             listed => listed,
         };
         let sessions =
-            listed.map_err(|error: CatalogError| format!("{}: {error}", error.code()))?;
+            listed.map_err(|error: CatalogError| Unreached::Failed(error.code()).to_string())?;
         Ok(ListedBox::from(
             sessions
                 .iter()
@@ -255,7 +265,8 @@ impl RemoteBoxes for OwnBoxes {
         } else {
             config
         };
-        let ssh = SshExecDialer::open_halves(config).map_err(|error| error.to_string())?;
+        let ssh = SshExecDialer::open_halves(config)
+            .map_err(|error| Unreached::Failed(error.code()).to_string())?;
         Ok(RemoteGateway {
             reader: Box::new(ssh.reader),
             writer: Box::new(ssh.writer),
