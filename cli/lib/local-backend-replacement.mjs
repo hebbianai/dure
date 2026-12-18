@@ -21,7 +21,13 @@ import {
   parseLocalExecutableIdentity,
   sameInstallation,
 } from "./local-backend-executable-identity.mjs";
-import { GENERATION_RUNNING_STATUS, SERVICE_POLL_MS, wait } from "./local-backend-service-wait.mjs";
+import {
+  GENERATION_RUNNING_STATUS,
+  SERVICE_ANSWER_MS,
+  SERVICE_POLL_MS,
+  SERVICE_STOP_ANSWER_MS,
+  wait,
+} from "./local-backend-service-wait.mjs";
 import { comparePackageVersions } from "./package-version.mjs";
 import { spawnSync } from "./program-launch.mjs";
 import { installedRelease } from "./runtime-diagnostics.mjs";
@@ -736,20 +742,22 @@ export async function sourceGone({ answers, ...proof }) {
 
 /**
  * Tells the source whose place was taken to stop, and returns once it is gone.
- * One that is silent already can't be told; its lock says whether it ended.
+ * It is always told: one whose answer this CLI can't take seems silent and
+ * still runs. One silent to both questions leaves only its lock to say whether
+ * it ended.
  */
 export async function stopSource({ answers, requestStop, ...proof }) {
+  let heard = Boolean(await answers());
   let deliveryError;
-  if (await answers()) {
-    try {
-      const response = await requestStop();
-      if (response.result?.status !== "stopping") fail("local_backend_upgrade_rejected");
-    } catch (error) {
-      if (error instanceof LocalBackendError) throw error;
-      deliveryError = error;
-    }
+  try {
+    const response = await requestStop(heard ? SERVICE_STOP_ANSWER_MS : SERVICE_ANSWER_MS);
+    if (response.result?.status !== "stopping") fail("local_backend_upgrade_rejected");
+    heard = true;
+  } catch (error) {
+    if (error instanceof LocalBackendError) throw error;
+    deliveryError = error;
   }
-  const source = await sourceGone({ answers, ...proof });
+  const source = heard ? await sourceGone({ answers, ...proof }) : sourceStopped(proof);
   if (source !== "gone") {
     fail("local_backend_upgrade_rejected", { cause: deliveryError, previousRunning: source === "running" });
   }

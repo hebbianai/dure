@@ -235,7 +235,7 @@ use hmux_session_inspection::{
 pub use hub_run_record::{HubLaunch, HubLaunchReason, LAUNCH_REASON_ENVIRONMENT};
 use orchestration_session_observation::verify_exact_orchestration_session;
 pub use previous_backend::{
-    EndPreviousBackendOptions, EndPreviousOutcomeV1, EndRefusal, PreviousBackendOptions,
+    EndPreviousBackendOptions, EndPreviousOutcomeV1, EndRefusal, EndStage, PreviousBackendOptions,
     PreviousBackendV1, end_previous_backend, previous_backend,
 };
 pub use service_lifecycle::{

@@ -31,11 +31,12 @@ afterEach(() => {
 
 /** Runs `command` over a control plane that records its arguments, prints
  * `answer` and exits with `status`. */
-async function run(command, rest, answer, { json = false, status = 0 } = {}) {
+async function run(command, rest, answer, { json = false, status = 0, stages = [] } = {}) {
   const executable = join(root, "dure-control-plane");
   writeFileSync(join(root, "answer"), typeof answer === "string" ? answer : JSON.stringify(answer));
   writeFileSync(executable, `#!/bin/sh
 printf '%s\\n' "$@" > '${join(root, "arguments")}'
+${stages.map((stage) => `echo '${JSON.stringify({ schemaVersion: 1, stage })}' >&2`).join("\n")}
 cat '${join(root, "answer")}'
 [ ${status} = 0 ] || echo "dure-control-plane: it broke" >&2
 exit ${status}
@@ -119,6 +120,21 @@ describe("dure backend end-previous", () => {
       await expect(run(runBackendEndPreviousCommand, rest, {})).rejects.toThrow("Usage: dure backend end-previous");
     }
     expect(existsSync(join(root, "arguments"))).toBe(false);
+  });
+
+  it("says each stage while it lasts, in words or as a line the app reads", async () => {
+    const ended = { outcome: "ended", release: "0.2.140", signal: "SIGTERM" };
+    const said = await end(ended, { stages: ["asking", "ending"] });
+    expect(said.err).toBe("Asking the older backend once more, for up to 32 s…\nEnding it…\n");
+    const read = await end(ended, { json: true, stages: ["asking", "ending"] });
+    expect(read.err.trim().split("\n").map((line) => JSON.parse(line))).toEqual(["asking", "ending"].map((stage) => ({
+      schemaVersion: 1, kind: "dure.backend.end_previous.progress", stage,
+    })));
+    expect(JSON.parse(read.out)).toMatchObject(ended);
+    // A failure names what went wrong, not the stage it got to.
+    const failed = await end("", { status: 1, stages: ["asking"] });
+    expect(failed.code).toBe(2);
+    expect(failed.err).toContain("could not be read: dure-control-plane: it broke");
   });
 
   it("exits 1 and says why when nothing was ended", async () => {

@@ -683,7 +683,7 @@ describe("replacement control plane commands", () => {
     );
   });
 
-  it("tells a source to stop only while it answers, and names one that still runs", async () => {
+  it("always tells a source to stop, and names one that still runs", async () => {
     const root = temporaryRoot();
     const stop = (status, answered, requestStop) => {
       const turns = [...answered];
@@ -696,26 +696,33 @@ describe("replacement control plane commands", () => {
         environment: process.env,
       });
     };
-    let asked = 0;
-    const stopping = async () => {
-      asked += 1;
+    const waited = [];
+    const stopping = async (deadlineMs) => {
+      waited.push(deadlineMs);
       return { result: { status: "stopping" } };
+    };
+    const silent = async (deadlineMs) => {
+      waited.push(deadlineMs);
+      throw new Error("no answer");
     };
 
     await stop(0, [true], stopping);
-    expect(asked).toBe(1);
-    // Silent already: nothing to tell it, and its lock decides.
+    // One whose answer this CLI can't take still runs, so it is told too. It
+    // gets less time, as one that hung never answers.
     await stop(0, [], stopping);
-    expect(asked).toBe(1);
-    await expect(stop(generationRunning, [], stopping)).rejects.toMatchObject({
+    expect(waited).toEqual([10_000, 3_000]);
+    // Silent to both: its lock decides.
+    await stop(0, [], silent);
+    expect(waited).toHaveLength(3);
+    await expect(stop(generationRunning, [], silent)).rejects.toMatchObject({
       code: "local_backend_upgrade_rejected", previousRunning: true,
     });
     // A check that could not be made doesn't blame the older backend.
-    const unknown = await stop(1, [], stopping).catch((error) => error);
+    const unknown = await stop(1, [], silent).catch((error) => error);
     expect(unknown).toMatchObject({ code: "local_backend_upgrade_rejected" });
     expect(unknown.previousRunning).toBeUndefined();
     // A lost answer is settled by the lock too; a refusal is not.
-    await stop(0, [true], async () => { throw new Error("no answer"); });
+    await stop(0, [true], silent);
     await expect(stop(0, [true], async () => ({ result: { status: "ready" } })))
       .rejects.toMatchObject({ code: "local_backend_upgrade_rejected" });
   });

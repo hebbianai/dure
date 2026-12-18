@@ -6,11 +6,12 @@
 // waits and the app's Settings lead here: no agent guide or MCP tool does.
 
 import { homedir } from "node:os";
+import { createInterface } from "node:readline";
 import { BACKEND_COMMANDS } from "./backend-commands-help.mjs";
 import { commandUsage } from "./command-help.mjs";
 import { appHome } from "./backend-profiles.mjs";
 import { resolveLocalBackendExecutable } from "./local-backend.mjs";
-import { spawnSync } from "./program-launch.mjs";
+import { execFile } from "./program-launch.mjs";
 import { iso } from "./owner-record.mjs";
 
 const API_VERSION = "dure.backend-previous/v1";
@@ -30,6 +31,12 @@ const FAILED_CHECKS = Object.freeze({
   lock: "it doesn't have this backend's lock file open",
 });
 
+/** Where an end stands, as the app says it. */
+const STAGES = Object.freeze({
+  asking: "Asking the older backend once more, for up to 32 s…",
+  ending: "Ending it…",
+});
+
 const REFUSALS = Object.freeze({
   none: "No older backend is in the way. Nothing was ended.",
   starting: "A backend is starting on this computer. Nothing was ended; try again shortly.",
@@ -47,23 +54,41 @@ class PreviousBackendError extends Error {
   }
 }
 
-/** What the control plane's `command` prints about this computer's older
- * backend. Throws when it can't run or says something else. */
-function askControlPlane(command, arguments_, timeout, { cliScriptPath, environment = process.env }) {
-  const result = spawnSync(
-    resolveLocalBackendExecutable(cliScriptPath, environment),
-    [command, "--home", appHome(environment), ...arguments_],
-    { encoding: "utf8", env: environment, maxBuffer: MAX_OUTPUT_BYTES, timeout, windowsHide: true },
-  );
-  if (result.error || result.status !== 0) {
-    const detail = result.stderr?.trim().split("\n").at(-1);
-    throw new PreviousBackendError(
-      `this computer's older backend could not be read: ${detail || result.error?.message || `status ${result.status}`}`,
-      { cause: result.error },
-    );
-  }
+/** The stage a line of the control plane's stderr names, or undefined. */
+function stageOf(line) {
   try {
-    return JSON.parse(result.stdout);
+    const { schemaVersion, stage } = JSON.parse(line);
+    return schemaVersion === 1 && Object.hasOwn(STAGES, stage) ? stage : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** What the control plane's `command` prints about this computer's older
+ * backend, with `onStage` told each stage as it starts. Throws when it can't
+ * run or says something else. */
+async function askControlPlane(command, arguments_, timeout, { cliScriptPath, environment = process.env }, onStage) {
+  let failure;
+  const stdout = await new Promise((resolve, reject) => {
+    const child = execFile(
+      resolveLocalBackendExecutable(cliScriptPath, environment),
+      [command, "--home", appHome(environment), ...arguments_],
+      { encoding: "utf8", env: environment, maxBuffer: MAX_OUTPUT_BYTES, timeout, windowsHide: true },
+      (cause, output) => {
+        if (!cause) return resolve(output);
+        const ended = Number.isInteger(cause.code) ? `status ${cause.code}` : cause.message;
+        const why = cause.killed && cause.signal ? "it took too long" : failure || ended;
+        reject(new PreviousBackendError(`this computer's older backend could not be read: ${why}`, { cause }));
+      },
+    );
+    if (child) createInterface({ input: child.stderr }).on("line", (line) => {
+      const stage = stageOf(line);
+      if (stage) onStage?.(stage);
+      else failure = line.trim() || failure;
+    });
+  });
+  try {
+    return JSON.parse(stdout);
   } catch (cause) {
     throw new PreviousBackendError("the control plane answered with something this CLI can't read", { cause });
   }
@@ -124,8 +149,12 @@ export function formatEndPrevious({ outcome, release, signal, reason }) {
 }
 
 async function report(opts, kind, perform, format, { stdout = process.stdout, stderr = process.stderr }) {
+  // Whoever asked may go away; a failed write doesn't stop an end halfway.
+  stderr.on?.("error", () => {});
+  const onStage = (stage) => stderr.write(
+    `${opts.json ? JSON.stringify({ schemaVersion: 1, kind: `${kind}.progress`, stage }) : STAGES[stage]}\n`);
   try {
-    const value = perform();
+    const value = await perform(onStage);
     stdout.write(`${opts.json ? JSON.stringify({ ...value, schemaVersion: 1, apiVersion: API_VERSION, kind }) : format(value)}\n`);
     if (value.outcome !== undefined && value.outcome !== "ended") process.exitCode = 1;
   } catch (error) {
@@ -151,5 +180,6 @@ export async function runBackendEndPreviousCommand(opts, context) {
     context.fail(`Usage: ${commandUsage(BACKEND_COMMANDS, "end-previous")}`);
   }
   await report(opts, "dure.backend.end_previous",
-    () => askControlPlane("end-previous-backend", ["--process", token], END_TIMEOUT_MS, context), formatEndPrevious, context);
+    (onStage) => askControlPlane("end-previous-backend", ["--process", token], END_TIMEOUT_MS, context, onStage),
+    formatEndPrevious, context);
 }

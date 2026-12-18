@@ -57,12 +57,7 @@ import { localBackendServiceEnvironment } from "./local-backend-environment.mjs"
 import { LocalBackendError } from "./local-backend-error.mjs";
 import { parseLocalExecutableIdentity } from "./local-backend-executable-identity.mjs";
 import { readOwnerFile } from "./owner-file-read.mjs";
-import {
-  SERVICE_ANSWER_MS,
-  SERVICE_STOP_ANSWER_MS,
-  startedProcess,
-  untilServiceReady,
-} from "./local-backend-service-wait.mjs";
+import { SERVICE_ANSWER_MS, startedProcess, untilServiceReady } from "./local-backend-service-wait.mjs";
 import {
   activateStagedTarget,
   controlPlaneBuildSequence,
@@ -753,10 +748,10 @@ function shutdownOwnedService(descriptor, target, proof) {
     ...proof,
     generation: descriptor.generation,
     answers: () => pingObservation(descriptor),
-    requestStop: () => performBackendProfileRequest(
+    requestStop: (deadlineMs) => performBackendProfileRequest(
       profileForDescriptor(descriptor, []),
       { body: shutdownBody(descriptor, target), operation: "backend.shutdown" },
-      { deadlineMs: SERVICE_STOP_ANSWER_MS },
+      { deadlineMs },
     ),
   });
 }

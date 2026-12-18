@@ -101,6 +101,16 @@ pub struct EndPreviousBackendOptions {
     pub process: String,
 }
 
+/// Where an end stands, for the person who waits for it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EndStage {
+    /// It is asked once more whether it answers.
+    Asking,
+    /// It was told to stop.
+    Ending,
+}
+
 /// One thing that has to match, as `recorded` by Dure and as `found` now.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -594,6 +604,7 @@ pub async fn previous_backend(
 /// is the proof that it ended. Nothing starts or is switched to meanwhile.
 pub async fn end_previous_backend(
     options: EndPreviousBackendOptions,
+    on_stage: impl Fn(EndStage),
 ) -> Result<EndPreviousOutcomeV1, ControlPlaneError> {
     let refused = |reason, signal| Ok(EndPreviousOutcomeV1::Refused { reason, signal });
     let backend_root = ensure_backend_root(&options.home)?;
@@ -609,6 +620,7 @@ pub async fn end_previous_backend(
     // The last signal it got, and the record of it.
     let mut sent: Option<(&'static str, EndedBackendV1)> = None;
     let mut ended = false;
+    on_stage(EndStage::Asking);
     for (signal, name, answer_timeout, wait) in [
         (libc::SIGTERM, "SIGTERM", ANSWER_TIMEOUT, TERMINATE_TIMEOUT),
         (libc::SIGKILL, "SIGKILL", LAST_ANSWER_TIMEOUT, KILL_TIMEOUT),
@@ -649,7 +661,9 @@ pub async fn end_previous_backend(
             ended = true;
             break;
         }
-        sent = Some((name, record));
+        if sent.replace((name, record)).is_none() {
+            on_stage(EndStage::Ending);
+        }
         ended = previous.lock_released_within(wait).await;
         if ended {
             break;

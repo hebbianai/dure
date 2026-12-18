@@ -115,22 +115,41 @@ impl Home {
         child.wait_with_output().unwrap()
     }
 
-    fn cli(&self, arguments: &[&str]) -> (ExitStatus, Value) {
+    /// What the CLI reported, and each line it wrote meanwhile.
+    fn cli(&self, arguments: &[&str]) -> (ExitStatus, Value, String) {
         let output = command_with_control_plane(self.root(), &self.hmux, &self.other, arguments);
         let report = serde_json::from_slice(&output.stdout)
             .unwrap_or_else(|error| panic!("{error}: {output:?}"));
-        (output.status, report)
+        (
+            output.status,
+            report,
+            String::from_utf8(output.stderr).unwrap(),
+        )
     }
 
     fn previous(&self) -> Value {
-        let (status, previous) = self.cli(&["backend", "previous", "--json"]);
+        let (status, previous, _) = self.cli(&["backend", "previous", "--json"]);
         assert!(status.success(), "{previous}");
         previous
     }
 
     fn end_previous(&self, process: &str) -> (Option<i32>, Value) {
-        let (status, outcome) =
+        let (status, outcome, progress) =
             self.cli(&["backend", "end-previous", "--process", process, "--json"]);
+        // It says that it asks once more, and that it ends it only once it
+        // told it to stop.
+        let stages = progress
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|line| line["kind"] == "dure.backend.end_previous.progress")
+            .map(|line| line["stage"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        let told = outcome["outcome"] != "refused" || outcome.get("signal").is_some();
+        assert_eq!(
+            stages,
+            &["asking", "ending"][..if told { 2 } else { 1 }],
+            "{outcome}: {progress}"
+        );
         (status.code(), outcome)
     }
 

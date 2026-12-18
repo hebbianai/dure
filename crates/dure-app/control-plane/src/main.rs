@@ -1,3 +1,4 @@
+use std::io::Write;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -318,7 +319,15 @@ async fn execute(command: Command) -> Result<(), dure_control_plane::ControlPlan
             Ok(())
         }
         Command::EndPreviousBackend(options) => {
-            let outcome = end_previous_backend(options).await?;
+            let outcome = end_previous_backend(options, |stage| {
+                // The end goes on when whoever asked for it went away.
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "{}",
+                    serde_json::json!({ "schemaVersion": 1, "stage": stage })
+                );
+            })
+            .await?;
             println!(
                 "{}",
                 serde_json::to_string(&outcome).expect("an end outcome is serializable")
