@@ -217,11 +217,8 @@ impl SshRoute {
                         known_host,
                         why,
                     } = untrusted;
-                    let filed_as = format!("the jump host {}", known_host.entry);
-                    return Err(SshTransportError::JumpHostUntrusted {
-                        name,
-                        reason: why.reason(&filed_as, &known_host),
-                    });
+                    let reason = why.reason(&format!("the jump host {name}"), &known_host);
+                    return Err(SshTransportError::JumpHostUntrusted { name, reason });
                 }
                 Ok(destination)
             }

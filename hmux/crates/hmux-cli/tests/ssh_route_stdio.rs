@@ -203,7 +203,7 @@ fn an_untrusted_hop_is_named_before_any_hop_starts_the_second_one_too() {
     assert_eq!(report["code"], "hmux_ssh_jump_host_untrusted");
     let message = report["message"].as_str().unwrap();
     assert!(
-        message.contains("the jump host stranger-trust"),
+        message.contains("the jump host stranger has no enrolled known_hosts key"),
         "{message}"
     );
     assert_eq!(

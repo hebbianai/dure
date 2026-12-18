@@ -313,7 +313,7 @@ fn a_refused_route_is_told_before_any_login() {
     let untrusted = said(&lab.refused("second-hop-unknown", &pins));
     assert!(
         untrusted.contains("hmux_ssh_jump_host_untrusted")
-            && untrusted.contains("the jump host stranger-trust"),
+            && untrusted.contains("the jump host stranger has no enrolled known_hosts key"),
         "{untrusted}"
     );
     let lost = said(&lab.refused("gone", &pins));
