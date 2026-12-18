@@ -22,6 +22,7 @@ import {
 } from "@/lib/workspace/dock/dockRegistry";
 import { useStore } from "@/store";
 import { managedAgentFixture } from "@/test/agentFixtures";
+import { heldLiveText } from "@/test/chatLiveTextFixture";
 
 const mocks = vi.hoisted(() => ({
 	save: vi.fn(),
@@ -94,7 +95,6 @@ function session(): AgentChatSessionView {
 				updatedAtMs: 1,
 			},
 			rows: [],
-			liveText: [],
 			pendingRequests: [],
 			activeTurn: null,
 			recovery: null,
@@ -103,6 +103,7 @@ function session(): AgentChatSessionView {
 			finalCursor: { epoch: "timeline-1", sequence: 0 },
 			hasMore: false,
 		},
+		liveText: heldLiveText(),
 		retryConnection: vi.fn(),
 		loadOlder: vi.fn(async () => {}),
 		readProviderHistory: vi.fn(async () => null),

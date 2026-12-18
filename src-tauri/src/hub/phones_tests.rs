@@ -747,10 +747,15 @@ async fn a_phone_the_agents_own_host_told_is_left_out() {
     assert_eq!(sent["toldByHost"], json!(["phone-2"]));
 }
 
-/// A duplicate is better than a missed approval: a Host that does not answer
-/// in time, or cannot, leaves nobody out.
+/// A phone's list of the Hosts it holds may be out of date. Being on it leaves
+/// nobody out, only the Host saying that it told that phone: not a Host the
+/// phone has left, nor one that does not answer in time, or cannot.
 #[tokio::test]
-async fn a_host_that_does_not_say_leaves_nobody_out() {
+async fn a_stale_list_costs_a_duplicate_never_a_missed_alert() {
+    let left = ScriptedBackend::default().then(
+        "phone_hub.alert_told",
+        Ok(json!({ "schemaVersion": 1, "devices": [] })),
+    );
     let older = ScriptedBackend::default().then(
         "phone_hub.alert_told",
         Err(BackendHubError::Failed {
@@ -758,7 +763,7 @@ async fn a_host_that_does_not_say_leaves_nobody_out() {
             message: "unsupported".into(),
         }),
     );
-    for there in [None, Some(&older)] {
+    for there in [Some(&left), None, Some(&older)] {
         let here = ScriptedBackend::default()
             .then("phone_hub.devices", Ok(phones_holding()))
             .then("phone_hub.alert", Ok(json!({ "schemaVersion": 1 })));
@@ -903,6 +908,11 @@ impl PhoneHost for Named<'_> {
         Ok(Vec::new())
     }
 
+    async fn certificate(&self) -> Result<Option<String>, String> {
+        self.log.note(format!("{} certificate", self.name))?;
+        Ok(Some(format!("SHA256:{}", "C".repeat(43))))
+    }
+
     async fn alert(
         &self,
         _event: PushEvent,
@@ -1005,6 +1015,58 @@ async fn the_push_service_named_is_the_routes_hubs_and_none_while_it_moves() {
         Err(MOVING.to_string())
     );
     assert!(hubs.log().is_empty());
+}
+
+/// A link that ran already may still say why it failed before. That ends no
+/// wait until its time is up, and then it is the reason.
+#[tokio::test]
+async fn an_old_relay_failure_counts_only_once_the_time_is_up() {
+    let failed = || RelayStatus {
+        running: true,
+        detail: Some("the relay is full".into()),
+        ..RelayStatus::default()
+    };
+    let asked = std::sync::atomic::AtomicUsize::new(0);
+    let wait = |limit, last_failure, registers: bool| {
+        let asked = &asked;
+        registered_within::<_, String>(limit, Duration::ZERO, last_failure, move || async move {
+            let first = asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0;
+            Ok(RelayStatus {
+                registered: registers && !first,
+                ..failed()
+            })
+        })
+    };
+    let long = Duration::from_secs(30);
+    let registered = wait(long, LastFailure::MayBeOld, true).await;
+    assert!(registered.unwrap().registered);
+    for (limit, last_failure) in [
+        (Duration::ZERO, LastFailure::MayBeOld),
+        (long, LastFailure::IsNew),
+    ] {
+        let refused = wait(limit, last_failure, false).await.unwrap_err();
+        assert!(refused.contains("the relay is full"), "{refused}");
+    }
+}
+
+/// A phone says by this certificate who it is here when it pairs with a Host
+/// (#2247), so it is never left out because the connection is moving.
+#[tokio::test]
+async fn this_computer_s_certificate_is_the_routes_hubs_and_an_error_while_it_moves() {
+    for (route, asked) in [
+        (Route::InApp, "in_app certificate"),
+        (Route::Backend, "backend certificate"),
+    ] {
+        let hubs = Recorded::default();
+        let named = certificate(&hubs, route).await.unwrap();
+        assert!(named.is_some(), "{route:?}");
+        assert_eq!(hubs.log(), [asked], "{route:?}");
+    }
+    let hubs = Recorded::default();
+    assert_eq!(
+        certificate(&hubs, Route::Moving).await,
+        Err(MOVING.to_string())
+    );
 }
 
 /// The backend names its push service in `phone_hub.status`. One from

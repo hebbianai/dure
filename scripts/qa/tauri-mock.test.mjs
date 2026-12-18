@@ -28,6 +28,14 @@ describe("frontend performance Tauri mock contracts", () => {
     await expect(tauri.invoke("spawn_receipts_list_running")).resolves.toEqual([]);
   });
 
+  test("says its window is in front while the page has focus", async () => {
+    for (const focused of [true, false]) {
+      const tauri = loadMock({ document: { hasFocus: () => focused } });
+
+      await expect(tauri.invoke("plugin:window|is_focused")).resolves.toBe(focused);
+    }
+  });
+
   test("opens the performance terminal through the canonical Hmux surface", async () => {
     const tauri = loadMock();
 

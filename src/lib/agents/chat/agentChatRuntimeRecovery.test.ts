@@ -43,7 +43,7 @@ function lifecycle(
 }
 
 function page(...rows: AgentTimelineRowV1[]): AgentTimelinePageV1 {
-	return { ...chatComposerSessionFixture("claude").page!, rows };
+	return { ...chatComposerSessionFixture("claude").page!, liveText: [], rows };
 }
 
 const EXITED = page(

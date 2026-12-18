@@ -4,6 +4,7 @@ import ReactDOM from "@/lib/platform/reactDomClient";
 import App from "./App";
 import { AppErrorBoundary, RenderFailure } from "./components/AppErrorBoundary";
 import { WindowContentPainted } from "./components/workspace/WindowContentPainted";
+import { WindowMotion } from "./components/workspace/WindowMotion";
 import "dockview-react/dist/styles/dockview.css";
 import "./index.css";
 import { startCliServer } from "@/lib/cli/cliServer";
@@ -92,7 +93,9 @@ const renderAuxiliaryWindowRoot = (
 ) =>
 	root.render(
 		<React.StrictMode>
-			<AppErrorBoundary label={label}>{content}</AppErrorBoundary>
+			<AppErrorBoundary label={label}>
+				<WindowMotion>{content}</WindowMotion>
+			</AppErrorBoundary>
 			<WindowContentPainted />
 		</React.StrictMode>,
 	);
@@ -126,9 +129,13 @@ const imePreeditQa =
 const renderAppRoot = () =>
 	root.render(
 		<AppErrorBoundary label="app">
-			<TeamSpaceRoot>
-				<App />
-			</TeamSpaceRoot>
+			<WindowMotion
+				always={import.meta.env.DEV && qaParams.has("qaAgentStatusMarks")}
+			>
+				<TeamSpaceRoot>
+					<App />
+				</TeamSpaceRoot>
+			</WindowMotion>
 		</AppErrorBoundary>,
 	);
 // Design Mode B단계 실기 프로브 — qa.autorun에 designmode가 있을 때만 돈다.

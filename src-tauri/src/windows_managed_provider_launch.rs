@@ -90,15 +90,19 @@ pub(crate) fn native_managed_command(
     Some(command)
 }
 
+/// The Windows command processor: the shell of a local terminal, and what runs
+/// a command line that is not a program of its own.
+#[cfg(windows)]
+pub(crate) fn command_processor() -> PathBuf {
+    std::env::var_os("COMSPEC")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows\System32\cmd.exe"))
+}
+
 #[cfg(windows)]
 pub(crate) fn windows_command_line(command_line: &str) -> Vec<String> {
-    windows_command_line_with(
-        std::env::var_os("COMSPEC")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(r"C:\Windows\System32\cmd.exe")),
-        command_line,
-    )
+    windows_command_line_with(command_processor(), command_line)
 }
 
 fn windows_command_line_with(command_processor: PathBuf, command_line: &str) -> Vec<String> {

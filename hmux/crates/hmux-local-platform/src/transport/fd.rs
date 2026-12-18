@@ -225,7 +225,15 @@ impl TransportInterrupt for SocketInterrupt {
     }
 }
 
-/// A Unix socket writer with one absolute deadline for the complete frame.
+#[derive(Clone, Copy)]
+enum WriteLimit {
+    /// Nothing is written from this moment on.
+    Deadline(Instant),
+    /// The peer may take this long to make room, counted from when it has none.
+    WaitForRoom(Duration),
+}
+
+/// A Unix socket writer that bounds the complete frame.
 ///
 /// A timeout before the first byte is retry-safe. Once any prefix reaches the
 /// peer, the writer is permanently poisoned because no later write can restore
@@ -242,6 +250,76 @@ impl UnixSocketFrameWriter {
             stream,
             poisoned: false,
         }
+    }
+
+    fn write_limited(&mut self, encoded: &[u8], limit: WriteLimit) -> Result<(), TransportError> {
+        if self.poisoned {
+            return Err(TransportError::CompletionTimeout);
+        }
+        self.stream
+            .set_nonblocking(true)
+            .map_err(|source| TransportError::Io {
+                operation: WRITE_OPERATION,
+                source,
+            })?;
+        let mut written = 0;
+        let mut wait_ends = None;
+        let result = loop {
+            if matches!(limit, WriteLimit::Deadline(deadline) if Instant::now() >= deadline) {
+                break Err(self.write_timeout(written));
+            }
+            match self.stream.write(&encoded[written..]) {
+                Ok(0) => {
+                    self.poisoned = true;
+                    break Err(TransportError::Io {
+                        operation: WRITE_OPERATION,
+                        source: io::Error::new(
+                            io::ErrorKind::WriteZero,
+                            "failed to write the whole Hmux frame",
+                        ),
+                    });
+                }
+                Ok(count) => {
+                    written += count;
+                    if written == encoded.len() {
+                        break Ok(());
+                    }
+                }
+                Err(source) if source.kind() == io::ErrorKind::Interrupted => {}
+                Err(source) if source.kind() == io::ErrorKind::WouldBlock => {
+                    let until = *wait_ends.get_or_insert_with(|| match limit {
+                        WriteLimit::Deadline(deadline) => deadline,
+                        WriteLimit::WaitForRoom(wait) => Instant::now() + wait,
+                    });
+                    match wait_until_writable(self.stream.as_raw_fd(), until) {
+                        Ok(true) => {}
+                        Ok(false) => break Err(self.write_timeout(written)),
+                        Err(source) => {
+                            self.poisoned = true;
+                            break Err(TransportError::Io {
+                                operation: WRITE_OPERATION,
+                                source,
+                            });
+                        }
+                    }
+                }
+                Err(source) => {
+                    self.poisoned = true;
+                    break Err(TransportError::Io {
+                        operation: WRITE_OPERATION,
+                        source,
+                    });
+                }
+            }
+        };
+        if let Err(source) = self.stream.set_nonblocking(false) {
+            self.poisoned = true;
+            return Err(TransportError::Io {
+                operation: WRITE_OPERATION,
+                source,
+            });
+        }
+        result
     }
 
     fn write_timeout(&mut self, written: usize) -> TransportError {
@@ -280,74 +358,14 @@ impl FrameWriter for UnixSocketFrameWriter {
         encoded: &[u8],
         deadline: Option<Instant>,
     ) -> Result<(), TransportError> {
-        let Some(deadline) = deadline else {
-            return self.write_frame(encoded);
-        };
-        if self.poisoned {
-            return Err(TransportError::CompletionTimeout);
+        match deadline {
+            Some(deadline) => self.write_limited(encoded, WriteLimit::Deadline(deadline)),
+            None => self.write_frame(encoded),
         }
-        if Instant::now() >= deadline {
-            return Err(self.write_timeout(0));
-        }
-        self.stream
-            .set_nonblocking(true)
-            .map_err(|source| TransportError::Io {
-                operation: WRITE_OPERATION,
-                source,
-            })?;
-        let mut written = 0;
-        let result = loop {
-            if Instant::now() >= deadline {
-                break Err(self.write_timeout(written));
-            }
-            match self.stream.write(&encoded[written..]) {
-                Ok(0) => {
-                    self.poisoned = true;
-                    break Err(TransportError::Io {
-                        operation: WRITE_OPERATION,
-                        source: io::Error::new(
-                            io::ErrorKind::WriteZero,
-                            "failed to write the whole Hmux frame",
-                        ),
-                    });
-                }
-                Ok(count) => {
-                    written += count;
-                    if written == encoded.len() {
-                        break Ok(());
-                    }
-                }
-                Err(source) if source.kind() == io::ErrorKind::Interrupted => {}
-                Err(source) if source.kind() == io::ErrorKind::WouldBlock => {
-                    match wait_until_writable(self.stream.as_raw_fd(), deadline) {
-                        Ok(true) => {}
-                        Ok(false) => break Err(self.write_timeout(written)),
-                        Err(source) => {
-                            self.poisoned = true;
-                            break Err(TransportError::Io {
-                                operation: WRITE_OPERATION,
-                                source,
-                            });
-                        }
-                    }
-                }
-                Err(source) => {
-                    self.poisoned = true;
-                    break Err(TransportError::Io {
-                        operation: WRITE_OPERATION,
-                        source,
-                    });
-                }
-            }
-        };
-        if let Err(source) = self.stream.set_nonblocking(false) {
-            self.poisoned = true;
-            return Err(TransportError::Io {
-                operation: WRITE_OPERATION,
-                source,
-            });
-        }
-        result
+    }
+
+    fn write_frame_within(&mut self, encoded: &[u8], wait: Duration) -> Result<(), TransportError> {
+        self.write_limited(encoded, WriteLimit::WaitForRoom(wait))
     }
 
     fn close_write(&mut self) -> Result<(), TransportError> {
@@ -681,6 +699,57 @@ mod tests {
         let ready = unsafe { libc::poll(&mut descriptor, 1, 0) };
         assert!(ready >= 0, "poll the self pipe");
         ready > 0
+    }
+
+    fn fill(stream: &UnixStream) {
+        stream.set_nonblocking(true).unwrap();
+        while (&*stream).write(&[0; 16 * 1_024]).is_ok() {}
+        stream.set_nonblocking(false).unwrap();
+    }
+
+    #[test]
+    fn a_frame_the_peer_has_room_for_is_written_without_any_wait_left() {
+        let (stream, mut peer) = UnixStream::pair().unwrap();
+
+        UnixSocketFrameWriter::new(stream)
+            .write_frame_within(b"last word", Duration::ZERO)
+            .unwrap();
+
+        let mut received = String::new();
+        peer.read_to_string(&mut received).unwrap();
+        assert_eq!(received, "last word");
+    }
+
+    #[test]
+    fn a_peer_without_room_ends_the_wait() {
+        let (stream, _peer) = UnixStream::pair().unwrap();
+        fill(&stream);
+
+        let error = UnixSocketFrameWriter::new(stream)
+            .write_frame_within(b"last word", Duration::from_millis(20))
+            .unwrap_err();
+
+        assert!(
+            matches!(error, TransportError::WriteNotStarted),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn nothing_is_written_after_a_deadline_even_with_room() {
+        let (stream, mut peer) = UnixStream::pair().unwrap();
+
+        let error = UnixSocketFrameWriter::new(stream)
+            .write_frame_before(b"too late", Some(Instant::now()))
+            .unwrap_err();
+
+        assert!(
+            matches!(error, TransportError::WriteNotStarted),
+            "{error:?}"
+        );
+        let mut received = Vec::new();
+        peer.read_to_end(&mut received).unwrap();
+        assert!(received.is_empty());
     }
 
     #[test]

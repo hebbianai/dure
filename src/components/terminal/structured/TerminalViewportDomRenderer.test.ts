@@ -23,25 +23,11 @@ import {
 } from "@/contracts/terminalStateProtocol";
 import { captureTerminalViewportSelection } from "@/lib/terminal/presentation/terminalViewportSelection";
 import type { InstalledTerminalViewportFrame } from "@/lib/terminal/state/structuredTerminalViewport";
+import { setDesktopPlatform } from "@/test/desktopPlatform";
 import {
 	createTerminalViewportDomRenderer,
 	terminalViewportSelectionText,
 } from "./TerminalViewportDomRenderer";
-
-// The renderer reads the platform once, at import: it is Linux here wherever
-// the tests run, and macOS where a test imports the renderer again on a Mac.
-const platform = vi.hoisted(() => ({
-	current: "linux" as "macos" | "linux" | "windows" | "unknown",
-}));
-vi.mock("@/lib/workspace/desktop/desktopPlatform", async (importOriginal) => {
-	const actual =
-		await importOriginal<typeof import("@/lib/workspace/desktop/desktopPlatform")>();
-	return {
-		...actual,
-		detectDesktopPlatform: () => platform.current,
-		isMacPlatform: () => platform.current === "macos",
-	};
-});
 
 interface TestCell {
 	readonly text: string;
@@ -629,11 +615,10 @@ describe("TerminalViewportDomRenderer", () => {
 	});
 
 	it("leaves the clipping to the host on macOS", async () => {
+		// The renderer reads the platform once, as it loads.
 		vi.resetModules();
-		platform.current = "macos";
-		const onMac = await import("./TerminalViewportDomRenderer").finally(() => {
-			platform.current = "linux";
-		});
+		setDesktopPlatform("macos");
+		const onMac = await import("./TerminalViewportDomRenderer");
 		const host = document.createElement("div");
 		onMac
 			.createTerminalViewportDomRenderer()

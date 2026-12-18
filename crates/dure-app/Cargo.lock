@@ -1727,7 +1727,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-client"
-version = "0.2.145"
+version = "0.2.146"
 dependencies = [
  "dirs",
  "fs2",
@@ -1748,7 +1748,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-host"
-version = "0.2.145"
+version = "0.2.146"
 dependencies = [
  "fs2",
  "hmux-local-platform",
@@ -1761,7 +1761,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-local-platform"
-version = "0.2.145"
+version = "0.2.146"
 dependencies = [
  "hmux-session-protocol",
  "libc",
@@ -1770,7 +1770,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-runtime-contract"
-version = "0.2.145"
+version = "0.2.146"
 dependencies = [
  "hmux-session-protocol",
  "serde",
@@ -1779,7 +1779,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-session-protocol"
-version = "0.2.145"
+version = "0.2.146"
 dependencies = [
  "base64 0.23.1",
  "hebbian-agent-provider",
@@ -4159,7 +4159,7 @@ dependencies = [
 
 [[package]]
 name = "terminal-state-protocol"
-version = "0.2.145"
+version = "0.2.146"
 dependencies = [
  "prost",
 ]

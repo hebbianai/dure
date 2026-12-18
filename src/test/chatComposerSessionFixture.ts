@@ -4,6 +4,7 @@ import {
 	claudeModelCatalog,
 	codexModelCatalog,
 } from "@/test/providerModelCatalogFixtures";
+import { heldLiveText } from "@/test/chatLiveTextFixture";
 
 export function chatComposerSessionFixture(
 	providerId: string,
@@ -61,7 +62,6 @@ export function chatComposerSessionFixture(
 					},
 				},
 			],
-			liveText: [],
 			pendingRequests: [],
 			activeTurn: null,
 			recovery: null,
@@ -70,6 +70,7 @@ export function chatComposerSessionFixture(
 			finalCursor: { epoch: "timeline-1", sequence: 1 },
 			hasMore: false,
 		},
+		liveText: heldLiveText(),
 		retryConnection: vi.fn(),
 		loadOlder: vi.fn(async () => {}),
 		readProviderHistory: vi.fn(async () => null),

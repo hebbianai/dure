@@ -1,4 +1,12 @@
-import { afterEach, vi } from "vitest";
+import { afterEach, beforeEach, vi } from "vitest";
+import { setDesktopPlatform } from "@/test/desktopPlatform";
+
+// Node and jsdom name the machine's own OS in `navigator`, so platform-gated
+// code would run differently on a Mac and on CI. Every test starts on Linux;
+// one that needs another desktop asks for it. Set it now as well, for modules
+// that read the platform as they load.
+setDesktopPlatform("linux");
+beforeEach(() => setDesktopPlatform("linux"));
 
 /** 스토어 persist가 localStorage를 직접 만진다 — node 환경(vitest)용 최소 스텁.
  *  setupFiles라 테스트 파일이 @/store를 import하기 전에 깔린다. */
@@ -42,12 +50,6 @@ const locks = {
 		return pending;
 	},
 };
-if (!("navigator" in globalThis)) {
-	Object.defineProperty(globalThis, "navigator", {
-		configurable: true,
-		value: {},
-	});
-}
 Object.defineProperty(globalThis.navigator, "locks", {
 	configurable: true,
 	value: locks,

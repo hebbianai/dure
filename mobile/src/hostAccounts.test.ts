@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { heldAccounts, heldRowKey, rememberedBoxes, sameAccount } from "./hostAccounts";
+import { heldAccounts, heldRowKey, sameAccount } from "./hostAccounts";
 import type { HubRow } from "./ipc";
 
 /** The table the protocol crate reads too (`HostMachine::is_reached_as`). */
@@ -102,22 +102,6 @@ describe("heldAccounts", () => {
     expect(named([{ hubId: "SHA256:b", reachable: true }])).toBe("New");
     expect(named([{ hubId: "SHA256:b", reachable: false }])).toBe("New");
     expect(named([{ hubId: "SHA256:a", reachable: true }, { hubId: "SHA256:b", reachable: false }])).toBe("Old");
-  });
-});
-
-describe("rememberedBoxes", () => {
-  it("keeps what a computer last said of a box it could not read now, while it lists sessions there", () => {
-    const box = (box_id: string, user: string) => ({ box_id, user, host_key_fingerprints: ["SHA256:key"] });
-    const before = [box("ssh-1", "dev"), box("ssh-2", "dev"), box("ssh-3", "dev")];
-    const sessions = [
-      { box_id: "this-laptop", runs_on: "ssh-1" },
-      { box_id: "ssh-2" },
-    ];
-    expect(rememberedBoxes([box("ssh-2", "root")], before, sessions)).toEqual([
-      box("ssh-2", "root"),
-      box("ssh-1", "dev"),
-    ]);
-    expect(rememberedBoxes(undefined, undefined, sessions)).toEqual([]);
   });
 });
 

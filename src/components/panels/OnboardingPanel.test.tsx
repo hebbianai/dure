@@ -23,6 +23,7 @@ import { t } from "@/lib/i18n";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
 import { openCommandTerminalOn } from "@/lib/workspace/dock/openCommandTerminal";
 import { useStore } from "@/store";
+import { setDesktopPlatform } from "@/test/desktopPlatform";
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
@@ -91,36 +92,30 @@ beforeEach(() => {
 afterEach(cleanup);
 
 it("runs the native Claude installer without npm setup when the npm-based providers are already installed", async () => {
-	const platform = vi
-		.spyOn(navigator, "platform", "get")
-		.mockReturnValue("MacIntel");
+	setDesktopPlatform("macos");
 	vi.mocked(detectInstalledProviders).mockResolvedValueOnce([
 		"gemini", "pi", "qwen-code",
 	]);
-	try {
-		render(<OnboardingPanel {...props} />);
-		fireEvent.click(screen.getByRole("button", { name: "Start from a folder" }));
-		await waitFor(() =>
-			expect(useStore.getState().installedAgents).toEqual([
-				"gemini", "pi", "qwen-code",
-			]),
-		);
-		expect(
-			screen.queryByRole("button", { name: t("onboarding.install.nodeSetup") }),
-		).toBeNull();
-		fireEvent.click(
-			screen.getByRole("button", { name: `Claude Code ${t("common.install")}` }),
-		);
-		expect(openCommandTerminalOn).toHaveBeenCalledWith(props.containerApi, {
-			title: `Claude Code ${t("common.install")}`,
-			command: expect.stringContaining("https://claude.ai/install.sh"),
-			closeOnSuccess: true,
-			onExit: expect.any(Function),
-		});
-		expect(openCommandTerminalOn).toHaveBeenCalledOnce();
-	} finally {
-		platform.mockRestore();
-	}
+	render(<OnboardingPanel {...props} />);
+	fireEvent.click(screen.getByRole("button", { name: "Start from a folder" }));
+	await waitFor(() =>
+		expect(useStore.getState().installedAgents).toEqual([
+			"gemini", "pi", "qwen-code",
+		]),
+	);
+	expect(
+		screen.queryByRole("button", { name: t("onboarding.install.nodeSetup") }),
+	).toBeNull();
+	fireEvent.click(
+		screen.getByRole("button", { name: `Claude Code ${t("common.install")}` }),
+	);
+	expect(openCommandTerminalOn).toHaveBeenCalledWith(props.containerApi, {
+		title: `Claude Code ${t("common.install")}`,
+		command: expect.stringContaining("https://claude.ai/install.sh"),
+		closeOnSuccess: true,
+		onExit: expect.any(Function),
+	});
+	expect(openCommandTerminalOn).toHaveBeenCalledOnce();
 });
 
 it("shows a provider as installed once its installer ends, without reopening the pane", async () => {

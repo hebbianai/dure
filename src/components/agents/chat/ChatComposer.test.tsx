@@ -514,7 +514,7 @@ describe("ChatComposer queueing", () => {
 	afterEach(() => cleanup());
 	it("keeps a canceled input recoverable when its edit finishes after a pane move", async () => {
 		const value = session("claude");
-		const page = value.page!;
+		const page = { ...value.page!, liveText: [] };
 		const routeAuthority = testDureBackendRouteAuthority("backend", "one");
 		const intent = {
 			schemaVersion: 1 as const,
@@ -621,8 +621,8 @@ describe("ChatComposer queueing", () => {
 
 	it("restores a failed steer to the composer without queueing another send", async () => {
 		const value = session("codex");
-		const page = value.page;
-		if (!page) throw new Error("expected page fixture");
+		if (!value.page) throw new Error("expected page fixture");
+		const page: AgentTimelinePageV1 = { ...value.page, liveText: [] };
 		page.activeTurn = { turnId: "turn-1", clientMessageId: "message-1" };
 		const client = conversationClientFixture(() => page, {
 			startTurn: vi.fn(async () => "accepted" as const),
@@ -734,7 +734,7 @@ describe("ChatComposer queueing", () => {
 describe("ChatComposer uncertain send recovery", () => {
 	it("keeps unconfirmed input recoverable when its draft moves during restoration", async () => {
 		const value = session("claude");
-		const page = value.page!;
+		const page = { ...value.page!, liveText: [] };
 		const routeAuthority = testDureBackendRouteAuthority("backend", "one");
 		const input: AgentChatSubmission = {
 			agentId: page.binding.agentId,
@@ -1075,6 +1075,7 @@ describe("ChatComposer after its provider exited", () => {
 		const base = session("claude");
 		const page: AgentTimelinePageV1 = {
 			...base.page!,
+			liveText: [],
 			rows: [sessionLifecycleRow(1, "session_ready", null)],
 			finalCursor: { epoch: "timeline-1", sequence: 1 },
 		};
@@ -1181,6 +1182,7 @@ describe("ChatComposer after its provider exited", () => {
 			const base = session("claude");
 			let page: AgentTimelinePageV1 = {
 				...base.page!,
+				liveText: [],
 				rows: [
 					sessionLifecycleRow(1, "session_ready", null),
 					sessionLifecycleRow(2, "session_exited", '{"code":143,"signal":null}'),

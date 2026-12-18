@@ -11,6 +11,12 @@ import {
 	parseAgentChatSubmission,
 } from "./agentChatSubmission";
 
+/** Every conversation's retained inputs in the app's saved state. */
+const retainedInputs = (
+	current: { readonly state: unknown } | null,
+): AgentChatSubmission[] =>
+	Object.values(normalizePersistedState(current?.state).chatSubmissions ?? {});
+
 /** Uses the existing app-state transaction and cross-window writer authority. */
 export const agentChatSubmissionStore: AgentChatSubmissionStore = {
 	subscribe: (onChanged) =>
@@ -24,14 +30,15 @@ export const agentChatSubmissionStore: AgentChatSubmissionStore = {
 		const { durableAppStorage, DURABLE_APP_STORE_NAME } = await import(
 			"@/store"
 		);
-		return durableAppStorage.read(DURABLE_APP_STORE_NAME, (current) =>
-			Object.values(
-				normalizePersistedState(current?.state).chatSubmissions ?? {},
-			).filter(
-				(input) =>
-					input.agentId === agentId &&
-					input.request.interactionSessionId === interactionSessionId,
-			),
+		// Asked for every event of a Chat.
+		const inputs = await durableAppStorage.query(
+			DURABLE_APP_STORE_NAME,
+			retainedInputs,
+		);
+		return inputs.filter(
+			(input) =>
+				input.agentId === agentId &&
+				input.request.interactionSessionId === interactionSessionId,
 		);
 	},
 	async put(input) {

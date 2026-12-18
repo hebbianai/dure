@@ -91,9 +91,8 @@ impl BackendRuntimeRoot {
     }
 }
 
-fn generation_socket_path(root: &Path, generation: &str) -> PathBuf {
-    let digest = format!("{:x}", Sha256::digest(generation.as_bytes()));
-    root.join(format!("cp.{}.sock", &digest[..32]))
+pub(crate) fn generation_socket_path(root: &Path, generation: &str) -> PathBuf {
+    root.join(dure_app::generation_socket_name(generation))
 }
 
 fn runtime_root_for(uid: u32) -> PathBuf {

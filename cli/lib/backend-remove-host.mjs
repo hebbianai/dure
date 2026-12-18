@@ -9,6 +9,7 @@ import { SERVICE, SERVICE_FOLDER } from "./backend-boot-service.mjs";
 import { COMMAND_FOLDER, GLOBAL_COMMANDS, hostText, INSTALL_CACHE, INSTALL_ROOT } from "./backend-install-host.mjs";
 import { CHECKPOINT_HOOK_COMMAND, HOOK_PROVIDERS } from "./checkpoint-hook.mjs";
 import { LINGERING_STATE } from "./host-lingering.mjs";
+import { SETTINGS_COPY } from "./kept-settings-copy.mjs";
 import { globalIntegrationPaths } from "./orchestration-integration-target.mjs";
 import { LIFECYCLE_EXTENSION_LOCATIONS } from "./provider-lifecycle-extensions.mjs";
 
@@ -130,6 +131,10 @@ owned() {
 }
 for file in ${SETTINGS.join(" ")}; do mentions "$HOME/$file" "~/$file"; done
 for path in ${FOLDERS.join(" ")}; do owned "$HOME/$path" "~/$path"; done
+for copy in "$HOME/.codex/config.toml${SETTINGS_COPY}"*; do
+  present "$copy" || continue
+  case "$copy" in *"$newline"*) ;; *) printf 'settingsCopy=~/.codex/%s\\n' "\${copy##*/}";; esac
+done
 for account in "$HOME"/.dure/accounts/*; do
   [ -d "$account" ] || continue
   name=\${account##*/}
@@ -182,6 +187,7 @@ export function parseRemoveFacts(stdout) {
         : { bytes: dataBytes === null ? null : Math.max(0, dataBytes - (chatRuntimeBytes ?? 0)) },
     settings: all("settings"),
     folders: all("folder"),
+    settingsCopies: all("settingsCopy"),
     skills: one("skills") === "present",
     cache: one("cache") === "present",
     lingering: one("Linger") === "yes",

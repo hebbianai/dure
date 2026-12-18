@@ -1080,12 +1080,6 @@ fn valid_generation(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b':' | b'-'))
 }
 
-#[cfg(test)]
-fn generation_socket_path(root: &Path, generation: &str) -> PathBuf {
-    let digest = format!("{:x}", Sha256::digest(generation.as_bytes()));
-    root.join(format!("cp.{}.sock", &digest[..32]))
-}
-
 fn candidate_descriptor_path(root: &Path, generation: &str) -> PathBuf {
     root.join(format!("control-plane.{generation}.candidate.json"))
 }
