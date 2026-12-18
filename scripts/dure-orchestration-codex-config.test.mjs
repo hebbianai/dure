@@ -1,0 +1,236 @@
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { parse as parseToml } from "smol-toml";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  approvedOrchestrationIntegrationRefreshProviders,
+  inspectOrchestrationIntegrations,
+  mutateOrchestrationIntegrations,
+} from "../cli/lib/orchestration-integration.mjs";
+import { addedServer, droppingComments, keepingComments } from "./lib/codex-config-writers.mjs";
+
+const CLI = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../cli/dure.mjs");
+const BEGIN = "# BEGIN DURE ORCHESTRATION MCP";
+const END = "# END DURE ORCHESTRATION MCP";
+const PERSONS = `# my settings
+model = "m" # mine
+notes = """
+${BEGIN}
+not a mark
+"""
+
+# about before
+[mcp_servers.before]
+command = "true"
+`;
+const ALLOWED = '[mcp_servers.dure-orchestration.tools.ask]\napproval_mode = "approve"\n';
+const CODEX = process.env.DURE_TEST_CODEX ?? "codex";
+const roots = [];
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
+});
+
+function person({ settings = PERSONS, project = false } = {}) {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "dure-codex-config-")));
+  roots.push(root);
+  const base = project ? path.join(root, "project") : root;
+  const config = path.join(base, ".codex", "config.toml");
+  fs.mkdirSync(path.dirname(config), { recursive: true });
+  if (settings !== null) fs.writeFileSync(config, settings);
+  const said = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+  const options = {
+    cliScriptPath: CLI, channel: "stable", homeDirectory: root, workspaceRoot: base, provider: "codex",
+    global: !project, approval: !project,
+  };
+  const read = () => fs.readFileSync(config, "utf8");
+  return {
+    root, config, options, read,
+    said: () => said.mock.calls.map(([text]) => text).join(""),
+    write: (content) => fs.writeFileSync(config, content),
+    run: (action) => mutateOrchestrationIntegrations({ ...options, action }),
+    status: () => inspectOrchestrationIntegrations(options)[0].status,
+    servers: () => parseToml(read()).mcp_servers ?? {},
+    keptBeside: () => fs.readdirSync(path.dirname(config)).filter((name) => name.includes(".before-dure-")),
+  };
+}
+
+/** The lines of `content` that hold something, in order. */
+const lines = (content) => content.split("\n").filter((line) => line.trim() !== "");
+const block = (content) => content.slice(content.lastIndexOf(BEGIN));
+
+describe("Dure's server in a person's Codex config", () => {
+  describe.each([
+    ["keeps the comments", keepingComments],
+    ["drops the comments in front of a server", droppingComments],
+    ["drops them and a key it doesn't know", (content, added) =>
+      droppingComments(content, added).replace(/^env_vars = .*"DURE_HOME".*\n/m, "")],
+  ])("when a Codex that %s saved another server", (_what, save) => {
+    function saved(options) {
+      const home = person(options);
+      home.run("install");
+      const own = new Set(lines(block(home.read())));
+      home.write(save(home.read(), `# about github\n${addedServer("github", "my-secret")}`));
+      return { ...home, persons: lines(home.read()).filter((line) => !own.has(line)) };
+    }
+    const without = (content) => lines(content).filter((line) => line !== BEGIN && line !== END);
+
+    it.each([[false], [true]])("update keeps it, in front of Dure's marks (in a project: %s)", (project) => {
+      const { run, read, servers, status, persons } = saved({ project });
+      run("update");
+      expect(servers().github).toEqual({ command: "npx", args: ["github"], env: { GITHUB_TOKEN: "my-secret" } });
+      const [before] = read().split(`\n${BEGIN}\n# digest`);
+      expect(before).toContain(`# about github\n${addedServer("github", "my-secret")}`);
+      expect(without(before)).toEqual(persons);
+      expect(block(read())).toMatch(new RegExp(`^${BEGIN}\n# digest: [0-9a-f]{64}\n\\[mcp_servers\\.dure-orchestration\\]\n(?:[a-z_]+ = .*\n){3}${END}\n$`));
+      expect(status()).toBe("current");
+      const updated = read();
+      run("update");
+      expect(read()).toBe(updated);
+    });
+
+    it("uninstall keeps it and every other line of the person's", () => {
+      const { run, read, servers, persons } = saved();
+      run("uninstall");
+      expect(Object.keys(servers())).toEqual(["before", "github"]);
+      expect(servers().github.env).toEqual({ GITHUB_TOKEN: "my-secret" });
+      expect(read()).toContain(`# about github\n${addedServer("github", "my-secret")}`);
+      expect(without(read())).toEqual(persons);
+    });
+
+    it("the refresh Dure does by itself keeps it, or declines and changes nothing", () => {
+      const { run, read, servers, options } = saved();
+      const before = read();
+      if (approvedOrchestrationIntegrationRefreshProviders(options).includes("codex")) {
+        run("refresh");
+        expect(servers().github.env).toEqual({ GITHUB_TOKEN: "my-secret" });
+      } else {
+        expect(() => run("refresh")).toThrow(/not safe to refresh/);
+        expect(read()).toBe(before);
+      }
+      expect(servers()["dure-orchestration"]).toBeDefined();
+    });
+  });
+
+  it("says its integration is current, and refreshes it, when only the person's part changed", () => {
+    const { run, read, write, status, options } = person();
+    run("install");
+    write(keepingComments(read(), addedServer("github", "my-secret")));
+    expect(status()).toBe("current");
+    expect(approvedOrchestrationIntegrationRefreshProviders(options)).toEqual(["codex"]);
+  });
+
+  it.runIf(spawnSync(CODEX, ["--version"]).status === 0)("keeps what the Codex on this computer saves", () => {
+    const { root, config, run, read, servers } = person({ settings: '# mine\n[mcp_servers.before]\ncommand = "true"\n' });
+    const codex = (...args) =>
+      spawnSync(CODEX, args, { env: { PATH: process.env.PATH, HOME: root, CODEX_HOME: path.dirname(config) }, encoding: "utf8" });
+    run("install");
+    const before = read();
+    expect(codex("mcp", "add", "github", "--env", "GITHUB_TOKEN=my-secret", "--", "npx", "github").status).toBe(0);
+    const added = addedServer("github", "my-secret");
+    // Codex 0.40 drops a key it doesn't know, too.
+    const known = (content) => content.replace(/^env_vars = .*\n/m, "");
+    expect([keepingComments(before, added), droppingComments(before, added)].map(known)).toContain(known(read()));
+    run("update");
+    expect(codex("mcp", "list").status).toBe(0);
+    expect(codex("mcp", "add", "later", "--", "npx", "later").status).toBe(0);
+    run("uninstall");
+    expect(codex("mcp", "list").status).toBe(0);
+    expect(servers().github.env).toEqual({ GITHUB_TOKEN: "my-secret" });
+    expect(Object.keys(servers())).toEqual(["before", "github", "later"]);
+  }, 30_000);
+
+  it("keeps on an update what the person set for Dure's server, and takes it along when that goes", () => {
+    const { run, read, write, servers } = person();
+    run("install");
+    const own = "enabled = false\n# slow machine\nstartup_timeout_sec = 60\n";
+    write(`${read().replace(END, `${own}\n${ALLOWED}${END}`)}\n[mcp_servers.dure-orchestration.tools.send]\napproval_mode = "prompt"\n`);
+    run("update");
+    expect(servers()["dure-orchestration"]).toMatchObject({
+      enabled: false, startup_timeout_sec: 60, tools: { ask: { approval_mode: "approve" }, send: { approval_mode: "prompt" } },
+    });
+    expect(block(read())).toContain(own);
+    const updated = read();
+    run("update");
+    expect(read()).toBe(updated);
+    run("uninstall");
+    expect(servers()).toEqual({ before: { command: "true" } });
+    expect(read()).toBe(PERSONS);
+  });
+
+  it("gives back the very bytes after an install and an uninstall, also with Windows line ends", () => {
+    for (const settings of [PERSONS, PERSONS.replaceAll("\n", "\r\n"), "\n\n# only a comment\n"]) {
+      const { run, read } = person({ settings });
+      run("install");
+      run("uninstall");
+      expect(read().replace(/\r?\n$/, "")).toBe(settings.replace(/\r?\n$/, ""));
+    }
+  });
+
+  it("clears the mark Codex leaves when the person removes Dure's server there", () => {
+    const { run, write, servers, status, read } = person();
+    run("install");
+    write(`${PERSONS}${END}\n`);
+    run("update");
+    expect(status()).toBe("current");
+    write(`${PERSONS}${END}\n`);
+    run("uninstall");
+    expect(servers()).toEqual({ before: { command: "true" } });
+    expect(read()).toBe(PERSONS);
+  });
+
+  it.each([
+    ["its own table", '[mcp_servers.dure-orchestration]\ncommand = "other"\n'],
+    ["its own table after a lone mark", `${END}\n[mcp_servers."dure-orchestration"]\ncommand = "other"\n`],
+    ["keys of the table above", '[mcp_servers]\ndure-orchestration.command = "other"\n'],
+  ])("never takes over a server by its name that a person wrote as %s", (_what, settings) => {
+    const { run, read, root } = person({ settings });
+    expect(() => run("install")).toThrow(/already owned/);
+    expect(read()).toBe(settings);
+    expect(fs.existsSync(path.join(root, ".codex", "dure", "orchestration"))).toBe(false);
+  });
+
+  it.each(["update", "uninstall"])("leaves a config that doesn't parse alone on %s, and says which line", (action) => {
+    const { run, read, write, config, keptBeside, root } = person();
+    run("install");
+    for (const name of keptBeside()) fs.rmSync(path.join(path.dirname(config), name));
+    const broken = `${read()}token = "my-secret\n`;
+    write(broken);
+    expect(() => run(action)).toThrow(new RegExp(`config\\.toml can't be changed: line ${broken.split("\n").length - 1} is not valid TOML$`));
+    expect(read()).toBe(broken);
+    expect(keptBeside()).toEqual([]);
+    expect(fs.existsSync(path.join(root, ".codex", "dure", "orchestration", "install-receipt.json"))).toBe(true);
+  });
+
+  it("keeps one dated copy beside the config before the first change, and the config's permissions", () => {
+    const { run, write, config, said, keptBeside } = person();
+    fs.chmodSync(config, 0o644);
+    run("install");
+    const date = new Date().toISOString().slice(0, 10);
+    const copy = path.join(path.dirname(config), keptBeside()[0]);
+    expect(copy).toMatch(/config\.toml\.before-dure-\d{4}-\d\d-\d\d$/);
+    expect(Math.abs(Date.parse(copy.slice(-10)) - Date.parse(date))).toBeLessThanOrEqual(86_400_000);
+    expect(said()).toBe(`Kept a copy of ${config} as it was: ${copy}\n`);
+    write(`${PERSONS}\n[mcp_servers.more]\ncommand = "more"\n`);
+    run("update");
+    run("uninstall");
+    expect(keptBeside()).toEqual([path.basename(copy)]);
+    expect(said().split("\n")).toHaveLength(2);
+    expect(fs.readFileSync(copy, "utf8")).toBe(PERSONS);
+    if (process.platform !== "win32") {
+      expect(fs.statSync(config).mode & 0o777).toBe(0o644);
+      expect(fs.statSync(copy).mode & 0o777).toBe(0o600);
+    }
+  });
+
+  it("makes no copy of a config that isn't there", () => {
+    const { run, said, keptBeside } = person({ settings: null });
+    run("install");
+    expect(keptBeside()).toEqual([]);
+    expect(said()).toBe("");
+  });
+});
