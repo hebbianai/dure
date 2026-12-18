@@ -26,9 +26,10 @@
 //! `dure profiles remove` records each profile it takes out
 //! (`backend-profile-removals.d/`, one file each, beside the catalog). No consent or
 //! relay given for a recorded profile holds, and the next change drops them
-//! the way a withdrawal does, then takes the profile out of the record: one
-//! added again under the same ID, pointing where it did and pinning what it
-//! did, starts with none, even when this backend was down meanwhile. A
+//! the way a withdrawal does, forgets who was introduced to its backend and
+//! the Runs started there until then, and takes the profile out of the record:
+//! one added again under the same ID, for the same server or another, starts
+//! with none of them, even when this backend was down meanwhile. A
 //! record this backend can't read holds every consent back until it is
 //! repaired.
 //! - `client_link.introduce`, `client_link.record_run`, `client_link.runs`
@@ -76,7 +77,9 @@ use dure_app::{
 use dure_backend_client::profile_removals::{
     ProfileRemoval, clear_profile_removals, profile_removals, reset_profile_removals,
 };
-use dure_backend_client::{ProfileTransport, RuntimeConfig, read_catalog, selected_profile};
+use dure_backend_client::{
+    ProfileTransport, RuntimeConfig, has_no_catalog, read_catalog, selected_profile,
+};
 use dure_presence::{Languages, Phrases, PresenceError, fill};
 use hmac::{Hmac, Mac as _};
 use serde::Deserialize;
@@ -1225,9 +1228,11 @@ async fn change_consents_with(
     let ConsentSet { consents, relays } = set;
     // Every profile whose row stops standing for a consent that held, by
     // this change or before it, has its recorded Runs forgotten with it: a
-    // consent given again starts from none.
+    // consent given again starts from none. A removed one's are forgotten as
+    // the removal is settled, and not those recorded since.
     let withdrawn: Vec<String> = rows_for
         .into_iter()
+        .filter(|profile| !removed(&removed_profiles, profile))
         .filter(|profile| {
             !(held.contains(profile)
                 && consents
@@ -1281,18 +1286,67 @@ async fn change_consents_with(
     }
     // Only once the change is kept: a profile still in the record holds
     // nothing meanwhile.
-    let recorded = match removals {
-        Removals::Handle if removed_profiles.is_empty() => Ok(()),
-        Removals::Handle => clear_profile_removals(home, &removed_profiles),
-        Removals::Reset => reset_profile_removals(home),
-    };
-    recorded.map_err(|_| Changed::RemovalsUnwritable)?;
+    settle_removals(store, home, removals, &removed_profiles)
+        .await
+        .map_err(|()| Changed::RemovalsUnwritable)?;
     Ok(Change {
         consents: sealed,
         relays: sealed_relays,
         key: next,
         ended_retirement: retired,
     })
+}
+
+/// Forgets what was kept for the profiles in `removed` beside their consents
+/// until each was removed, then takes them out of the record. The repair can't
+/// tell which profiles were removed, so it forgets that of every one.
+async fn settle_removals(
+    store: &SqliteDomainStore,
+    home: &Path,
+    removals: Removals,
+    removed: &[ProfileRemoval],
+) -> Result<(), ()> {
+    match removals {
+        Removals::Handle if removed.is_empty() => return Ok(()),
+        Removals::Handle => {
+            let profiles: Vec<(&str, i64)> = removed
+                .iter()
+                .map(|removal| (removal.profile_id.as_str(), removal.removed_at_ms))
+                .collect();
+            store
+                .forget_client_link_profiles(&profiles, clock().map_err(|_| ())?)
+                .await
+                .map_err(|_| ())?;
+            clear_profile_removals(home, removed)
+        }
+        Removals::Reset => {
+            store
+                .forget_client_link_profiles_but(&[])
+                .await
+                .map_err(|_| ())?;
+            reset_profile_removals(home)
+        }
+    }
+    .map_err(|_| ())
+}
+
+/// Forgets who was introduced to the backends of profiles this computer no
+/// longer has, and the Runs started there: what was left before removing a
+/// profile forgot it, and what a catalog edited by hand leaves. The last
+/// profile removed takes the catalog with it. One that can't be read says
+/// nothing of what is gone.
+pub(crate) async fn forget_missing_profiles(state: &ServiceState) {
+    let catalog = match read_catalog(&state.home) {
+        Ok(catalog) => Some(catalog),
+        Err(_) if has_no_catalog(&state.home) => None,
+        Err(_) => return,
+    };
+    let profiles: Vec<&str> = catalog
+        .iter()
+        .flat_map(|catalog| &catalog.profiles)
+        .map(|profile| profile.id.as_str())
+        .collect();
+    let _ = state.store.forget_client_link_profiles_but(&profiles).await;
 }
 
 /// A change made: the consents and relay consents now, the key they are
@@ -1703,7 +1757,9 @@ async fn withdraw_closed(
     // went, as one change.
     if what.removals() == Removals::Reset {
         let _one = CHANGES.lock().await;
-        reset_profile_removals(&state.home).map_err(|_| removals_unwritable())?;
+        settle_removals(&state.store, &state.home, Removals::Reset, &[])
+            .await
+            .map_err(|()| removals_unwritable())?;
     }
     Ok(withdrawn)
 }
@@ -1816,7 +1872,9 @@ async fn consents(state: &ServiceState) -> Result<(ConsentSet, Option<Key>), Bac
     // what waits is taken out even without a key.
     if rows.is_empty() && relays.is_empty() && !removals.is_empty() {
         let _one = CHANGES.lock().await;
-        clear_profile_removals(&state.home, &removals).map_err(|_| removals_unwritable())?;
+        settle_removals(&state.store, &state.home, Removals::Handle, &removals)
+            .await
+            .map_err(|()| removals_unwritable())?;
     }
     let pending = !removals.is_empty() && !(rows.is_empty() && relays.is_empty());
     let gone = read_catalog(&state.home).is_ok_and(|catalog| {

@@ -486,6 +486,7 @@ pub(crate) async fn keep(state: Arc<ServiceState>) {
     // A backend staged to replace another serves before it is the
     // authority; it links as soon as it is.
     state.wait_for_mutation_authority().await;
+    super::forget_missing_profiles(&state).await;
     let links = Arc::clone(&state.client_links);
     let mut running: HashMap<(String, String), Running> = HashMap::new();
     let mut fresh = true;

@@ -2657,11 +2657,12 @@ fn removals_directory(home: &Path) -> PathBuf {
     path
 }
 
-/// `dure profiles remove` recording `profiles` as taken out, as the CLI
+/// `dure profiles remove` recording `profiles` as taken out now, as the CLI
 /// writes them beside the catalog (#2202): one owner-only file each.
-fn record_removals(home: &Path, profiles: &[&str]) {
+pub(super) fn record_removals(home: &Path, profiles: &[&str]) {
     let directory = removals_directory(home);
-    for (profile, at) in profiles.iter().zip(1_i64..) {
+    let at = clock().unwrap();
+    for profile in profiles {
         let removal = dure_backend_client::profile_removals::ProfileRemoval {
             profile_id: (*profile).to_owned(),
             removed_at_ms: at,
