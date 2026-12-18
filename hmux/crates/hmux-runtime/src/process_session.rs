@@ -1081,13 +1081,47 @@ mod tests {
         }
     }
 
+    /// The idle freeze, asked for again while this host is too busy for it.
+    ///
+    /// The production census intentionally has a short observation budget. A
+    /// loaded native test host may exhaust it without violating any contract
+    /// here, but what it stopped must still resume: each of `resumes` runs
+    /// again before the next attempt. Any other answer is the caller's.
+    fn freeze_on_a_busy_host<'a, F>(
+        session: &'a OwnedProcessSession,
+        expected_leader_start_time: u64,
+        resumes: &[libc::pid_t],
+        process_start_time: impl Fn() -> F,
+    ) -> io::Result<Option<FrozenIdleProcessSession<'a>>>
+    where
+        F: FnMut(u32) -> Option<u64>,
+    {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match session
+                .freeze_for_idle_retirement(expected_leader_start_time, process_start_time())
+            {
+                Err(error)
+                    if error.to_string()
+                        == "provider process session did not reach a stable frozen census"
+                        && Instant::now() < deadline =>
+                {
+                    for &process in resumes {
+                        wait_for_stopped(process, false);
+                    }
+                    thread::sleep(PROCESS_STATE_POLL_INTERVAL);
+                }
+                answer => return answer,
+            }
+        }
+    }
+
     #[test]
     fn dropping_idle_freeze_resumes_newly_stopped_leader() {
         let provider = TestProvider::idle();
         let session = provider.session();
 
-        let guard = session
-            .freeze_for_idle_retirement(41, |_| Some(41))
+        let guard = freeze_on_a_busy_host(&session, 41, &[provider.leader], || |_| Some(41))
             .expect("idle census must complete")
             .expect("leader-only session must freeze");
         wait_for_stopped(provider.leader, true);
@@ -1101,8 +1135,7 @@ mod tests {
         let provider = TestProvider::idle();
         let session = provider.session();
 
-        let guard = session
-            .freeze_for_idle_retirement(42, |_| Some(42))
+        let guard = freeze_on_a_busy_host(&session, 42, &[provider.leader], || |_| Some(42))
             .expect("idle census must complete")
             .expect("leader-only session must freeze");
         guard.commit();
@@ -1168,26 +1201,10 @@ mod tests {
             descendant
         );
 
-        // The production census intentionally has a short observation budget.
-        // A loaded native test host may exhaust it without violating the
-        // preservation contract: every newly stopped group must still resume.
-        // Observe that rollback before retrying the descendant assertion.
-        let deadline = Instant::now() + Duration::from_secs(2);
-        let guard = loop {
-            match session.freeze_for_idle_retirement(43, |_| Some(43)) {
-                Ok(guard) => break guard,
-                Err(error)
-                    if error.to_string()
-                        == "provider process session did not reach a stable frozen census"
-                        && Instant::now() < deadline =>
-                {
-                    wait_for_stopped(provider.leader, false);
-                    wait_for_stopped(descendant, false);
-                    thread::sleep(PROCESS_STATE_POLL_INTERVAL);
-                }
-                Err(error) => panic!("busy census must complete: {error}"),
-            }
-        };
+        let guard = freeze_on_a_busy_host(&session, 43, &[provider.leader, descendant], || {
+            |_| Some(43)
+        })
+        .expect("busy census must complete");
 
         assert!(guard.is_none(), "a descendant must prevent idle retirement");
         wait_for_stopped(provider.leader, false);
@@ -1198,12 +1215,13 @@ mod tests {
     fn changed_start_identity_fails_closed_and_resumes_provider() {
         let provider = TestProvider::idle();
         let session = provider.session();
-        let calls = Cell::new(0);
 
-        let result = session.freeze_for_idle_retirement(44, |_| {
-            let call = calls.get();
-            calls.set(call + 1);
-            Some(if call == 0 { 44 } else { 45 })
+        let result = freeze_on_a_busy_host(&session, 44, &[provider.leader], || {
+            let mut calls = 0;
+            move |_| {
+                calls += 1;
+                Some(if calls == 1 { 44 } else { 45 })
+            }
         });
         let error = match result {
             Err(error) => error,
@@ -1226,8 +1244,7 @@ mod tests {
         );
         wait_for_stopped(provider.leader, true);
 
-        let guard = session
-            .freeze_for_idle_retirement(46, |_| Some(46))
+        let guard = freeze_on_a_busy_host(&session, 46, &[], || |_| Some(46))
             .expect("pre-frozen idle census must complete")
             .expect("leader-only session must freeze");
         drop(guard);

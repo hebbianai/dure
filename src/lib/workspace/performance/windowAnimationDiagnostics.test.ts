@@ -162,7 +162,7 @@ describe("window animation diagnostics", () => {
 		expect(computedStyleRead).not.toHaveBeenCalled();
 	});
 
-	it("counts the status mark's breath and connecting pulse", () => {
+	it("counts the status mark's breath and connecting pulse, and the shimmer", () => {
 		const dot = document.createElement("span");
 		document.body.append(dot);
 
@@ -172,6 +172,8 @@ describe("window animation diagnostics", () => {
 				getAnimations: () => [
 					animation({ name: "agent-status-breathe", playState: "running", target: dot, duration: 2_800 }),
 					animation({ name: "agent-status-pulse", playState: "running", target: dot, duration: 2_000 }),
+					animation({ name: "chat-shimmer-window", playState: "running", target: dot, duration: 2_400 }),
+					animation({ name: "chat-shimmer-copy", playState: "running", target: dot, duration: 2_400 }),
 				],
 				hasFocus: () => true,
 				visibilityState: "visible",
@@ -179,6 +181,7 @@ describe("window animation diagnostics", () => {
 		).toEqual([
 			["agent-breath", 1],
 			["pulse", 1],
+			["shimmer", 2],
 		]);
 	});
 

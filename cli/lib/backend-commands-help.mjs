@@ -58,6 +58,14 @@ export const BACKEND_COMMANDS = Object.freeze({
       ],
     },
     {
+      name: "remove",
+      usage: ["dure backend remove <ID> [--json]"],
+      summary: [
+        "Show what removing the backend on the host profile ID reaches would stop,",
+        "remove and leave there; changes nothing",
+      ],
+    },
+    {
       name: "prepare",
       usage: ["dure backend prepare [--json]"],
       summary: ["Download the Claude chat runtime this host's agents need now"],

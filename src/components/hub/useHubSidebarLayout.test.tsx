@@ -251,6 +251,36 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		expect(muted("terminal-1")).toBe(true);
 	});
 
+	/** #2247: a phone keeps a title a person gave over the name a full Host
+	 * knows the agent by, so each row says whether its title is one, open or
+	 * unopened. A title Dure made up says nothing. */
+	it("publishes that a person gave a row's title, and takes it back with the name", () => {
+		const send = vi.fn();
+		renderHook(() => useHubSidebarLayout(send));
+		const published = () => {
+			const { presentation } = lastSent(send).placements["hmux-1"];
+			return presentation?.titleGiven;
+		};
+		const named = (patch: Partial<typeof agent>) =>
+			act(() => useStore.setState({ agents: [{ ...agent, ...patch }] }));
+		expect(published()).toBeUndefined();
+		named({ displayName: "Release QA" });
+		expect(published()).toBe(true);
+		expect(lastSent(send).placements["hmux-1"].title).toBe("Release QA");
+		named({ displayName: "Fix the login", suggestedName: "Fix the login" });
+		expect(published()).toBeUndefined();
+
+		mocks.spaces = [{
+			key: "agent:one", kind: "term", desktopId: "work", projectName: "Dure",
+			title: "Release QA", hmuxSessionId: "hmux-1", agentId: agent.id,
+		} as (typeof mocks.spaces)[number]];
+		act(() => useStore.setState({ desktops: [{ id: "work", name: "Work" }] }));
+		named({ displayName: "Release QA" });
+		expect(published()).toBe(true);
+		named({});
+		expect(published()).toBeUndefined();
+	});
+
 	/** #726: the phone's needs-person authority leaves out an error the
 	 * computer's backend continues after the reset, so each Agent row carries
 	 * that backend's wait, open or unopened, and drops it once it ends. */
