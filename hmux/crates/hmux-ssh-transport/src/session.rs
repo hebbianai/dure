@@ -47,12 +47,15 @@ const HOST_KEY_ALGORITHMS: &[Algorithm] = &[
     Algorithm::Ecdsa {
         curve: russh::keys::ssh_key::EcdsaCurve::NistP521,
     },
+    #[cfg(feature = "rsa")]
     Algorithm::Rsa {
         hash: Some(HashAlg::Sha512),
     },
+    #[cfg(feature = "rsa")]
     Algorithm::Rsa {
         hash: Some(HashAlg::Sha256),
     },
+    #[cfg(feature = "rsa")]
     Algorithm::Rsa { hash: None },
 ];
 
@@ -165,6 +168,33 @@ pub(crate) enum CredentialIdentity {
 }
 
 impl SshAuthentication {
+    /// The type of the key it signs with, as known_hosts writes one, such as
+    /// `ssh-ed25519`. `None` for another method, and for a key this client can't
+    /// read. One without RSA still names an RSA key.
+    #[must_use]
+    pub fn key_type(&self) -> Option<String> {
+        let Self::PrivateKey {
+            openssh_pem,
+            passphrase,
+        } = self
+        else {
+            return None;
+        };
+        if openssh_pem
+            .trim_start()
+            .starts_with("-----BEGIN RSA PRIVATE KEY-----")
+        {
+            return Some("ssh-rsa".to_string());
+        }
+        PrivateKey::from_openssh(openssh_pem)
+            .map(|key| key.algorithm())
+            .or_else(|_| {
+                decode_secret_key(openssh_pem, passphrase.as_deref()).map(|key| key.algorithm())
+            })
+            .ok()
+            .map(|algorithm| key_type_of(algorithm.as_str()).to_string())
+    }
+
     /// Which credential this is. An OpenSSH key keeps its public half in the
     /// clear, so even an encrypted one is read without its passphrase; a key
     /// in another format is decoded for it.
@@ -1234,13 +1264,22 @@ mod tests {
     fn russh_and_openssh_share_one_host_key_preference() {
         let config = client_config(&[]);
         assert_eq!(config.preferred.key.as_ref(), HOST_KEY_ALGORITHMS);
+        let rsa = if cfg!(feature = "rsa") {
+            ",rsa-sha2-512,rsa-sha2-256,ssh-rsa"
+        } else {
+            ""
+        };
         assert_eq!(
             openssh_host_key_algorithms(),
-            "ssh-ed25519,ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,\
-             ecdsa-sha2-nistp521,rsa-sha2-512,rsa-sha2-256,ssh-rsa"
+            format!("ssh-ed25519,ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,ecdsa-sha2-nistp521{rsa}")
+        );
+        assert_eq!(
+            host_key_algorithms_for("ssh-rsa").is_empty(),
+            rsa.is_empty()
         );
     }
 
+    #[cfg(feature = "rsa")]
     #[test]
     fn a_host_is_asked_first_for_the_key_types_it_is_known_by() {
         let asked = |known: &[&str]| {

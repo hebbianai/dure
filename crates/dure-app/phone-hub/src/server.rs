@@ -701,11 +701,11 @@ impl LiveConnections {
         // 잠금 *안에서* 본다. 밖에서 보면 `close_all` 이 그 사이에 지나갈 수 있고,
         // 그것이 막으려는 경합 그 자체다.
         let unproved = |entry: &&mut LiveConnection| entry.holder.is_none() && !entry.let_go;
-        if entries.iter_mut().filter(unproved).count() >= self.budget.unproved {
-            if let Some(oldest) = entries.iter_mut().find(unproved) {
-                oldest.let_go = true;
-                let _ = oldest.handle.shutdown(std::net::Shutdown::Both);
-            }
+        if entries.iter_mut().filter(unproved).count() >= self.budget.unproved
+            && let Some(oldest) = entries.iter_mut().find(unproved)
+        {
+            oldest.let_go = true;
+            let _ = oldest.handle.shutdown(std::net::Shutdown::Both);
         }
         entries.push(LiveConnection {
             id,

@@ -4,6 +4,8 @@
 //! carries of why its session exited (#2014).
 
 use super::*;
+use dure_hub_protocol::catalog::SessionFailureSummary;
+use hmux_ssh_transport::RemoteCatalogSession;
 use hmux_session_protocol::ErrorCode;
 
 fn refused(result: &SessionFileResult) -> String {

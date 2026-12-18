@@ -7,6 +7,13 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+default = ["rsa"]
+# Servers whose only host key is an RSA one, and logins with an RSA key. A client
+# without it answers for neither (`host_key_algorithms_for`), and leaves out the
+# `rsa` crate, which has an advisory without a fix (RUSTSEC-2023-0071).
+rsa = ["russh/rsa"]
+
 [dependencies]
 # A relay uses the transport-neutral Client API without its local runtime.
 # Wire values and framed carrier traits come directly from the common contract;

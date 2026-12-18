@@ -13,6 +13,8 @@ use super::wire::{self, RemoteAttachAnswer, RemoteAttachRequest, RemotePasteRequ
 use crate::attach::copy_gateway;
 use crate::host::{ListedBox, RemoteBoxes, RemoteGateway};
 use crate::layout::RemoteHost;
+use crate::own_boxes::{KnownBoxes, OwnBoxes, PersonsSsh};
+use crate::remote_rows::RemoteRows;
 use crate::roundtrip::ROUND_TRIP_DEADLINE;
 use crate::session_file::PasteTarget;
 use dure_hub_protocol::frame;
@@ -149,6 +151,78 @@ impl RemoteBoxes for ScreenBoxes {
                 .and_then(|(socket, open)| RemoteGateway::over(socket, open))
                 .map_err(|error| error.to_string()),
         }
+    }
+}
+
+/// The remote boxes of a hub the backend hosts. The screen reaches them while one
+/// is attached, and the hub itself while none is (#1246): never both at once.
+pub struct HubBoxes {
+    screen: ScreenBoxes,
+    known: Arc<dyn KnownBoxes>,
+    /// The hub's own way to them, with what each last answered.
+    own: RemoteRows,
+}
+
+impl HubBoxes {
+    /// The hub goes by what `known` says of a box at the moment it is asked, and
+    /// by the person's own SSH files.
+    #[must_use]
+    pub fn new(screen: ScreenBoxes, known: Arc<dyn KnownBoxes>, ssh: PersonsSsh) -> Self {
+        let own = OwnBoxes::new(Arc::clone(&known), ssh);
+        Self::reaching(screen, known, Arc::new(own))
+    }
+
+    pub(crate) fn reaching(
+        screen: ScreenBoxes,
+        known: Arc<dyn KnownBoxes>,
+        own: Arc<dyn RemoteBoxes>,
+    ) -> Self {
+        Self {
+            screen,
+            known,
+            own: RemoteRows::new(own),
+        }
+    }
+
+    /// `host` with the way to it, so that a box that moved is a new one.
+    fn told(&self, host: &RemoteHost) -> RemoteHost {
+        RemoteHost {
+            ssh: self.known.access(&host.id).and_then(|box_| box_.as_ssh()),
+            ..host.clone()
+        }
+    }
+}
+
+impl RemoteBoxes for HubBoxes {
+    fn catalog(&self, host: &RemoteHost, within: Duration) -> Result<ListedBox, String> {
+        if self.screen.link.attached() {
+            self.own.forget();
+            return self.screen.catalog(host, within);
+        }
+        self.own.catalog(&self.told(host), within)
+    }
+
+    /// Only the screen takes them.
+    fn takes_pastes(&self) -> bool {
+        self.screen.takes_pastes()
+    }
+
+    fn paste(
+        &self,
+        host: &RemoteHost,
+        target: &PasteTarget,
+        image: &PromptImageHeader,
+        picture: &[u8],
+        until: Instant,
+    ) -> SessionFileResult {
+        self.screen.paste(host, target, image, picture, until)
+    }
+
+    fn gateway(&self, host: &RemoteHost, writable: bool) -> Result<RemoteGateway, String> {
+        if self.screen.link.attached() {
+            return self.screen.gateway(host, writable);
+        }
+        self.own.gateway(&self.told(host), writable)
     }
 }
 

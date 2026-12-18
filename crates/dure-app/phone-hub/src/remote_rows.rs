@@ -91,6 +91,11 @@ impl RemoteRows {
         }
     }
 
+    /// Forgets every box: what it last said is too old to go by.
+    pub(crate) fn forget(&self) {
+        self.known.lock().clear();
+    }
+
     /// Asks `host` on a thread of its own, within the refresh budget, and
     /// keeps what it says for the catalogs that follow.
     fn refresh(&self, host: RemoteHost, name: u64) -> std::io::Result<()> {
