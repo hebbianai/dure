@@ -663,14 +663,15 @@ function controllerProcess(endpoint) {
 		await client.bind({ identity, cwd: "/workspace/server-killed", env: {} });
 		await client.startTurn(identity, { clientMessageId: "message-server-killed", input: "long" });
 		process.stdout.write("streaming\\n");
-		for (;;) {}
+		// Blocks without reading and without spinning.
+		Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
 	`;
 	return spawn(process.execPath, ["--input-type=module", "-e", script], {
 		stdio: ["ignore", "pipe", "inherit"],
 	});
 }
 
-test("a controller killed while its turn streams detaches: the Host and its Query go on", async () => {
+test("a controller killed while its turn streams detaches: the Host and its Query go on", { timeout: 30_000 }, async () => {
 	const boundary = createBoundary();
 	let streaming = true;
 	let streamed = 0;
@@ -695,14 +696,19 @@ test("a controller killed while its turn streams detaches: the Host and its Quer
 			},
 		}),
 	});
+	let killed;
 	try {
-		const killed = controllerProcess(boundary.endpoint);
-		await once(killed.stdout, "data");
+		killed = controllerProcess(boundary.endpoint);
+		const started = await Promise.race([
+			once(killed.stdout, "data").then(() => true),
+			once(killed, "exit").then(() => false),
+		]);
+		assert.ok(started, "the controller bound its Query and started a turn");
 		// The Host goes on sending while the controller reads nothing, so it
 		// dies with frames unread: on Linux its connection then resets, which
 		// ended the Host and every Query it ran (#2467).
 		const before = streamed;
-		await waitForCondition(() => streamed > before + 100);
+		await waitForCondition(() => streamed > before + 10);
 		killed.kill("SIGKILL");
 		await once(killed, "exit");
 		const atKill = streamed;
@@ -715,8 +721,13 @@ test("a controller killed while its turn streams detaches: the Host and its Quer
 		);
 		assert.equal(snapshot.queries.length, 1);
 		assert.equal(snapshot.queries[0].state, "running");
+		// Two events (initialized, user_message_accepted) come before the
+		// deltas, so the replay holds those streamed after the kill too.
 		const replay = await next.replay(queryIdentity, 0);
-		assert.ok(replay.latestSequence > atKill, "the answer went on after the controller died");
+		assert.ok(
+			replay.latestSequence >= atKill + 22,
+			"the Host recorded the answer going on after the controller died",
+		);
 
 		streaming = false;
 		await waitForCondition(
@@ -729,6 +740,7 @@ test("a controller killed while its turn streams detaches: the Host and its Quer
 		await server.closed;
 	} finally {
 		streaming = false;
+		if (killed && killed.exitCode === null && killed.signalCode === null) killed.kill("SIGKILL");
 		await server.close();
 		fs.rmSync(boundary.root, { force: true, recursive: true });
 	}

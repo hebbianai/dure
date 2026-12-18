@@ -322,6 +322,7 @@ impl ClaudeSdkHostSupervisor {
             .write(true)
             .truncate(true)
             .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(&stderr_log_path)
             .map(Stdio::from)
             .unwrap_or_else(|_| Stdio::null());
@@ -682,14 +683,15 @@ const PREVIOUS_STDERR_BYTES: u64 = 64 * 1024;
 
 /// Keeps the tail of the last host's stderr beside the log the next spawn
 /// truncates, so a host that crashed can still be read once its successor
-/// runs (#2467). One file, at most [`PREVIOUS_STDERR_BYTES`], replaced by
-/// each spawn that finds something to keep. Evidence only: a failure here
-/// never holds a spawn back.
+/// runs (#2467). One file, at most [`PREVIOUS_STDERR_BYTES`] after a line
+/// that says when it was kept, replaced by each spawn that finds something
+/// to keep. Evidence only: a failure here never holds a spawn back, and
+/// neither file is followed through a link or waited on as a FIFO.
 fn keep_previous_stderr(current: &Path, previous: &Path) {
     use std::io::{Read, Seek, SeekFrom};
     let Ok(mut file) = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(current)
     else {
         return;
@@ -708,15 +710,23 @@ fn keep_previous_stderr(current: &Path, previous: &Path) {
     {
         return;
     }
+    let kept_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or_default();
     if let Ok(mut kept) = OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
         .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(previous)
     {
-        let _ = kept.write_all(&tail);
+        let _ = writeln!(
+            kept,
+            "# kept at unix time {kept_at}, before the next host started"
+        )
+        .and_then(|()| kept.write_all(&tail));
     }
 }
 
@@ -1098,7 +1108,9 @@ mod tests {
         let spawn_failing = |words: &str| {
             fs::write(
                 &entrypoint,
-                format!("head -c 70000 /dev/zero | tr '\\0' x 1>&2\necho '{words}' 1>&2\nexit 7\n"),
+                format!(
+                    "i=0\nwhile [ $i -lt 700 ]; do printf '%0100d' 0; i=$((i + 1)); done 1>&2\necho '{words}' 1>&2\nexit 7\n"
+                ),
             )
             .unwrap();
             fs::set_permissions(&entrypoint, fs::Permissions::from_mode(0o600)).unwrap();
@@ -1122,9 +1134,11 @@ mod tests {
         let log = fs::read_to_string(state_root.path().join("host-stderr.log")).unwrap();
         assert!(log.contains("boom from the second host"));
         assert!(!log.contains("boom from the first host"));
-        let kept = fs::read(state_root.path().join(PREVIOUS_STDERR_LOG)).unwrap();
-        assert_eq!(kept.len() as u64, PREVIOUS_STDERR_BYTES);
-        assert!(String::from_utf8_lossy(&kept).ends_with("boom from the first host\n"));
+        let kept = fs::read_to_string(state_root.path().join(PREVIOUS_STDERR_LOG)).unwrap();
+        let (header, tail) = kept.split_once('\n').unwrap();
+        assert!(header.starts_with("# kept at unix time "), "{header}");
+        assert_eq!(tail.len() as u64, PREVIOUS_STDERR_BYTES);
+        assert!(tail.ends_with("boom from the first host\n"));
         assert_eq!(
             fs::metadata(state_root.path().join(PREVIOUS_STDERR_LOG))
                 .unwrap()
