@@ -302,29 +302,92 @@ fn fenced_stop_keeps_an_unanswering_host_whose_provider_runs() {
 fn fenced_stop_retires_an_unanswering_host_whose_provider_is_gone() {
     for (name, quiescent) in [("gone-quiescent", true), ("gone-conversation", false)] {
         let state = tempfile::tempdir().unwrap();
-        let discovery_root = state.path().join("discovery");
-        let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
-        let descriptor = create_stop_target(&discovery_root, &cwd, name, sleeping_provider());
-        let paused = pause_exact_managed_test_host(&descriptor.host_process);
-        // The paused Host cannot reap it, so the provider stays unreaped
-        // beside a Host that says it is ready.
-        terminate_owned_test_process(&descriptor.provider_process);
-        wait_for_process_absent(&descriptor.provider_process);
+        let stopped =
+            fenced_stop_after_provider_exit(&state, name, sleeping_provider(), None, quiescent);
 
-        let request = fenced_stop_request(format!("{name}-stop"), &descriptor, quiescent);
-        let provider_gone =
-            LocalSessionCatalog::new(&discovery_root).managed_stop_provider_gone(&request);
-        let result = ManagedSessionStopper::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)
-            .with_discovery_root(&discovery_root)
-            .stop(request);
-        let host_status = probe_local_process_generation(&descriptor.host_process).unwrap();
+        assert!(stopped.provider_gone, "{name}");
+        stopped.assert_retired(name);
+    }
+}
 
-        drop(paused);
-        terminate_owned_test_process_if_live(&descriptor.host_process);
-        wait_for_process_absent(&descriptor.host_process);
+/// A process the provider started in a session of its own, such as a watch
+/// loop a background shell detached, is outside the provider's POSIX session:
+/// nothing the stop's fences protect runs there, and no stop ends it. The
+/// check before the stop and the broker that retires the Host read the
+/// provider gone alike, so the stop goes on and leaves that process alone
+/// (#2462).
+#[test]
+fn fenced_stop_retires_an_unanswering_host_whose_provider_left_a_detached_process() {
+    let state = tempfile::tempdir().unwrap();
+    let published = state.path().join("detached.pid");
+    let stopped = fenced_stop_after_provider_exit(
+        &state,
+        "gone-detached",
+        detaching_provider(&published),
+        Some(&published),
+        true,
+    );
+    let detached = stopped
+        .published
+        .as_ref()
+        .expect("the provider published its detached child");
+    let detached_status = probe_local_process_generation(detached).unwrap();
+    terminate_owned_test_process_if_live(detached);
+    wait_for_process_absent(detached);
 
-        assert!(provider_gone, "{name}");
-        let receipt = result.unwrap_or_else(|error| {
+    assert!(stopped.provider_gone);
+    stopped.assert_retired("gone-detached");
+    assert_eq!(
+        detached_status,
+        LocalProcessGenerationStatus::Live,
+        "the stop must leave a process outside the provider's session alone"
+    );
+}
+
+/// A process still running in the provider's own session keeps the stop from
+/// going on, and the check names it, so a switch that waits says what for.
+#[test]
+fn fenced_stop_names_the_provider_session_member_it_waits_for() {
+    let state = tempfile::tempdir().unwrap();
+    let published = state.path().join("member.pid");
+    let stopped = fenced_stop_after_provider_exit(
+        &state,
+        "live-member",
+        provider_with_session_member(&published),
+        Some(&published),
+        true,
+    );
+    let member = stopped
+        .published
+        .as_ref()
+        .expect("the provider published its member");
+    terminate_owned_test_process_if_live(member);
+    wait_for_process_absent(member);
+
+    assert!(!stopped.provider_gone);
+    let error = stopped
+        .result
+        .expect_err("a fenced stop must not retire a Host whose provider session runs");
+    assert_eq!(error.code(), "hmux_managed_stop_outcome_unknown");
+    assert_eq!(stopped.host_status, LocalProcessGenerationStatus::Live);
+    assert!(matches!(stopped.manifest, DiscoveryManifest::Ready(_)));
+}
+
+/// What a fenced stop found and did for a paused Host, as one that never
+/// noticed its provider exit, after its provider was killed.
+struct StopAfterProviderExit {
+    descriptor: hmux_client::SessionDescriptor,
+    /// The process the provider published before it was killed, if any.
+    published: Option<ProcessDescriptor>,
+    provider_gone: bool,
+    result: Result<hmux_client::ManagedStopReceipt, hmux_client::ClientError>,
+    host_status: LocalProcessGenerationStatus,
+    manifest: DiscoveryManifest,
+}
+
+impl StopAfterProviderExit {
+    fn assert_retired(&self, name: &str) {
+        let receipt = self.result.as_ref().unwrap_or_else(|error| {
             panic!("{name}: a fenced stop must retire a Host whose provider is gone: {error}")
         });
         assert_eq!(
@@ -339,22 +402,131 @@ fn fenced_stop_retires_an_unanswering_host_whose_provider_is_gone() {
         );
         assert_eq!(
             receipt.host_instance_id(),
-            descriptor.host_instance_id,
+            self.descriptor.host_instance_id,
             "{name}"
         );
-        assert_eq!(host_status, LocalProcessGenerationStatus::Absent, "{name}");
+        assert_eq!(
+            self.host_status,
+            LocalProcessGenerationStatus::Absent,
+            "{name}"
+        );
         assert!(
-            matches!(
-                read_manifest(
-                    &discovery_root,
-                    &descriptor.workspace_id,
-                    &descriptor.session_id,
-                ),
-                DiscoveryManifest::Exited(_)
-            ),
+            matches!(self.manifest, DiscoveryManifest::Exited(_)),
             "{name}"
         );
     }
+}
+
+/// Starts `provider` under its own Host and waits for the process id it
+/// publishes at `published`, if any. Pauses the Host and kills the provider,
+/// which the paused Host cannot reap, then asks whether the provider is gone
+/// and sends the switch's fenced stop. The Host is ended afterwards; the
+/// published process is left running.
+fn fenced_stop_after_provider_exit(
+    state: &tempfile::TempDir,
+    name: &str,
+    provider: Vec<String>,
+    published: Option<&std::path::Path>,
+    quiescent: bool,
+) -> StopAfterProviderExit {
+    let discovery_root = state.path().join("discovery");
+    let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
+    let descriptor = create_stop_target(&discovery_root, &cwd, name, provider);
+    let published =
+        published.map(|path| exact_local_process_generation(wait_for_published_pid(path)).unwrap());
+    let paused = pause_exact_managed_test_host(&descriptor.host_process);
+    terminate_owned_test_process(&descriptor.provider_process);
+    wait_for_process_absent(&descriptor.provider_process);
+
+    let request = fenced_stop_request(format!("{name}-stop"), &descriptor, quiescent);
+    let provider_gone =
+        LocalSessionCatalog::new(&discovery_root).managed_stop_provider_gone(&request);
+    let result = ManagedSessionStopper::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)
+        .with_discovery_root(&discovery_root)
+        .stop(request);
+    let host_status = probe_local_process_generation(&descriptor.host_process).unwrap();
+    let manifest = read_manifest(
+        &discovery_root,
+        &descriptor.workspace_id,
+        &descriptor.session_id,
+    );
+
+    drop(paused);
+    terminate_owned_test_process_if_live(&descriptor.host_process);
+    wait_for_process_absent(&descriptor.host_process);
+    StopAfterProviderExit {
+        descriptor,
+        published,
+        provider_gone,
+        result,
+        host_status,
+        manifest,
+    }
+}
+
+/// A provider that first starts a child in a POSIX session of its own, as a
+/// background shell's detached watch loop is, and publishes the child's pid
+/// once it is there. The child holds no terminal and sleeps for 30 s.
+fn detaching_provider(published: &std::path::Path) -> Vec<String> {
+    const SCRIPT: &str = "import os, sys, time\n\
+        if os.fork() == 0:\n    \
+            os.setsid()\n    \
+            null = os.open('/dev/null', os.O_RDWR)\n    \
+            for descriptor in (0, 1, 2):\n        \
+                os.dup2(null, descriptor)\n    \
+            with open(sys.argv[1], 'w') as out:\n        \
+                out.write(str(os.getpid()) + '\\n')\n    \
+            os.execv('/bin/sleep', ['sleep', '30'])\n\
+        time.sleep(30)\n";
+    vec![
+        python3(),
+        "-I".into(),
+        "-c".into(),
+        SCRIPT.into(),
+        published.to_string_lossy().into_owned(),
+    ]
+}
+
+/// A provider that leaves a child in its own POSIX session and publishes the
+/// child's pid. Both ignore the hang-up the provider's exit sends, so the
+/// child outlives the provider.
+fn provider_with_session_member(published: &std::path::Path) -> Vec<String> {
+    vec![
+        "/bin/sh".into(),
+        "-c".into(),
+        "trap '' HUP; /bin/sleep 30 & echo $! > \"$1\"; exec /bin/sleep 30".into(),
+        "provider".into(),
+        published.to_string_lossy().into_owned(),
+    ]
+}
+
+/// The pid a provider wrote to `path`, read once its line is complete.
+fn wait_for_published_pid(path: &std::path::Path) -> u32 {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(process_id) = fs::read_to_string(path).ok().and_then(|contents| {
+            contents
+                .strip_suffix('\n')
+                .and_then(|line| line.parse().ok())
+        }) {
+            return process_id;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the provider did not publish its child's pid"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The python3 on `PATH`, for providers that need system calls a shell lacks.
+fn python3() -> String {
+    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|directory| directory.join("python3"))
+        .find(|candidate| candidate.is_file())
+        .expect("this test runs its provider with python3")
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// The stop a switch sends: its conversation, and with `quiescent` the idle
@@ -418,12 +590,8 @@ impl LateStoppingProvider {
     }
 
     fn command(&self) -> Vec<String> {
-        let python = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-            .map(|directory| directory.join("python3"))
-            .find(|candidate| candidate.is_file())
-            .expect("this Linux test runs its provider with python3");
         vec![
-            python.to_string_lossy().into_owned(),
+            python3(),
             "-I".into(),
             "-c".into(),
             Self::SCRIPT.into(),
