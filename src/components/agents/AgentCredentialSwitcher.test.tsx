@@ -163,9 +163,7 @@ describe("AgentCredentialSwitcher", () => {
 	});
 
 	it("says why its accounts can't be chosen at the top of the open menu", async () => {
-		const reason = t("agents.account.conversationStaysOnAccount", {
-			label: "Antigravity",
-		});
+		const reason = "Runtime has not started";
 		render(
 			<AgentCredentialSwitcher
 				agentId="agent-agy"

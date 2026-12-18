@@ -13,7 +13,6 @@ import { agentExecutionProfile, agentRuntimeRestartableClosedSource, agentRuntim
   sameAgentExecutionProfile } from "./contracts/agent-runtime.mjs";
 import { callerIsSource, isSourceBusyRefusal, refusalLabel, retryWhileSourceBusy,
   withSourceBusyGuidance } from "./runtime-source-busy.mjs";
-import { PROVIDERS } from "./contracts/provider-catalog.mjs";
 
 /** Prepare an exact invocation of the existing UI/backend transition for the
  * registered account an ID or name selects. This
@@ -51,13 +50,6 @@ export async function collectRunAccountSwitch({
     return failure("account_switch_source_unavailable", observation.state === "stable"
       ? "Account switching requires an exact provider conversation, and this runtime has none to preserve."
       : `Account switching requires a stable or stopped runtime. ${agentRuntimeSourceUnavailableReason(observation)}`);
-  }
-  // Each account of such a provider keeps its conversations in its own
-  // folder, so a conversation can't follow the Run to another account.
-  if (Object.hasOwn(PROVIDERS, run.providerId) && PROVIDERS[run.providerId].accountsThroughDure) {
-    return failure("account_switch_conversation_stays", `${PROVIDERS[run.providerId].label} keeps each ` +
-      "conversation on the account it started on, so this Run can't move to another account. Start a " +
-      `new Run on that account with dure run --account ${requested}.`);
   }
   let profile;
   let accountLabel;

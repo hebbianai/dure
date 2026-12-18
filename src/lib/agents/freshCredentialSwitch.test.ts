@@ -129,7 +129,7 @@ describe("fresh credential switch eligibility", () => {
 		).toBeUndefined();
 	});
 
-	it("keeps a started Antigravity conversation on its account and lets a fresh one switch", () => {
+	it("moves a started Antigravity conversation like any other provider's", () => {
 		const started = agent({
 			name: "antigravity-1",
 			provider: "antigravity",
@@ -139,18 +139,11 @@ describe("fresh credential switch eligibility", () => {
 				conversationId: "549a466f-1b1a-4923-93fb-2d0ab52d9a51",
 			},
 		});
-		expect(managedCredentialSwitchIdentityBlock(started, zeroTurnRuntime)).toMatchObject({
-			code: "account_switch_conversation_stays",
-			reason: t("agents.account.conversationStaysOnAccount", {
-				label: "Antigravity",
-			}),
-		});
+		expect(
+			managedCredentialSwitchIdentityBlock(started, zeroTurnRuntime),
+		).toBeUndefined();
 		const fresh = agent({ name: "antigravity-2", provider: "antigravity" });
 		expect(managedCredentialSwitchIdentityBlock(fresh, zeroTurnRuntime)).toBeUndefined();
-		// A conversation of another provider still moves with its agent.
-		expect(
-			managedCredentialSwitchIdentityBlock({ ...started, provider: "codex" }, zeroTurnRuntime),
-		).toBeUndefined();
 	});
 
 	it("does not reinterpret detached readiness for an established conversation", () => {

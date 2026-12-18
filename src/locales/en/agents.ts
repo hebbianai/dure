@@ -398,7 +398,6 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.account.hostLoginsFailed": "Couldn't read the accounts on {host}.",
 	"agents.account.loginOnHost": "Log in on this host",
 	"agents.account.unnamedLogin": "Unnamed login",
-	"agents.account.conversationStaysOnAccount": "{label} keeps each conversation on the account it started on. Start a new agent to use another account.",
 	"agents.account.pinnedFromFirstRun": "The selected account is pinned from the first launch.",
 	"agents.account.scheduleSwitchFailed": "Scheduled account switch failed: {error}",
 	"agents.account.switchAfterTurn": "Switches to {name} after this turn",

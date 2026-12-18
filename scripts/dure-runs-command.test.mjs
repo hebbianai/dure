@@ -755,18 +755,9 @@ describe("Run account switching", () => {
     expect(formatRunAccountSwitch(unconfirmed, { agentId: f.entry.agentId, name: "worker", selector: "worker" })).not.toContain("Background work the session started");
   });
 
-  it("keeps an Antigravity conversation on the account it started on", async () => {
-    const f = accountFixture("antigravity");
-    const report = await collectRunsCommand({ ...f, opts: { ...f.opts, confirmRestart: true } });
-    expect(report.accountSwitch).toMatchObject({ ok: false, error: { code: "account_switch_conversation_stays",
-      message: "Antigravity keeps each conversation on the account it started on, so this Run can't move to " +
-        "another account. Start a new Run on that account with dure run --account work." } });
-    expect(f.requestBackend.mock.calls.map(([, request]) => request.operation))
-      .not.toContain("agent_runtime.transition");
-  });
-
-  it.each(["claude", "codex"].flatMap((provider) => ["local", "ssh"].flatMap((kind) =>
-    ["native_cli", "structured_protocol"].map((mode) => [provider, kind, mode]))))(
+  it.each([...["claude", "codex"].flatMap((provider) => ["local", "ssh"].flatMap((kind) =>
+    ["native_cli", "structured_protocol"].map((mode) => [provider, kind, mode]))),
+  ["antigravity", "local", "native_cli"], ["antigravity", "ssh", "native_cli"]])(
     "switches %s over %s preserving %s through the existing backend transition", async (provider, kind, mode) => {
       const f = accountFixture(provider, kind, mode);
       const report = await collectRunsCommand({ ...f, opts: { ...f.opts, confirmRestart: true } });

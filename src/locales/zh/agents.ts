@@ -399,7 +399,6 @@ export const agents: Record<string, string> = {
 	"agents.account.hostLoginsFailed": "无法读取 {host} 上的账户。",
 	"agents.account.loginOnHost": "在此主机上登录",
 	"agents.account.unnamedLogin": "未命名的登录",
-	"agents.account.conversationStaysOnAccount": "{label} 的对话会留在开始它的账号上。要使用其他账号，请启动新的代理。",
 	"agents.account.pinnedFromFirstRun": "从首次启动开始将固定使用所选账户。",
 	"agents.account.scheduleSwitchFailed": "预约账户切换失败：{error}",
 	"agents.account.switchAfterTurn": "当前任务结束后切换到 {name}",
