@@ -1686,6 +1686,7 @@ mod tests {
         params["threadId"] = json!("thread-history");
         params["turnId"] = json!("provider-turn-1");
         JsonRpcSocketIncomingV1 {
+            sequence: 1,
             method: method.into(),
             id: None,
             params,
