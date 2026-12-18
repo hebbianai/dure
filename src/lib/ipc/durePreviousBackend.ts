@@ -18,6 +18,7 @@ const ENDS = [
 	"answered",
 	"changed",
 	"backendStarting",
+	"alreadyEnding",
 	"stillRunning",
 	"notStarted",
 	"failed",

@@ -134,6 +134,10 @@ fn an_end_says_each_stage_and_how_it_went() {
             r#""outcome":"refused","reason":"starting""#,
             Some(End::BackendStarting),
         ),
+        (
+            r#""outcome":"refused","reason":"ending""#,
+            Some(End::AlreadyEnding),
+        ),
         // It was told to stop before it was refused.
         (
             r#""outcome":"refused","reason":"unverified","signal":"SIGTERM""#,

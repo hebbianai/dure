@@ -54,14 +54,24 @@ describe("what this computer's row shows", () => {
 	});
 
 	it("says how an end went, and offers another only where it helps", () => {
-		for (const end of ["changed", "backendStarting", "failed"] as const)
+		for (const end of [
+			"changed",
+			"backendStarting",
+			"alreadyEnding",
+			"failed",
+		] as const)
 			expect(previousBackendView(shown({}, end))).toMatchObject({
 				line: `end.${end}`,
 				endable: TOKEN,
 				details: true,
 			});
 		// Of another process that can't be confirmed, only that is said.
-		for (const end of ["changed", "backendStarting", "failed"] as const)
+		for (const end of [
+			"changed",
+			"backendStarting",
+			"alreadyEnding",
+			"failed",
+		] as const)
 			expect(
 				previousBackendView(shown({ state: "unverified", process: null }, end)),
 			).toMatchObject({ line: "state.unverified", endable: null });

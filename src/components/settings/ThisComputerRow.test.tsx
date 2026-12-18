@@ -191,12 +191,19 @@ describe("this computer's row", () => {
 
 	it("says when something else kept it from ending anything", () => {
 		render(<ThisComputerRow />);
-		show({}, "backendStarting");
-		expect(
-			screen.getByText(
-				"Another backend was starting, or this one is being ended already, so nothing was ended here. Try again in a moment.",
-			),
-		).toBeTruthy();
+		for (const [end, line] of [
+			[
+				"backendStarting",
+				"Another backend was starting, so Dure ended nothing. Try again in a moment.",
+			],
+			[
+				"alreadyEnding",
+				"It was being ended already, from a terminal, so nothing was ended here.",
+			],
+		] as const) {
+			show({}, end);
+			expect(screen.getByText(line)).toBeTruthy();
+		}
 		expect(button("End it…")).not.toBeNull();
 	});
 

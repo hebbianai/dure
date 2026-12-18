@@ -57,6 +57,7 @@ type PreviousBackendLine =
 const ENDED_NOTHING: ReadonlySet<PreviousBackendEnd> = new Set([
 	"changed",
 	"backendStarting",
+	"alreadyEnding",
 	"failed",
 ]);
 
