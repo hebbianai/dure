@@ -5,21 +5,20 @@
 //! carries the reclaim classification; a removable one says why it can go:
 //! its branch is merged into the default branch, or no session uses it.
 //!
-//! It runs only when asked, one walk per checkout at background priority, and
-//! stops when cancelled. It changes nothing a person or session sees; the
-//! merged check's trial merge leaves only unreferenced tree objects, which
-//! Git collects itself.
+//! It runs only when asked, one walk per checkout at background priority. A
+//! walk told to stop answers with the checkouts it measured and names the
+//! rest. It changes nothing a person or session sees; the merged check's trial
+//! merge leaves only unreferenced tree objects, which Git collects itself.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Serialize;
 
-use super::disk_usage::{Measure, measure};
+use super::disk_usage::{Measure, StoppedWalk, measure};
 use super::disposable::head_is_merged_into_default_branch;
 use super::reclaim::{
-    GitCheckoutReclaimCandidate, ListedWorktree, classify, in_parallel, repository_worktrees,
-    settle_removable,
+    GitCheckoutReclaimCandidate, ListedWorktree, Occupants, RepositoryWorktrees, classify,
+    in_parallel, repository_worktrees, settle_removable,
 };
 use super::{GitCheckoutInstanceError, observe_repository, path_string};
 
@@ -31,6 +30,22 @@ pub struct GitCheckoutStorage {
     pub volume: Option<GitCheckoutVolume>,
     /// The main checkout first, then linked worktrees as Git lists them.
     pub checkouts: Vec<GitCheckoutStorageEntry>,
+    /// The checkouts a stopped walk did not measure whole, in the same order.
+    /// Nothing is known about removing one.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unmeasured: Vec<GitCheckoutUnmeasured>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitCheckoutUnmeasured {
+    pub path: String,
+    /// The checked-out branch; `None` when detached.
+    pub branch: Option<String>,
+    /// The repository's own checkout rather than a linked worktree.
+    pub main: bool,
+    /// Build output read before the walk stopped: it holds at least this much.
+    pub build_output_at_least_bytes: u64,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -98,43 +113,83 @@ pub fn git_repository_identity(path: &Path) -> Result<PathBuf, GitCheckoutInstan
     Ok(observe_repository(path)?.git_common_dir)
 }
 
-/// Every checkout of `repository` with its build output, and for each linked
-/// worktree the product created, whether it may be removed and why.
-/// `protected_roots` are the registered project folders a removal must never
-/// take. Fails with `storage_inspection_cancelled` once `cancel` is set.
+/// A repository's checkouts as Git lists them, before any is measured.
+pub struct GitCheckoutListing {
+    root: PathBuf,
+    repository_path: String,
+    worktrees: RepositoryWorktrees,
+    occupants: Occupants,
+}
+
+/// Lists every checkout of `repository`. `protected_roots` are the registered
+/// project folders a removal must never take.
+pub fn list_checkouts(
+    repository: &Path,
+    protected_roots: &[PathBuf],
+) -> Result<GitCheckoutListing, GitCheckoutInstanceError> {
+    let root = observe_repository(repository)?.checkout_root;
+    let worktrees = repository_worktrees(&root)?;
+    Ok(GitCheckoutListing {
+        repository_path: path_string(&root, "repository checkout root")?,
+        occupants: worktrees.occupants(protected_roots),
+        worktrees,
+        root,
+    })
+}
+
+impl GitCheckoutListing {
+    /// Every checkout with its build output, and for each linked worktree the
+    /// product created, whether it may be removed and why. Once `stopped` says
+    /// so no more is read, and the checkouts not measured whole are named.
+    pub fn measure(&self, stopped: impl Fn() -> bool + Sync) -> GitCheckoutStorage {
+        let listed: Vec<(&ListedWorktree, bool)> = self
+            .worktrees
+            .main
+            .iter()
+            .map(|main| (main, true))
+            .chain(self.worktrees.linked.iter().map(|linked| (linked, false)))
+            .collect();
+        let measured = in_parallel(&listed, &stopped, |&(worktree, main)| {
+            let reclaim = if main {
+                None
+            } else {
+                classify(&self.root, worktree, &self.occupants)
+            };
+            entry(worktree, main, reclaim, &stopped)
+        });
+        let mut storage = GitCheckoutStorage {
+            repository_path: self.repository_path.clone(),
+            volume: checkout_volume(&self.root),
+            checkouts: Vec::new(),
+            unmeasured: Vec::new(),
+        };
+        for (&(worktree, main), measured) in listed.iter().zip(measured) {
+            match measured {
+                Some(Ok(entry)) => storage.checkouts.push(entry),
+                partly => storage.unmeasured.push(GitCheckoutUnmeasured {
+                    path: checkout_path(worktree).to_string_lossy().into_owned(),
+                    branch: worktree.branch_name(),
+                    main,
+                    build_output_at_least_bytes: partly
+                        .and_then(Result::err)
+                        .map_or(0, |walk| walk.build_output_bytes),
+                }),
+            }
+        }
+        storage
+    }
+}
+
+/// Lists and measures every checkout of `repository`, however long it takes.
 pub fn inspect_checkout_storage(
     repository: &Path,
     protected_roots: &[PathBuf],
-    cancel: &AtomicBool,
 ) -> Result<GitCheckoutStorage, GitCheckoutInstanceError> {
-    let root = observe_repository(repository)?.checkout_root;
-    let worktrees = repository_worktrees(&root)?;
-    let occupants = worktrees.occupants(protected_roots);
-    let listed: Vec<(&ListedWorktree, bool)> = worktrees
-        .main
-        .iter()
-        .map(|main| (main, true))
-        .chain(worktrees.linked.iter().map(|linked| (linked, false)))
-        .collect();
-    let checkouts = in_parallel(&listed, cancel, |&(worktree, main)| {
-        let reclaim = if main {
-            None
-        } else {
-            classify(&root, worktree, &occupants)
-        };
-        entry(worktree, main, reclaim, cancel)
-    });
-    if cancel.load(Ordering::Relaxed) || checkouts.len() != listed.len() {
-        return Err(GitCheckoutInstanceError::new(
-            "storage_inspection_cancelled",
-            "the storage inspection was cancelled",
-        ));
-    }
-    Ok(GitCheckoutStorage {
-        repository_path: path_string(&root, "repository checkout root")?,
-        volume: checkout_volume(&root),
-        checkouts,
-    })
+    Ok(list_checkouts(repository, protected_roots)?.measure(|| false))
+}
+
+fn checkout_path(worktree: &ListedWorktree) -> PathBuf {
+    dunce::canonicalize(&worktree.path).unwrap_or_else(|_| worktree.path.clone())
 }
 
 /// One walk per checkout: a removable one is measured whole, with its build
@@ -143,9 +198,9 @@ fn entry(
     worktree: &ListedWorktree,
     main: bool,
     mut reclaim: Option<GitCheckoutReclaimCandidate>,
-    cancel: &AtomicBool,
-) -> Option<GitCheckoutStorageEntry> {
-    let path = dunce::canonicalize(&worktree.path).unwrap_or_else(|_| worktree.path.clone());
+    stopped: impl Fn() -> bool,
+) -> Result<GitCheckoutStorageEntry, StoppedWalk> {
+    let path = checkout_path(worktree);
     let removable = reclaim
         .as_mut()
         .filter(|candidate| candidate.hold.is_none());
@@ -154,7 +209,7 @@ fn entry(
     } else {
         Measure::BuildOutput
     };
-    let usage = measure(&path, what, cancel)?;
+    let usage = measure(&path, what, stopped)?;
     let reclaim_reason = removable.and_then(|candidate| {
         settle_removable(candidate, &usage);
         candidate.hold.is_none().then(|| {
@@ -165,7 +220,7 @@ fn entry(
             }
         })
     });
-    Some(GitCheckoutStorageEntry {
+    Ok(GitCheckoutStorageEntry {
         build_output_bytes: usage.build_output_bytes,
         path: path.to_string_lossy().into_owned(),
         branch: worktree.branch_name(),

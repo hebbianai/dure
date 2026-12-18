@@ -3653,6 +3653,7 @@ mod tests {
     fn a_chat_owned_agent_is_listed_as_a_chat_row() {
         let catalog = dure_hub_protocol::catalog::HubCatalog {
             boxes: Vec::new(),
+            held_hosts: false,
             hub_catalog_version: dure_hub_protocol::catalog::HUB_CATALOG_VERSION,
             sessions: Vec::new(),
             unreachable: Vec::new(),
@@ -3698,6 +3699,7 @@ mod tests {
         use dure_hub_protocol::hello::{HubHelloAck, HUB_HELLO_VERSION, NEWEST_PHONE_FEATURE};
         let catalog = dure_hub_protocol::catalog::HubCatalog {
             boxes: Vec::new(),
+            held_hosts: false,
             hub_catalog_version: dure_hub_protocol::catalog::HUB_CATALOG_VERSION,
             sessions: Vec::new(),
             unreachable: Vec::new(),
@@ -3786,6 +3788,7 @@ mod tests {
         };
         let catalog = dure_hub_protocol::catalog::HubCatalog {
             boxes: Vec::new(),
+            held_hosts: false,
             hub_catalog_version: dure_hub_protocol::catalog::HUB_CATALOG_VERSION,
             sessions: vec![HubCatalogEntry {
                 session_id: "session-1".into(),
@@ -3879,6 +3882,7 @@ mod tests {
         let fingerprint = format!("SHA256:{}", "A".repeat(43));
         let mut catalog = dure_hub_protocol::HubCatalog {
             boxes: Vec::new(),
+            held_hosts: false,
             hub_catalog_version: dure_hub_protocol::HUB_CATALOG_VERSION,
             sessions: Vec::new(),
             unreachable: Vec::new(),

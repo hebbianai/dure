@@ -60,6 +60,7 @@ function asAgents(agents: TestAgent[]): StoreState["agents"] {
 					runtimeBinding: {
 						runtime: "hmux_managed_v1",
 						source: "ssh",
+						hostId: `host-of-${server}`,
 						backendProfileId: server,
 						sessionId: `hmux-${agent.sessionId}`,
 					},
@@ -318,6 +319,8 @@ describe("showBackendNotice", () => {
 					notice: "n.7",
 					key: "hmux-session-there",
 					text: "Tests pass",
+					// Its own phone hub may have told a phone already.
+					onHost: { boxId: `host-of-${SERVER}`, profileId: SERVER },
 				},
 			],
 		]);

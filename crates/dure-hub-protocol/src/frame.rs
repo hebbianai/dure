@@ -168,6 +168,23 @@ fn fill<R: Read>(
     Ok(())
 }
 
+/// The entries of a list this build can read, in order. Any other is left out,
+/// and a value that is no list reads as none, so what a newer peer says in one
+/// entry never costs the whole document it is in.
+pub(crate) fn readable_entries<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let serde_json::Value::Array(entries) = serde::Deserialize::deserialize(deserializer)? else {
+        return Ok(Vec::new());
+    };
+    Ok(entries
+        .into_iter()
+        .filter_map(|entry| serde_json::from_value(entry).ok())
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

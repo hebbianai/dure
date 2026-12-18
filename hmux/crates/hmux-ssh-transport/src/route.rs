@@ -17,7 +17,8 @@
 //! address by another route. Either way it must be the same machine: the one
 //! whose key was presented where the Host was saved ([`Place::presented`]).
 //! Before one was, only known_hosts can tell, and only the files the Host was
-//! saved with, so the caller that reads them chooses the pins.
+//! saved with. [`OpenSsh::locate_saved_machine`] holds to all of that and gives
+//! the pins.
 //!
 //! When the route goes through a proxy, the proxy OpenSSH itself would start
 //! is started here, with its standard input and output on one end of a socket
@@ -41,6 +42,7 @@
 
 mod digest;
 mod known_host;
+mod located;
 mod presented;
 mod process;
 #[cfg(unix)]
@@ -64,20 +66,20 @@ use std::time::{Duration, Instant};
 pub use digest::RouteDigest;
 pub(crate) use known_host::name_of;
 pub use known_host::{ConnectCommand, KnownHost, OnFile, OtherHostKey};
+pub use located::{Located, NotLocated};
 pub use presented::{LearnedRoute, Place, Presentation, tell_learned_routes_to};
 
 #[cfg(unix)]
 use proxy::PendingProxy;
 #[cfg(unix)]
-pub use proxy::{ProxyStream, RouteProcess};
+pub use proxy::{ProxyStream, RouteProcess, end_routes};
 pub(crate) use rejected::keep_rejected;
 pub use rejected::{RejectedKey, RejectedKeyReport, ShownKey, report_rejected_keys_to};
 pub use resolve::{JumpHost, PrintedConfig};
 #[cfg(unix)]
 pub use stdio::{Joined, Joint, Stopper};
 pub use trusted::{
-    HostKey, Untrusted, forget_known_host_lookups, keys_of_one_machine, trusted_fingerprints,
-    trusted_keys, types_of,
+    HostKey, Untrusted, forget_known_host_lookups, trusted_fingerprints, trusted_keys, types_of,
 };
 pub use trusted::{filed_in, superseded_in_dure};
 #[cfg(not(unix))]
@@ -100,6 +102,23 @@ pub enum SshRoute {
         route_digest: Option<String>,
         openssh: OpenSsh,
     },
+    /// Take only the way there from this config alias, for a connection whose
+    /// pinned keys alone tell the machine: a backend profile's. Every jump
+    /// host the alias names is checked before any of them is reached. One that
+    /// a hop's own configuration adds is left to OpenSSH, which refuses it by
+    /// the same rule, the route's profile.
+    ///
+    /// Nothing is saved about the machine the alias led to: no known_hosts
+    /// name and no route digest. The pinned keys tell it instead. They are
+    /// the keys the app trusted for the Host when it pinned them, and nothing
+    /// adds a key to them afterwards, so any other machine is refused before
+    /// a login, whatever route the alias takes now. A changed route can then
+    /// only delay or refuse a connection. Where the name holds a pool of
+    /// machines' keys, every one of them was pinned, and any of them is
+    /// accepted, as it is for a profile that dials that name directly. The
+    /// route's own checks still hold: an alias the configuration lost is
+    /// refused, and so is one that names another account.
+    PinnedAlias { alias: String, openssh: OpenSsh },
 }
 
 impl SshRoute {
@@ -132,11 +151,21 @@ impl SshRoute {
         })
     }
 
+    /// The way `openssh` takes to `alias`, for a connection whose pinned keys
+    /// alone tell the machine ([`Self::PinnedAlias`]).
+    pub fn pinned_alias(alias: &str, openssh: OpenSsh) -> Result<Self, SshTransportError> {
+        validate_alias(alias).map_err(|detail| route_error(alias, detail))?;
+        Ok(Self::PinnedAlias {
+            alias: alias.to_string(),
+            openssh,
+        })
+    }
+
     /// What a Host that follows an alias saved about the machine it led to.
     #[must_use]
     pub fn saved(&self) -> SavedAlias<'_> {
         match self {
-            Self::Direct => SavedAlias::default(),
+            Self::Direct | Self::PinnedAlias { .. } => SavedAlias::default(),
             Self::ConfigAlias {
                 known_as,
                 route_digest,
@@ -153,7 +182,7 @@ impl SshRoute {
     pub fn alias(&self) -> Option<&str> {
         match self {
             Self::Direct => None,
-            Self::ConfigAlias { alias, .. } => Some(alias),
+            Self::ConfigAlias { alias, .. } | Self::PinnedAlias { alias, .. } => Some(alias),
         }
     }
 
@@ -171,6 +200,20 @@ impl SshRoute {
             Self::ConfigAlias { alias, openssh, .. } => {
                 let (destination, _) = openssh.resolve(alias, limit)?;
                 destination.require_saved(alias, saved)?;
+                Ok(destination)
+            }
+            Self::PinnedAlias { alias, openssh } => {
+                let deadline = Instant::now() + limit;
+                saved.require_words(alias)?;
+                let (destination, _) = openssh.resolve(alias, limit)?;
+                destination.require_saved(alias, saved)?;
+                let left = deadline.saturating_duration_since(Instant::now());
+                if let Some((jump_host, why)) = openssh.untrusted_jump_host(&destination, left)? {
+                    let name = format!("the jump host {}", jump_host.entry);
+                    return Err(SshTransportError::JumpHostUntrusted {
+                        reason: why.reason(&name, &jump_host),
+                    });
+                }
                 Ok(destination)
             }
         }
@@ -211,12 +254,16 @@ impl SavedHost<'_> {
     }
 
     /// Refuses a saved address or account that `ssh` would read as an option
-    /// or a shell would act on, for a Host that follows `alias`, before
-    /// either is put in a command.
-    pub fn require_words(&self, alias: &str) -> Result<(), SshTransportError> {
+    /// or a shell would act on, and a port no server has, for a Host that
+    /// follows `alias`, before any of them is put in a command.
+    fn require_words(&self, alias: &str) -> Result<(), SshTransportError> {
         validate_word(&self.endpoint.host)
             .map_err(|reason| format!("the saved address {reason}"))
             .and_then(|()| validate_user(self.user))
+            .and_then(|()| match self.endpoint.port {
+                0 => Err("the saved port must not be 0".to_string()),
+                _ => Ok(()),
+            })
             .map_err(|detail| route_error(alias, detail))
     }
 
@@ -284,7 +331,7 @@ impl OpenSsh {
     /// one. A Host without one is dialled at its address, and OpenSSH still
     /// says where its key is trusted. Where a destination is not the saved one
     /// ([`Destination::is_where_saved`]), the caller makes sure that it is the
-    /// same machine.
+    /// same machine, as [`Self::locate_saved_machine`] does.
     pub fn locate(
         &self,
         saved: SavedHost<'_>,

@@ -104,7 +104,7 @@ describe("phone push delivery", () => {
     expect(mocks.pushAgentNotification).toHaveBeenCalledWith({
       kind: "approval",
       eventId: "hmux:session-a:terminal-a:approval:4",
-    }, undefined);
+    }, undefined, undefined);
     expect(mocks.systemNotify).not.toHaveBeenCalled();
   });
 
@@ -116,7 +116,7 @@ describe("phone push delivery", () => {
     expect(mocks.pushAgentNotification).toHaveBeenCalledWith({
       kind: "done",
       eventId: "hmux:session-a:terminal-a:turn:4",
-    }, undefined);
+    }, undefined, undefined);
     expect(mocks.systemNotify).not.toHaveBeenCalled();
   });
 
@@ -141,8 +141,34 @@ describe("phone push delivery", () => {
     notifyAgentEvent("agent-a", "approval", "Approval", { eventId: "event-a" });
     notifyAgentEvent("agent-chat", "approval", "Approval", { eventId: "event-b" });
     expect(mocks.pushAgentNotification.mock.calls).toEqual([
-      [{ kind: "approval", eventId: "event-a", sessionId: "managed_0123abcd" }, undefined],
-      [{ kind: "approval", eventId: "event-b", sessionId: "agent-chat" }, "claude"],
+      [{ kind: "approval", eventId: "event-a", sessionId: "managed_0123abcd" }, undefined, undefined],
+      [{ kind: "approval", eventId: "event-b", sessionId: "agent-chat" }, "claude", undefined],
+    ]);
+  });
+
+  it("names the Host an agent runs on through its own backend, whose phone hub may tell the phone first", () => {
+    const binding = { runtime: "hmux_managed_v1", source: "ssh", hostId: "ssh:build-box" };
+    mocks.storeState.agents = [
+      {
+        id: "agent-a",
+        name: "Codex",
+        projectId: "project-a",
+        sessionId: "session-a",
+        runtimeBinding: { ...binding, sessionId: "managed_a", backendProfileId: "build" },
+      },
+      {
+        id: "agent-b",
+        name: "Codex",
+        projectId: "project-a",
+        sessionId: "session-b",
+        runtimeBinding: { ...binding, sessionId: "managed_b" },
+      },
+    ];
+    notifyAgentEvent("agent-a", "approval", "Approval", { eventId: "event-a" });
+    notifyAgentEvent("agent-b", "approval", "Approval", { eventId: "event-b" });
+    expect(mocks.pushAgentNotification.mock.calls.map(([, , onHost]) => onHost)).toEqual([
+      { boxId: "ssh:build-box", profileId: "build" },
+      undefined,
     ]);
   });
 

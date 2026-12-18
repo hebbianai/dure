@@ -23,6 +23,7 @@
 
 use crate::push::{AlertRoute, AlertState, PushApi};
 use base64::Engine as _;
+use dure_hub_protocol::held_hosts::HeldHost;
 use dure_hub_protocol::push::PushSubscription;
 use dure_hub_protocol::redemption::KnownAs;
 use serde::{Deserialize, Serialize};
@@ -350,6 +351,12 @@ pub struct DeviceToken {
     /// from before it drops it when it rewrites the list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub known_as: Option<KnownAs>,
+    /// The Hosts this phone takes alerts from by itself, as it last said
+    /// (`held_hosts.rs` in the protocol, #2247). A build from before it drops
+    /// it when it rewrites the list: until the phone says it again, each of
+    /// their alerts comes twice.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held_hosts: Vec<HeldHost>,
 }
 
 impl DeviceToken {
@@ -461,6 +468,7 @@ impl std::fmt::Debug for DeviceToken {
             .field("refused", &self.refused)
             .field("push_api", &self.push_api)
             .field("known_as", &self.known_as)
+            .field("held_hosts", &self.held_hosts)
             .finish()
     }
 }
@@ -492,6 +500,7 @@ pub fn mint_token(device_id: String, label: String) -> Result<DeviceToken, Ident
         refused: false,
         push_api: None,
         known_as: None,
+        held_hosts: Vec::new(),
     })
 }
 

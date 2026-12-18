@@ -598,6 +598,7 @@ impl Watch {
                 alert,
                 Producer::Watch,
                 facts,
+                &[],
             )
             .await;
         let dealt_with = match raised {

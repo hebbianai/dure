@@ -3,7 +3,8 @@ use crate::terminal_attach_ui::refuse_nested_attach;
 use clap::Args;
 use hmux_client::SessionFence;
 use hmux_ssh_transport::{
-    HostKeyPolicy, SshAuthentication, SshEndpoint, SshExecConfig, attach_controller_over_ssh,
+    HostKeyPolicy, OpenSsh, SshAuthentication, SshEndpoint, SshExecConfig, SshRoute,
+    SshTransportError, attach_controller_over_ssh,
 };
 use std::error::Error;
 #[cfg(unix)]
@@ -55,12 +56,12 @@ pub(crate) struct RemoteManagedAttachArgs {
     #[arg(long)]
     pub(crate) known_hosts_file: PathBuf,
 
-    /// The known_hosts name the host's pinned keys are filed under, as
-    /// OpenSSH's `HostKeyAlias` names it, when `--host` and `--port` are
-    /// another address of that host. Without it they are looked up under the
-    /// address dialled.
+    /// The SSH config alias whose way to the host the connection takes:
+    /// another address, a `ProxyJump` or a `ProxyCommand`. It still logs in as
+    /// `--user`, and accepts only the keys pinned under `--host` and `--port`.
+    /// Without it `--host` and `--port` are dialled.
     #[arg(long)]
-    pub(crate) host_key_alias: Option<String>,
+    pub(crate) ssh_config_alias: Option<String>,
 
     /// Complete fence returned by the selected backend's exact session query.
     #[arg(long)]
@@ -80,32 +81,35 @@ pub(crate) fn execute(request: RemoteManagedAttachArgs) -> Result<(), Box<dyn Er
         },
         None => SshAuthentication::Agent,
     };
-    let trust = pinned_trust(&request)?;
+    let transport =
+        |error: SshTransportError| ManagedAttachError::terminal(error.code(), error.to_string());
+    let trust = HostKeyPolicy::from_known_hosts_file(
+        &request.host,
+        request.port,
+        &request.known_hosts_file,
+    )
+    .map_err(transport)?;
+    let route = match request.ssh_config_alias.as_deref() {
+        Some(alias) => SshRoute::pinned_alias(alias, OpenSsh::of_user()).map_err(transport)?,
+        None => SshRoute::Direct,
+    };
+    // A connection through a proxy ends it when this command goes.
+    #[cfg(unix)]
+    let _route_end = route
+        .alias()
+        .map(|_| crate::route_end::RouteEnd::with_command())
+        .transpose()?;
     let endpoint = SshEndpoint {
         host: request.host,
         port: request.port,
     };
     let mut ssh = SshExecConfig::new(endpoint, request.user, authentication, trust);
+    ssh.route = route;
     ssh.connect_timeout = Duration::from_millis(request.connect_timeout_ms);
     let display_name = fence.session_id.clone();
     let controller = attach_controller_over_ssh(ssh, fence, None)
         .map_err(|error| ManagedAttachError::terminal(error.code(), error.to_string()))?;
     attach_remote_controller(controller, &display_name)
-}
-
-/// The pinned keys of the host: those filed under `--host-key-alias` where
-/// the address dialled is another of its addresses, or else under that
-/// address.
-fn pinned_trust(request: &RemoteManagedAttachArgs) -> Result<HostKeyPolicy, ManagedAttachError> {
-    match request.host_key_alias.as_deref() {
-        Some(name) => HostKeyPolicy::from_known_hosts_entry(name, &request.known_hosts_file),
-        None => HostKeyPolicy::from_known_hosts_file(
-            &request.host,
-            request.port,
-            &request.known_hosts_file,
-        ),
-    }
-    .map_err(|error| ManagedAttachError::terminal(error.code(), error.to_string()))
 }
 
 fn parse_fence(request: &RemoteManagedAttachArgs) -> Result<SessionFence, ManagedAttachError> {
@@ -146,10 +150,6 @@ fn validate_request(
         || !valid_identifier(&fence.runner_instance)
         || !valid_identifier(&fence.host_instance_id)
         || !valid_identifier(&fence.terminal_epoch)
-        || request
-            .host_key_alias
-            .as_deref()
-            .is_some_and(|name| !valid_identifier(name))
         || request
             .identity_file
             .as_ref()
@@ -290,7 +290,7 @@ mod tests {
             identity_file: Some(PathBuf::from("/private/key")),
             ssh_agent: false,
             known_hosts_file: PathBuf::from("/private/known_hosts"),
-            host_key_alias: None,
+            ssh_config_alias: None,
             expected_fence_json: serde_json::json!({
                 "workspace_id": "workspace-1",
                 "session_id": "session-1",
@@ -330,53 +330,6 @@ mod tests {
         assert_eq!(
             validate_request(&request, &fence).unwrap_err().code(),
             "hmux_remote_attach_request_invalid"
-        );
-    }
-
-    #[test]
-    fn a_host_key_alias_is_one_bounded_word() {
-        let mut request = request();
-        let fence = parse_fence(&request).unwrap();
-        request.host_key_alias = Some("[192.0.2.1]:2222".into());
-        validate_request(&request, &fence).unwrap();
-        for invalid in ["", "two words", "line\nbreak"] {
-            request.host_key_alias = Some(invalid.into());
-            assert_eq!(
-                validate_request(&request, &fence).unwrap_err().code(),
-                "hmux_remote_attach_request_invalid",
-                "{invalid:?}"
-            );
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn pins_are_read_under_the_host_key_alias_when_one_is_given() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("known_hosts");
-        write(
-            &path,
-            concat!(
-                "[192.0.2.1]:2222 ssh-ed25519 ",
-                "AAAAC3NzaC1lZDI1NTE5AAAAIJdD7y3aLq454yWBdwLWbieU1ebz9/cu7/QEXn9OIeZJ\n",
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
-        let mut request = request();
-        request.known_hosts_file = path;
-
-        // The address dialled names no key; the saved name does.
-        assert_eq!(
-            pinned_trust(&request).unwrap_err().code(),
-            "hmux_ssh_host_trust_unavailable"
-        );
-        request.host_key_alias = Some("[192.0.2.1]:2222".into());
-        pinned_trust(&request).unwrap();
-        request.host_key_alias = Some("192.0.2.1".into());
-        assert_eq!(
-            pinned_trust(&request).unwrap_err().code(),
-            "hmux_ssh_host_trust_unavailable"
         );
     }
 

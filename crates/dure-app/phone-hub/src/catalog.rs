@@ -375,6 +375,7 @@ mod tests {
     fn the_secret_and_the_meaningless_never_leave() {
         let catalog = HubCatalog {
             boxes: Vec::new(),
+            held_hosts: false,
             chat_sessions: Vec::new(),
             hub_catalog_version: HUB_CATALOG_VERSION,
             layout: None,
@@ -428,6 +429,7 @@ mod tests {
     fn an_unreachable_box_is_named_in_the_answer() {
         let catalog = HubCatalog {
             boxes: Vec::new(),
+            held_hosts: false,
             chat_sessions: Vec::new(),
             hub_catalog_version: HUB_CATALOG_VERSION,
             layout: None,
@@ -452,6 +454,7 @@ mod tests {
     fn the_frame_carries_its_own_length() {
         let catalog = HubCatalog {
             boxes: Vec::new(),
+            held_hosts: false,
             chat_sessions: Vec::new(),
             hub_catalog_version: HUB_CATALOG_VERSION,
             layout: None,

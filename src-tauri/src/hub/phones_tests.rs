@@ -645,13 +645,167 @@ async fn an_alert_goes_to_the_backends_hub_as_raised() {
         .then("phone_hub.alert", Err(BackendHubError::NotHosted));
     let event = done_event();
 
-    PhoneHost::alert(&hub(&script), event.clone(), Some("claude"))
+    PhoneHost::alert(&hub(&script), event.clone(), Some("claude"), &[])
         .await
         .expect("sent");
     let asked = script.asked.lock().unwrap()[0].1.clone();
     assert_eq!(asked["provider"], "claude");
     assert_eq!(asked["event"], serde_json::to_value(&event).unwrap());
-    assert!(PhoneHost::alert(&hub(&script), event, None).await.is_err());
+    // An older backend refuses the field, so it goes only with a phone in it.
+    assert_eq!(asked.get("toldByHost"), None);
+    assert!(PhoneHost::alert(&hub(&script), event, None, &[])
+        .await
+        .is_err());
+}
+
+fn on_build_box() -> OnHost {
+    serde_json::from_value(json!({ "boxId": "ssh:build-box", "profileId": "build" })).unwrap()
+}
+
+/// This computer's phones: two that hold the Host themselves, one that holds
+/// another, and one that holds none.
+fn phones_holding() -> Value {
+    let phone = |id: &str, held: Value| json!({ "device_id": id, "label": id, "held_hosts": held });
+    let held = |box_id: &str, id: &str| json!([{ "box_id": box_id, "device_id": id }]);
+    listed(json!([
+        phone("phone-1", held("ssh:build-box", "there-1")),
+        phone("phone-2", held("ssh:build-box", "there-2")),
+        phone("phone-3", held("ssh:other", "there-1")),
+        { "device_id": "phone-4", "label": "phone-4" },
+    ]))
+}
+
+/// The backend's hub with a scripted Host, or one that never answers.
+struct WithHost<'a> {
+    here: &'a ScriptedBackend,
+    there: Option<&'a ScriptedBackend>,
+}
+
+impl PhoneHubRequests for Option<&ScriptedBackend> {
+    async fn request(
+        &self,
+        operation: &'static str,
+        body: Value,
+    ) -> Result<Value, BackendHubError> {
+        match self {
+            Some(host) => PhoneHubRequests::request(host, operation, body).await,
+            None => std::future::pending().await,
+        }
+    }
+}
+
+impl Hubs for WithHost<'_> {
+    fn in_app(&self) -> impl PhoneHost + '_ {
+        hub(self.here)
+    }
+
+    fn backend(&self) -> Result<impl PhoneHost + '_, String> {
+        Ok(hub(self.here))
+    }
+
+    fn host(&self, profile_id: &str) -> HostHub<impl PhoneHubRequests + '_> {
+        assert_eq!(profile_id, "build");
+        HostHub::through(self.there)
+    }
+
+    fn invites(&self) -> impl SshInvites + '_ {
+        Invites::new(self.here)
+    }
+}
+
+/// The Host answers for its own phones by their ids there, and this computer
+/// leaves out only the copy of a phone the Host told. Who the Host names
+/// without being asked changes nothing.
+#[tokio::test]
+async fn a_phone_the_agents_own_host_told_is_left_out() {
+    let here = ScriptedBackend::default()
+        .then("phone_hub.devices", Ok(phones_holding()))
+        .then("phone_hub.alert", Ok(json!({ "schemaVersion": 1 })));
+    let there = ScriptedBackend::default().then(
+        "phone_hub.alert_told",
+        Ok(json!({ "schemaVersion": 1, "devices": ["there-2", "phone-4"] })),
+    );
+    let hubs = WithHost {
+        here: &here,
+        there: Some(&there),
+    };
+    let event: PushEvent = serde_json::from_value(
+        json!({ "kind": "done", "eventId": "turn-7", "sessionId": "managed_1" }),
+    )
+    .unwrap();
+    alert(&hubs, Route::Backend, event, None, Some(&on_build_box())).await;
+    assert_eq!(
+        there.asked.lock().unwrap()[0].1,
+        json!({
+            "schemaVersion": 1,
+            "eventId": "turn-7",
+            "sessionId": "managed_1",
+            "devices": ["there-1", "there-2"],
+        })
+    );
+    let sent = here.asked.lock().unwrap()[1].1.clone();
+    assert_eq!(sent["toldByHost"], json!(["phone-2"]));
+}
+
+/// A duplicate is better than a missed approval: a Host that does not answer
+/// in time, or cannot, leaves nobody out.
+#[tokio::test]
+async fn a_host_that_does_not_say_leaves_nobody_out() {
+    let older = ScriptedBackend::default().then(
+        "phone_hub.alert_told",
+        Err(BackendHubError::Failed {
+            code: "backend_operation_unsupported".into(),
+            message: "unsupported".into(),
+        }),
+    );
+    for there in [None, Some(&older)] {
+        let here = ScriptedBackend::default()
+            .then("phone_hub.devices", Ok(phones_holding()))
+            .then("phone_hub.alert", Ok(json!({ "schemaVersion": 1 })));
+        let hubs = WithHost { here: &here, there };
+        let on_host = on_build_box();
+        let sent = alert(&hubs, Route::Backend, done_event(), None, Some(&on_host));
+        tokio::time::timeout(Duration::from_secs(30), sent)
+            .await
+            .expect("it does not wait for a Host that never answers");
+        assert_eq!(here.asked.lock().unwrap()[1].1.get("toldByHost"), None);
+    }
+}
+
+/// With no phone that holds the Host and takes such an alert from here it is
+/// not asked, and an agent here or on a server without a backend asks nobody.
+#[tokio::test]
+async fn a_host_no_phone_holds_is_not_asked() {
+    let held = json!([{ "box_id": "ssh:build-box", "device_id": "there-1" }]);
+    let here = ScriptedBackend::default()
+        .then(
+            "phone_hub.devices",
+            Ok(listed(json!([
+                { "device_id": "phone-4", "label": "Phone" },
+                {
+                    "device_id": "phone-5", "label": "Approvals alone", "held_hosts": held,
+                    "alerts": { "state": "on", "preference": "approvals" },
+                },
+                {
+                    "device_id": "phone-6", "label": "Alerts off", "held_hosts": held,
+                    "alerts": { "state": "off" },
+                },
+            ]))),
+        )
+        .then("phone_hub.alert", Ok(json!({ "schemaVersion": 1 })))
+        .then("phone_hub.alert", Ok(json!({ "schemaVersion": 1 })));
+    let there = ScriptedBackend::default();
+    let hubs = WithHost {
+        here: &here,
+        there: Some(&there),
+    };
+    alert(&hubs, Route::Backend, done_event(), None, Some(&on_build_box())).await;
+    alert(&hubs, Route::Backend, done_event(), None, None).await;
+    assert_eq!(
+        here.operations(),
+        ["phone_hub.devices", "phone_hub.alert", "phone_hub.alert"]
+    );
+    assert!(there.operations().is_empty());
 }
 
 /// Two hubs and the SSH side, each writing what it was asked into one log.
@@ -749,7 +903,12 @@ impl PhoneHost for Named<'_> {
         Ok(Vec::new())
     }
 
-    async fn alert(&self, _event: PushEvent, _provider: Option<&str>) -> Result<(), String> {
+    async fn alert(
+        &self,
+        _event: PushEvent,
+        _provider: Option<&str>,
+        _told_by_host: &[String],
+    ) -> Result<(), String> {
         self.log.note(format!("{} alert", self.name))
     }
 
@@ -806,6 +965,10 @@ impl Hubs for Recorded {
             name: "backend",
             log: self,
         })
+    }
+
+    fn host(&self, _profile_id: &str) -> HostHub<impl PhoneHubRequests + '_> {
+        HostHub::through(None::<&ScriptedBackend>)
     }
 
     fn invites(&self) -> impl SshInvites + '_ {
@@ -904,7 +1067,7 @@ async fn nothing_reaches_either_hub_or_the_servers_while_the_identity_moves() {
             .as_deref(),
         Some(MOVING)
     );
-    alert(&hubs, Route::Moving, done_event(), None).await;
+    alert(&hubs, Route::Moving, done_event(), None, None).await;
     assert!(hubs.log().is_empty(), "{:?}", hubs.log());
 }
 
@@ -943,7 +1106,7 @@ async fn a_failed_alert_is_dropped_on_either_hub() {
             ..Recorded::default()
         };
         // It returns nothing to fail with: the error is logged and dropped.
-        let () = alert(&hubs, route, done_event(), Some("claude")).await;
+        let () = alert(&hubs, route, done_event(), Some("claude"), None).await;
         assert_eq!(hubs.log(), [asked], "{route:?}");
     }
 }

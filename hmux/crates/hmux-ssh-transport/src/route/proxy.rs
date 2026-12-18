@@ -24,7 +24,7 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::pin::Pin;
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::task::{Context, Poll};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -292,21 +292,44 @@ impl AsRawFd for ProxyStream {
 pub struct RouteProcess(Arc<Running>);
 
 struct Running {
-    child: Mutex<Child>,
+    proxy: Arc<Slot>,
     stderr: Arc<Mutex<Vec<u8>>>,
     stderr_reader: JoinHandle<()>,
     description: String,
+}
+
+/// A started proxy, until it is ended.
+struct Slot(Mutex<Option<Proxied>>);
+
+struct Proxied {
+    child: Child,
     /// Every hop the proxy starts reads it.
-    _profile: Profile,
+    profile: Profile,
+}
+
+impl Slot {
+    fn lock(&self) -> MutexGuard<'_, Option<Proxied>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Ends the proxy with everything it started, and takes its profile away.
+    /// Returns once both are done, also where another thread is doing it.
+    fn end(&self) {
+        let mut slot = self.lock();
+        if let Some(Proxied { child, profile }) = slot.take() {
+            process::end_soon(child);
+            drop(profile);
+        }
+    }
 }
 
 impl RouteProcess {
     /// The process group the proxy and everything it starts run in, which
-    /// [`process::end`] ends whole.
+    /// [`process::end_soon`] ends whole.
     #[cfg(test)]
     pub(super) fn process_group(&self) -> Option<i32> {
-        let child = self.0.child.lock().unwrap_or_else(PoisonError::into_inner);
-        i32::try_from(child.id()).ok()
+        let proxy = self.0.proxy.lock();
+        i32::try_from(proxy.as_ref()?.child.id()).ok()
     }
 
     /// `failure`, with what the proxy wrote to its standard error. Why a route
@@ -337,11 +360,43 @@ impl RouteProcess {
 
 impl Drop for Running {
     fn drop(&mut self) {
-        process::end(self.child.get_mut().unwrap_or_else(PoisonError::into_inner));
+        self.proxy.end();
+    }
+}
+
+/// Every route this process runs, for [`end_routes`].
+static ROUTES: Mutex<Routes> = Mutex::new(Routes {
+    ended: false,
+    running: Vec::new(),
+});
+
+struct Routes {
+    ended: bool,
+    running: Vec<Weak<Slot>>,
+}
+
+fn routes() -> MutexGuard<'static, Routes> {
+    ROUTES.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Ends every route this process runs, and refuses any it would still start:
+/// for a command that is about to go. A connection kept for its next user
+/// keeps its route with it, and a process that goes drops neither, so a proxy
+/// would be left to notice by itself, and its profile would stay behind.
+pub fn end_routes() {
+    let mut routes = routes();
+    routes.ended = true;
+    for proxy in routes.running.drain(..).filter_map(|proxy| proxy.upgrade()) {
+        proxy.end();
     }
 }
 
 fn spawn(mut command: Command, description: String, profile: Profile) -> io::Result<ProxyStream> {
+    // Held until the proxy is listed, so that none starts unseen.
+    let mut routes = routes();
+    if routes.ended {
+        return Err(io::Error::other("this command is ending"));
+    }
     let (socket, theirs) = UnixStream::pair()?;
     process::isolate(&mut command)
         .stdin(Stdio::from(OwnedFd::from(theirs.try_clone()?)))
@@ -362,14 +417,16 @@ fn spawn(mut command: Command, description: String, profile: Profile) -> io::Res
             "the proxy's standard error could not be read",
         ));
     };
+    let proxy = Arc::new(Slot(Mutex::new(Some(Proxied { child, profile }))));
+    routes.running.retain(|proxy| proxy.strong_count() > 0);
+    routes.running.push(Arc::downgrade(&proxy));
     Ok(ProxyStream {
         socket,
         process: RouteProcess(Arc::new(Running {
-            child: Mutex::new(child),
+            proxy,
             stderr,
             stderr_reader,
             description,
-            _profile: profile,
         })),
     })
 }
