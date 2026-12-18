@@ -189,6 +189,17 @@ describe("this computer's row", () => {
 		expect(button("End it…")).toBeNull();
 	});
 
+	it("says when something else kept it from ending anything", () => {
+		render(<ThisComputerRow />);
+		show({}, "backendStarting");
+		expect(
+			screen.getByText(
+				"Another backend was starting, or this one is being ended already, so nothing was ended here. Try again in a moment.",
+			),
+		).toBeTruthy();
+		expect(button("End it…")).not.toBeNull();
+	});
+
 	it("no longer says it runs once it is gone", () => {
 		render(<ThisComputerRow />);
 		show({ release: null }, "notStarted");

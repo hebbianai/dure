@@ -41,7 +41,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.previous.end.starting": "正在启动新后端…",
 	"settings.backends.previous.end.answered": "它有响应了，Dure 正在按常规方式停止它…",
 	"settings.backends.previous.end.changed": "现在运行的是另一个旧后端，因此没有结束任何进程。",
-	"settings.backends.previous.end.backendStarting": "另一个后端正在启动，因此 Dure 没有结束任何进程。请稍后再试。",
+	"settings.backends.previous.end.backendStarting": "另一个后端正在启动，或者这个后端已经在结束，因此这里没有结束任何进程。请稍后再试。",
 	"settings.backends.previous.end.stillRunning": "Dure 已让它停止，但它还没有结束，因此 {app} 无法接管。如果它一直存在，重启这台计算机会结束它。",
 	"settings.backends.previous.end.notStarted": "{older} 已结束，但 {app} 还没有启动。Dure 会继续尝试。",
 	"settings.backends.previous.end.failed": "这次未能结束它。",

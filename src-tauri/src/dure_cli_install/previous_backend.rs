@@ -81,7 +81,8 @@ pub(crate) enum End {
     Answered,
     /// Another process is there than the one the person was shown.
     Changed,
-    /// Another backend was starting, so nothing was ended.
+    /// Another backend was starting, or a terminal is ending this one already,
+    /// so nothing was ended here.
     BackendStarting,
     /// It was told to stop and still holds its lock.
     StillRunning,
