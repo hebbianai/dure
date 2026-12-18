@@ -1187,7 +1187,7 @@ fn ensure_directory_symlink(
                 )
             })?;
             Ok(if target == source {
-                SharedEntry::Unchanged
+                SharedEntry::Shared
             } else {
                 SharedEntry::Blocked("credential_overlay_wrong_target")
             })
@@ -1202,7 +1202,7 @@ fn ensure_directory_symlink(
             transaction.record_created(PublishedPath::observe(destination.to_path_buf())?);
             sync_parent_directory(destination)?;
             fault.after_mutation()?;
-            Ok(SharedEntry::Linked)
+            Ok(SharedEntry::Shared)
         }
         Err(error) => Err(typed_error(
             "credential_overlay_io",
@@ -1262,7 +1262,7 @@ fn ensure_append_hardlink(
         Ok(metadata) if (metadata.dev(), metadata.ino()) != canonical_inode => {
             Ok(SharedEntry::Blocked("credential_overlay_wrong_target"))
         }
-        Ok(_) => Ok(SharedEntry::Unchanged),
+        Ok(_) => Ok(SharedEntry::Shared),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             std::fs::hard_link(source, destination).map_err(|error| {
                 typed_error(
@@ -1273,7 +1273,7 @@ fn ensure_append_hardlink(
             transaction.record_created(PublishedPath::observe(destination.to_path_buf())?);
             sync_parent_directory(destination)?;
             fault.after_mutation()?;
-            Ok(SharedEntry::Linked)
+            Ok(SharedEntry::Shared)
         }
         Err(error) => Err(typed_error(
             "credential_overlay_io",
@@ -1519,21 +1519,16 @@ fn atomic_replace_keeping(
     Ok(true)
 }
 
-#[derive(Debug)]
-struct PreparedOverlay {
-    /// The entries this preparation published.
-    published: Vec<String>,
-    /// See [`PreparedProviderProfileLaunch::unrefreshed`].
-    unrefreshed: Option<Unrefreshed>,
-}
-
+/// Prepares an account's folder for a launch. Returns what kept its settings
+/// files as they were, when something did
+/// ([`PreparedProviderProfileLaunch::unrefreshed`]).
 fn prepare_reviewed_overlay(
     home: &Path,
     account_directory: &Path,
     policy: &OverlayPolicy,
     mut fault: FaultInjection,
     codex_notify_script: Option<&str>,
-) -> Result<PreparedOverlay, String> {
+) -> Result<Option<Unrefreshed>, String> {
     let account_root = require_owned_real_directory(
         account_directory.parent().ok_or_else(|| {
             typed_error(
@@ -1659,7 +1654,7 @@ fn prepare_reviewed_overlay(
         );
     }
     // A refusal drops the transaction, which unpublishes this call's links.
-    let mut published = shared.into_linked()?;
+    shared.refuse_blocked()?;
     let unrefreshed = match refresh_spawn_files(
         home,
         &canonical,
@@ -1668,8 +1663,7 @@ fn prepare_reviewed_overlay(
         codex_notify_script,
         &mut fault,
     ) {
-        Ok(refreshed) => {
-            published.extend(refreshed);
+        Ok(()) => {
             unrefreshed::clear(&account_directory);
             None
         }
@@ -1683,10 +1677,7 @@ fn prepare_reviewed_overlay(
         Err(error) => return Err(error.into()),
     };
     transaction.commit()?;
-    Ok(PreparedOverlay {
-        published,
-        unrefreshed,
-    })
+    Ok(unrefreshed)
 }
 
 /// Whether the account can start on the files it has. Each must be a real file
@@ -1714,11 +1705,10 @@ fn refresh_spawn_files(
     policy: &OverlayPolicy,
     codex_notify_script: Option<&str>,
     fault: &mut FaultInjection,
-) -> Result<Vec<String>, WriteFailure> {
+) -> Result<(), WriteFailure> {
     let mut transaction = OverlayTransaction::default();
     let mut keeper = SettingsKeeper::open(policy.settings_files, account_directory, fault.disk);
-    let written = (|| -> Result<Vec<String>, WriteFailure> {
-        let mut written = Vec::new();
+    let written = (|| -> Result<(), WriteFailure> {
         for name in policy.spawn_sync_files {
             // Codex config is composed once below, before publishing, so canonical
             // settings cannot erase decisions persisted by the selected account.
@@ -1731,23 +1721,19 @@ fn refresh_spawn_files(
             }
             let destination = account_directory.join(name);
             let keep = |replaced: &Path, next: &Path| keeper.before_replacing(name, replaced, next);
-            if atomic_sync_regular_file(&source, &destination, &mut transaction, fault, keep)? {
-                written.push((*name).to_string());
-            }
+            atomic_sync_regular_file(&source, &destination, &mut transaction, fault, keep)?;
         }
-        if policy.canonical_directory_name == ".codex"
-            && sync_codex_overlay_config(
+        if policy.canonical_directory_name == ".codex" {
+            sync_codex_overlay_config(
                 home,
                 account_directory,
                 codex_notify_script,
                 &mut transaction,
                 &mut keeper,
                 fault,
-            )?
-        {
-            written.push("config.toml".to_string());
+            )?;
         }
-        Ok(written)
+        Ok(())
     })();
     if written.is_ok() {
         // Every file is in place by now. A backup that can't be removed is a
@@ -1766,7 +1752,7 @@ fn prepare_codex_overlay(
     account_directory: &Path,
     fail_after: Option<usize>,
     notify_script: Option<&str>,
-) -> Result<PreparedOverlay, String> {
+) -> Result<Option<Unrefreshed>, String> {
     prepare_reviewed_overlay(
         home,
         account_directory,
@@ -2054,7 +2040,7 @@ fn prepare_claude_overlay(
     home: &Path,
     account_directory: &Path,
     fail_after: Option<usize>,
-) -> Result<PreparedOverlay, String> {
+) -> Result<Option<Unrefreshed>, String> {
     let prepared = prepare_reviewed_overlay(
         home,
         account_directory,
@@ -2168,9 +2154,8 @@ fn prepare_provider_profile_directory(
     match provider {
         "codex" => prepare_codex_overlay(home, account_directory, None, codex_notify_command),
         "claude" => prepare_claude_overlay(home, account_directory, None),
-        _ => return Ok(None),
+        _ => Ok(None),
     }
-    .map(|prepared| prepared.unrefreshed)
 }
 
 /// Converge one authorized profile and return the exact environment for exec.
@@ -2263,7 +2248,7 @@ fn prepare_codex_overlay_for_test(
     home: &Path,
     account_directory: &Path,
     fail_after: Option<usize>,
-) -> Result<PreparedOverlay, String> {
+) -> Result<Option<Unrefreshed>, String> {
     prepare_codex_overlay(home, account_directory, fail_after, None)
 }
 

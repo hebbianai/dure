@@ -32,13 +32,12 @@ impl Account {
         self.home.path().join(folder).join(name)
     }
 
-    fn launch(&self) -> Vec<String> {
+    fn launch(&self) {
         self.launch_with(
             FaultInjection::default(),
             Some("/fixture/managed-codex-notify.sh"),
         )
-        .unwrap()
-        .published
+        .unwrap();
     }
 
     /// A launch by the backend, which names no notify program.
@@ -50,7 +49,7 @@ impl Account {
         &self,
         fault: FaultInjection,
         notify: Option<&str>,
-    ) -> Result<PreparedOverlay, String> {
+    ) -> Result<Option<Unrefreshed>, String> {
         prepare_reviewed_overlay(
             self.home.path(),
             &self.own(""),
@@ -240,7 +239,7 @@ fn the_kept_copy_is_the_replaced_file_itself() {
     std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o640)).unwrap();
     let before = std::fs::metadata(&own).unwrap();
 
-    let published = account.launch();
+    account.launch();
 
     let kept = std::fs::metadata(&account.kept("config.toml")[0]).unwrap();
     assert_eq!(
@@ -248,8 +247,6 @@ fn the_kept_copy_is_the_replaced_file_itself() {
         (before.ino(), before.uid(), before.gid(), before.mode())
     );
     assert_eq!(kept.modified().unwrap(), before.modified().unwrap());
-    // The names a launch reports never include the copy's.
-    assert_eq!(published, ["config.toml"]);
 }
 
 #[test]
@@ -610,10 +607,11 @@ fn a_launch_starts_with_the_accounts_files_when_they_cannot_be_written_or_kept()
                 disk: DiskFault(Some(step)),
                 ..FaultInjection::default()
             };
-            let prepared = account.launch_with(refused, None).unwrap();
-            assert!(prepared.published.is_empty());
             let code = Some(libc::ENOSPC);
-            assert_eq!(prepared.unrefreshed, Some(Unrefreshed { step, code }));
+            assert_eq!(
+                account.launch_with(refused, None).unwrap(),
+                Some(Unrefreshed { step, code })
+            );
             assert_eq!(account.files(), before, "{provider} {step:?}");
 
             // Once there is room, the files are written and the old one kept.
@@ -708,7 +706,7 @@ fn dure_says_once_that_an_account_started_with_its_old_files() {
             disk: DiskFault(Some(WriteStep::Publish)),
             ..FaultInjection::default()
         };
-        account.launch_with(fault, None).unwrap().unrefreshed
+        account.launch_with(fault, None).unwrap()
     };
     change("first");
     account.launch();
