@@ -9,7 +9,10 @@ import {
 	presentAgentRuntimeRepair,
 } from "@/lib/agents/agentRuntimeRepair";
 import { t } from "@/lib/i18n";
-import { createDureAgentRuntimeClient } from "@/lib/ipc/dureAgentRuntime";
+import {
+	createDureAgentRuntimeClient,
+	type DureAgentRuntimeSourceActiveError,
+} from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { hmuxPaneConversationId } from "@/lib/terminal/terminalBinding";
 import { formatBytes } from "@/lib/usage/systemResources";
@@ -140,6 +143,21 @@ function reason(code: string, { details, account, holderOf }: RefusalFacts) {
 		default:
 			return t("agents.accountSharing.failed.other", { code });
 	}
+}
+
+/** Words a switch refused for a busy agent that can't wait for it either: the
+ * agent reported nothing since it started, as Antigravity after a restart, so
+ * nothing would tell when it is idle. Another busy agent's is returned as it
+ * is. */
+export function unqueuedSwitchFailure(
+	error: DureAgentRuntimeSourceActiveError,
+): Error {
+	return error.requestError.details?.reasonCode === "agent_state_unavailable"
+		? new AccountSwitchFailure(
+				"account_switch_state_unknown",
+				unchanged(t("agents.accountSwitch.stateUnknown")),
+			)
+		: error;
 }
 
 /** Who has a conversation, by the name the app shows for it. */

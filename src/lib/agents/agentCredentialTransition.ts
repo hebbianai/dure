@@ -2,6 +2,7 @@ import { readAccountsToShare } from "@/lib/agents/accountConversationSharing";
 import {
 	accountSwitchFailure,
 	sharingNotAgreed,
+	unqueuedSwitchFailure,
 } from "@/lib/agents/accountSwitchFailure";
 import { switchAgentRuntimeCredential } from "@/lib/agents/agentRuntimeTransitionAction";
 import {
@@ -84,7 +85,7 @@ export function requestAgentCredentialTransition({
 					if (scheduled) return scheduled;
 				}
 				// Selecting an account never authorizes interrupting active work.
-				throw error;
+				throw unqueuedSwitchFailure(error);
 			}
 			return {
 				kind: "completed",

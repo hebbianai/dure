@@ -413,6 +413,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.accountSharing.failed.missing": "The conversation's files weren't found on the computer that runs this agent.",
 	"agents.accountSharing.failed.other": "The conversations couldn't be shared ({code}).",
 	"agents.accountSwitch.unfinished": "The account switch couldn't be finished.",
+	"agents.accountSwitch.stateUnknown": "Dure can't tell yet whether the agent is idle, because it has reported nothing since it started. Send it a message, and switch once it has answered.",
 	"agents.accountSwitch.unchanged": "{reason} Nothing was changed.",
 	"agents.accountSwitch.stopped": "{reason} The agent has stopped. Resume brings it back on its previous account.",
 	"agents.accountSharing.oldFolders": "Sign-ins stay with their accounts. Old folders stay as they were:",

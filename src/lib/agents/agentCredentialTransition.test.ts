@@ -25,6 +25,7 @@ vi.mock("@/lib/sessions/credentials/deferredCredentialSwitchRuntime", () => ({
 	scheduleBusyAgentCredentialSwitch: mocks.scheduleBusy,
 }));
 
+import { accountSwitchFailureSentence } from "@/lib/agents/accountSwitchFailure";
 import { requestAgentCredentialTransition } from "@/lib/agents/agentCredentialTransition";
 import { t } from "@/lib/i18n";
 import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
@@ -370,4 +371,29 @@ describe("busy source without queue authority", () => {
 			expect(mocks.switchManaged).not.toHaveBeenCalled();
 		},
 	);
+
+	it("says what helps when the agent has reported nothing since it started", async () => {
+		mocks.switchRuntime.mockRejectedValueOnce(
+			new DureAgentRuntimeSourceActiveError(
+				new DureBackendRequestError(
+					"agent_runtime_source_busy",
+					"The current session is not idle (agent_state_unavailable).",
+					{ kind: "operation", disposition: "retry_same" },
+					{ reasonCode: "agent_state_unavailable" },
+				),
+				7,
+			),
+		);
+		mocks.scheduleBusy.mockResolvedValueOnce(null);
+		const failure = await requestAgentCredentialTransition({
+			agentId: agent.id,
+			targetCredentialId: "account-2",
+			sourcePanelId: `agent:${agent.id}`,
+		}).catch((error: unknown) => error);
+		expect(accountSwitchFailureSentence(failure)).toBe(
+			t("agents.accountSwitch.unchanged", {
+				reason: t("agents.accountSwitch.stateUnknown"),
+			}),
+		);
+	});
 });

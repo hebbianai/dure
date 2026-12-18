@@ -414,6 +414,7 @@ export const agents: Record<string, string> = {
 	"agents.accountSharing.failed.missing": "在运行此代理的电脑上找不到对话的文件。",
 	"agents.accountSharing.failed.other": "无法共享对话（{code}）。",
 	"agents.accountSwitch.unfinished": "账户切换未能完成。",
+	"agents.accountSwitch.stateUnknown": "代理启动后还没有报告任何状态，Dure 无法判断它是否空闲。请给它发一条消息，等它回答后再切换。",
 	"agents.accountSwitch.unchanged": "{reason}未做任何更改。",
 	"agents.accountSwitch.stopped": "{reason}代理已停止。恢复后，它会回到之前的账户。",
 	"agents.accountSharing.oldFolders": "登录信息仍留在各自的账户中。旧文件夹保持原样：",

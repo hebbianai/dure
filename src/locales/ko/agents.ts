@@ -413,6 +413,7 @@ export const agents: Record<string, string> = {
 	"agents.accountSharing.failed.missing": "이 에이전트를 실행하는 컴퓨터에서 대화 파일을 찾지 못했습니다.",
 	"agents.accountSharing.failed.other": "대화를 공유하지 못했습니다 ({code}).",
 	"agents.accountSwitch.unfinished": "계정 전환을 끝내지 못했습니다.",
+	"agents.accountSwitch.stateUnknown": "에이전트가 시작된 뒤 아직 아무 상태도 알리지 않아, 지금 쉬고 있는지 Dure가 알 수 없습니다. 메시지를 하나 보내고, 답이 온 뒤에 전환하세요.",
 	"agents.accountSwitch.unchanged": "{reason} 아무것도 바뀌지 않았습니다.",
 	"agents.accountSwitch.stopped": "{reason} 에이전트가 멈췄습니다. 재개하면 이전 계정으로 다시 시작합니다.",
 	"agents.accountSharing.oldFolders": "로그인 정보는 각 계정에 그대로 남습니다. 이전 폴더도 그대로 보관됩니다:",
