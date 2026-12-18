@@ -51,15 +51,6 @@ const NOT_MOVED = Object.freeze({
   failed: (reason) => `could not be moved to this release (${reason}). To try again`,
 });
 
-/** What was removed and how much room that made. */
-function removedText(removed, at = "") {
-  const bytes = removed.reduce((sum, release) => sum + (release.bytes ?? 0), 0);
-  return (
-    `Removed ${count(removed.length, "older Dure release")}${at}, ${formatBytes(bytes)}: ` +
-    removed.map(({ version }) => version).join(", ")
-  );
-}
-
 /** The lines that say what a cleanup did. `there` is for one that ran on
  * another computer. */
 export function releaseCleanupLines(cleanup, { there = false } = {}) {
@@ -73,7 +64,13 @@ export function releaseCleanupLines(cleanup, { there = false } = {}) {
     return [...lines, `The cleanup of older Dure releases${at} did not finish: ${cleanup.incomplete}`];
   }
   if (cleanup.unknown !== null) lines.push(`No older Dure release was removed${at}: ${cleanup.unknown}`);
-  if (cleanup.removed.length > 0) lines.push(removedText(cleanup.removed, at));
+  if (cleanup.removed.length > 0) {
+    const bytes = cleanup.removed.reduce((sum, release) => sum + (release.bytes ?? 0), 0);
+    lines.push(
+      `Removed ${count(cleanup.removed.length, "older Dure release")}${at}, ${formatBytes(bytes)}: ` +
+        cleanup.removed.map(({ version }) => version).join(", "),
+    );
+  }
   for (const { version, uses } of cleanup.unknown === null ? cleanup.kept : []) {
     if (!uses.some(({ use }) => use === "current")) lines.push(`Dure ${version} stays${at}, used by ${usesText(uses)}`);
   }
@@ -111,14 +108,15 @@ const listReport = (store) => ({
   ...listInstalledReleases(store),
 });
 
-/** Note what was removed. The releases are gone by now, so a note that cannot
+/** Note one release that is gone, and the room that made. A note that cannot
  * be written is left out, as where no backend has made the folder. */
-function noteRemoved(dureHome, removed) {
+function noteRemoved(dureHome, { version, bytes, leftover }) {
   const path = join(dureHome, "backend", "logs", REMOVED_LOG);
   try {
     const source = readOwnerFile(path, MAX_REMOVED_LOG_BYTES);
     const lines = (source ?? "").split("\n").filter(Boolean).slice(1 - MAX_REMOVED_LOG_LINES);
-    const note = `${new Date().toISOString()} ${removedText(removed)}`;
+    const what = leftover ? `what was left of Dure ${version}` : `Dure ${version}`;
+    const note = `${new Date().toISOString()} Removed ${what}, ${sizeText(bytes)}`;
     replaceOwnerStateFile(path, `${[...lines, note].join("\n")}\n`, source);
   } catch {
     // The command's own answer still says it.
@@ -135,14 +133,12 @@ function cleanupReport(store, { cliScriptPath, channel }) {
     homeDirectory,
     dureHome: store.dureHomes[0],
   });
-  const cleanup = removeUnusedReleases(store);
-  if (cleanup.removed.length > 0) noteRemoved(store.dureHomes[0], cleanup.removed);
   return {
     schemaVersion: 1,
     apiVersion: API_VERSION,
     kind: "dure.releases.cleanup",
     integrations,
-    ...cleanup,
+    ...removeUnusedReleases(store, { note: (release) => noteRemoved(store.dureHomes[0], release) }),
   };
 }
 

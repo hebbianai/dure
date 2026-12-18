@@ -10,10 +10,10 @@ use std::io;
 ///
 /// An error means the answer is unknown: the process table, or something a
 /// process shows this user, could not be read. What the kernel hides from this
-/// user is not an error: another user's environment, and the program of a
-/// process that hides itself (`sshd`'s per-login process, Codex). Their
-/// arguments are read where the kernel shows them. macOS also leaves out the
-/// environment of the system's own programs.
+/// user for good is not an error: what another user's process was given, and on
+/// Linux the program of a process that hides itself (`sshd`'s per-login
+/// process, Codex), whose arguments are read. macOS leaves out the environment
+/// of the system's own programs. On macOS nothing else is taken as hidden.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn processes_naming(names: &[String]) -> io::Result<BTreeMap<String, Vec<u32>>> {
     let mut naming = BTreeMap::<String, Vec<u32>>::new();
@@ -48,29 +48,74 @@ mod imp {
     use std::os::unix::ffi::OsStringExt as _;
     use std::time::Duration;
 
-    /// How often, and how far apart, a process that is starting a program is
-    /// read: a second in all, where it takes a few milliseconds.
-    const STARTING_READS: u32 = 200;
-    const STARTING_PAUSE: Duration = Duration::from_millis(5);
+    /// How often, and how far apart, a process is read that does not show
+    /// itself: a second in all. One that starts a program shows nothing for a
+    /// few milliseconds, longer for a program this Mac never ran.
+    const READS: u32 = 200;
+    const PAUSE: Duration = Duration::from_millis(5);
 
-    /// What the kernel shows of one process: its program where it is now, its
-    /// working folder, and one block that holds the path it was started by,
-    /// its arguments and its environment.
+    /// What the kernel shows of one process: one block that holds the path it
+    /// was started by, its arguments and its environment, its program where it
+    /// is now, and its working folder.
+    ///
+    /// Whatever it does not show of a live process of this user leaves the
+    /// answer unknown, for whatever reason it gives.
     pub(super) fn shown(pid: u32) -> io::Result<Vec<Vec<u8>>> {
+        // The kernel's own entry is no process.
+        if pid == 0 {
+            return Ok(Vec::new());
+        }
+        let mut read = read(pid);
+        for _ in 1..READS {
+            if read.is_ok() {
+                break;
+            }
+            std::thread::sleep(PAUSE);
+            read = self::read(pid);
+        }
+        read.map_err(|error| {
+            io::Error::new(error.kind(), format!("cannot read process {pid}: {error}"))
+        })
+    }
+
+    fn read(pid: u32) -> io::Result<Vec<Vec<u8>>> {
         let mut shown = Vec::with_capacity(3);
-        shown.extend(program(pid)?);
-        shown.extend(working_folder(pid)?);
-        shown.extend(arguments(pid)?);
+        match whose(pid)? {
+            None => {}
+            // The kernel hides another user's arguments and folder for as long
+            // as it runs. Its program it shows.
+            Some(Whose::AnotherUsers) => shown.extend(program(pid)?),
+            Some(Whose::Own) => {
+                // First, as it is what a process that is starting a program
+                // refuses: until then the rest is of the program before.
+                shown.push(arguments(pid)?);
+                shown.extend(program(pid)?);
+                shown.extend(
+                    crate::os::read_process_cwd(pid)?.map(|path| path.into_os_string().into_vec()),
+                );
+            }
+        }
         Ok(shown)
     }
 
-    fn working_folder(pid: u32) -> io::Result<Option<Vec<u8>>> {
-        match crate::os::read_process_cwd(pid) {
-            Ok(folder) => Ok(folder.map(|path| path.into_os_string().into_vec())),
-            Err(error) => hidden(pid, "the working folder", error),
+    enum Whose {
+        Own,
+        AnotherUsers,
+    }
+
+    /// Whose live process this is; `None` for one that ended, a zombie too.
+    fn whose(pid: u32) -> io::Result<Option<Whose>> {
+        match crate::os::process_state(pid) {
+            Some(state) if state.zombie => Ok(None),
+            Some(state) if state.inspectable => Ok(Some(Whose::Own)),
+            Some(_) => Ok(Some(Whose::AnotherUsers)),
+            None if crate::os::listing::table_state(pid)?.is_none() => Ok(None),
+            None => Err(io::Error::other("it runs, and its state is not shown")),
         }
     }
 
+    /// The file a process runs, where it is now; `None` when it was deleted.
+    /// The arguments still hold the path it was started by.
     fn program(pid: u32) -> io::Result<Option<Vec<u8>>> {
         let mut path = vec![0_u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
         // SAFETY: the call writes at most `path.len()` bytes into `path`.
@@ -82,31 +127,18 @@ mod imp {
             )
         };
         if length <= 0 {
-            return hidden(pid, "the program", io::Error::last_os_error());
+            let error = io::Error::last_os_error();
+            return match error.raw_os_error() {
+                Some(libc::ENOENT) => Ok(None),
+                _ => Err(error),
+            };
         }
         path.truncate(length as usize);
         Ok(Some(path))
     }
 
-    /// The block of one process. The kernel answers `EIO` while it starts a
-    /// program, so that one is read again until the new program shows.
-    fn arguments(pid: u32) -> io::Result<Option<Vec<u8>>> {
-        for _ in 0..STARTING_READS {
-            match argument_block(pid) {
-                Err(error) if error.raw_os_error() == Some(libc::EIO) => {
-                    std::thread::sleep(STARTING_PAUSE);
-                }
-                Err(error) => return hidden(pid, "the arguments", error),
-                Ok(block) => return Ok(Some(block)),
-            }
-        }
-        Err(io::Error::other(format!(
-            "cannot read the arguments of process {pid}: it is still starting a program"
-        )))
-    }
-
     /// The `KERN_PROCARGS2` block, which is never larger than `KERN_ARGMAX`.
-    fn argument_block(pid: u32) -> io::Result<Vec<u8>> {
+    fn arguments(pid: u32) -> io::Result<Vec<u8>> {
         let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid as libc::c_int];
         let mut bytes = vec![0_u8; argument_limit()?];
         let mut size = bytes.len();
@@ -148,20 +180,6 @@ mod imp {
             return Err(io::Error::last_os_error());
         }
         usize::try_from(limit).map_err(io::Error::other)
-    }
-
-    /// `None` for what a process that exited, the kernel, a zombie or another
-    /// user's process does not show.
-    fn hidden(pid: u32, what: &str, error: io::Error) -> io::Result<Option<Vec<u8>>> {
-        match error.raw_os_error() {
-            // A program deleted under its process has no path (ENOENT); the
-            // arguments still name the one it was started by.
-            Some(libc::ESRCH | libc::EPERM | libc::EINVAL | libc::ENOENT) => Ok(None),
-            _ => Err(io::Error::new(
-                error.kind(),
-                format!("cannot read {what} of process {pid}: {error}"),
-            )),
-        }
     }
 }
 
@@ -424,6 +442,47 @@ mod tests {
             done.store(true, Ordering::Relaxed);
             assert!(failed.is_empty(), "{failed:?}");
         });
+    }
+
+    /// Until a process runs the program it starts, macOS refuses its arguments
+    /// and still gives the program before it. A copy that this Mac never ran
+    /// takes longest.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_program_is_named_from_the_moment_its_process_is_there() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut read_early = 0;
+        for round in 0..20 {
+            let release = name(&format!("starting-{round}"));
+            let copied = folder.path().join(&release).join("program");
+            std::fs::create_dir(copied.parent().unwrap()).unwrap();
+            copy_to(&copied);
+            let before = super::super::listing::pids().unwrap();
+            let mut first = BTreeMap::new();
+            let running = std::thread::scope(|scope| {
+                let starting = scope.spawn(|| started(&mut waiting(&copied)));
+                while !starting.is_finished() {
+                    for pid in super::super::listing::pids().unwrap() {
+                        if !before.contains(&pid) {
+                            first.entry(pid).or_insert_with(|| imp::shown(pid));
+                        }
+                    }
+                }
+                starting.join().unwrap()
+            });
+            if let Some(shown) = first.remove(&running.0.id()) {
+                read_early += 1;
+                let shown = shown.unwrap();
+                assert!(
+                    shown
+                        .iter()
+                        .any(|bytes| contains(bytes, release.as_bytes()))
+                );
+            }
+            drop(running);
+            std::fs::remove_file(&copied).unwrap();
+        }
+        assert!(read_early > 0, "no process was read while it started");
     }
 
     #[test]
