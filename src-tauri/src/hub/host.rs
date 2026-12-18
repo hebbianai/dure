@@ -380,7 +380,11 @@ mod tests {
     struct DeclinesEveryKey;
 
     impl KeyAnswers for DeclinesEveryKey {
-        fn answer(&self, _: &SshKeyAnswer) -> HubSshKeyAnswerResult {
+        fn answer(
+            &self,
+            _: &SshKeyAnswer,
+            _: &dure_phone_hub::permission::PhonePermission,
+        ) -> HubSshKeyAnswerResult {
             HubSshKeyAnswerResult::new(SshKeyAnswerOutcome::Declined)
         }
     }
@@ -397,6 +401,7 @@ mod tests {
             _: serde_json::Value,
             _: Duration,
             _: Option<dure_app::AgentInputOriginV1>,
+            _: dure_phone_hub::permission::Asks<'_>,
         ) -> Result<serde_json::Value, BackendFailure> {
             Err(BackendFailure::deadline_exceeded())
         }

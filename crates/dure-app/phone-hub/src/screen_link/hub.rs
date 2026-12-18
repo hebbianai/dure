@@ -21,6 +21,7 @@ use super::{ScreenKind, UntilStream};
 use crate::alerts::AlertRules;
 use crate::box_access::BoxAccess;
 use crate::host::ListedBox;
+use crate::permission::{Asks, PhonePermission};
 use crate::roundtrip::Deliver;
 use crate::terminal_width::TerminalWidths;
 use dure_hub_protocol::frame::{self, FrameError};
@@ -360,7 +361,13 @@ impl HubLink {
 
     /// Ask the screen for a stream that answers `serves`, to be used until
     /// `until`. None when no screen will: the question was not handed over.
-    pub fn open(&self, serves: &str, until: Instant) -> Option<RequestStream> {
+    ///
+    /// A question that writes for a phone is not asked once its permission ended, and it
+    /// is closed then, which is how the screen hears of it ([`UntilStream::permission`]).
+    pub fn open(&self, serves: &str, until: Instant, asks: Asks<'_>) -> Option<RequestStream> {
+        if !asks.may_go_on() {
+            return None;
+        }
         let (screen, stream_id) = self.to_ask("stream")?;
         if !screen.serves.contains(serves) {
             return None;
@@ -372,6 +379,7 @@ impl HubLink {
         // From here on the stream is given back, whatever happens.
         let mut asked = RequestStream {
             stream: None,
+            permission: asks.permission(),
             stream_id: stream_id.clone(),
             screen: Arc::downgrade(&screen),
         };
@@ -397,10 +405,11 @@ impl HubLink {
         &self,
         serves: &str,
         until: Instant,
+        asks: Asks<'_>,
         question: impl FnOnce(u64) -> Result<Vec<u8>, FrameError>,
         max_answer_bytes: usize,
     ) -> Result<(A, RequestStream), Unanswered> {
-        let mut stream = self.open(serves, until).ok_or(Unanswered::NotAsked)?;
+        let mut stream = self.open(serves, until, asks).ok_or(Unanswered::NotAsked)?;
         let framed = question(stream.answer_within_ms()).map_err(|_| Unanswered::NotAsked)?;
         stream
             .write_all(&framed)
@@ -689,6 +698,7 @@ impl Outbox {
 /// the question's deadline, and dropping it ends it.
 pub struct RequestStream {
     stream: Option<UntilStream>,
+    permission: Option<PhonePermission>,
     stream_id: String,
     screen: Weak<Screen>,
 }
@@ -730,14 +740,44 @@ pub(super) struct StaysOpen {
     _request: RequestStream,
 }
 
+/// How often a question asks whether its permission still holds.
+const PERMISSION_INTERVAL: Duration = Duration::from_millis(100);
+
+fn waited(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+    )
+}
+
 impl Read for RequestStream {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        self.stream()?.read(buffer)
+        let Some(permission) = self.permission.clone() else {
+            return self.stream()?.read(buffer);
+        };
+        // The answer may take the screen a while, in which the permission may end.
+        loop {
+            if !permission.holds() {
+                let _ = self.stream()?.stream.shutdown(Shutdown::Both);
+                return Err(io::ErrorKind::ConnectionAborted.into());
+            }
+            match self.stream()?.read_within(buffer, PERMISSION_INTERVAL) {
+                Err(error) if waited(&error) && self.stream()?.left().is_ok() => {}
+                read => return read,
+            }
+        }
     }
 }
 
 impl Write for RequestStream {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        // It was asked before the screen dialed, which takes a moment. The screen acts
+        // once it has the question whole.
+        if let Some(permission) = &self.permission
+            && !permission.holds()
+        {
+            return Err(io::ErrorKind::ConnectionAborted.into());
+        }
         self.stream()?.write(bytes)
     }
 
@@ -771,9 +811,9 @@ impl<T> ScreenSink<T> {
 }
 
 impl<Q: Serialize, T: ScreenKind> Deliver<Q, T> for ScreenSink<T> {
-    fn deliver(&self, request: Q) -> T {
+    fn deliver(&self, request: Q, permission: &PhonePermission) -> T {
         let until = Instant::now() + T::DEADLINE;
-        let Some(mut stream) = self.link.open(T::PREFIX, until) else {
+        let Some(mut stream) = self.link.open(T::PREFIX, until, Asks::Writes(permission)) else {
             return T::undeliverable();
         };
         let question = wire::RoundTripRequest {

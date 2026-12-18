@@ -70,6 +70,7 @@ impl ChatBackend for Scripted {
         body: Value,
         _within: Duration,
         origin: Option<AgentInputOriginV1>,
+        _: crate::permission::Asks<'_>,
     ) -> Result<Value, BackendFailure> {
         self.calls.lock().unwrap().push((
             profile_id.to_string(),
@@ -383,10 +384,17 @@ fn shown(result: HubAgentChatTimelineResult) -> AgentChatTimeline {
     result.timeline.expect("a timeline")
 }
 
+thread_local! {
+    /// The permission of the phone this test plays.
+    static PAIRED: std::cell::RefCell<crate::permission::PhonePermission> =
+        std::cell::RefCell::new(crate::permission::PhonePermission::always());
+}
+
 /// The frame the hub writes for one request, served the way `server.rs`
 /// serves it: `this-laptop` is this desktop's box.
 fn served(sink: Option<&dyn AgentChatSink>, route: BoxRoute, request: HubRequest) -> Vec<u8> {
-    answer_request(sink, |_| route, &request)
+    let permission = PAIRED.with_borrow(Clone::clone);
+    answer_request(sink, |_| route, &request, &permission)
         .expect("a chat request")
         .expect("encodes")
 }
@@ -488,7 +496,15 @@ fn only_this_desktops_box_is_served() {
 
 #[test]
 fn other_requests_are_not_chat_requests() {
-    assert!(answer_request(None, |_| BoxRoute::Local, &HubRequest::Catalog).is_none());
+    assert!(
+        answer_request(
+            None,
+            |_| BoxRoute::Local,
+            &HubRequest::Catalog,
+            &crate::permission::PhonePermission::always()
+        )
+        .is_none()
+    );
 }
 
 /// The phone names what the catalog gave it; an agent the sidebar did not
@@ -1192,11 +1208,18 @@ impl ChatBackend for Slow {
         body: Value,
         within: Duration,
         origin: Option<AgentInputOriginV1>,
+        _: crate::permission::Asks<'_>,
     ) -> Result<Value, BackendFailure> {
         self.given.lock().unwrap().push(within);
         std::thread::sleep(self.each);
-        self.backend
-            .request(profile_id, operation, body, within, origin)
+        self.backend.request(
+            profile_id,
+            operation,
+            body,
+            within,
+            origin,
+            crate::permission::Asks::Reads,
+        )
     }
 
     fn subscribe(
@@ -1988,4 +2011,37 @@ fn a_paired_phone_watches_over_tls() {
         "nothing follows the end of the subscription"
     );
     assert!(released.load(Ordering::Acquire));
+}
+
+/// A removed phone sends no message, stops no turn and answers nothing, neither yes nor
+/// no, also where it was removed while its request was looked into.
+#[test]
+fn a_removed_phone_writes_nothing_to_a_chat() {
+    let backend = backend(true, |operation, _| match operation {
+        "agent_conversation.inspect_input" => Ok(json!({"schemaVersion": 1, "input": null})),
+        written => panic!("{written} for a phone that was removed"),
+    });
+    let chats = chats(&backend);
+    PAIRED.set(crate::permission::PhonePermission::given_while(|| false));
+    let answers = [true, false].map(|allow| {
+        let shown = Some(AllowShown {
+            scope: "once".to_string(),
+            partial: false,
+            rule: None,
+            files: false,
+        });
+        answer(
+            &chats,
+            "request-1",
+            AgentChatAnswer::Permission { allow, shown },
+        )
+    });
+    let others = [
+        send(&chats, "send-1", "go on"),
+        interrupt(&chats, "stop-1", "turn-a"),
+    ];
+    for result in answers.iter().chain(&others) {
+        assert_ne!(result.state, AgentChatActionState::Done, "{result:?}");
+    }
+    assert!(!backend.operations().is_empty(), "each was looked into");
 }

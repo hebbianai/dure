@@ -106,13 +106,21 @@ mod tests {
         fn transcript(&self, _: TranscriptRequest) -> HubConversationTranscriptResult {
             unreachable!("a watch reads no transcript")
         }
-        fn prompt(&self, _: PromptRequest) -> HubAgentPromptResult {
+        fn prompt(
+            &self,
+            _: PromptRequest,
+            _: &crate::permission::PhonePermission,
+        ) -> HubAgentPromptResult {
             unreachable!("a watch writes nothing")
         }
         fn background_work(&self, _: SessionRequest) -> HubAgentBackgroundWorkResult {
             unreachable!("a watch reads no background work")
         }
-        fn approval_answer(&self, _: ApprovalAnswerRequest) -> HubAgentPromptResult {
+        fn approval_answer(
+            &self,
+            _: ApprovalAnswerRequest,
+            _: &crate::permission::PhonePermission,
+        ) -> HubAgentPromptResult {
             unreachable!("a watch writes nothing")
         }
         fn image(&self, _: ImageRequest) -> HubConversationImageResult {
@@ -239,13 +247,21 @@ mod tests {
                 },
             )
         }
-        fn prompt(&self, _: PromptRequest) -> HubAgentPromptResult {
+        fn prompt(
+            &self,
+            _: PromptRequest,
+            _: &crate::permission::PhonePermission,
+        ) -> HubAgentPromptResult {
             unreachable!("the phone only reads")
         }
         fn background_work(&self, _: SessionRequest) -> HubAgentBackgroundWorkResult {
             unreachable!("the phone only reads the transcript")
         }
-        fn approval_answer(&self, _: ApprovalAnswerRequest) -> HubAgentPromptResult {
+        fn approval_answer(
+            &self,
+            _: ApprovalAnswerRequest,
+            _: &crate::permission::PhonePermission,
+        ) -> HubAgentPromptResult {
             unreachable!("the phone only reads")
         }
         fn image(&self, _: ImageRequest) -> HubConversationImageResult {

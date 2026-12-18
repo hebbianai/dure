@@ -3237,6 +3237,7 @@ async fn a_dropped_notice_waits_again(stop: StopFrom) {
                     interrupt,
                     std::time::Duration::from_secs(10),
                     None,
+                    dure_phone_hub::permission::Asks::Reads,
                 )
             })
             .await
