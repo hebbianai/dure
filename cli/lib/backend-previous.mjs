@@ -40,7 +40,7 @@ const STAGES = Object.freeze({
 const REFUSALS = Object.freeze({
   none: "No older backend is in the way. Nothing was ended.",
   starting: "A backend is starting on this computer. Nothing was ended; try again shortly.",
-  ending: "The older backend is being ended already, from the app or another terminal. This ended nothing.",
+  ending: "The app or another terminal is ending the older backend already, or still asks it. This ended nothing.",
   unreachable: "The older backend still listens, but this shell can't reach its socket to ask whether it hung. " +
     "Nothing was ended; try from another terminal.",
   answers: "The older backend answers. `dure backend activate` stops it the usual way.",

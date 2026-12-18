@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
   constants as fsConstants,
+  existsSync,
   fstatSync,
   fsyncSync,
   linkSync,
@@ -590,6 +591,39 @@ export function localBackendReplacementIntentExists(root, sourceGeneration) {
   return path !== null && readOwnerSource(path) !== null;
 }
 
+/** Whether the replacement `descriptor` came from may not be finished: its new
+ * backend then refuses every change, though it answers. */
+export function replacementPending(descriptor, root) {
+  const source = descriptor.activationSourceGeneration;
+  return Boolean(source) &&
+    (localBackendReplacementIntentExists(root, source) || existsSync(replacedDescriptorPath(root, source)));
+}
+
+/** Puts back the intent of a replacement that an older CLI took for finished
+ * because the source was silent, so that it is finished the usual way. */
+export function restoreReplacementIntent({ root, readReplaced, targetDescriptor }) {
+  const sourceGeneration = targetDescriptor.activationSourceGeneration;
+  const path = replacedDescriptorPath(root, sourceGeneration);
+  if (localBackendReplacementIntentExists(root, sourceGeneration) || !existsSync(path)) return;
+  let sourceDescriptor;
+  try {
+    sourceDescriptor = readReplaced(path);
+  } catch {
+    // The new backend removes it, whatever it holds, once it is in charge.
+    return;
+  }
+  if (sourceDescriptor?.generation !== sourceGeneration) return;
+  ensureLocalBackendReplacementIntent({
+    root,
+    sourceDescriptor,
+    sourceGeneration,
+    targetBuildId: targetDescriptor.buildId,
+    targetControlPlaneIdentity: targetDescriptor.controlPlaneIdentity,
+    targetHmuxIdentity: descriptorHmuxIdentity(targetDescriptor),
+    allowDowngrade: true,
+  });
+}
+
 export function replacementIntentForVerifiedDescriptor({
   root,
   sourceGeneration,
@@ -788,12 +822,17 @@ function sourceStopped({ executable, root, generation, environment }) {
   return result.status === GENERATION_RUNNING_STATUS ? "running" : "unknown";
 }
 
-/** The switch keeps the source's descriptor, which identifies its process if
- * it hangs (previous_backend.rs). It goes with the intent, so first: an intent
- * is what leads here again. */
+/** Where the switch keeps the source's descriptor, which identifies its process
+ * if it hangs (previous_backend.rs). The new backend removes it once it is in
+ * charge, so without an intent it says that an older CLI dropped that early. */
+function replacedDescriptorPath(root, sourceGeneration) {
+  return join(root, "backend", `control-plane.${sourceGeneration}.replaced.json`);
+}
+
+/** It goes with the intent, so first: an intent is what leads here again. */
 function removeReplacedDescriptor(root, sourceGeneration) {
   try {
-    unlinkSync(join(root, "backend", `control-plane.${sourceGeneration}.replaced.json`));
+    unlinkSync(replacedDescriptorPath(root, sourceGeneration));
   } catch (error) {
     if (error?.code !== "ENOENT") throw error;
   }

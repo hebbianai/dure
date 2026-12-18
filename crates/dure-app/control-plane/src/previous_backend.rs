@@ -24,7 +24,7 @@ use tokio::net::UnixStream;
 use crate::{
     ControlPlaneError, PERSISTENT_IDLE_TIMEOUT, ServiceDescriptor, ensure_backend_root,
     generation_lock, hub_run_record, now_ms, private_record, read_descriptor,
-    read_replacement_intent, start_gate, valid_generation,
+    read_replacement_intent, replacement, start_gate, valid_generation,
 };
 use start_gate::Closing;
 
@@ -234,6 +234,38 @@ struct Previous {
     descriptor: Option<ServiceDescriptor>,
 }
 
+/// The generation a replacement waits for, and its descriptor when that was
+/// kept. Of two, the one an activation would stop next comes first.
+pub(crate) fn waits_for(
+    root: &Path,
+) -> Result<Option<(String, Option<ServiceDescriptor>)>, ControlPlaneError> {
+    let Some(current) = read_descriptor(&root.join("control-plane.json"))? else {
+        return Ok(None);
+    };
+    let replaced = current
+        .activation_source_generation
+        .clone()
+        .filter(|source| valid_generation(source) && replacement::is_pending(root, source));
+    let kept = |source: String| {
+        let descriptor = read_descriptor(&replaced_descriptor_path(root, &source))
+            .ok()
+            .flatten()
+            .filter(|descriptor| descriptor.generation == source);
+        Some((source, descriptor))
+    };
+    Ok(match replaced {
+        // The switch is done, and the new backend waits for authority.
+        Some(source) if replacement::has_intent(root, &source) => kept(source),
+        // The switch waits for this one to stop.
+        _ if replacement::has_intent(root, &current.generation) => {
+            Some((current.generation.clone(), Some(current)))
+        }
+        // An older CLI dropped the intent of one that still runs.
+        Some(source) => kept(source),
+        None => None,
+    })
+}
+
 /// The process every check held for.
 struct Verified {
     process: HeldLocalProcess,
@@ -241,37 +273,13 @@ struct Verified {
 }
 
 impl Previous {
-    /// The older backend a replacement on disk waits for, while some process
-    /// still serves its generation.
+    /// The older backend a replacement waits for, while some process still
+    /// serves its generation.
     fn find(root: &Path) -> Result<Option<Self>, ControlPlaneError> {
-        let Some(current) = read_descriptor(&root.join("control-plane.json"))? else {
+        let Some((generation, descriptor)) = waits_for(root)? else {
             return Ok(None);
         };
-        // An older CLI drops the intent once the source is silent, and one that
-        // hung then keeps the new backend from taking authority all the same.
-        let replaced = current
-            .activation_source_generation
-            .clone()
-            .filter(|source| {
-                valid_generation(source)
-                    && (intent_exists(root, source) || !generation_lock::released(root, source))
-            });
-        let (generation, descriptor) = match replaced {
-            // The switch is done, and the new backend waits for authority.
-            Some(source) => {
-                let descriptor = read_descriptor(&replaced_descriptor_path(root, &source))
-                    .ok()
-                    .flatten()
-                    .filter(|descriptor| descriptor.generation == source);
-                (source, descriptor)
-            }
-            // The switch waits for this one to stop.
-            None if intent_exists(root, &current.generation) => {
-                (current.generation.clone(), Some(current))
-            }
-            None => return Ok(None),
-        };
-        if intent_exists(root, &generation) {
+        if replacement::has_intent(root, &generation) {
             read_replacement_intent(root, &generation)
                 .map_err(|_| ControlPlaneError::Invalid("the replacement intent is invalid"))?;
         }
@@ -524,14 +532,6 @@ fn line_is_full(error: &io::Error) -> bool {
         } else {
             io::ErrorKind::ConnectionRefused
         }
-}
-
-fn intent_exists(root: &Path, generation: &str) -> bool {
-    std::fs::symlink_metadata(
-        root.join("replacement-intents")
-            .join(format!("{generation}.json")),
-    )
-    .is_ok()
 }
 
 /// The release of the installed version whose `bin/` holds `executable`, as the

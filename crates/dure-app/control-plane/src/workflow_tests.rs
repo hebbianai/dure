@@ -3479,7 +3479,14 @@ async fn a_backend_takes_authority_only_once_the_one_it_replaced_is_gone() {
         .await
         .expect("the one it replaced is gone");
     // That is settled: nothing serves a generation again that was replaced.
-    let _again = generation_lock::acquire(&root, source);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let _again = loop {
+        match generation_lock::acquire(&root, source) {
+            Ok(again) => break again,
+            Err(error) => assert!(std::time::Instant::now() < deadline, "{error}"),
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    };
     assert!(state.is_mutation_authority());
 }
 

@@ -67,6 +67,8 @@ import {
   localBackendReplacementIntentExists,
   removeLocalBackendReplacementIntent,
   replacementConfirmationForDescriptor,
+  replacementPending,
+  restoreReplacementIntent,
   stopSource,
 } from "./local-backend-replacement.mjs";
 import { currentChannelLauncher } from "./runtime-diagnostics.mjs";
@@ -293,20 +295,17 @@ function parseDescriptor(source, root) {
   return value;
 }
 
-function readDescriptor(root) {
-  const source = readOwnerFile(
-    join(root, "backend", DESCRIPTOR_FILE),
-    MAX_DESCRIPTOR_BYTES,
-  );
+function readDescriptorAt(path, root) {
+  const source = readOwnerFile(path, MAX_DESCRIPTOR_BYTES);
   return source === null ? null : parseDescriptor(source, root);
 }
 
+function readDescriptor(root) {
+  return readDescriptorAt(join(root, "backend", DESCRIPTOR_FILE), root);
+}
+
 function readCandidateDescriptor(root, generation) {
-  const source = readOwnerFile(
-    candidateDescriptorPath(root, generation),
-    MAX_DESCRIPTOR_BYTES,
-  );
-  return source === null ? null : parseDescriptor(source, root);
+  return readDescriptorAt(candidateDescriptorPath(root, generation), root);
 }
 
 function profileForDescriptor(descriptor, capabilities = LOCAL_CAPABILITIES) {
@@ -787,6 +786,7 @@ async function reconcileActivatedReplacement({
 }) {
   const sourceGeneration = targetDescriptor.activationSourceGeneration;
   if (!sourceGeneration) return targetDescriptor;
+  restoreReplacementIntent({ root, targetDescriptor, readReplaced: (path) => readDescriptorAt(path, root) });
   const confirmation = replacementConfirmationForDescriptor({
     root,
     sourceGeneration,
@@ -1117,13 +1117,6 @@ function guardedReplacementIntent({
   });
 }
 
-function activationPending(descriptor, root) {
-  return Boolean(
-    descriptor.activationSourceGeneration &&
-    localBackendReplacementIntentExists(root, descriptor.activationSourceGeneration),
-  );
-}
-
 function observeRecordedControlPlane(descriptor, environment) {
   return controlPlaneIdentityAt(descriptor.controlPlaneIdentity.executablePath, environment);
 }
@@ -1154,7 +1147,7 @@ async function joinCompatibleService(descriptor, root, environment) {
   if (parseLocalExecutableIdentity(descriptor.controlPlaneIdentity) === null) {
     fail("cli_update_required");
   }
-  if (activationPending(descriptor, root)) {
+  if (replacementPending(descriptor, root)) {
     fail("recovering");
   }
   const { hmuxIdentity } = observeRecordedInstallation(descriptor, environment);
@@ -1205,7 +1198,7 @@ async function ensureService(options) {
     existingDescriptor?.buildId === CONTROL_PLANE_BUILD_ID &&
     existingDescriptor.schemaVersion >= EXECUTABLE_IDENTITY_DESCRIPTOR_SCHEMA_VERSION &&
     !options.activation;
-  if (reuseCompatible && !activationPending(existingDescriptor, root)) {
+  if (reuseCompatible && !replacementPending(existingDescriptor, root)) {
     try {
       return await joinCompatibleService(existingDescriptor, root, options.environment);
     } catch (error) {

@@ -28,6 +28,8 @@ import {
   replacementConfirmationForDescriptor,
   replacementIntentForDescriptor,
   replacementIntentForVerifiedDescriptor,
+  replacementPending,
+  restoreReplacementIntent,
   sourceGone,
   stopSource,
 } from "../cli/lib/local-backend-replacement.mjs";
@@ -751,6 +753,55 @@ describe("replacement control plane commands", () => {
     removeLocalBackendReplacementIntent(root, persisted.source.generation, persisted.target.generation);
     expect(existsSync(saved)).toBe(false);
     expect(localBackendReplacementIntentExists(root, persisted.source.generation)).toBe(false);
+  });
+
+  it("puts back an intent that an older CLI dropped while the new backend still waits", () => {
+    const root = temporaryRoot();
+    mkdirSync(join(root, "backend"), { mode: 0o700 });
+    const source = "local-v1-11111111111111111111111111111111";
+    const build = "dure-control-plane/v52-bounded-runtime-root";
+    const hmux = hmuxToolchainIdentity(root);
+    const target = {
+      targetBuildId: build,
+      targetControlPlaneIdentity: {
+        executablePath: join(root, "dure-control-plane"), executableDevice: "8", executableInode: "9",
+        executableSize: "10", executableModified: "11:12", executableSha256: "c".repeat(64),
+      },
+      targetHmuxIdentity: hmux,
+    };
+    const sourceDescriptor = { generation: source, buildId: build };
+    const intent = ensureLocalBackendReplacementIntent({ root, sourceDescriptor, sourceGeneration: source, ...target });
+    const { runtimeExecutablePath, discoveryRoot, ...rest } = hmux;
+    const targetDescriptor = {
+      generation: intent.target.generation, activationSourceGeneration: source, buildId: build,
+      controlPlaneIdentity: target.targetControlPlaneIdentity,
+      hmuxRuntimeExecutablePath: runtimeExecutablePath, hmuxDiscoveryRoot: discoveryRoot,
+      ...Object.fromEntries(Object.entries(rest).map(([key, value]) => [`hmux${key[0].toUpperCase()}${key.slice(1)}`, value])),
+    };
+    const saved = join(root, "backend", `control-plane.${source}.replaced.json`);
+    const path = join(root, "backend", "replacement-intents", `${source}.json`);
+    const restore = (readReplaced) => restoreReplacementIntent({ root, readReplaced, targetDescriptor });
+
+    expect(replacementPending(targetDescriptor, root)).toBe(true);
+    rmSync(path);
+    // The new backend took over: it removed what it kept of the old one.
+    expect(replacementPending(targetDescriptor, root)).toBe(false);
+    restore(() => sourceDescriptor);
+    expect(existsSync(path)).toBe(false);
+
+    // It did not, so it isn't finished.
+    writeFileSync(saved, "{}", { mode: 0o600 });
+    expect(replacementPending(targetDescriptor, root)).toBe(true);
+    for (const unusable of [() => null, () => ({ ...sourceDescriptor, generation: "local-v1-other" }),
+      () => { throw new Error("unreadable"); }]) {
+      restore(unusable);
+      expect(existsSync(path)).toBe(false);
+    }
+    restore((from) => from === saved && sourceDescriptor);
+    const { createdAtMs: _restored, ...restored } = JSON.parse(readFileSync(path, "utf8"));
+    const { createdAtMs: _first, ...first } = intent;
+    expect(restored).toEqual(first);
+    expect(replacementPending({ generation: source }, root)).toBe(false);
   });
 
   it("takes a source as gone only once it is silent and the control plane proves its generation lock free", async () => {

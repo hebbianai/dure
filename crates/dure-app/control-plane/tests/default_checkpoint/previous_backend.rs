@@ -426,6 +426,8 @@ fn a_source_that_hangs_after_the_switch_is_ended_from_its_saved_descriptor() {
     // lock, so it is still there to be ended.
     fs::remove_file(home.intent(&source.generation)).unwrap();
     assert_eq!(home.previous()["process"], shown["process"]);
+    assert_waits_for_an_older_backend(&home.activate());
+    assert!(home.intent(&source.generation).exists());
     // It comes back once it was told to stop, and SIGTERM ends it.
     let trail = root.join(format!("backend/service.{}.ended.json", source.generation));
     let (status, ended) = thread::scope(|scope| {

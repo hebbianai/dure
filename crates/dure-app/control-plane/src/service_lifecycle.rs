@@ -16,7 +16,7 @@ use tokio::task::JoinSet;
 use crate::agent_runtime_transition_apply::deferred::idle;
 use crate::hub_run_record::{HubLaunch, HubRun};
 use crate::installation_identity::descriptor_records_installation;
-use crate::{generation_lock, previous_backend, private_record, start_gate};
+use crate::{generation_lock, previous_backend, private_record, replacement, start_gate};
 
 use crate::managed_structured_runtime;
 
@@ -149,6 +149,15 @@ pub fn activate_staged(
             return Err(ControlPlaneError::Invalid(
                 "control-plane descriptor generation conflicts",
             ));
+        }
+        // It may still wait for the one it replaced itself. The next one would
+        // look for this one's end only, and take over beside that other one.
+        if current
+            .activation_source_generation
+            .as_deref()
+            .is_some_and(|replaced| replacement::is_pending(&root, replaced))
+        {
+            return Err(ControlPlaneError::GenerationRunning);
         }
         let intent = read_replacement_intent(&root, &options.source_generation)
             .map_err(|_| ControlPlaneError::Invalid("staged replacement intent is invalid"))?;
@@ -974,6 +983,63 @@ mod tests {
             .unwrap();
         first.join().unwrap();
         second.join().unwrap();
+    }
+
+    /// A was replaced by B, and B is to be replaced by C.
+    #[test]
+    fn a_backend_is_replaced_only_once_the_one_it_replaced_is_gone() {
+        let home = tempfile::tempdir().unwrap();
+        let backend_root = ensure_backend_root(home.path()).unwrap();
+        let root = backend_root.durable().to_path_buf();
+        let canonical_path = root.join("control-plane.json");
+        let generations = ["a", "b", "c"].map(|name| format!("local-v1-{}", name.repeat(32)));
+        let [first, second, third] = generations.each_ref().map(String::as_str);
+        let current = descriptor(&root, second, Some(first), 1);
+        let next = descriptor(&root, third, Some(second), 2);
+        write_descriptor(&canonical_path, &current).unwrap();
+        write_descriptor(&candidate_descriptor_path(&root, third), &next).unwrap();
+        let options = ActivateStagedOptions {
+            home: home.path().into(),
+            source_generation: second.into(),
+            target_generation: third.into(),
+            require_source_stopped: false,
+        };
+        let waits_for = || {
+            previous_backend::waits_for(&root)
+                .unwrap()
+                .map(|(generation, _)| generation)
+        };
+
+        // An older CLI dropped A's intent while A still runs. Nothing else has
+        // an intent, so A is what stands in the way.
+        let first_runs = generation_lock::acquire(&root, first).unwrap();
+        assert_eq!(waits_for().as_deref(), Some(first));
+        // B hung, and its own replacement has an intent: B comes first, or it
+        // could never be ended.
+        let second_runs = generation_lock::acquire(&root, second).unwrap();
+        write_replacement_intent(&root, &current, &next);
+        assert_eq!(waits_for().as_deref(), Some(second));
+        assert!(matches!(
+            activate_staged(options.clone()),
+            Err(ControlPlaneError::GenerationRunning)
+        ));
+        assert_eq!(read_descriptor(&canonical_path).unwrap(), Some(current));
+
+        drop(first_runs);
+        // A test that starts a process now holds the lock on for a moment.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while let Err(error) = activate_staged(options.clone()) {
+            assert!(
+                matches!(error, ControlPlaneError::GenerationRunning)
+                    && std::time::Instant::now() < deadline,
+                "{error}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(read_descriptor(&canonical_path).unwrap(), Some(next));
+        // The switch is done, and C waits for B.
+        assert_eq!(waits_for().as_deref(), Some(second));
+        drop(second_runs);
     }
 
     #[test]

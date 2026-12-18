@@ -144,7 +144,7 @@ describe("dure backend end-previous", () => {
       expect(out.trim(), reason).not.toBe("Nothing was ended.");
     }
     expect((await end({ outcome: "refused", reason: "ending" })).out)
-      .toContain("is being ended already, from the app or another terminal");
+      .toContain("The app or another terminal is ending the older backend already");
     expect((await end({ outcome: "stillRunning" })).code).toBe(1);
     expect(formatEndPrevious({ outcome: "refused", reason: "answers", signal: "SIGTERM" }))
       .toContain("It was sent SIGTERM before that.");

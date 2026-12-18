@@ -340,7 +340,6 @@ fn a_successor_takes_authority_only_once_a_source_that_acknowledged_its_stop_is_
 
     // An older CLI takes silence for the end and drops the intent. The
     // successor still doesn't take over, and the source can still be found.
-    let kept = fs::read(&intent).unwrap();
     fs::remove_file(&intent).unwrap();
     let refused = backend_request(
         root,
@@ -355,7 +354,12 @@ fn a_successor_takes_authority_only_once_a_source_that_acknowledged_its_stop_is_
         .unwrap();
     let previous: Value = serde_json::from_slice(&previous.stdout).unwrap();
     assert_eq!(previous["generation"], generation, "{previous}");
-    write_owner_file(&intent, &kept);
+    // Nor does this CLI call it ready: it puts the intent back and waits.
+    let refused = cli_command(root, &hmux, &["profiles", "list", "--json"])
+        .output()
+        .unwrap();
+    assert!(waits_for_an_older_backend(&refused), "{refused:?}");
+    assert!(intent.exists());
 
     drop(source_lock);
     let upgraded = output_with_recovery(&mut cli_command(
