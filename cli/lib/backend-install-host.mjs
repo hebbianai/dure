@@ -16,7 +16,10 @@ import { comparePackageVersions } from "./package-version.mjs";
 // cleaned of control characters before it reaches a report or a terminal.
 
 const STEP_MARKER = "dure-backend-install step ";
-const INSTALL_ROOT = "$HOME/.local/share/hebbian-ide-cli";
+/** Where the install puts the program files, as the host's shell expands it. */
+export const INSTALL_ROOT = "$HOME/.local/share/hebbian-ide-cli";
+/** Where its global commands are linked. */
+export const COMMAND_FOLDER = "$HOME/.local/bin";
 const ROLLBACK = "$HOME/.cache/dure-backend-install-rollback";
 /** Held while one computer installs or updates the host, so another can't
  * interleave with it. The install, its rollback and the readiness check that

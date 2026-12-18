@@ -118,8 +118,9 @@ export function BackendsPage({ onClose }: { onClose: () => void }) {
 								onKeyCard={onClose}
 							>
 								{/* Its agents can't be reached while its profile must
-								    be pinned again: nothing to let them message. */}
-								{!mustPinAgain(row.backend) && (
+								    be pinned again, and one that is gone has none:
+								    nothing to let them message. */}
+								{!mustPinAgain(row.backend) && row.backend.kind !== "gone" && (
 									<>
 										<BackendMessages
 											backend={row.backend}
@@ -330,6 +331,12 @@ function nextStep(
 			return {
 				text: t("settings.backends.next.notPinned"),
 				link: actionSteps("pinAgain", "settings.backends.repinSteps"),
+			};
+		// Its profile serves no Host here, so there is none to set it up on.
+		case "gone":
+			return {
+				text: t("settings.backends.host.gone"),
+				link: actionSteps("setup", "settings.backends.setupSteps"),
 			};
 		case "unreachable":
 			return {

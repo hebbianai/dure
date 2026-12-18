@@ -8,7 +8,8 @@
 // none of that only has an update available. One on a newer release than the
 // app is never outdated: what it lacks then is the app's to catch up with,
 // and the app updates itself. One the app got no answer from can't be
-// reached, whatever its profile lacks. One that another generation replaced
+// reached, whatever its profile lacks; it is gone when the server answered
+// and Dure isn't installed there any more (#2245). One that another generation replaced
 // on its host must be pinned again before anything else can be said of it
 // (#1932). The backends watch pins it again by itself when the CLI finds the
 // install this computer pinned, updated; when it finds another install or an
@@ -47,7 +48,8 @@ export type BackendStatus = Pick<ObservedBackend, "remote"> & {
 		readonly atMs: number;
 	};
 } & (
-		| { readonly kind: "checking" | "unreachable" }
+		/** `gone`: the server answered, and has no Dure backend any more. */
+		| { readonly kind: "checking" | "unreachable" | "gone" }
 		| {
 				readonly kind: "replaced";
 				/** Why it was not pinned again by itself; absent while that is
@@ -73,7 +75,7 @@ export type BackendStatus = Pick<ObservedBackend, "remote"> & {
 	);
 
 export function backendStatus(
-	{ profile, remote, observation, failedCheck }: ObservedBackend,
+	{ profile, remote, observation, failedCheck, gone }: ObservedBackend,
 	appVersion: string,
 ): BackendStatus {
 	if (observation.state === "replaced")
@@ -92,6 +94,8 @@ export function backendStatus(
 			kind: "notPinned",
 			hostId: linkedHostId(profile) ?? null,
 		};
+	// What it was updated to says nothing of a backend that isn't there.
+	if (gone) return { profileId: profile.id, remote, kind: "gone" };
 	const followed = profile.lastAutomaticRepin;
 	const base = {
 		profileId: profile.id,
@@ -119,10 +123,11 @@ const ATTENTION_ORDER: Record<BackendStatus["kind"], number> = {
 	outdated: 0,
 	replaced: 1,
 	notPinned: 2,
-	unreachable: 3,
-	behind: 4,
-	current: 5,
-	checking: 6,
+	gone: 3,
+	unreachable: 4,
+	behind: 5,
+	current: 6,
+	checking: 7,
 };
 
 /** Backends in the order a person deals with them: by status, then by name,
@@ -223,6 +228,8 @@ function parseStatus(value: unknown): BackendStatus | undefined {
 		case "checking":
 		case "unreachable":
 			return { ...base, kind: entry.kind };
+		case "gone":
+			return updatedElsewhere ? undefined : { ...base, kind: "gone" };
 		case "replaced": {
 			const failedCheck = parseFailedCheck(entry.failedCheck);
 			if (failedCheck === undefined || updatedElsewhere) return undefined;

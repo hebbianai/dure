@@ -50,9 +50,10 @@ const read = (...profiles: DureBackendProfileSummary[]): BackendCatalog => ({
 
 function status(
 	profileId: string,
-	kind: "current" | "outdated" = "current",
+	kind: "current" | "outdated" | "gone" = "current",
 ): BackendStatus {
 	const base = { profileId, remote: null };
+	if (kind === "gone") return { ...base, kind };
 	return kind === "current"
 		? { ...base, kind, version: "0.2.131" }
 		: { ...base, kind, reason: "features", version: "0.2.90" };
@@ -146,6 +147,30 @@ describe("the rows of Settings → Backends", () => {
 			["one", undefined],
 			["two", undefined],
 			["ssh-build", { kind: "offer", profileId: "build-box", note: { reason: "ambiguous" } }],
+		]);
+	});
+
+	it("offers Set up again, as the profile it has, on a Host whose backend is gone, before the quiet Hosts", () => {
+		expect(
+			summary(
+				backendHostRows(
+					[status("build", "gone"), status("stray", "gone")],
+					read(
+						profile("build", "build.example.test", BUILD.id),
+						profile("stray", "stray.example.test"),
+					),
+					[GPU, BUILD],
+					[],
+				),
+			),
+		).toEqual([
+			[
+				BUILD.id,
+				{ kind: "offer", profileId: "build", note: { reason: "gone" } },
+			],
+			// It serves no Host here, so there is none to set it up on.
+			["stray", undefined],
+			[GPU.id, { kind: "offer", profileId: "gpu" }],
 		]);
 	});
 

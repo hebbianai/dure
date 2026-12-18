@@ -18,6 +18,11 @@
 // and a pass reads the backend as it stands once it ends. A refusal that
 // can't change while the profile pins that generation stands for an hour, and
 // the status names its check; any other is asked again with the backoff.
+//
+// The same command settles whether a backend is gone (#2245): when the server
+// answered and its login shell found no Dure gateway, the CLI looks whether
+// Dure is still installed there. Only its answer that it isn't says so;
+// until then, and after any other, the backend can't be reached.
 
 import { backendFeedRetryDelayMs } from "@/lib/agents/backendProfileFeedWatch";
 import type { SshBackendPresentationTarget } from "@/lib/cli/backendPresentationTarget";
@@ -60,6 +65,9 @@ export interface ObservedBackend {
 	/** Why a replaced backend was not pinned again by itself, when the row
 	 * names it. */
 	readonly failedCheck?: BackendFailedCheck;
+	/** The server answered, and the CLI found no Dure installed there any
+	 * more. */
+	readonly gone?: true;
 }
 
 export interface BackendReleaseRuntime {
@@ -69,7 +77,8 @@ export interface BackendReleaseRuntime {
 		authority: DureBackendRouteAuthorityV1,
 	): Promise<DureBackendReleaseObservation>;
 	/** Pins `profileId` to the backend that replaced the one it pinned, only
-	 * when it is the same install on the same or a newer release. */
+	 * when it is the same install on the same or a newer release. Its refusal
+	 * says when there is none there any more. */
 	follow(profileId: string): Promise<BackendActionOutcome>;
 	now(): number;
 }
@@ -95,6 +104,7 @@ interface Standing {
 	readonly revision: string;
 	readonly until: number;
 	readonly failedCheck?: BackendFailedCheck;
+	readonly gone?: true;
 }
 
 const ANSWERED_RECHECK_MS = 5 * 60_000;
@@ -106,17 +116,19 @@ const STANDING_REFUSAL_MS = 60 * 60_000;
 /** The CLI's refusals that can't change while the profile pins the same
  * generation, with the check each names on the row: none for another backend
  * (Pin again's own dead end) or no record (a profile pinned before pins
- * recorded what they reached, which stays as it was). Any other refusal (the
+ * recorded what they reached, which stays as it was); `gone` when no backend
+ * is there any more. Any other refusal (the
  * host couldn't be read, another action under way) is asked again with the
  * backoff. */
 const STANDING_REFUSALS: ReadonlyMap<
 	string,
-	BackendFailedCheck["check"] | null
-> = new Map([
+	BackendFailedCheck["check"] | "gone" | null
+> = new Map<string, BackendFailedCheck["check"] | "gone" | null>([
 	["backend_profiles_repin_other_backend", null],
 	["backend_profiles_repin_other_install", "otherInstall"],
 	["backend_profiles_repin_older_release", "olderRelease"],
 	["backend_profiles_repin_unrecorded", null],
+	["backend_profiles_repin_gone", "gone"],
 ]);
 
 /** The check a refusal names, with the releases an older release came with. */
@@ -132,6 +144,10 @@ function failedCheckOf(
 /** Whether the backend answered, with or without its release. */
 const answered = ({ state }: DureBackendReleaseObservation) =>
 	state === "reported" || state === "unreported";
+
+/** Whether the server answered without a Dure gateway to run. */
+const gatewayNotFound = (observation: DureBackendReleaseObservation) =>
+	observation.state === "unreachable" && observation.gatewayNotFound === true;
 
 /** Every configured backend, in catalog order, with what it answered. With
  * `anew`, each is asked whatever it answered before. */
@@ -175,7 +191,9 @@ export function createBackendReleaseTracker(
 				standing.set(profileId, {
 					revision,
 					until: runtime.now() + STANDING_REFUSAL_MS,
-					...(check && { failedCheck: failedCheckOf(check, outcome) }),
+					...(check === "gone"
+						? { gone: true }
+						: check && { failedCheck: failedCheckOf(check, outcome) }),
 				});
 			// A pin changes the profile's route revision, so the next pass
 			// reads it anew; a refusal changes what its status says.
@@ -203,15 +221,16 @@ export function createBackendReleaseTracker(
 		const current =
 			previous?.revision === authority.revision ? previous : undefined;
 		const answer = (observation: DureBackendReleaseObservation) => {
+			const refusal = standingFor(profile.id, authority.revision);
 			const failedCheck =
-				observation.state === "replaced"
-					? standingFor(profile.id, authority.revision)?.failedCheck
-					: undefined;
+				observation.state === "replaced" ? refusal?.failedCheck : undefined;
+			const gone = gatewayNotFound(observation) && refusal?.gone;
 			return {
 				profile,
 				remote,
 				observation,
 				...(failedCheck && { failedCheck }),
+				...(gone && { gone }),
 			};
 		};
 		if (current && current.retryAt > runtime.now()) {
@@ -220,7 +239,10 @@ export function createBackendReleaseTracker(
 		const observation = await runtime.observe(authority);
 		// Only an SSH profile is pinned again; this computer's own backend is
 		// never another computer's to update.
-		if (observation.state === "replaced" && profile.kind === "ssh")
+		if (
+			(observation.state === "replaced" || gatewayNotFound(observation)) &&
+			profile.kind === "ssh"
+		)
 			follow(profile.id, authority.revision);
 		const failures = answered(observation) ? 0 : (current?.failures ?? 0) + 1;
 		observed.set(profile.id, {
