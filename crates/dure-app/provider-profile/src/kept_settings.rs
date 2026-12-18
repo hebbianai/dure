@@ -11,8 +11,8 @@
 //! or a copy's name, and the record of what Dure wrote holds only digests.
 
 use super::{
-    DiskFault, DiskStep, FaultInjection, OverlayTransaction, atomic_replace_regular_file,
-    is_managed_notify, read_settings_file, unwritable,
+    DiskFault, FaultInjection, OverlayTransaction, WriteFailure, WriteStep,
+    atomic_replace_regular_file, is_managed_notify, read_settings_file,
 };
 use chrono::{DateTime, NaiveDateTime, TimeDelta, Utc};
 use serde_json::Value;
@@ -215,7 +215,7 @@ impl<'a> SettingsKeeper<'a> {
         name: &str,
         replaced: &Path,
         next: &Path,
-    ) -> Result<(), String> {
+    ) -> Result<(), WriteFailure> {
         let Some(file) = self.files.iter().find(|file| file.name == name) else {
             return Ok(());
         };
@@ -247,11 +247,11 @@ impl<'a> SettingsKeeper<'a> {
             Some(older) => std::fs::rename(&copies[older].1, kept),
             None => self
                 .disk
-                .check(DiskStep::Keep)
+                .check(WriteStep::Keep)
                 .and_then(|()| std::fs::hard_link(replaced, &kept))
                 .map(|()| self.kept.push((self.directory.join(name), kept))),
         }
-        .map_err(|error| unwritable("keep the replaced settings file", error))
+        .map_err(WriteFailure::at(WriteStep::Keep))
     }
 
     /// The launch's files are in place: records what came from the home and
@@ -329,7 +329,7 @@ fn save(path: &Path, record: &BTreeMap<String, Settings>) -> Result<(), String> 
         &mut FaultInjection::default(),
         |file| {
             file.write_all(record.as_bytes())
-                .map_err(|error| unwritable("write the settings record", error))
+                .map_err(|error| WriteFailure::at(WriteStep::Stage)(error).into())
         },
         || Ok(()),
     )?;

@@ -38,6 +38,7 @@ impl Account {
             Some("/fixture/managed-codex-notify.sh"),
         )
         .unwrap()
+        .published
     }
 
     /// A launch by the backend, which names no notify program.
@@ -49,7 +50,7 @@ impl Account {
         &self,
         fault: FaultInjection,
         notify: Option<&str>,
-    ) -> Result<Vec<String>, String> {
+    ) -> Result<PreparedOverlay, String> {
         prepare_reviewed_overlay(
             self.home.path(),
             &self.own(""),
@@ -589,10 +590,10 @@ fn a_launch_starts_with_the_accounts_files_when_they_cannot_be_written_or_kept()
         ("claude", "settings.json", r#"{"a":1}"#, r#"{"a":2}"#),
     ] {
         for step in [
-            DiskStep::Write,
-            DiskStep::Backup,
-            DiskStep::Publish,
-            DiskStep::Keep,
+            WriteStep::Stage,
+            WriteStep::Backup,
+            WriteStep::Publish,
+            WriteStep::Keep,
         ] {
             let account = Account::new(provider);
             // Written before the settings, so it has to be put back too.
@@ -609,7 +610,10 @@ fn a_launch_starts_with_the_accounts_files_when_they_cannot_be_written_or_kept()
                 disk: DiskFault(Some(step)),
                 ..FaultInjection::default()
             };
-            assert_eq!(account.launch_with(refused, None).unwrap(), [""; 0]);
+            let prepared = account.launch_with(refused, None).unwrap();
+            assert!(prepared.published.is_empty());
+            let code = Some(libc::ENOSPC);
+            assert_eq!(prepared.unrefreshed, Some(Unrefreshed { step, code }));
             assert_eq!(account.files(), before, "{provider} {step:?}");
 
             // Once there is room, the files are written and the old one kept.
@@ -638,7 +642,10 @@ fn a_folder_that_cannot_be_written_refuses_the_refresh_and_changes_nothing() {
         &mut FaultInjection::default(),
     );
     std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
-    assert!(refused.unwrap_err().starts_with(UNWRITABLE));
+    assert!(matches!(
+        refused.unwrap_err(),
+        WriteFailure::Disk { step: WriteStep::Stage, error } if error.raw_os_error() == Some(libc::EACCES)
+    ));
     assert_eq!(account.files(), before);
 }
 
@@ -651,34 +658,66 @@ fn an_account_that_lacks_a_settings_file_of_the_home_does_not_start_without_it()
     account.launch();
     std::fs::write(account.shared("settings.local.json"), r#"{"b":1}"#).unwrap();
     let fault = FaultInjection {
-        disk: DiskFault(Some(DiskStep::Write)),
+        disk: DiskFault(Some(WriteStep::Stage)),
         ..FaultInjection::default()
     };
     let refusal = account.launch_with(fault, None).unwrap_err();
-    assert!(refusal.starts_with(UNWRITABLE), "{refusal}");
+    assert!(
+        refusal.starts_with("credential_overlay_unwritable: write the new file: "),
+        "{refusal}"
+    );
 }
 
+/// A link or a folder in a file's place is refused today, and a full disk must
+/// not let it through: the write fails before the file is looked at.
 #[test]
-fn what_is_not_about_writing_still_refuses_the_launch() {
-    let account = Account::new("codex");
-    std::fs::write(account.shared("config.toml"), "model = 'home'\n").unwrap();
-    account.launch();
-    let elsewhere = account.own("elsewhere.toml");
-    std::fs::rename(account.own("config.toml"), &elsewhere).unwrap();
-    std::os::unix::fs::symlink(&elsewhere, account.own("config.toml")).unwrap();
-    let refusal = account
-        .launch_with(FaultInjection::default(), None)
-        .unwrap_err();
-    assert!(!refusal.starts_with(UNWRITABLE), "{refusal}");
+fn a_file_dure_would_not_trust_refuses_the_launch_on_a_full_disk_too() {
+    for step in [None, Some(WriteStep::Stage)] {
+        for provider in ["codex", "claude"] {
+            let policy = reviewed_overlay_policy(provider).unwrap();
+            for file in policy.settings_files {
+                let account = Account::new(provider);
+                for name in policy.spawn_sync_files {
+                    std::fs::write(account.shared(name), "{}").unwrap();
+                }
+                account.launch();
+                for name in policy.spawn_sync_files {
+                    std::fs::write(account.shared(name), "{\"changed\":1}").unwrap();
+                }
+                let own = account.own(file.name);
+                std::fs::rename(&own, account.own("elsewhere")).unwrap();
+                std::os::unix::fs::symlink(account.own("elsewhere"), &own).unwrap();
+                let fault = FaultInjection {
+                    disk: DiskFault(step),
+                    ..FaultInjection::default()
+                };
+                let refused = account.launch_with(fault, None);
+                assert!(refused.is_err(), "{provider} {} {step:?}", file.name);
+            }
+        }
+    }
 }
 
 #[test]
 fn dure_says_once_that_an_account_started_with_its_old_files() {
-    let account = Path::new("/fixture/accounts/codex-told-once");
-    assert!(unrefreshed::report(account, "Codex", "no room"));
-    assert!(!unrefreshed::report(account, "Codex", "no room"));
-    unrefreshed::clear(account);
-    assert!(unrefreshed::report(account, "Codex", "no room"));
+    let account = Account::new("codex");
+    let shared = account.shared("config.toml");
+    let change = |model: &str| std::fs::write(&shared, format!("model = '{model}'\n")).unwrap();
+    let refused = || {
+        let fault = FaultInjection {
+            disk: DiskFault(Some(WriteStep::Publish)),
+            ..FaultInjection::default()
+        };
+        account.launch_with(fault, None).unwrap().unrefreshed
+    };
+    change("first");
+    account.launch();
+    change("second");
+    assert!(refused().is_some());
+    assert!(refused().is_none());
+    account.launch();
+    change("third");
+    assert!(refused().is_some());
 }
 
 /// The next launch then keeps more, instead of trusting an old record.
