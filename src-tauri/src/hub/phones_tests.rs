@@ -747,10 +747,15 @@ async fn a_phone_the_agents_own_host_told_is_left_out() {
     assert_eq!(sent["toldByHost"], json!(["phone-2"]));
 }
 
-/// A duplicate is better than a missed approval: a Host that does not answer
-/// in time, or cannot, leaves nobody out.
+/// A phone's list of the Hosts it holds may be out of date. Being on it leaves
+/// nobody out, only the Host saying that it told that phone: not a Host the
+/// phone has left, nor one that does not answer in time, or cannot.
 #[tokio::test]
-async fn a_host_that_does_not_say_leaves_nobody_out() {
+async fn a_stale_list_costs_a_duplicate_never_a_missed_alert() {
+    let left = ScriptedBackend::default().then(
+        "phone_hub.alert_told",
+        Ok(json!({ "schemaVersion": 1, "devices": [] })),
+    );
     let older = ScriptedBackend::default().then(
         "phone_hub.alert_told",
         Err(BackendHubError::Failed {
@@ -758,7 +763,7 @@ async fn a_host_that_does_not_say_leaves_nobody_out() {
             message: "unsupported".into(),
         }),
     );
-    for there in [None, Some(&older)] {
+    for there in [Some(&left), None, Some(&older)] {
         let here = ScriptedBackend::default()
             .then("phone_hub.devices", Ok(phones_holding()))
             .then("phone_hub.alert", Ok(json!({ "schemaVersion": 1 })));
