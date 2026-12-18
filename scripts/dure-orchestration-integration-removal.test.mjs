@@ -511,6 +511,30 @@ mutateOrchestrationIntegrations(${JSON.stringify({ ...person.options, action: "u
     expect([left, writing, own].map((file) => fs.existsSync(file))).toEqual([false, true, true]);
   });
 
+  it("lets two uninstalls run at once", async () => {
+    for (let round = 0; round < 4; round += 1) {
+      const person = installed();
+      const script = `
+const { mutateOrchestrationIntegrations } = await import(${JSON.stringify(INSTALLER)});
+mutateOrchestrationIntegrations(${JSON.stringify({ ...person.options, action: "uninstall" })});
+`;
+      const run = () =>
+        new Promise((resolve) => {
+          const child = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: ["ignore", "ignore", "pipe"] });
+          let said = "";
+          child.stderr.on("data", (text) => {
+            said += text;
+          });
+          child.once("exit", (code) => resolve({ code, said: code === 0 ? "" : said }));
+        });
+      expect(await Promise.all([run(), run()])).toEqual([{ code: 0, said: "" }, { code: 0, said: "" }]);
+      const left = tree(person.root).filter(([file, , content]) =>
+        !file.includes(".before-dure-") && /dure-orchestration|orchestration-lifecycle/.test(content));
+      expect(left.map(([file]) => file)).toEqual([]);
+      expect(codexServers(person.codex("config.toml"))).toEqual({ mine: { command: "mine" } });
+    }
+  }, 30_000);
+
   it("names a few files when many can't be changed", () => {
     const person = installed();
     for (const name of ["a", "b", "c", "d"]) {

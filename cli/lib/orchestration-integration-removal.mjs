@@ -127,7 +127,7 @@ function removeFromHome(target, payload, files) {
     const skill = installedSkill(target, payload);
     if (skill) {
       const [before, mode] = [fs.readFileSync(skill), fs.statSync(skill).mode & 0o7777];
-      fs.rmSync(skill);
+      fs.rmSync(skill, { force: true });
       undo.push(() => writeWhole(skill, before, mode, () => !fs.existsSync(skill)));
     }
     // While the receipt is in its place, an uninstall that is cut short starts
@@ -137,7 +137,12 @@ function removeFromHome(target, payload, files) {
     for (const putBack of undo.reverse()) putBack();
     throw error;
   }
-  if (fs.existsSync(target.skillRoot) && fs.readdirSync(target.skillRoot).length === 0) fs.rmdirSync(target.skillRoot);
+  try {
+    fs.rmdirSync(target.skillRoot);
+  } catch (error) {
+    // Something of the person's is in it, or another uninstall was first.
+    if (!["ENOTEMPTY", "EEXIST", "ENOENT", "ENOTDIR"].includes(error?.code)) throw error;
+  }
 }
 
 function setAside(root) {
