@@ -195,8 +195,8 @@ use server::{
     AttachReply, ClientTransport, FIRST_OUTBOUND_FRAME_ID, ProviderProcessControl,
     ProviderStopSender, ProviderTermination, ProviderWake, attach_reply,
     cleanup_unproven_provider_child, expected_provider_identity_program, process_proof,
-    provider_exit_status, provider_stop_channel, refuse, resolve_command,
-    run_subscriber_outbound, send_body, wait_for_provider, write_error_within,
+    provider_exit_status, provider_stop_channel, refuse, resolve_command, run_subscriber_outbound,
+    send_body, wait_for_provider, write_error_within,
 };
 #[cfg(feature = "terminal-state-stream")]
 use server::{prepare_terminal_viewport, refuse_terminal_viewport_attach, seed_terminal_delivery};
@@ -5166,12 +5166,14 @@ fn serve_client(
     send_body(&codec, &writer, 1, FrameBody::HelloAck(ack))?;
     state.diagnostics.record_with_resources(
         RuntimeDiagnosticEvent::AttachReady,
-        || RuntimeDiagnosticFields::attach_ready(
-            attach_mode,
-            current_output_seq,
-            controller_generation,
-            state.attachment_count(),
-        ),
+        || {
+            RuntimeDiagnosticFields::attach_ready(
+                attach_mode,
+                current_output_seq,
+                controller_generation,
+                state.attachment_count(),
+            )
+        },
         &state.resources,
     );
     let mut frame_id = 2_u64;

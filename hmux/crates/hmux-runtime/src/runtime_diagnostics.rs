@@ -800,10 +800,13 @@ mod tests {
     fn resource_records_expose_only_bounded_counters_and_rejection_codes() {
         let root = tempfile::tempdir().unwrap();
         let diagnostics = RuntimeDiagnostics::open(root.path(), context());
-        assert!(diagnostics.record(
-            RuntimeDiagnosticEvent::ConnectionRejected,
-            RuntimeDiagnosticFields::attach_failed(FailureCode::Host("pending_connection_limit")).with_resources(
-                HostResourceSnapshot {
+        assert!(
+            diagnostics.record(
+                RuntimeDiagnosticEvent::ConnectionRejected,
+                RuntimeDiagnosticFields::attach_failed(FailureCode::Host(
+                    "pending_connection_limit"
+                ))
+                .with_resources(HostResourceSnapshot {
                     connection_workers: 17,
                     peak_connection_workers: 17,
                     pending_connections: 16,
@@ -815,9 +818,9 @@ mod tests {
                     queued_bytes: 1024,
                     peak_queued_bytes: 2048,
                     rejected_queue_pushes: 2,
-                },
-            ),
-        ));
+                },),
+            )
+        );
         let file = root
             .path()
             .join(DIAGNOSTICS_DIRECTORY)

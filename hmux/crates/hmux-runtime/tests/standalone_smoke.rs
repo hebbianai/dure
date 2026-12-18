@@ -3129,12 +3129,19 @@ fn viewport_attach_commits_seed_before_async_projection_work() {
     fixture.wait_for_retirement();
 }
 
+/// A client whose viewport worker is held in the middle of its job.
 #[cfg(feature = "terminal-state-stream")]
-#[test]
-fn viewport_projection_completion_waits_for_attachment_worker() {
-    let state = tempfile::tempdir().unwrap();
+struct PausedViewportWorker {
+    release: ViewportProjectionPauseRelease,
+    paused_marker: std::path::PathBuf,
+    surface: TerminalSurfaceAttachment,
+    fixture: IdleRetirementFixture,
+}
+
+#[cfg(feature = "terminal-state-stream")]
+fn pause_viewport_worker(state: &tempfile::TempDir, session_name: &str) -> PausedViewportWorker {
     let (runtime, paused_marker) = runtime_fault_wrapper(
-        &state,
+        state,
         "viewport-projection-work-hook",
         "HMUX_RUNTIME_TEST_VIEWPORT_PROJECTION_WORK_MARKER",
         "paused",
@@ -3143,10 +3150,9 @@ fn viewport_projection_completion_waits_for_attachment_worker() {
     let arm_marker = paused_marker.with_extension("arm");
     let release_marker = paused_marker.with_extension("release");
     let release = ViewportProjectionPauseRelease(release_marker);
-    let captures_marker = paused_marker.with_extension("captures");
-    let mut fixture = IdleRetirementFixture::create_with_runtime(
-        &state,
-        "standalone-viewport-projection-completion",
+    let fixture = IdleRetirementFixture::create_with_runtime(
+        state,
+        session_name,
         vec![
             std::env::current_exe()
                 .unwrap()
@@ -3189,6 +3195,25 @@ fn viewport_projection_completion_waits_for_attachment_worker() {
         );
         std::thread::sleep(Duration::from_millis(5));
     }
+    PausedViewportWorker {
+        release,
+        paused_marker,
+        surface,
+        fixture,
+    }
+}
+
+#[cfg(feature = "terminal-state-stream")]
+#[test]
+fn viewport_projection_completion_waits_for_attachment_worker() {
+    let state = tempfile::tempdir().unwrap();
+    let PausedViewportWorker {
+        release,
+        paused_marker,
+        surface,
+        mut fixture,
+    } = pause_viewport_worker(&state, "standalone-viewport-projection-completion");
+    let captures_marker = paused_marker.with_extension("captures");
 
     std::thread::sleep(Duration::from_millis(300));
     let captures_while_worker_paused = fs::read_to_string(&captures_marker)
@@ -3207,6 +3232,44 @@ fn viewport_projection_completion_waits_for_attachment_worker() {
         "Host-wide completion escaped the busy attachment worker and recaptured source for \
          generations {captures_while_worker_paused:?}"
     );
+}
+
+#[cfg(feature = "terminal-state-stream")]
+#[test]
+fn a_client_that_left_is_not_counted_once_its_viewport_worker_ends() {
+    let state = tempfile::tempdir().unwrap();
+    let PausedViewportWorker {
+        release,
+        surface,
+        mut fixture,
+        ..
+    } = pause_viewport_worker(&state, "standalone-viewport-closing-record");
+
+    // The client does not wait for the worker.
+    surface.detach_confirmed(Duration::from_secs(3)).unwrap();
+    drop(release);
+
+    let diagnostics = state
+        .path()
+        .join("discovery/.diagnostics/runtime-v1/runtime.jsonl");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let newest = fs::read_to_string(&diagnostics)
+            .unwrap()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .rfind(|record| record.get("activeConnections").is_some())
+            .unwrap();
+        if ["activeConnections", "connectionWorkers", "queuedBytes"]
+            .iter()
+            .all(|count| newest[count] == 0)
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "still counted: {newest}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    fixture.terminate_and_verify();
 }
 
 #[cfg(feature = "terminal-state-stream")]

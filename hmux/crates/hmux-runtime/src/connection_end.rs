@@ -46,7 +46,11 @@ pub(crate) fn record_connection_end(state: &ServerState, served: Result<Connecti
     state
         .diagnostics
         .record_with_resources(event, fields, &state.resources);
-    if let Err(error) | Ok(ConnectionEnd::Detached { read: Err(error), .. }) = &served {
+    if let Err(error)
+    | Ok(ConnectionEnd::Detached {
+        read: Err(error), ..
+    }) = &served
+    {
         runtime_log(&format!("client connection failed: {error}"));
     }
 }

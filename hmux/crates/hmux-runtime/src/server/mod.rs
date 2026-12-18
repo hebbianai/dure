@@ -4,8 +4,8 @@ mod client_connection;
 mod provider_process;
 
 pub(crate) use client_connection::{
-    AttachReply, ClientTransport, FIRST_OUTBOUND_FRAME_ID, attach_reply, run_subscriber_outbound,
-    refuse, send_body, write_error_within,
+    AttachReply, ClientTransport, FIRST_OUTBOUND_FRAME_ID, attach_reply, refuse,
+    run_subscriber_outbound, send_body, write_error_within,
 };
 #[cfg(feature = "terminal-state-stream")]
 pub(crate) use client_connection::{

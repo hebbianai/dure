@@ -73,9 +73,11 @@ pub(crate) fn accept_loop(
                     // guards. It must not unwind the owner of the listener.
                     state.diagnostics.record_with_resources(
                         RuntimeDiagnosticEvent::ConnectionRejected,
-                        || RuntimeDiagnosticFields::attach_failed(FailureCode::Host(
-                            "connection_worker_unavailable",
-                        )),
+                        || {
+                            RuntimeDiagnosticFields::attach_failed(FailureCode::Host(
+                                "connection_worker_unavailable",
+                            ))
+                        },
                         &state.resources,
                     );
                     runtime_log(&format!("client worker could not start: {error}"));

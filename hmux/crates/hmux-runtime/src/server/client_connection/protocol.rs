@@ -257,7 +257,9 @@ fn error_body(code: ErrorCode, message: &str, retry: RetryPosture) -> FrameBody 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::subscriber_delivery::{FrameQueue, QUEUE_MAX_ACCOUNTED_BYTES, QUEUE_RECORD_OVERHEAD_BYTES};
+    use crate::subscriber_delivery::{
+        FrameQueue, QUEUE_MAX_ACCOUNTED_BYTES, QUEUE_RECORD_OVERHEAD_BYTES,
+    };
     use crate::subscriber_queue::{BoundedQueue, PushError};
     use hmux_host::local_protocol::{
         AgentRuntimeStateSource, Detach, ProcessProof, ProviderConversationIdentitySource,

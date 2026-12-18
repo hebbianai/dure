@@ -2,9 +2,9 @@ use hmux_host::local_protocol::{ErrorCode, FrameBody, FrameCodec, RetryPosture};
 use hmux_host::session_host::SessionHost;
 use hmux_host::terminal_replay::ViewProjection;
 
+use crate::connection_end::ConnectionEnd;
 use crate::host_resource_budget::RetainedActiveConnection;
 use crate::subscriber_delivery::{PreparedFrame, SubscriberDelivery};
-use crate::connection_end::ConnectionEnd;
 use crate::{Result, ServerState};
 
 use super::protocol::refuse;
