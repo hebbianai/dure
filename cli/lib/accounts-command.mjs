@@ -1,7 +1,8 @@
 import { homedir } from "node:os";
 import { REMOVABLE_PROVIDERS, removeAccount, removeGuidance } from "./accounts-remove.mjs";
-import { addAccount, processInterrupt, requestRegistration, SIGN_IN_ID, signInGuidance,
+import { addAccount, requestRegistration, SIGN_IN_ID, signInGuidance,
   terminalCodeReader, validAnswer, validProfileDirectory, validSignInName } from "./accounts-sign-in.mjs";
+import { processInterrupt } from "./process-interrupt.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
