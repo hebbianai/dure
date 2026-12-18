@@ -97,6 +97,22 @@ pub(super) async fn only_scheduled_prompts(
     Some((fence, named.unwrap_or_default()))
 }
 
+/// The prompts a Claude conversation scheduled for itself that are still
+/// pending, from the records of the account it runs on; `None` when they
+/// can't be read. Jobs from an earlier process of the conversation count:
+/// Claude Code brings them back when it resumes it (#2576).
+pub(crate) async fn pending_scheduled_prompts(
+    state: &ServiceState,
+    source: &AgentRuntimeSelectionV1,
+    conversation: &str,
+) -> Option<Vec<AgentRuntimeScheduledPromptV1>> {
+    let conversation = conversation.to_owned();
+    read_records(state, source, move |projects| {
+        scheduled_prompts_in_projects(projects, &conversation, None)
+    })
+    .await
+}
+
 /// The one prompt a restarted Terminal conversation starts with when its
 /// provider held scheduled prompts. Claude Code 2.1.337 brings cron jobs back
 /// as it resumes, with the same ids, and loses a pending wakeup. So this says
