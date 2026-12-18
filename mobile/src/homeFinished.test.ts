@@ -32,6 +32,7 @@ import { startApp } from "./app";
 import { renderHomeScreen, type CensusModel } from "./censusView";
 import { answerLine, createFinalResponseReader } from "./finalResponses";
 import {
+	FINISHED_CANDIDATE_LIMIT,
 	type FinishedCard,
 	homeRows,
 	RECENTLY_FINISHED_LIMIT,
@@ -156,7 +157,7 @@ const unchanged: ConversationTranscriptAnswer = {
 };
 
 describe("recentlyFinished", () => {
-	it("lists idle agents across Spaces, newest first, up to the limit", () => {
+	it("lists idle agents across Spaces, newest first", () => {
 		const cards = finishedOf([
 			session("oldest", "waiting", { presentation: { activityAt: now - 50_000_000 } }),
 			session("working", "working"),
@@ -166,10 +167,18 @@ describe("recentlyFinished", () => {
 			session("middle", "waiting", { presentation: { activityAt: now - 30_000 } }),
 			session("older", "waiting", { presentation: { activityAt: now - 40_000 } }),
 		]);
-		expect(RECENTLY_FINISHED_LIMIT).toBe(3);
-		expect(ids(cards)).toEqual(["newest", "middle", "older"]);
+		expect(ids(cards)).toEqual(["newest", "middle", "older", "oldest"]);
 		expect(cards[0].source).toMatchObject({ kind: "hub", hubId: "qa-hub" });
 		expect(cards[0].key).toBe(JSON.stringify(["qa-hub", "this-laptop", "qa", "newest"]));
+	});
+
+	it("asks no more than a few agents for the cards' answers", () => {
+		const many = Array.from({ length: FINISHED_CANDIDATE_LIMIT + 4 }, (_, index) =>
+			session(`agent-${index}`, "waiting", { presentation: { activityAt: now - index * 1_000 } }),
+		);
+		expect(ids(finishedOf(many))).toEqual(
+			many.slice(0, FINISHED_CANDIDATE_LIMIT).map((row) => row.session_id),
+		);
 	});
 
 	it("lists a chat-owned agent beside the terminal ones", () => {
@@ -212,14 +221,14 @@ describe("recentlyFinished", () => {
 		expect(
 			ids(recentlyFinished(rows([finished(now - 60_000)]), now, new Map([["other", now]]))),
 		).toEqual(["done"]);
-		// A seen result gives its place to the next one.
+		// A seen result leaves the next ones listed.
 		const four = [
 			finished(now - 1_000),
 			session("b", "waiting", { presentation: { activityAt: now - 2_000 } }),
 			session("c", "waiting", { presentation: { activityAt: now - 3_000 } }),
 			session("d", "waiting", { presentation: { activityAt: now - 4_000 } }),
 		];
-		expect(ids(recentlyFinished(rows(four), now))).toEqual(["done", "b", "c"]);
+		expect(ids(recentlyFinished(rows(four), now))).toEqual(["done", "b", "c", "d"]);
 		expect(ids(recentlyFinished(rows(four), now, new Map([[key, now - 1_000]])))).toEqual([
 			"b",
 			"c",
@@ -419,6 +428,54 @@ describe("the final response reader", () => {
 		expect(read).not.toHaveBeenCalled();
 	});
 
+	it("asks again at the next look when the computer could not read an answer just then", async () => {
+		const read = vi.fn().mockResolvedValueOnce({ outcome: "refused", code: "unavailable" });
+		const timeline = vi.fn().mockResolvedValueOnce({ outcome: "refused", code: "unavailable" });
+		const reader = createFinalResponseReader({ computer: computer(read, timeline), changed: () => {} });
+		const cards = finishedOf([session("terminal", "waiting"), chatSession("chat", "waiting")]);
+		reader.observe(cards);
+		await settle();
+		expect(reader.lines()).toEqual({});
+		// Nothing moved, but neither read was an answer.
+		read.mockResolvedValueOnce(transcript("All green."));
+		timeline.mockResolvedValueOnce(chatTimeline("Shipped."));
+		reader.observe(cards);
+		await settle();
+		expect(Object.values(reader.lines()).sort()).toEqual(["All green.", "Shipped."]);
+		reader.observe(cards);
+		await settle();
+		expect([read.mock.calls.length, timeline.mock.calls.length]).toEqual([2, 2]);
+	});
+
+	it("gives the place of an agent that left no answer to the next one", async () => {
+		expect(RECENTLY_FINISHED_LIMIT).toBe(3);
+		const at = (seconds: number) => ({ presentation: { activityAt: now - seconds * 1_000 } });
+		const read = vi.fn(async (_hub: string, { sessionId }: { sessionId: string }) =>
+			transcript(`${sessionId} is done.`),
+		);
+		const timeline = vi.fn().mockResolvedValue(chatTimeline(null));
+		const reader = createFinalResponseReader({ computer: computer(read, timeline), changed: () => {} });
+		// Three canceled chats are newer than every answered agent.
+		const cards = finishedOf([
+			chatSession("x", "waiting", at(1)),
+			chatSession("y", "waiting", at(2)),
+			chatSession("z", "waiting", at(3)),
+			session("a", "waiting", at(4)),
+			session("b", "waiting", at(5)),
+			session("c", "waiting", at(6)),
+			session("d", "waiting", at(7)),
+		]);
+		reader.observe(cards);
+		// The first three places only: the rest wait to hear what those hold.
+		expect([timeline.mock.calls.length, read.mock.calls.length]).toEqual([3, 0]);
+		for (let round = 0; round < 4; round += 1) await settle();
+		expect(Object.values(reader.lines())).toEqual(["a is done.", "b is done.", "c is done."]);
+		// The places are filled: the fourth answer is never asked for.
+		reader.observe(cards);
+		await settle();
+		expect([timeline.mock.calls.length, read.mock.calls.length]).toEqual([3, 3]);
+	});
+
 	it("forgets an agent home stops listing, so its next turn never shows the old answer", async () => {
 		const read = vi.fn().mockResolvedValue(transcript("Old answer."));
 		const reader = createFinalResponseReader({ computer: computer(read), changed: () => {} });
@@ -509,6 +566,16 @@ describe("the Recently finished section on home", () => {
 		expect(cards[0].querySelector(".home-card__project")?.textContent).toBe("Dure");
 		expect(cards[0].querySelector(".finished__answer")?.textContent).toBe("Shipped the fix.");
 		expect(cards[0].querySelector(".finished__when")?.textContent).not.toBe("");
+	});
+
+	it("shows the newest three that have an answer", () => {
+		const at = (seconds: number) => ({ presentation: { activityAt: now - seconds * 1_000 } });
+		draw(
+			["a", "quiet", "b", "c", "d"].map((id, index) => session(id, "waiting", at(index + 1))),
+			Object.fromEntries(["a", "b", "c", "d"].map((id) => [keyOf(id), `${id} is done.`])),
+		);
+		const shown = [...document.querySelectorAll<HTMLElement>(".finished__card")];
+		expect(shown.map((card) => card.dataset.finished)).toEqual(["a", "b", "c"]);
 	});
 
 	it("is absent without an answer, and the list below keeps every row", () => {

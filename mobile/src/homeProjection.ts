@@ -171,8 +171,15 @@ export interface FinishedCard {
 	readonly key: string;
 }
 
-/** The most finished agents home shows. More would push the list away. */
+/** The most result cards home shows. More would push the list away. */
 export const RECENTLY_FINISHED_LIMIT = 3;
+
+/**
+ * The most finished agents home considers for those cards. Only a read says
+ * whether an agent's turn left an answer, and one that left none gives its
+ * place to the next (`finalResponses.ts`); this bounds how far that goes.
+ */
+export const FINISHED_CANDIDATE_LIMIT = 9;
 
 /**
  * The phone's has-a-result window: a result from the last 24 hours, measured
@@ -343,7 +350,8 @@ function reportsToAgent(view: HomeRow): boolean {
 }
 
 /**
- * The results for the person from the last day, newest first.
+ * The results for the person from the last day, newest first: the agents
+ * whose answers can fill home's cards (`FINISHED_CANDIDATE_LIMIT`).
  *
  * Read across every group and filter, as Needs you is: a result in another
  * Space is still the result the person came for (`hasResultSince`). An
@@ -378,7 +386,7 @@ export function recentlyFinished(
 	}
 	return cards
 		.sort(newestFirst((card) => card.view.activityAt))
-		.slice(0, RECENTLY_FINISHED_LIMIT);
+		.slice(0, FINISHED_CANDIDATE_LIMIT);
 }
 
 /**

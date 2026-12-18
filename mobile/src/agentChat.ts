@@ -216,12 +216,14 @@ const UNANSWERED_TURN_ENDS: ReadonlySet<string> = new Set(["turn_failed", "turn_
 
 /**
  * The answer the conversation's last turn ended on: the agent's last message
- * since that turn began, by the rule the computer's backend reads a chat
- * agent's final response with (`completed_turn` in
- * `agent_conversation_outcome.rs`). The search stops at the message or notice
- * that opened the turn, and at a turn that failed or was canceled, so a turn
- * that only ran tools never shows an earlier one's words. None while a turn
- * runs: its last message is not its answer yet.
+ * since that turn began, as the computer's backend reads a chat agent's final
+ * response (`completed_turn` in `agent_conversation_outcome.rs`). The search
+ * stops at the message or notice that opened the turn, and at a turn that
+ * failed or was canceled, so a turn that only ran tools shows no earlier
+ * one's words. One the agent opened itself, such as a goal's next turn, has
+ * no row here that says where it began: if it only ran tools, the answer
+ * before it still stands. None while a turn runs: its last message is not its
+ * answer yet.
  */
 export function finalAnswer({ items, turn }: Pick<AgentChatTimeline, "items" | "turn">): string | undefined {
   if (turn) return undefined;

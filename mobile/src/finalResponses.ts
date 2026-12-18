@@ -12,12 +12,13 @@
  *   chat opens with (`finalAnswer`). It has no transcript to read.
  *
  * Conversations stay out of the catalog on purpose (reading one scans a
- * provider file), so this asks only for the few agents home shows, and once
- * per finished turn: again only when the row's activity or process moves.
+ * provider file), so this asks only for as many agents as home has cards for,
+ * and once per finished turn: again only when the row's activity or process
+ * moves. An agent whose turn left no answer gives its place to the next one.
  */
 
 import { AGENT_CHAT_PAGE, finalAnswer } from "./agentChat";
-import type { FinishedCard } from "./homeProjection";
+import { type FinishedCard, RECENTLY_FINISHED_LIMIT } from "./homeProjection";
 import type { ConversationCursor, ipc } from "./ipc";
 import { chatBlocks, type ChatInline } from "./chatMarkdown";
 
@@ -26,9 +27,10 @@ const MAX_LINE_CHARS = 280;
 
 export interface FinalResponseReader {
 	/**
-	 * Home lists these finished agents: read each one's answer, once per turn.
-	 * An agent no longer listed is forgotten, so when it finishes again its
-	 * card waits for the new answer instead of showing the last one.
+	 * Home has these finished agents, newest first: read their answers, once
+	 * per turn, until its cards are filled. An agent no longer listed is
+	 * forgotten, so when it finishes again its card waits for the new answer
+	 * instead of showing the last one.
 	 */
 	observe(cards: readonly FinishedCard[]): void;
 	/** The first line of each listed agent's answer, by card key, as far as read. */
@@ -46,8 +48,19 @@ interface AnswerRead {
 	readonly cursor?: ConversationCursor;
 }
 
+/** The refusals of a computer that could not look just now, not of an agent
+ * without an answer. */
+const ASK_AGAIN: ReadonlySet<string> = new Set(["unavailable", "probe_timeout"]);
+
+/** A refused read: no answer, unless the computer is to be asked again. */
+function refusedRead(code: string | null | undefined): AnswerRead {
+	if (code && ASK_AGAIN.has(code)) throw new Error(code);
+	return {};
+}
+
 /** Read what `source`'s agent last answered. Undefined when the computer had
- * nothing new to say, so what is known stands. */
+ * nothing new to say, so what is known stands. Rejects when the read was lost
+ * or the computer could not look just now: it is to be asked again. */
 async function readAnswer(
 	computer: AnswerRequests,
 	{ hubId, session }: FinishedCard["source"],
@@ -58,7 +71,7 @@ async function readAnswer(
 		const answer = await computer.hubAgentChatTimeline(hubId, target, undefined, AGENT_CHAT_PAGE);
 		if (answer.outcome === "timeline" && answer.timeline)
 			return { text: finalAnswer(answer.timeline) };
-		return answer.outcome === "refused" ? {} : undefined;
+		return answer.outcome === "refused" ? refusedRead(answer.code) : undefined;
 	}
 	const target = {
 		boxId: session.box_id,
@@ -68,7 +81,7 @@ async function readAnswer(
 	const answer = await computer.hubConversationTranscript(hubId, target, cursor, 0);
 	if (answer.outcome === "transcript")
 		return { text: answer.final_response ?? undefined, cursor: answer.cursor ?? undefined };
-	return answer.outcome === "refused" ? {} : undefined;
+	return answer.outcome === "refused" ? refusedRead(answer.code) : undefined;
 }
 
 interface Entry {
@@ -76,11 +89,12 @@ interface Entry {
 	card: FinishedCard;
 	/** That row's activity and process, which a read answers for. */
 	observed: string;
+	/** What was `observed` when the last answered read went out. A row that
+	 * moved since, or whose read was lost, is asked again. */
+	answered?: string;
 	cursor?: ConversationCursor;
 	line?: string;
 	reading: boolean;
-	/** The row moved while a read was out: read once more when it lands. */
-	again: boolean;
 }
 
 /** @param changed is told, after a read lands, that `lines()` changed. */
@@ -99,55 +113,55 @@ export function createFinalResponseReader(options: {
 
 	function read(entry: Entry): void {
 		const { key, source } = entry.card;
+		const { observed } = entry;
 		entry.reading = true;
 		void readAnswer(options.computer, source, entry.cursor).then(
 			(answer) => {
 				if (disposed || entries.get(key) !== entry) return;
 				entry.reading = false;
+				entry.answered = observed;
 				const before = entry.line;
 				if (answer) {
 					entry.cursor = answer.cursor;
 					entry.line = answer.text ? answerLine(answer.text) : undefined;
 				}
-				if (entry.again) {
-					entry.again = false;
-					read(entry);
-				}
+				fillPlaces();
 				if (entry.line !== before) options.changed();
 			},
 			() => {
 				if (disposed || entries.get(key) !== entry) return;
-				// Lost on the way: the next look at home asks again.
+				// The next look at home asks again.
 				entry.reading = false;
-				entry.again = false;
-				entry.observed = "";
+				entry.answered = undefined;
 			},
 		);
+	}
+
+	/** Read the newest listed agents until home's cards are spoken for: by an
+	 * answer, or by a read still out. Entries stand in the listed order. */
+	function fillPlaces(): void {
+		let places = RECENTLY_FINISHED_LIMIT;
+		for (const entry of entries.values()) {
+			if (places === 0) return;
+			if (!entry.reading && entry.answered !== entry.observed) read(entry);
+			if (entry.reading || entry.line) places -= 1;
+		}
 	}
 
 	return {
 		observe(cards) {
 			if (disposed) return;
-			const shown = new Set(cards.map((card) => card.key));
-			for (const key of entries.keys()) if (!shown.has(key)) entries.delete(key);
-			for (const card of cards) {
+			const listed = cards.map((card): Entry => {
 				const observed = JSON.stringify([
 					card.view.activityAt,
 					card.source.session.terminal_epoch,
 				]);
-				const entry = entries.get(card.key);
-				if (!entry) {
-					const created: Entry = { card, observed, reading: false, again: false };
-					entries.set(card.key, created);
-					read(created);
-					continue;
-				}
-				entry.card = card;
-				if (entry.observed === observed) continue;
-				entry.observed = observed;
-				if (entry.reading) entry.again = true;
-				else read(entry);
-			}
+				const known = entries.get(card.key);
+				return known ? Object.assign(known, { card, observed }) : { card, observed, reading: false };
+			});
+			entries.clear();
+			for (const entry of listed) entries.set(entry.card.key, entry);
+			fillPlaces();
 		},
 		lines,
 		dispose() {
