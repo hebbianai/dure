@@ -13,7 +13,7 @@ import { runOrchestrationIntegrationAction } from "./orchestration-integration.m
 import {
   orchestrationIntegrationFiles,
   orchestrationIntegrationProviders,
-} from "./orchestration-integration-targets.mjs";
+} from "./orchestration-integration-target.mjs";
 import { readOwnerFile } from "./owner-file-read.mjs";
 
 const FILE = "integration-folders.json";

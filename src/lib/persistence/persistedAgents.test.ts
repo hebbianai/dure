@@ -131,6 +131,15 @@ describe("normalizePersistedAgents", () => {
 		expect("nameSupplied" in unread).toBe(false);
 	});
 
+	it("keeps the title Dure suggested and drops anything else", () => {
+		const [kept, malformed] = normalizePersistedAgents([
+			{ ...agent, displayName: "Login", suggestedName: "Fix the login" },
+			{ ...agent, id: "agent-2", suggestedName: true },
+		]);
+		expect(kept.suggestedName).toBe("Fix the login");
+		expect("suggestedName" in malformed).toBe(false);
+	});
+
 	it("keeps an SSH Agent's launch features across restart", () => {
 		const [kept, none] = normalizePersistedAgents([
 			{ ...agent, launchFeatures: ["experimental_code_mode"] },

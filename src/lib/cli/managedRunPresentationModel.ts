@@ -20,6 +20,7 @@ import {
 import { PROVIDER_IDS } from "@/lib/agents/providers";
 import { parseRequestedRunStartedAtMs } from "@/lib/agents/runPresentationOrder";
 import {
+	BACKEND_PRESENTATION_TARGET_KEYS,
 	type BackendPresentationTarget,
 	parseBackendPresentationTarget,
 } from "@/lib/cli/backendPresentationTarget";
@@ -44,12 +45,10 @@ import {
 import type { AppState } from "@/store";
 import type { Agent, HmuxManagedStopFenceV1, Project, Provider } from "@/types";
 
-const REQUEST_KEYS = new Set([
+const REQUEST_KEYS = new Set<string>([
 	"schemaVersion",
 	"runtime",
-	"source",
-	"hostId",
-	"remote",
+	...BACKEND_PRESENTATION_TARGET_KEYS,
 	"backendProfileId",
 	"operationId",
 	"agentId",

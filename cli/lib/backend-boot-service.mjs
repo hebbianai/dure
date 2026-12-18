@@ -21,7 +21,9 @@
 
 import { ENABLE_LINGERING, LINGERING_FIX_COMMAND, LINGERING_STATE } from "./host-lingering.mjs";
 
-const SERVICE = "dure-backend.service";
+export const SERVICE = "dure-backend.service";
+/** Where the user's services lie, as the host's shell expands it. */
+export const SERVICE_FOLDER = "$HOME/.config/systemd/user";
 
 /**
  * What the install and the service both run, in the user's login shell (`-lc`).
@@ -61,7 +63,7 @@ WantedBy=default.target`;
  * command without a login session also has no runtime directory set, which only
  * these calls may see.
  */
-export const BOOT_SERVICE_SCRIPT = `units="$HOME/.config/systemd/user"
+export const BOOT_SERVICE_SCRIPT = `units="${SERVICE_FOLDER}"
 enabled="$units/default.target.wants/${SERVICE}"
 user_systemctl() {
   XDG_RUNTIME_DIR="\${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" systemctl --user "$@" </dev/null

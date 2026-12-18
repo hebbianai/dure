@@ -21,9 +21,9 @@ import { randomBytes } from "node:crypto";
 import { chmodSync, lstatSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
+import { appHome } from "./backend-profiles.mjs";
 import { acquireDureCliMutationLock, releaseDureCliMutationLock } from "./dure-cli-mutation-lock.mjs";
 import { ownedVersionMetadata } from "./dure-cli-promotion.mjs";
-import { appHome } from "./local-backend.mjs";
 import { ReleaseUseUnknownError, readReleaseUses } from "./release-uses.mjs";
 import { installedRelease } from "./runtime-diagnostics.mjs";
 

@@ -6,6 +6,7 @@ use super::screen::{self, Answers, AttachError, Attachment, Dial, Ended};
 use super::wire::{self, Detached, Greeting, Refusal, Stream};
 use super::*;
 use crate::alerts::AlertRules;
+use crate::box_access::BoxAccess;
 use crate::host::ListedBox;
 use crate::layout::{LayoutState, SidebarLayout};
 use crate::roundtrip::Deliver;
@@ -61,6 +62,8 @@ impl ScreenKind for Probe {
 #[derive(Default)]
 struct Recorded {
     told: Mutex<Vec<String>>,
+    /// How the last layout's remote boxes are reached.
+    reached: Mutex<Vec<BoxAccess>>,
     paused: Mutex<Option<Pause>>,
 }
 
@@ -112,7 +115,8 @@ impl Recorded {
 }
 
 impl Published for Recorded {
-    fn layout(&self, layout: SidebarLayout) {
+    fn layout(&self, layout: SidebarLayout, box_access: Vec<BoxAccess>) {
+        *self.reached.lock().unwrap() = box_access;
         let boxes: String = layout
             .remote_hosts
             .iter()
@@ -373,6 +377,7 @@ fn another_channels_layout_is_never_kept() {
     let (mut stream, _) = hub.control("dev", "g-1");
     let message = wire::FromScreen::Layout {
         layout: layout("Theirs"),
+        box_access: Vec::new(),
     };
     let _ = stream.write_all(&frame::encode(&message, wire::MAX_CONTROL_BYTES).unwrap());
     let (screen, _) = hub.attach(echoing());
@@ -607,11 +612,12 @@ fn each_attachment_that_takes_the_alert_rules_is_told_them() {
 }
 
 /// The hub names a remote box by its id and asks the screen to reach it, so
-/// how to reach the box stays in the app. Whether the screen publishes while
-/// attached or tells a new attachment what it published before, the hub hears
-/// only each box's id and name.
+/// the layout carries only each box's id and name. Beside it the hub hears how
+/// to reach the box once the screen is gone, with no secret and no name of one.
+/// So it is while attached, and as a new attachment is told what was published
+/// before.
 #[test]
-fn a_hub_is_told_a_remote_box_by_its_id_and_name_only() {
+fn a_hubs_layout_names_a_remote_box_and_how_to_reach_it_comes_beside() {
     let hub = Hub::hosting();
     let desktop = DesktopScreen::default();
     let (sidebar, offer) = (LayoutState::default(), LaunchOfferState::default());
@@ -637,21 +643,58 @@ fn a_hub_is_told_a_remote_box_by_its_id_and_name_only() {
         serde_json::from_value(json!({
             "id": "box-1", "name": "Build box",
             "host": "10.0.0.7", "port": 2222, "user": "builder",
-            "auth": "key", "secret_id": null, "key_path": "/keys/build",
+            "auth": "key", "secret_id": "secret-1", "key_path": "/keys/build",
         }))
         .unwrap(),
     ];
+    let reached = json!([{
+        "id": "box-1", "auth": "key", "host": "10.0.0.7", "port": 2222, "user": "builder",
+        "key_path": "/keys/build", "ssh_config_alias": null, "known_hosts_name": null,
+        "route_digest": null,
+    }]);
+    let hub_reaches =
+        || serde_json::to_value(std::mem::take(&mut *hub.recorded.reached.lock().unwrap()));
     let only_named = r#"layout Work {"id":"box-1","name":"Build box"}"#;
 
     let first = attach();
     desktop.publish_layout(&sidebar, published.clone());
     told(only_named);
-    assert_eq!(sidebar.get(), published, "the app keeps how to reach it");
+    assert_eq!(hub_reaches().unwrap(), reached);
+    assert_eq!(sidebar.get(), published, "the app keeps all of it");
     drop(first);
     told("left");
 
     let _second = attach();
     told(only_named);
+    assert_eq!(hub_reaches().unwrap(), reached);
+
+    // A hub a phone may pair with only now kept nothing of it until then.
+    desktop.publish_layout_again(&sidebar);
+    told(only_named);
+    assert_eq!(hub_reaches().unwrap(), reached);
+}
+
+/// A window that has published nothing has nothing to tell again: an empty
+/// sidebar would replace the one the hub kept.
+#[test]
+fn nothing_is_told_again_before_anything_was_published() {
+    let hub = Hub::hosting();
+    let desktop = DesktopScreen::default();
+    let sidebar = LayoutState::default();
+    desktop.publish_layout_again(&sidebar);
+    let (attachment, _) = hub.attach(echoing());
+    let attachment = Arc::new(attachment);
+    desktop.attached(
+        &attachment,
+        &sidebar,
+        &LaunchOfferState::default(),
+        &KeyAskState::default(),
+        false,
+    );
+    desktop.publish_layout_again(&sidebar);
+    // Time for the hub to hear of something nobody published.
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(hub.recorded.take().is_empty());
 }
 
 /// A window follows one generation and never goes back to one it has left
@@ -968,6 +1011,7 @@ fn a_replaced_screen_that_still_publishes_is_told_why() {
     let published = frame::encode(
         &wire::FromScreen::Layout {
             layout: layout("Stale"),
+            box_access: Vec::new(),
         },
         wire::MAX_CONTROL_BYTES,
     )
@@ -1021,6 +1065,7 @@ fn the_next_screens_layout_comes_after_the_last_ones_leaving() {
         assert!(matches!(greeting, Greeting::Welcome { .. }), "{greeting:?}");
         let published = wire::FromScreen::Layout {
             layout: layout("Dev"),
+            box_access: Vec::new(),
         };
         next.write_all(&frame::encode(&published, wire::MAX_CONTROL_BYTES).unwrap())
             .unwrap();

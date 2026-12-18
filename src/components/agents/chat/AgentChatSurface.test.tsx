@@ -1138,6 +1138,26 @@ describe("AgentChatSurface", () => {
 			expect(shimmers[0]?.textContent).toBe("NewestTool");
 		});
 
+		it("draws the light on the same words, capital letter included", () => {
+			const value = session();
+			if (!value.page) throw new Error("expected a timeline page");
+			value.activeTurn = {
+				turnId: "turn-1",
+				clientMessageId: "message-1",
+			};
+			value.page.rows = [
+				lifecycle("turn-start", 1, "turn_started"),
+				runningTool("tool-1", 2, "lookUpTicket"),
+			];
+
+			const view = render(<AgentChatSurface session={value} />);
+			const line = view.container.querySelector(".chat-shimmer");
+			expect(line?.textContent).toBe("LookUpTicket");
+			expect(
+				line?.querySelector("[data-text]")?.getAttribute("data-text"),
+			).toBe("LookUpTicket");
+		});
+
 		it("leaves a terminal turn's stale running snapshot static", () => {
 			const value = session();
 			if (!value.page) throw new Error("expected a timeline page");

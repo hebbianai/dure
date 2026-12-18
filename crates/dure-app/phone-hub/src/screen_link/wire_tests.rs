@@ -72,6 +72,7 @@ fn the_screen_publishes() {
                 desktop_order: vec!["Workspace".into()],
                 ..Default::default()
             },
+            box_access: Vec::new(),
         },
         json!({
             "type": "layout",
@@ -79,6 +80,27 @@ fn the_screen_publishes() {
                 "placements": {}, "desktop_order": ["Workspace"], "remote_hosts": [],
                 "chat_agents": [],
             },
+        }),
+    );
+    let reached = json!([
+        {
+            "id": "box-1", "auth": "key", "host": "box.example", "port": 22, "user": "dev",
+            "key_path": null, "ssh_config_alias": null, "known_hosts_name": null,
+            "route_digest": null,
+        },
+        { "id": "box-2", "auth": "password" },
+    ]);
+    is(
+        FromScreen::Layout {
+            layout: SidebarLayout::default(),
+            box_access: serde_json::from_value(reached.clone()).unwrap(),
+        },
+        json!({
+            "type": "layout",
+            "layout": {
+                "placements": {}, "desktop_order": [], "remote_hosts": [], "chat_agents": [],
+            },
+            "box_access": reached,
         }),
     );
     let offer = HubLaunchOffer::unpublished();
@@ -452,5 +474,26 @@ fn an_older_hub_reads_the_key_asks_as_an_unknown_message() {
     assert_eq!(
         serde_json::from_value::<FromScreen>(written).unwrap(),
         message
+    );
+}
+
+/// A box this hub can't read leaves the sidebar and the other boxes as told.
+#[test]
+fn a_layout_is_read_without_a_box_this_hub_cannot_read() {
+    let message = json!({
+        "type": "layout",
+        "layout": { "placements": {}, "desktop_order": ["Workspace"] },
+        "box_access": [
+            { "id": "later", "auth": "certificate" },
+            { "id": "vault", "auth": "password" },
+        ],
+    });
+    let FromScreen::Layout { layout, box_access } = serde_json::from_value(message).unwrap() else {
+        panic!("a layout");
+    };
+    assert_eq!(layout.desktop_order, ["Workspace"]);
+    assert_eq!(
+        serde_json::to_value(box_access).unwrap(),
+        json!([{ "id": "vault", "auth": "password" }])
     );
 }

@@ -20,7 +20,7 @@ import {
   orchestrationIntegrationProviders,
   selectedProviders,
   targetFor,
-} from "./orchestration-integration-targets.mjs";
+} from "./orchestration-integration-target.mjs";
 export {
   orchestrationPayloadIdentity,
   validateOrchestrationPayloadIdentity,

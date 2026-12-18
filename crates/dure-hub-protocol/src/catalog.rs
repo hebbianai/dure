@@ -201,6 +201,14 @@ pub struct SessionPresentation {
     /// phone ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notifications_muted: Option<bool>,
+    /// A person gave the row's title on this desktop, rather than Dure or the
+    /// agent's program: the flag alone, never the text. A phone then keeps the
+    /// title where a full Host's own hub names the same agent
+    /// ([`HubBox`], #2247), since that Host knows only the name the agent was
+    /// started with. Absent for a made-up title and from older desktops; an
+    /// older phone ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_given: Option<bool>,
     /// The [`crate::agent_setting::AgentSetting`] kinds this desktop changes
     /// for the row's Agent with `SetAgentSettingV1`, so it doubles as that
     /// capability. Words rather than the enum, so an older phone skips a
@@ -516,10 +524,19 @@ const LONGEST_BOX_ID: usize = 2048;
 ///
 /// A phone takes the box's sessions, and the chat agents that run on it
 /// ([`crate::agent_chat::HubChatSession::runs_on`]), as that account's. By it
-/// a phone only ever hides this computer's own row while that account's own
-/// hub answers with it: it never adds, renames or moves a row, and it shows
-/// the row whenever it can't tell. The user and keys cross only inside the
-/// paired connection.
+/// a phone lists such a session once, and never adds a row:
+/// - While that account's own hub answers with the session, one row shows, from
+///   whichever side can say what the agent does, the hub's own first. The
+///   other is hidden, which may be the hub's own for a moment: an approval or a
+///   question that waits for the person is never the one that is hidden. If
+///   neither can say, the hub's own shows.
+/// - While that hub does not answer with it, this computer's row shows.
+/// - The one row keeps the pin and project the person gave it in this
+///   computer's sidebar, as it keeps its seat there, and the title where the
+///   person gave that too ([`SessionPresentation::title_given`]). A made-up
+///   title never replaces the hub's.
+///
+/// The user and keys cross only inside the paired connection.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HubBox {
     /// The box as its rows name it ([`HubCatalogEntry::box_id`]).
@@ -1226,6 +1243,25 @@ mod tests {
             user: user.to_string(),
             host_key_fingerprints: vec![crate::fingerprint::of_der(b"an ssh host key")],
         }
+    }
+
+    /// Whether a person gave a row's title crosses as the flag alone: absent
+    /// from an older computer, and from one whose title was made up.
+    #[test]
+    fn a_given_title_is_an_optional_flag() {
+        let older: SessionPresentation = serde_json::from_str("{}").unwrap();
+        assert_eq!(older.title_given, None);
+        assert_eq!(serde_json::to_string(&older).unwrap(), "{}");
+        let given = SessionPresentation {
+            title_given: Some(true),
+            ..SessionPresentation::default()
+        };
+        let written = serde_json::to_value(&given).unwrap();
+        assert_eq!(written, serde_json::json!({ "titleGiven": true }));
+        assert_eq!(
+            serde_json::from_value::<SessionPresentation>(written).unwrap(),
+            given
+        );
     }
 
     /// The boxes a computer read rows from cross with their accounts, and

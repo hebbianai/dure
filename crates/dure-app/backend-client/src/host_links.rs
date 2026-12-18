@@ -146,6 +146,16 @@ pub fn host_links_or_none(root: &Path) -> (Vec<HostLink>, Option<DureBackendTran
     }
 }
 
+/// The app SSH Host profile `profile_id` is the backend of, by the links
+/// [`host_links_or_none`] reads.
+pub(crate) fn linked_host(root: &Path, profile_id: &str) -> Option<String> {
+    let (links, _) = host_links_or_none(root);
+    links
+        .into_iter()
+        .find(|link| link.profile_id == profile_id)
+        .map(|link| link.host_id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

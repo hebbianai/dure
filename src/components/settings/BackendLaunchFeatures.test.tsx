@@ -30,6 +30,8 @@ let puts: Array<Record<string, unknown>>;
 let refuseWrite: string | undefined;
 
 function serve(profileId: string) {
+	// No two backends share a generation.
+	const generation = `generation-${profileId}`;
 	mocks.invoke.mockImplementation(
 		async (
 			command: string,
@@ -37,7 +39,7 @@ function serve(profileId: string) {
 		) => {
 			const route = testDureBackendRouteAuthority(
 				"box",
-				"generation-1",
+				generation,
 				profileId,
 			);
 			if (command === "dure_backend_route_assert") return route;
@@ -73,7 +75,7 @@ function serve(profileId: string) {
 			return {
 				schemaVersion: 1,
 				backendId: "box",
-				backendGeneration: "generation-1",
+				backendGeneration: generation,
 				routeAuthority: route,
 				result:
 					args.operation === "provider_launch_defaults.put"

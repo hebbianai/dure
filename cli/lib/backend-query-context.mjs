@@ -36,6 +36,15 @@ export function appBackendContext() {
   return backendProfileQueryContext({ backendSpecified: true, backend: APP_BACKEND_ID });
 }
 
+/** The managed local backend as this machine's catalog records it, or null.
+ * Reading it never starts, replaces or waits for the service, so a fact that
+ * is only worth asking a running backend for is asked here. */
+export async function recordedLocalBackend() {
+  const { recordedManagedLocalProfile } = await import("./local-backend.mjs");
+  const profile = recordedManagedLocalProfile();
+  return profile && { profile, transportOptions: {} };
+}
+
 /** The backend that runs an Agent of the app's Agent list: where the list
  * places it (an SSH Agent's host, a Chat agent's profile), else the app's. A
  * Session ID or name the list does not hold goes to the app's backend too. */

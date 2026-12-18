@@ -1,7 +1,7 @@
 /** The header `dure send` puts ahead of terminal and chat input, and the title
  * of a tracked message: `[dure send · from AGENT]` when it runs for an Agent,
  * `[dure send · unregistered]` otherwise, with ` · label NAME` for `--from`.
- * The CLI builds it from the Agent its environment names (send-command.mjs);
+ * The CLI builds it from the Agent it runs for (caller-agent.mjs);
  * only the label is the sender's own text. It tells a reader the input came through dure send.
  * It is not an authenticated identity, and a missing header proves nothing.
  * The CLI builds it and the chat timeline reads it through this one module. */

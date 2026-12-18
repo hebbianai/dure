@@ -28,7 +28,7 @@ use crate::agent_conversation::{
 };
 use crate::codex_app_server_protocol::provider_catalog_from_model_list;
 use crate::json_rpc_socket_client::{
-    JsonRpcSocketClient, JsonRpcSocketClientError, JsonRpcSocketIncoming, JsonRpcSocketIncomingV1,
+    HandedOverIncoming, JsonRpcSocketClient, JsonRpcSocketClientError, JsonRpcSocketIncomingV1,
 };
 use crate::provider_timeline_journal::session_start;
 use crate::provider_turn_settings::ProviderTurnSettings;
@@ -154,13 +154,27 @@ where
         Ok(bridge)
     }
 
+    /// Handles what arrived while the attach waited, in order, then the
+    /// rest as it arrives.
     pub(crate) fn spawn(
         self: &Arc<Self>,
-        mut incoming: JsonRpcSocketIncoming,
+        handed: HandedOverIncoming,
     ) -> tokio::task::JoinHandle<()> {
         let bridge = Arc::clone(self);
+        let HandedOverIncoming {
+            early,
+            mut incoming,
+        } = handed;
         tokio::spawn(async move {
-            while let Some(event) = incoming.recv().await {
+            let mut early = early.into_iter();
+            loop {
+                let event = match early.next() {
+                    Some(event) => event,
+                    None => match incoming.recv().await {
+                        Some(event) => event,
+                        None => break,
+                    },
+                };
                 if bridge.handle_incoming(event).await.is_err() {
                     break;
                 }
@@ -579,6 +593,7 @@ mod tests {
     use tokio_tungstenite::{accept_async, tungstenite::Message};
 
     use super::*;
+    use crate::json_rpc_socket_client::JsonRpcSocketIncoming;
     use crate::timeline_bridge_test_support::{
         conversation_fixture, newest_page, replace_runtime_during_a_turn, session_starts,
         told_activity, told_failure, turn_ends,
@@ -1604,6 +1619,162 @@ mod tests {
         server.abort();
     }
 
+    /// Turn 1 of `thread-history`: its prompt and, when given, its answer.
+    fn answering_turn(status: &str, answer: Option<&str>) -> Value {
+        let mut items = vec![json!({
+            "type": "userMessage",
+            "id": "history-user-1",
+            "content": [{ "text": "Prompt 1" }],
+        })];
+        items.extend(
+            answer.map(
+                |text| json!({ "type": "agentMessage", "id": "history-answer-1", "text": text }),
+            ),
+        );
+        json!({
+            "id": "provider-turn-1",
+            "status": status,
+            "startedAt": 1,
+            "completedAt": (status == "completed").then_some(2),
+            "items": items,
+        })
+    }
+
+    /// A notification about turn 1's answer.
+    fn answer_event(method: &str, mut params: Value) -> JsonRpcSocketIncomingV1 {
+        params["threadId"] = json!("thread-history");
+        params["turnId"] = json!("provider-turn-1");
+        JsonRpcSocketIncomingV1 {
+            method: method.into(),
+            id: None,
+            params,
+        }
+    }
+
+    /// What a reattach in the middle of turn 1's answer stored (#2467): the
+    /// part Codex had written ("Answer "), the same part again and the rest
+    /// ("1"), on a live row that Codex's text "Answer 1" no longer extends.
+    async fn store_diverged_answer(bridge: &CodexTimelineBridge<crate::SqliteDomainStore>) {
+        let running = answering_turn("inProgress", None);
+        bridge
+            .reconcile_history(json!({ "thread": { "id": "thread-history", "turns": [running] } }))
+            .await
+            .unwrap();
+        bridge.hydrate_active_turn(Some(&running)).await.unwrap();
+        for delta in ["Answer ", "Answer ", "1"] {
+            bridge
+                .handle_incoming(answer_event(
+                    "item/agentMessage/delta",
+                    json!({ "itemId": "history-answer-1", "delta": delta }),
+                ))
+                .await
+                .unwrap();
+        }
+    }
+
+    /// The timeline's finished assistant answers and its unfinished ones.
+    async fn answers(
+        service: &AgentConversationService<crate::SqliteDomainStore>,
+        binding: &AgentInteractionBindingV1,
+    ) -> (Vec<String>, Vec<String>) {
+        let page = newest_page(service, binding).await;
+        let finished = page
+            .rows
+            .iter()
+            .filter_map(|row| match &row.item.body {
+                AgentTimelineItemBodyV1::Message {
+                    role: AgentTimelineMessageRoleV1::Assistant,
+                    markdown,
+                } => Some(markdown.clone()),
+                _ => None,
+            })
+            .collect();
+        let unfinished = page
+            .live_text
+            .iter()
+            .map(|live| live.text.clone())
+            .collect();
+        (finished, unfinished)
+    }
+
+    /// An answer whose live text Codex's final text no longer extends
+    /// finishes as it was shown, instead of failing the event and dropping
+    /// the connection (#2467).
+    #[tokio::test]
+    async fn a_diverged_answer_finishes_as_it_was_shown() {
+        let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
+        let socket_path = temporary.path().join("app.sock");
+        let (server, _requests) = paged_thread_server(&socket_path, THREAD_PAGES);
+        let (bridge, incoming) = paged_bridge(&socket_path, &binding, &service, None).await;
+        store_diverged_answer(&bridge).await;
+
+        bridge
+            .handle_incoming(answer_event(
+                "item/completed",
+                json!({ "item": {
+                    "type": "agentMessage", "id": "history-answer-1", "text": "Answer 1",
+                }}),
+            ))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            answers(&service, &binding).await,
+            (vec!["Answer Answer 1".to_owned()], Vec::new())
+        );
+        drop(bridge);
+        drop(incoming);
+        server.abort();
+    }
+
+    /// A reattach to a conversation holding such an answer still opens
+    /// (#2467): while the turn runs the answer stays as it was shown, and
+    /// once Codex's snapshot holds the finished turn it finishes so.
+    #[tokio::test]
+    async fn a_reattach_keeps_a_diverged_answer_as_it_was_shown() {
+        let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
+        let attach = |name: &str| {
+            let socket_path = temporary.path().join(name);
+            let (server, _requests) = paged_thread_server(&socket_path, THREAD_PAGES);
+            (socket_path, server)
+        };
+        let (socket_path, earlier_server) = attach("earlier.sock");
+        let (earlier, incoming) = paged_bridge(&socket_path, &binding, &service, None).await;
+        store_diverged_answer(&earlier).await;
+        drop((earlier, incoming));
+
+        let (socket_path, running_server) = attach("running.sock");
+        let (running, incoming) = paged_bridge(&socket_path, &binding, &service, None).await;
+        running
+            .reconcile_history(json!({ "thread": { "id": "thread-history", "turns": [
+                answering_turn("inProgress", Some("Answer 1")),
+            ]}}))
+            .await
+            .unwrap();
+        assert_eq!(
+            answers(&service, &binding).await,
+            (Vec::new(), vec!["Answer Answer 1".to_owned()])
+        );
+        drop((running, incoming));
+
+        let (socket_path, finished_server) = attach("finished.sock");
+        let (finished, incoming) = paged_bridge(&socket_path, &binding, &service, None).await;
+        finished
+            .reconcile_history(json!({ "thread": { "id": "thread-history", "turns": [
+                answering_turn("completed", Some("Answer 1")),
+            ]}}))
+            .await
+            .unwrap();
+        assert_eq!(
+            answers(&service, &binding).await,
+            (vec!["Answer Answer 1".to_owned()], Vec::new())
+        );
+        drop((finished, incoming));
+        for server in [earlier_server, running_server, finished_server] {
+            server.abort();
+        }
+    }
+
     /// A timeline whose newest turn was stored before a turn's rows kept its
     /// provider turn cannot say where its held turns end, so its gap stays
     /// at no place rather than paging over held turns.
@@ -1856,30 +2027,43 @@ mod tests {
     #[test]
     fn converges_live_assistant_text_by_appending_only_the_missing_suffix() {
         assert_eq!(
-            assistant_text_plan("hel", "hello", false).unwrap(),
+            assistant_text_plan("hel", "hello", false),
             AssistantTextPlan {
                 suffix: "lo".into(),
                 finish: false,
                 final_text: "hello".into(),
+                diverges: false,
             }
         );
         assert_eq!(
-            assistant_text_plan("hello", "hello", true).unwrap(),
+            assistant_text_plan("hello", "hello", true),
             AssistantTextPlan {
                 suffix: String::new(),
                 finish: true,
                 final_text: "hello".into(),
+                diverges: false,
             }
         );
         assert_eq!(
-            assistant_text_plan("hello", "hel", false).unwrap(),
+            assistant_text_plan("hello", "hel", false),
             AssistantTextPlan {
                 suffix: String::new(),
                 finish: false,
                 final_text: "hello".into(),
+                diverges: false,
             }
         );
-        assert!(assistant_text_plan("hex", "hello", true).is_err());
+        // A live text the snapshot no longer extends stays as it was shown,
+        // and finishes so (#2467).
+        assert_eq!(
+            assistant_text_plan("hex", "hello", true),
+            AssistantTextPlan {
+                suffix: String::new(),
+                finish: true,
+                final_text: "hex".into(),
+                diverges: true,
+            }
+        );
     }
 
     #[test]

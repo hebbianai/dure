@@ -38,9 +38,9 @@ const profile = (
 		target: {
 			source: "ssh",
 			hostId: id,
+			...(hostId === undefined ? {} : { appHostId: hostId }),
 			remote: { host: address, port: 22, user: "dure" },
 		},
-		...(hostId === undefined ? {} : { hostId }),
 	});
 
 const read = (...profiles: DureBackendProfileSummary[]): BackendCatalog => ({
@@ -130,7 +130,7 @@ describe("the rows of Settings → Backends", () => {
 		);
 		expect(summary(moved)).toEqual([
 			["build", undefined],
-			["ssh-build", { kind: "offer", profileId: "build-box", note: "moved" }],
+			["ssh-build", { kind: "offer", profileId: "build-box", note: { reason: "moved" } }],
 		]);
 
 		const ambiguous = backendHostRows(
@@ -145,39 +145,65 @@ describe("the rows of Settings → Backends", () => {
 		expect(summary(ambiguous)).toEqual([
 			["one", undefined],
 			["two", undefined],
-			["ssh-build", { kind: "offer", profileId: "build-box", note: "ambiguous" }],
+			["ssh-build", { kind: "offer", profileId: "build-box", note: { reason: "ambiguous" } }],
 		]);
 	});
 
-	it("says where another Host has the backend's address, on the backend's own row, and offers no Set up there", () => {
+	it("offers Set up on a Host whose address another Host's backend has, and leaves that backend's row as it is", () => {
 		const twin = host("ssh-build-2", "Build box 2", "build.example.test");
-		const rows = backendHostRows(
-			[status("build")],
-			read(profile("build", "build.example.test", "ssh-build")),
-			[BUILD, twin],
-			[],
-		);
-		// One row for a Host with a backend: the backend's, which names the
-		// other Host; the other Host keeps its own.
-		expect(summary(rows)).toEqual([
+		const linked = profile("build", "build.example.test", "ssh-build");
+		const offered = {
+			kind: "offer",
+			profileId: "build-box-2",
+			note: { reason: "shared", twin: "Build box" },
+		};
+		expect(
+			summary(
+				backendHostRows([status("build")], read(linked), [BUILD, twin], []),
+			),
+		).toEqual([
 			["build", "ssh-build"],
-			["ssh-build-2", { kind: "blocked", reason: "shared", twin: "Build box" }],
+			["ssh-build-2", offered],
 		]);
-		expect(rows[0]).toMatchObject({ sharedWith: "Build box 2" });
-
-		// Until the watch lists it, the Host's own row says it.
+		// Until the watch lists it, the Host's own row waits for it.
+		expect(
+			summary(backendHostRows([], read(linked), [BUILD, twin], [])),
+		).toEqual([
+			["ssh-build", { kind: "checking" }],
+			["ssh-build-2", offered],
+		]);
+		// Set up for both, each Host has its own row.
 		expect(
 			summary(
 				backendHostRows(
-					[],
-					read(profile("build", "build.example.test", "ssh-build")),
+					[status("build"), status("build-2")],
+					read(linked, profile("build-2", "build.example.test", "ssh-build-2")),
 					[BUILD, twin],
 					[],
 				),
 			),
 		).toEqual([
-			["ssh-build", { kind: "blocked", reason: "shared", twin: "Build box 2" }],
-			["ssh-build-2", { kind: "blocked", reason: "shared", twin: "Build box" }],
+			["build", "ssh-build"],
+			["build-2", "ssh-build-2"],
+		]);
+		// One pinned before Hosts were recorded could be either's: both may
+		// set it up.
+		expect(
+			summary(
+				backendHostRows(
+					[status("old")],
+					read(profile("old", "build.example.test")),
+					[BUILD, twin],
+					[],
+				),
+			),
+		).toEqual([
+			["old", undefined],
+			[
+				"ssh-build",
+				{ ...offered, profileId: "build-box", note: { reason: "shared", twin: "Build box 2" } },
+			],
+			["ssh-build-2", offered],
 		]);
 	});
 

@@ -8,6 +8,7 @@ import {
 	isDureWireTokenV1,
 } from "@/lib/ipc/dureProtocolIdentity";
 import { asRecord as record } from "@/lib/payloadGuards";
+import { sameSshAddress } from "@/lib/ssh/sshAddress";
 import type { Project, SshHostConfig } from "@/types";
 
 const REVISION = /^sha256:[0-9a-f]{64}$/;
@@ -76,6 +77,9 @@ export function parseDureBackendRouteAuthority(
 	};
 }
 
+/** Whether both name one route, as the native client compares them: which
+ * registered Host the app shows it on is no part of that, so a link written
+ * since, or an authority an earlier version saved without one, keeps it. */
 export function sameDureBackendRouteAuthority(
 	left: DureBackendRouteAuthorityV1,
 	right: DureBackendRouteAuthorityV1,
@@ -89,6 +93,8 @@ export function sameDureBackendRouteAuthority(
 	);
 }
 
+/** Whether both name one backend profile on one computer, whichever of its
+ * registered Hosts it is linked to. */
 export function sameDureBackendRouteTarget(
 	left: BackendPresentationTarget,
 	right: BackendPresentationTarget,
@@ -98,14 +104,12 @@ export function sameDureBackendRouteTarget(
 		(left.source === "local" ||
 			(right.source === "ssh" &&
 				left.hostId === right.hostId &&
-				left.remote.host === right.remote.host &&
-				left.remote.port === right.remote.port &&
-				left.remote.user === right.remote.user))
+				sameSshAddress(left.remote, right.remote)))
 	);
 }
 
-/** Resolves one exact or uniquely coordinate-matched registered SSH host from
- * the parsed backend route. */
+/** Resolves the one registered SSH host the parsed backend route is shown on
+ * (`resolveBackendPresentationSshHost`). */
 export function resolveDureBackendSshHost(
 	authority: DureBackendRouteAuthorityV1,
 	hosts: readonly SshHostConfig[],

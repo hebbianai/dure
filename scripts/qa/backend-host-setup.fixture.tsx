@@ -10,7 +10,9 @@
 // `lingering` has that Host's row after it, a Set up and an Update the host
 // refused to let keep running, `add-host` opens Add Host, `remove-host` shows
 // the SSH sidebar, where removing build-box asks first, and `shared` has a
-// second Host at build-box's address. `pins-one` has build-box's profile pin
+// second Host at build-box's address, which has no backend of its own.
+// `shared-both` has the backend set up for that Host too, with its messages on
+// for build-box. `pins-one` has build-box's profile pin
 // no host key (#2232), `pins-many` three such profiles (one Pin again…
 // waiting on the key card, one the CLI refused, one linked to no Host), and
 // `pins-card` the corner's key card Pin again… waits on. `?lang=ko` reads it
@@ -97,6 +99,31 @@ function backend(
 	};
 }
 
+/** The consents this computer's backend keeps. */
+const CONSENTS =
+	scene === "shared-both"
+		? [
+			{
+				consent: {
+					profileId: "build-box",
+					scope: "any",
+					grantedVia: "presence",
+					grantedAtMs: FOLLOWED_AT,
+				},
+				holds: true,
+				link: {
+					phase: "reading",
+					lastReadAtMs: FOLLOWED_AT,
+					delivered: 3,
+					notDelivered: 0,
+					held: 0,
+					failuresInARow: 0,
+					lastFailure: null,
+				},
+			},
+		]
+		: [];
+
 /** The catalog entry of the profile pinned for `hostOf`, at `address`;
  * `linked` false for one added before profiles named their Host. */
 function catalogEntry(
@@ -112,9 +139,9 @@ function catalogEntry(
 		target: {
 			source: "ssh",
 			hostId: profileId,
+			...(linked ? { appHostId: hostOf.id } : {}),
 			remote: { host: address, port: hostOf.port, user: hostOf.user },
 		},
-		...(linked ? { hostId: hostOf.id } : {}),
 		missingCapabilities: [],
 		protocolSupported: true,
 	};
@@ -183,7 +210,9 @@ bridge.invoke = (cmd, args) => {
 					? []
 					: scene === "shared"
 						? [catalogEntry("build-box", build)]
-						: [
+						: scene === "shared-both"
+							? [catalogEntry("build-box", build), catalogEntry("build-box-2", TWIN)]
+							: [
 							catalogEntry("build-box", build),
 							catalogEntry("ci-runner", ci),
 							catalogEntry("mini", moved, "10.0.0.7"),
@@ -195,8 +224,8 @@ bridge.invoke = (cmd, args) => {
 						],
 		});
 	}
-	// This computer's backend keeps no consent yet: every row says messages
-	// from its agents are off.
+	// This computer's backend keeps no consent yet, but in `shared-both`: every
+	// row says messages from its agents are off.
 	if (
 		cmd === "dure_backend_request" &&
 		(args as { operation?: string } | undefined)?.operation === "client_link.consents"
@@ -207,7 +236,7 @@ bridge.invoke = (cmd, args) => {
 			backendId: "dure-local",
 			backendGeneration: "local-qa",
 			routeAuthority,
-			result: { schemaVersion: 1, asks: "presence", keyUsable: true, consents: [] },
+			result: { schemaVersion: 1, asks: "presence", keyUsable: true, consents: CONSENTS },
 		});
 	}
 	return canned(cmd, args);
@@ -221,7 +250,7 @@ function seed() {
 		sshHosts:
 			scene === "empty"
 				? [gpu, lab, laptop]
-				: scene === "shared"
+				: scene === "shared" || scene === "shared-both"
 					? [build, TWIN, gpu]
 					: scene === "page"
 						? [...hosts, ...REPLACED_ELSEWHERE]
@@ -251,6 +280,11 @@ function seed() {
 				? []
 				: scene === "shared"
 					? [backend("build-box", build, { kind: "current", version: VERSION })]
+					: scene === "shared-both"
+						? [
+							backend("build-box", build, { kind: "current", version: VERSION }),
+							backend("build-box-2", TWIN, { kind: "current", version: VERSION }),
+						]
 					: scene === "pins-many"
 						? [
 							backend("build-box", build, { kind: "notPinned", hostId: build.id }),

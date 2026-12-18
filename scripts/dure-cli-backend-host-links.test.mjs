@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
+  backendHostLinksOrNone,
   backendHostLinksSource,
   parseBackendHostLinks,
   readBackendHostLinks,
@@ -94,6 +95,24 @@ describe("the backend Host links", () => {
         ["remote-x", "ssh-x"],
         ["remote-a", "ssh-a"],
       ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("reads the links beside the command's profiles, and none from a file it can't read", () => {
+    const root = mkdtempSync(join(tmpdir(), "dure-host-links-home-"));
+    try {
+      const environment = { DURE_HOME: root };
+      expect(backendHostLinksOrNone({ environment })).toEqual(new Map());
+      writeFileSync(
+        join(root, "backend-hosts.json"),
+        backendHostLinksSource(relinkBackendHost(new Map(), "remote-a", "ssh-a")),
+        { mode: 0o600 },
+      );
+      expect(hostsOf(backendHostLinksOrNone({ environment }))).toEqual([["remote-a", "ssh-a"]]);
+      writeFileSync(join(root, "backend-hosts.json"), "a later format", { mode: 0o600 });
+      expect(backendHostLinksOrNone({ environment })).toEqual(new Map());
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

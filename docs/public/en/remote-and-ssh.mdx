@@ -30,8 +30,9 @@ If you [added a backend](/en/cli-and-automation#add-a-remote-backend) for the SS
 - These agents use the `gh` sign-in on the server, not the desktop connection described below.
 - A Claude agent in a terminal there uses Code Mode by that backend's own setting, not this computer's. Turn it on or off for that backend in **Settings → Backends**. When it is on here and off there, **New agent** offers to turn it on there. A backend too old for Code Mode starts agents without it.
 - These agents still start as on a host without a backend: forks, agents you start from your phone, SSH sessions you import or continue that no agent in Dure runs yet, and agents with a chosen account of a provider other than Claude Code or Codex.
-- So do all agents on a host that more than one backend profile reaches, or that is in Dure twice with the same address, port and user.
-- Dure finds the backend by the host's address, port and user. If you change one of them in Dure, add the backend again.
+- So do all agents on a host that more than one backend profile reaches, when none of them was set up for that host.
+- If a server is in Dure twice with the same address, port and user, set the backend up for each of the two hosts. Agents then show on the host you started them on. Until a host has its own setup, **New agent** there names what to do and starts nothing.
+- If you change a host's address, port or user in Dure, set its backend up again.
 
 ## Send files to the remote agent
 

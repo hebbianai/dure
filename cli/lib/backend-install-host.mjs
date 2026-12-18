@@ -16,15 +16,20 @@ import { comparePackageVersions } from "./package-version.mjs";
 // cleaned of control characters before it reaches a report or a terminal.
 
 const STEP_MARKER = "dure-backend-install step ";
-const INSTALL_ROOT = "$HOME/.local/share/hebbian-ide-cli";
+/** Where the install puts the program files, as the host's shell expands it. */
+export const INSTALL_ROOT = "$HOME/.local/share/hebbian-ide-cli";
+/** Where its global commands are linked. */
+export const COMMAND_FOLDER = "$HOME/.local/bin";
+/** What the name of everything the install keeps in the cache begins with. */
+export const INSTALL_CACHE = "$HOME/.cache/dure-backend-install";
+const ROLLBACK = `${INSTALL_CACHE}-rollback`;
 /** Where an install keeps what it replaced, in the host user's home. */
-export const HOST_INSTALL_BACKUP = ".cache/dure-backend-install-rollback";
-const ROLLBACK = `$HOME/${HOST_INSTALL_BACKUP}`;
+export const HOST_INSTALL_BACKUP = ROLLBACK.slice("$HOME/".length);
 /** Held while one computer installs or updates the host, so another can't
  * interleave with it. The install, its rollback and the readiness check that
  * follows each hold it, and the rollback and the check act only on the run
  * that wrote the backup, by the token the client gave it. */
-const HOST_LOCK = "$HOME/.cache/dure-backend-install.lock";
+const HOST_LOCK = `${INSTALL_CACHE}.lock`;
 const RUN_TOKEN = /^[0-9a-f]{32}$/;
 /** A tar entry the install unpacks: relative path segments, nothing the
  * host's shell would read. */
@@ -66,13 +71,13 @@ const LINUX_ARCHITECTURES = Object.freeze({
   arm64: "aarch64",
 });
 
+/** The commands `dure install --global` links into the program files. */
+export const GLOBAL_COMMANDS = Object.freeze(["dure", "dure-control-plane", "hebbian-ade", "hebbian-ide"]);
+
 /** Commands and pointers `dure install --global` replaces. The install keeps
  * what was there, so a failed activation can put it back. */
 const REPLACED_PATHS = Object.freeze([
-  "$HOME/.local/bin/dure",
-  "$HOME/.local/bin/dure-control-plane",
-  "$HOME/.local/bin/hebbian-ade",
-  "$HOME/.local/bin/hebbian-ide",
+  ...GLOBAL_COMMANDS.map((name) => `${COMMAND_FOLDER}/${name}`),
   `${INSTALL_ROOT}/current`,
   `${INSTALL_ROOT}/bin/dure`,
   `${INSTALL_ROOT}/launcher/dure.mjs`,
@@ -321,7 +326,7 @@ export const HOST_INSTALL_SCRIPT = [
   "set -eu",
   "umask 022",
   'mkdir -p "$HOME/.cache"',
-  'staging=$(mktemp -d "$HOME/.cache/dure-backend-install.XXXXXX")',
+  `staging=$(mktemp -d "${INSTALL_CACHE}.XXXXXX")`,
   'cleanup() { rm -rf "$staging"; }',
   "trap cleanup EXIT",
   'trap "exit 129" HUP INT TERM',

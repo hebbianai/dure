@@ -9,8 +9,8 @@ import { MANAGED_REHOST_RUNNING_EXIT_CODE } from "../cli/lib/managed-rehost-name
 import { CONVERSATION_RESOLVE_CAPABILITY } from "../cli/lib/conversation-holders.mjs";
 import { collectRunsCommand, formatRunsCommand, parseRunsOptions, runsCommandExitCode } from "../cli/lib/runs-command.mjs";
 import { collectRunAccountSwitch, formatRunAccountSwitch } from "../cli/lib/run-account-switch.mjs";
-import { AGENT_RUNTIME_PRESENTATION_CAPABILITY, agentRuntimePresentationRequest, currentRunPresentationPlan,
-  presentAgentRuntime, registerAgentRunInBackground } from "../cli/lib/run-presentation.mjs";
+import { AGENT_RUNTIME_PRESENTATION_CAPABILITY, agentRuntimePresentationRequest, APP_HOST_TARGET_FEATURE,
+  currentRunPresentationPlan, presentAgentRuntime, registerAgentRunInBackground, RUN_BACKGROUND_CAPABILITY } from "../cli/lib/run-presentation.mjs";
 import { canonicalNativeReceipt, request as spawnRequest, succeededNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
 import { runOf, sendBackend } from "./fixtures/send-backend.mjs";
 import { NATIVE_SESSION_RESOLVE_CAPABILITY } from "../cli/lib/run-agent-selection.mjs";
@@ -1747,6 +1747,17 @@ describe("Agents without a Run record", () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
+  it("names the app SSH Host of a remote Agent's backend to an app that reads it", () => {
+    const f = appAgentFixture();
+    const request = agentRuntimePresentationRequest({ agent: { agentId: f.agentId, name: null }, currentRuntime: f.runtime,
+      target: { state: "requested", spaceId: "s", windowLabel: "main" },
+      profile: { id: "build", transport: { kind: "ssh", host: "build.example.test", port: 22, user: "dure" } },
+      descriptor: { capabilities: [RUN_BACKGROUND_CAPABILITY],
+        capabilityFeatures: { [RUN_BACKGROUND_CAPABILITY]: [APP_HOST_TARGET_FEATURE] } },
+      loadLinks: () => new Map([["build", { profileId: "build", hostId: "ssh-build" }]]) });
+    expect(request).toMatchObject({ source: "ssh", hostId: "build", appHostId: "ssh-build", backendProfileId: "build" });
+  });
+
   it("refuses a runtime that is not stable or whose binding names another Agent", () => {
     const f = appAgentFixture();
     const options = { agent: { agentId: f.agentId, name: null }, target: { state: "requested", spaceId: "s", windowLabel: "main" },
@@ -2359,7 +2370,7 @@ describe("Chat Agents", () => {
     expect(report.recovery.relaunched).toBeUndefined();
     expect(runsCommandExitCode(report)).toBe(2);
     const text = formatRunsCommand(report);
-    expect(text).toContain("This backend cannot relaunch a Chat Agent whose provider ended. Update Dure on the backend's host");
+    expect(text).toContain("This backend cannot relaunch a Chat Agent whose provider ended. Update Dure on that host");
     expect(text).not.toContain("nothing was restarted.\n");
     expect(text).toContain(`Retry after checking status: dure runs resume ${f.entry.name} --confirm-restart`);
   });

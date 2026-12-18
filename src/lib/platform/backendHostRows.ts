@@ -10,6 +10,7 @@ import {
 } from "@/lib/agents/agentName";
 import {
 	type DureBackendProfileSummary,
+	type HostBackend,
 	hostBackend,
 	sshHostOfProfile,
 } from "@/lib/ipc/dureBackendProfiles";
@@ -37,22 +38,26 @@ export type BackendCatalog =
 			readonly profiles: readonly DureBackendProfileSummary[];
 	  };
 
-/** A Host row's offer: Set up as backend profile `profileId`, saying when
- * the Host's backend was set up for its earlier address, or when several
- * profiles reach it and none was chosen; no Set up, and why, also where
- * another Host has its backend's address; or its backend is there and its
- * state not read yet. A Host that signs in with a password
- * can't have one: only this app holds the password, and the CLI and this
- * computer's backend reach a Host's backend without the app. */
+/** What a Host whose backend must be set up again, or here too, is told: it
+ * was set up for the Host's earlier address; several profiles reach it and
+ * none was chosen; or the backend there isn't set up for this Host, and
+ * `twin`, another Host, has the same address. */
+export type HostSetupNote =
+	| { readonly reason: "moved" | "ambiguous" }
+	| { readonly reason: "shared"; readonly twin: string };
+
+/** A Host row's offer: Set up as backend profile `profileId`, with what it is
+ * told first; no Set up, and why; or its backend is there and its state not
+ * read yet. A Host that signs in with a password can't have one: only this
+ * app holds the password, and the CLI and this computer's backend reach a
+ * Host's backend without the app. */
 export type HostSetup =
 	| {
 			readonly kind: "offer";
 			readonly profileId: string;
-			readonly note?: "moved" | "ambiguous";
+			readonly note?: HostSetupNote;
 	  }
 	| { readonly kind: "blocked"; readonly reason: "password" | "unreadable" }
-	/** Its backend dials an address another registered Host, `twin`, has. */
-	| { readonly kind: "blocked"; readonly reason: "shared"; readonly twin: string }
 	| { readonly kind: "checking" };
 
 export type BackendHostRow =
@@ -61,9 +66,6 @@ export type BackendHostRow =
 			readonly backend: BackendStatus;
 			/** The registered Host it is the backend of, if any. */
 			readonly host: SshHostConfig | undefined;
-			/** The other registered Host at its address, whose name the row
-			 * gives: its agents can't be shown on one Host. */
-			readonly sharedWith?: string;
 	  }
 	| {
 			readonly kind: "host";
@@ -84,26 +86,27 @@ export function backendHostRows(
 	const profiles = catalog.kind === "read" ? catalog.profiles : [];
 	const backendOf = (host: SshHostConfig) =>
 		hostBackend(host.id, profiles, hosts);
-	const nameOf = (hostId: string) =>
-		hosts.find(({ id }) => id === hostId)?.name ?? hostId;
+	const noteOf = (backend: HostBackend): HostSetupNote | undefined => {
+		switch (backend.kind) {
+			case "moved":
+			case "ambiguous":
+				return { reason: backend.kind };
+			case "shared": {
+				const twin = hosts.find(({ id }) => id === backend.twinHostId);
+				return { reason: "shared", twin: twin?.name ?? backend.twinHostId };
+			}
+			default:
+				return undefined;
+		}
+	};
 	const backendRows = backendsByAttention(backends).map(
 		(backend): BackendHostRow => {
 			const profile = profiles.find(({ id }) => id === backend.profileId);
 			const host = profile && sshHostOfProfile(profile, profiles, hosts);
-			const answer = host && backendOf(host);
-			// A Host with a backend has one row: the backend's, also where
-			// another Host has its address.
-			if (answer?.kind === "shared" && answer.pinned)
-				return {
-					kind: "backend",
-					backend,
-					host,
-					sharedWith: nameOf(answer.twinHostId),
-				};
 			return {
 				kind: "backend",
 				backend,
-				host: answer?.kind === "one" ? host : undefined,
+				host: host && backendOf(host).kind === "one" ? host : undefined,
 			};
 		},
 	);
@@ -125,16 +128,6 @@ export function backendHostRows(
 			if (catalog.kind === "unreadable")
 				return [row(host, { kind: "blocked", reason: "unreadable" })];
 			const backend = backendOf(host);
-			if (backend.kind === "shared")
-				return backend.pinned && listed.has(backend.profileId)
-					? []
-					: [
-							row(host, {
-								kind: "blocked",
-								reason: "shared",
-								twin: nameOf(backend.twinHostId),
-							}),
-						];
 			if (backend.kind === "one")
 				return listed.has(backend.profileId)
 					? []
@@ -148,12 +141,9 @@ export function backendHostRows(
 				taken,
 			);
 			taken.push(profileId);
+			const note = noteOf(backend);
 			return [
-				row(host, {
-					kind: "offer",
-					profileId,
-					...(backend.kind === "none" ? {} : { note: backend.kind }),
-				}),
+				row(host, { kind: "offer", profileId, ...(note && { note }) }),
 			];
 		});
 	return [...backendRows, ...hostRows];

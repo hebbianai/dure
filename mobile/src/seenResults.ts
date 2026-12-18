@@ -33,6 +33,8 @@
 
 import { queueKey } from "./chatQueue";
 import {
+	dismissedAtKey,
+	dismissedTurnKey,
 	type FinishedCard,
 	RECENTLY_FINISHED_WINDOW_MS,
 	type SeenResults,
@@ -63,19 +65,29 @@ export interface AgentScreen {
 	};
 }
 
+/** An agent's key where it is not its conversation's: one on a full Host's
+ * account (`heldAgentKey`), by the hub and session its screen came from. */
+type HeldAgent = (hubId: string, sessionId: string) => string | undefined;
+
 /** The card key (`FinishedCard.key`) of the agent `screen` shows, if it
  * shows one from a computer: a server's session has no card. */
-export function agentOnScreen(screen: AgentScreen): string | undefined {
+export function agentOnScreen(
+	screen: AgentScreen,
+	heldAgent: HeldAgent = () => undefined,
+): string | undefined {
 	const { source, session } = screen;
 	if (screen.kind !== "terminal" && screen.kind !== "agent-chat")
 		return undefined;
 	if (source?.kind !== "hub" || source.boxId === undefined || !session)
 		return undefined;
-	return queueKey(
-		source.id,
-		source.boxId,
-		session.workspace_id,
-		session.session_id,
+	return (
+		heldAgent(source.id, session.session_id) ??
+		queueKey(
+			source.id,
+			source.boxId,
+			session.workspace_id,
+			session.session_id,
+		)
 	);
 }
 
@@ -112,7 +124,8 @@ export interface SeenResultsRecord {
 
 /** The record this phone keeps in `storage`, following whether `page` is
  * shown. `onSee` hears each agent whose results the person saw or dismissed,
- * by card key, so its computer can be told (`sharedReadMarks.ts`). */
+ * by card key, so its computer can be told (`sharedReadMarks.ts`). `heldAgent`
+ * names the agents on a full Host's account. */
 export function createSeenResults(
 	storage: Pick<Storage, "getItem" | "setItem"> = localStorage,
 	now: () => number = Date.now,
@@ -121,6 +134,7 @@ export function createSeenResults(
 		"visibilityState" | "addEventListener" | "removeEventListener"
 	> = document,
 	onSee: (key: string) => void = () => undefined,
+	heldAgent?: HeldAgent,
 ): SeenResultsRecord {
 	/** The agent whose screen was up at the last look. */
 	let watching: string | undefined;
@@ -149,8 +163,7 @@ export function createSeenResults(
 			return held;
 		}
 	};
-	const see = (key: string, at: number) => {
-		onSee(key);
+	const keep = (key: string, at: number) => {
 		const seen = read();
 		if (seenResult(seen, key, at)) return;
 		const cutoff = now() - RECENTLY_FINISHED_WINDOW_MS;
@@ -169,6 +182,10 @@ export function createSeenResults(
 		} catch {
 			held = next;
 		}
+	};
+	const see = (key: string, at: number) => {
+		onSee(key);
+		keep(key, at);
 	};
 	/** The agent on screen is seen up to now, while the app is shown and
 	 * has settled on it. */
@@ -191,7 +208,7 @@ export function createSeenResults(
 		look(screen, opening) {
 			const next =
 				opening === undefined || opening === screen.session?.session_id
-					? agentOnScreen(screen)
+					? agentOnScreen(screen, heldAgent)
 					: undefined;
 			if (next !== watching) {
 				watch();
@@ -201,8 +218,16 @@ export function createSeenResults(
 			watch();
 		},
 		dismiss(card) {
-			if (card.view.activityAt !== undefined)
-				see(card.key, card.view.activityAt);
+			const { activityAt, read } = card.view;
+			if (activityAt === undefined) return;
+			if (!read) {
+				see(card.key, activityAt);
+				return;
+			}
+			// By its turn, where its backend counts them (`seenHere`).
+			onSee(card.key);
+			keep(dismissedTurnKey(card.key, read), now());
+			keep(dismissedAtKey(card.key), activityAt);
 		},
 		dispose() {
 			page.removeEventListener("visibilitychange", visibility);

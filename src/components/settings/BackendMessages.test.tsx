@@ -76,12 +76,14 @@ const given = {
 function show(
 	read: ClientLinkConsentsV1 | ClientLinkConsentsRead,
 	shown: BackendStatus = backend,
+	onFor?: string,
 ) {
 	const onChanged = vi.fn(async () => {});
 	render(
 		<BackendMessages
 			backend={shown}
 			read={"kind" in read ? read : { kind: "read", consents: read }}
+			onFor={onFor}
 			onChanged={onChanged}
 		/>,
 	);
@@ -110,6 +112,22 @@ afterEach(() => {
 });
 
 describe("BackendMessages", () => {
+	it("says which Host of the same backend has its messages on, and offers no second turn on", () => {
+		show(consents("presence"), backend, "Build box");
+		const line = document.querySelector("[data-backend-messages]");
+		expect(line?.textContent).toBe(
+			"Messages from this backend are on for Build box. To turn them on here, turn them off there first.",
+		);
+		expect(line?.querySelector(".whitespace-nowrap")?.textContent).toBe("Build box");
+		expect(screen.queryByRole("button")).toBeNull();
+		cleanup();
+		// A consent of its own that lapsed can still be taken back.
+		show(consents("presence", [{ ...given, holds: false }]), backend, "Build box");
+		expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual([
+			t("settings.backends.messages.turnOff"),
+		]);
+	});
+
 	it("says when agents there can't message yours, and offers to turn it on", () => {
 		show(consents("presence"));
 		expect(screen.getByText(t("settings.backends.messages.off"))).toBeTruthy();

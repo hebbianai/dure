@@ -26,11 +26,13 @@ Browser guide owns discovery, recovery, and returning control to the pane.
 `dure whoami --json` returns the current registry identity and its `source`.
 In a Chat agent's tool shell it is the Agent the backend names there
 (`DURE_AGENT_ID`, source `caller_agent`). Otherwise an explicit managed
-Session must have exactly one registry owner; missing or ambiguous owners fail
-instead of selecting another agent from the same folder. Outside a managed
-Session and a Chat tool shell, `--agent NAME` can select a target explicitly.
-The working-directory fallback requires one agent in the nearest matching
-worktree.
+Session must have exactly one registry owner. An agent the registry does not
+have, such as a headless `dure run --runtime chat`, is named by the Run that
+started it on this computer's backend, and fields no record gives are null.
+Missing or ambiguous owners fail instead of selecting another agent from the
+same folder. Outside a managed Session and a Chat tool shell, `--agent NAME` can
+select a target explicitly. The working-directory fallback requires one agent in
+the nearest matching worktree.
 `dure logs --help` explains scrollback reads and works without a running app.
 
 ```sh
@@ -1404,13 +1406,13 @@ takes `--track` the same way, through the backend the app's list places it on.
 Every `dure send` starts terminal and chat input with a header the CLI builds
 from the Agent it runs for: `[dure send · from AGENT]` in an Agent's managed
 Session or a Chat agent's tool shell, `[dure send · unregistered]` otherwise.
-AGENT is the name the app's Agent list shows or, where no app lists Agents, the
-name of the Run that started the Agent, when its backend has one. There is no way
-to turn it off. `--from NAME` adds a self-chosen ` · label NAME` inside it, for
-example when a script or a bot on another machine sends on someone's behalf. A
-`--track` message carries the header as its title and keeps its body exact. A
-provider command such as `/compact`, input whose first word is `/name`, is sent
-without the header and cannot take `--from`.
+AGENT is the name the app's Agent list shows or, for an Agent the list does not
+have, the name of the Run that started it, when this computer's backend has one.
+There is no way to turn it off. `--from NAME` adds a self-chosen ` · label NAME`
+inside it, for example when a script or a bot on another machine sends on
+someone's behalf. A `--track` message carries the header as its title and keeps
+its body exact. A provider command such as `/compact`, input whose first word is
+`/name`, is sent without the header and cannot take `--from`.
 
 A current backend also records who sent a `--track` message: the Agent the
 backend resolves from the Session the CLI runs in, and the `--from` label apart

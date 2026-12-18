@@ -176,6 +176,17 @@ describe("hubListing", () => {
     });
   });
 
+  /** By these the Host's own hub's rows are listed once (#2247). A read that
+   *  failed names no box, and takes none back. */
+  it("keeps the account the computer reached each box as", () => {
+    const boxes = [{ box_id: "ssh:build", user: "dev", host_key_fingerprints: ["SHA256:key"] }];
+    const sessions = [{ session_id: "agent-1", box_id: "this-laptop", runs_on: "ssh:build" }] as HubProbe["sessions"];
+    const named = hubListing(hub(), probe({ sessions, boxes }));
+    expect(named.boxes).toEqual(boxes);
+    expect(hubListing(hub(), probe({ sessions }), named).boxes).toEqual(boxes);
+    expect(hubListing(hub(), probe(), named).boxes).toBeUndefined();
+  });
+
   it("keeps the newest phone feature the computer serves when this phone shows less", () => {
     expect(hubListing(hub(), probe({ newer_phone_feature: 2 })).newerPhoneFeature).toBe(2);
   });

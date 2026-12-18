@@ -110,7 +110,20 @@ describe("backendStatus", () => {
 			).toEqual({ profileId: "vm", remote: REMOTE, kind: "notPinned", hostId: null });
 		}
 		expect(
-			backendStatus(observed({ state: "notPinned" }, { hostId: "ssh-vm" }), APP),
+			backendStatus(
+				observed(
+					{ state: "notPinned" },
+					{
+						target: {
+							source: "ssh",
+							hostId: "vm",
+							appHostId: "ssh-vm",
+							remote: { host: "vm.example.test", port: 22, user: "dure" },
+						},
+					},
+				),
+				APP,
+			),
 		).toEqual({ profileId: "vm", remote: REMOTE, kind: "notPinned", hostId: "ssh-vm" });
 		// Pinned by itself after an update elsewhere, then left pinning no key:
 		// what it was updated to says nothing now.

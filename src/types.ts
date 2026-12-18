@@ -250,6 +250,10 @@ export interface Agent {
   name: string;
   /** IDE-owned label only; never changes worktree, branch, or runtime identity. */
   displayName?: string;
+  /** The title quick dispatch made up for the agent. While `displayName` is
+   * this one, Dure wrote it, not a person (`agentNameGiven.ts`). Absent where
+   * none was suggested, and for one stored before Dure recorded it. */
+  suggestedName?: string;
   /** Whether the Run that started this Agent was given `name` (`dure run
    * --name`, a lead naming its worker), as its backend's Run catalog says
    * (`agentRunNameRuntime.ts`). A given name titles the Agent ahead of its

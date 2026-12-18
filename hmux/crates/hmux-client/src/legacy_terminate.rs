@@ -1116,16 +1116,36 @@ pub fn local_process_exit_finished(process_id: u32) -> io::Result<bool> {
     process_exit_finished(process)
 }
 
+/// What a read-only census found of a provider generation and its POSIX
+/// session.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ProviderSessionCensus {
+    /// The exact provider generation and every member of its session are gone.
+    Empty,
+    /// The exact provider generation still runs.
+    ProviderLive,
+    /// This member of the provider's session has not finished its exit.
+    MemberLive(u32),
+}
+
 /// Proves that the exact provider generation is gone and its entire POSIX
 /// session is empty across two complete process-table snapshots.
-///
-/// This is the read-only counterpart to the census used by legacy
-/// termination. A member that has not finished its exit, including one whose
-/// state cannot be read, or an incomplete census is not absence.
 pub(crate) fn provider_process_session_is_stably_empty(
     provider: &ProcessDescriptor,
 ) -> Result<bool, ClientError> {
-    provider_process_session_is_stably_empty_with(
+    Ok(provider_process_session_census(provider)? == ProviderSessionCensus::Empty)
+}
+
+/// The read-only counterpart to the census used by legacy termination, and
+/// the rule the managed stop broker applies before it retires a Ready
+/// generation whose Host cannot answer. A member that has not finished its
+/// exit, including one whose state cannot be read, is live; an incomplete
+/// census is an error, never absence. A process the provider started in a
+/// session of its own is outside this census on every platform.
+pub(crate) fn provider_process_session_census(
+    provider: &ProcessDescriptor,
+) -> Result<ProviderSessionCensus, ClientError> {
+    provider_process_session_census_with(
         provider,
         probe_local_process_generation,
         session_members,
@@ -1133,30 +1153,30 @@ pub(crate) fn provider_process_session_is_stably_empty(
     )
 }
 
-fn provider_process_session_is_stably_empty_with(
+fn provider_process_session_census_with(
     provider: &ProcessDescriptor,
     mut probe: impl FnMut(&ProcessDescriptor) -> Result<LocalProcessGenerationStatus, ClientError>,
     mut session_members: impl FnMut(libc::pid_t) -> io::Result<Vec<libc::pid_t>>,
     mut exit_finished: impl FnMut(libc::pid_t) -> io::Result<bool>,
-) -> Result<bool, ClientError> {
+) -> Result<ProviderSessionCensus, ClientError> {
     let leader = checked_process_id(provider.process_id)?;
     for snapshot in 0..REQUIRED_EMPTY_SNAPSHOTS {
         if probe(provider)? != LocalProcessGenerationStatus::Absent {
-            return Ok(false);
+            return Ok(ProviderSessionCensus::ProviderLive);
         }
         let members = session_members(leader)
             .map_err(|error| verification_refused("provider process session", error))?;
-        if members
+        if let Some(member) = members
             .into_iter()
-            .any(|member| !exit_finished(member).unwrap_or(false))
+            .find(|&member| !exit_finished(member).unwrap_or(false))
         {
-            return Ok(false);
+            return Ok(ProviderSessionCensus::MemberLive(member.unsigned_abs()));
         }
         if snapshot + 1 < REQUIRED_EMPTY_SNAPSHOTS {
             thread::sleep(PROCESS_STATE_POLL_INTERVAL);
         }
     }
-    Ok(true)
+    Ok(ProviderSessionCensus::Empty)
 }
 
 /// Read-only retirement proof for a process launched as a POSIX session leader.
@@ -1703,7 +1723,8 @@ mod tests {
 
     /// The census behind a stop that cannot reach its Host proves absence
     /// only from complete readings. A session it cannot read, or a member that
-    /// vanishes before its exit state is read, never reads as gone.
+    /// vanishes before its exit state is read, never reads as gone, and it
+    /// names what it found still able to act.
     #[test]
     fn an_unreadable_provider_session_census_is_never_absence() {
         let provider = ProcessDescriptor {
@@ -1713,7 +1734,7 @@ mod tests {
         let absent = |_: &ProcessDescriptor| Ok(LocalProcessGenerationStatus::Absent);
         for error in [libc::EPERM, libc::EIO] {
             assert!(
-                provider_process_session_is_stably_empty_with(
+                provider_process_session_census_with(
                     &provider,
                     absent,
                     |_| Err(io::Error::from_raw_os_error(error)),
@@ -1723,18 +1744,30 @@ mod tests {
                 "a census that fails with {error} proves nothing"
             );
         }
-        assert!(
-            !provider_process_session_is_stably_empty_with(
+        assert_eq!(
+            provider_process_session_census_with(
                 &provider,
                 absent,
                 |_| Ok(vec![4243]),
                 |_| Err(io::Error::from_raw_os_error(libc::ESRCH)),
             )
             .unwrap(),
+            ProviderSessionCensus::MemberLive(4243),
             "a member whose exit state vanished mid-read still counts"
         );
+        assert_eq!(
+            provider_process_session_census_with(
+                &provider,
+                |_| Ok(LocalProcessGenerationStatus::Live),
+                |_| Ok(Vec::new()),
+                |_| Ok(true),
+            )
+            .unwrap(),
+            ProviderSessionCensus::ProviderLive,
+            "a live provider generation is named before its session"
+        );
         assert!(
-            provider_process_session_is_stably_empty_with(
+            provider_process_session_census_with(
                 &provider,
                 |_| Err(ClientError::transport(
                     "probe_failed",
@@ -1746,14 +1779,15 @@ mod tests {
             .is_err(),
             "an unreadable provider generation proves nothing"
         );
-        assert!(
-            provider_process_session_is_stably_empty_with(
+        assert_eq!(
+            provider_process_session_census_with(
                 &provider,
                 absent,
                 |_| Ok(vec![4243]),
                 |_| Ok(true),
             )
             .unwrap(),
+            ProviderSessionCensus::Empty,
             "members that only wait to be reaped cannot act"
         );
     }

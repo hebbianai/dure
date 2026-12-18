@@ -1313,31 +1313,66 @@
 
 /* Chat pane running-state shimmer — state carried by light moving through
    the verb text, not by spinners or pulsing dots. Chartered by SOUL §5.3's
-   live-work carve-out: at most one quiet text-shimmer per pane while an agent
-   is actually working. Reduced motion collapses it to static muted text.
-   textShimmer.ts moves the light, and says why that is not an animation. */
+   live-work carve-out: one quiet text-shimmer while an agent is actually
+   working, in the pane in focus or the one conversation outside a pane; in
+   other panes the line is still, muted text (text-shimmer.tsx says why).
+   Reduced motion collapses it to the same.
+
+   A soft-edged window crosses the muted text, and the brighter copy inside it
+   moves back by the same distance. The copy therefore stays exactly on the
+   text, and only the light travels. Both moves are transforms, which the
+   compositor makes by itself: WebKit can't do that for a moving background or
+   mask, and an animation that needs the main thread wakes every breathing
+   status dot of the window each time it moves (#1599).
+
+   Both layers are as wide as the text, so their percentages cancel out. */
 .chat-shimmer {
-    background-image: linear-gradient(
-        100deg,
-        var(--muted-foreground) 42%,
-        var(--foreground) 50%,
-        var(--muted-foreground) 58%
-    );
-    background-position: 130% 0;
-    background-size: 220% 100%;
-    -webkit-background-clip: text;
-    background-clip: text;
-    color: transparent;
+    position: relative;
+    /* Keeps the passing window out of the scrollable area. */
+    contain: paint;
+    color: var(--muted-foreground);
 }
+.chat-shimmer-light,
+.chat-shimmer-light > span {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    padding: inherit;
+    text-overflow: inherit;
+}
+.chat-shimmer-light {
+    pointer-events: none;
+    mask-image: linear-gradient(100deg, transparent 32.5%, black 50%, transparent 67.5%);
+    animation: chat-shimmer-window 2.4s linear infinite;
+}
+.chat-shimmer-light > span {
+    color: var(--foreground);
+    /* Drawn over the muted text, its usual weight would make the lit letters
+       look bolder. */
+    -webkit-font-smoothing: antialiased;
+    animation: chat-shimmer-copy 2.4s linear infinite;
+}
+.chat-shimmer-light > span::before {
+    content: attr(data-text);
+}
+@keyframes chat-shimmer-window {
+    from { transform: translateX(-96%); }
+    to { transform: translateX(96%); }
+}
+@keyframes chat-shimmer-copy {
+    from { transform: translateX(96%); }
+    to { transform: translateX(-96%); }
+}
+[role="tabpanel"][aria-hidden="true"] .chat-shimmer-light,
+[role="tabpanel"][aria-hidden="true"] .chat-shimmer-light > span,
 [role="tabpanel"][aria-hidden="true"] .dure-loader > i > span,
 [role="tabpanel"][aria-hidden="true"] .agent-status-dot,
 [role="tabpanel"][aria-hidden="true"] .agent-status-dot::after {
     animation-play-state: paused;
 }
 @media (prefers-reduced-motion: reduce) {
-    .chat-shimmer {
-        background-image: none;
-        color: var(--muted-foreground);
+    .chat-shimmer-light {
+        display: none;
     }
 }
 

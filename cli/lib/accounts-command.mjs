@@ -1,7 +1,8 @@
 import { homedir } from "node:os";
 import { REMOVABLE_PROVIDERS, removeAccount, removeGuidance } from "./accounts-remove.mjs";
-import { addAccount, processInterrupt, requestRegistration, SIGN_IN_ID, signInGuidance,
+import { addAccount, requestRegistration, SIGN_IN_ID, signInGuidance,
   terminalCodeReader, validAnswer, validProfileDirectory, validSignInName } from "./accounts-sign-in.mjs";
+import { processInterrupt } from "./process-interrupt.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
@@ -88,7 +89,8 @@ function signInLines(providerId, directory) {
     ...(provider?.configEnv && login ? [`  ${provider.configEnv}=${path} ${login}`] : [])];
 }
 
-function registerGuidance({ remoteCode }, { providerId, directory }, backendId) {
+function registerGuidance({ remoteCode }, { providerId, directory }, profile) {
+  const backendId = profile?.id;
   // Its own sign-in would sign the person's own login in, not the folder's.
   if (remoteCode === "provider_credential_profile_unavailable" && PROVIDERS[providerId]?.accountsThroughDure) {
     return `Directory ${directory} is not ready on backend ${backendId}. Sign it in with Dure, which ` +
@@ -167,8 +169,8 @@ const ACTIONS = {
       return { directory, signInId, code };
     },
     failure: ({ providerId }) => `Could not sign ${providerId} in`,
-    guidance: (failure, subject, backendId) =>
-      signInGuidance(failure, subject, backendId) ?? registerGuidance(failure, subject, backendId),
+    guidance: (failure, subject, profile) =>
+      signInGuidance(failure, subject, profile) ?? registerGuidance(failure, subject, profile),
   },
   list: {
     options: ["--backend"], providerRequired: false, fields: () => ({}), run: listAccounts,
@@ -249,7 +251,7 @@ export async function runAccountsCommand(args, {
   // backend chose for it.
   const refuse = (failure, subject = command) => {
     const profile = backend?.profile;
-    const guidance = action.guidance?.(failure, subject, profile?.id);
+    const guidance = action.guidance?.(failure, subject, profile);
     if (command.json) {
       output(JSON.stringify({ schemaVersion: 1, kind: "dure.accounts.error", action: command.action,
         complete: false, error: { ...failure, ...(profile ? { profileId: profile.id } : {}),
