@@ -7,14 +7,13 @@ use dure_app::{AgentIdV1, AgentMuteV1, AgentMuteWriteV1, DomainStoreErrorV1};
 use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection};
 
 use crate::SqliteDomainStore;
-use crate::agent_read_marks::PRESENT_AGENT;
+use crate::agent_runtime_removal::PRESENT_AGENT;
 use crate::error::{corrupt_identifier, map_sqlx};
 
 pub(crate) const CREATE_MUTES: &str = r#"
 CREATE TABLE IF NOT EXISTS agent_mutes (
     agent_id TEXT PRIMARY KEY NOT NULL REFERENCES agents(agent_id) ON DELETE CASCADE,
-    muted INTEGER NOT NULL CHECK (muted IN (0, 1)),
-    set_at_ms INTEGER NOT NULL CHECK (set_at_ms >= 0)
+    muted INTEGER NOT NULL CHECK (muted IN (0, 1))
 )
 "#;
 
@@ -53,7 +52,7 @@ impl SqliteDomainStore {
             .collect()
     }
 
-    /// Sets `mute` at `at_ms`. An `initial` one, which a client kept from
+    /// Sets `mute`. An `initial` one, which a client kept from
     /// before, sets nothing for an Agent that has a row: somebody has decided
     /// since. But between two of those the mute wins. An Agent this store does
     /// not know, or whose removal finished, is refused as not found.
@@ -61,15 +60,8 @@ impl SqliteDomainStore {
         &self,
         mute: &AgentMuteV1,
         initial: bool,
-        at_ms: i64,
     ) -> Result<AgentMuteWriteV1, DomainStoreErrorV1> {
         const OPERATION: &str = "set_agent_mute";
-        if at_ms < 0 {
-            return Err(DomainStoreErrorV1::InvalidRecord {
-                field: "atMs",
-                reason: "must be nonnegative".into(),
-            });
-        }
         let mut transaction = self.begin_immediate_with_retry(OPERATION).await?;
         let present: bool = sqlx::query_scalar(PRESENT_AGENT)
             .bind(mute.agent_id.as_str())
@@ -97,13 +89,11 @@ impl SqliteDomainStore {
         let changed = held.unwrap_or(false) != muted;
         if changed || (held.is_none() && !initial) {
             sqlx::query(
-                "INSERT INTO agent_mutes (agent_id, muted, set_at_ms) VALUES (?1, ?2, ?3) \
-                ON CONFLICT(agent_id) DO UPDATE SET muted = excluded.muted, \
-                set_at_ms = excluded.set_at_ms",
+                "INSERT INTO agent_mutes (agent_id, muted) VALUES (?1, ?2) \
+                ON CONFLICT(agent_id) DO UPDATE SET muted = excluded.muted",
             )
             .bind(mute.agent_id.as_str())
             .bind(muted)
-            .bind(at_ms)
             .execute(&mut *transaction)
             .await
             .map_err(|error| map_sqlx(OPERATION, error))?;

@@ -1496,6 +1496,7 @@ async fn fixture_with_source_launch_authority(
         workspace_acquirer: Arc::new(workspace_git::GitWorkspaceAcquirer::default()),
         pull_requests: crate::pull_requests::PullRequestService::on_path(),
         hmux_identity,
+        agent_mutes: crate::agent_mute::AgentMutes::new(Arc::clone(&store)),
         store,
         credential_profiles,
         structured_runtimes: Arc::new(
@@ -1509,7 +1510,6 @@ async fn fixture_with_source_launch_authority(
         agent_runtime_changes: crate::agent_runtime_changes::topic(),
         agent_manager_changes: crate::agent_manager::changes_topic(),
         agent_read_changes: crate::agent_read::changes_topic(),
-        agent_mute_changes: crate::agent_mute::changes_topic(),
         client_outbox: crate::client_outbox::OutboxRuntime::default(),
         agent_runtime_recovery_wake: Notify::new(),
         native_recovery_watches: Default::default(),
@@ -1796,6 +1796,7 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         workspace_acquirer: Arc::new(workspace_git::GitWorkspaceAcquirer::default()),
         pull_requests: crate::pull_requests::PullRequestService::on_path(),
         hmux_identity: state.hmux_identity.clone(),
+        agent_mutes: crate::agent_mute::AgentMutes::new(Arc::clone(&store)),
         store,
         credential_profiles,
         structured_runtimes: Arc::new(
@@ -1809,7 +1810,6 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         agent_runtime_changes: crate::agent_runtime_changes::topic(),
         agent_manager_changes: crate::agent_manager::changes_topic(),
         agent_read_changes: crate::agent_read::changes_topic(),
-        agent_mute_changes: crate::agent_mute::changes_topic(),
         client_outbox: crate::client_outbox::OutboxRuntime::default(),
         agent_runtime_recovery_wake: Notify::new(),
         native_recovery_watches: Default::default(),

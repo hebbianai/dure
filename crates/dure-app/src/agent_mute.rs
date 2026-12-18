@@ -18,15 +18,15 @@
 //! A mute keeps alerts quiet and nothing else: the Agent still shows that it
 //! needs the person.
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::AgentIdV1;
 
 pub const AGENT_MUTE_SCHEMA_VERSION_V1: u16 = 1;
 
 /// Whether one Agent is muted, as the person last set it.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AgentMuteV1 {
     pub agent_id: AgentIdV1,
     pub muted: bool,

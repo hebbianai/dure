@@ -739,6 +739,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
         remote_inboxes: Arc::new(crate::client_link::SshInboxes {
             config: profile_dialing,
         }),
+        agent_mutes: crate::agent_mute::AgentMutes::new(Arc::clone(&store)),
         store,
         credential_profiles,
         structured_runtimes,
@@ -750,7 +751,6 @@ pub async fn prepare_with_agent_conversation_runtimes(
         agent_runtime_changes: crate::agent_runtime_changes::topic(),
         agent_manager_changes: crate::agent_manager::changes_topic(),
         agent_read_changes: crate::agent_read::changes_topic(),
-        agent_mute_changes: crate::agent_mute::changes_topic(),
         client_outbox: crate::client_outbox::OutboxRuntime::default(),
         agent_runtime_recovery_wake: Notify::new(),
         native_recovery_watches: Default::default(),

@@ -76,7 +76,7 @@ async fn the_last_change_holds_and_a_repeated_one_changes_nothing() {
     assert!(held(&store).await.is_empty());
     for (muted, changed) in [(true, true), (true, false), (false, true), (true, true)] {
         let written = store
-            .set_agent_mute(&mute("agent-a", muted), NOW, 10)
+            .set_agent_mute(&mute("agent-a", muted), NOW)
             .await
             .unwrap();
         assert_eq!(
@@ -100,7 +100,7 @@ async fn a_mute_a_client_kept_never_brings_back_one_that_was_lifted() {
     let store = store(&root).await;
     let set = async |muted, initial| {
         let written = store
-            .set_agent_mute(&mute("agent-a", muted), initial, 10)
+            .set_agent_mute(&mute("agent-a", muted), initial)
             .await
             .unwrap();
         (written.mute.muted, written.changed)
@@ -121,12 +121,12 @@ async fn a_mute_lifted_before_any_was_known_stays_lifted() {
     let root = TempDir::new().unwrap();
     let store = store(&root).await;
     let lifted = store
-        .set_agent_mute(&mute("agent-a", false), NOW, 10)
+        .set_agent_mute(&mute("agent-a", false), NOW)
         .await
         .unwrap();
     assert!(!lifted.changed);
     let kept = store
-        .set_agent_mute(&mute("agent-a", true), INITIAL, 20)
+        .set_agent_mute(&mute("agent-a", true), INITIAL)
         .await
         .unwrap();
     assert!(!kept.mute.muted);
@@ -141,7 +141,7 @@ async fn of_two_kept_choices_the_mute_wins() {
         let store = store(&root).await;
         for muted in order {
             store
-                .set_agent_mute(&mute("agent-a", muted), INITIAL, 10)
+                .set_agent_mute(&mute("agent-a", muted), INITIAL)
                 .await
                 .unwrap();
         }
@@ -154,10 +154,7 @@ async fn a_finished_removal_deletes_the_agents_mute_and_takes_none_after() {
     let root = TempDir::new().unwrap();
     let store = store(&root).await;
     for id in ["agent-a", "agent-b"] {
-        store
-            .set_agent_mute(&mute(id, true), NOW, 10)
-            .await
-            .unwrap();
+        store.set_agent_mute(&mute(id, true), NOW).await.unwrap();
     }
     // The stopped close a removal leaves before its cleanup finishes; this
     // test reads no more of its record than whether it finished.
@@ -169,6 +166,13 @@ async fn a_finished_removal_deletes_the_agents_mute_and_takes_none_after() {
     .execute(&store.pool)
     .await
     .unwrap();
+    // Under way, the Agent is still the person's to mute.
+    let lifted = store.set_agent_mute(&mute("agent-a", false), NOW).await;
+    assert!(lifted.unwrap().changed);
+    store
+        .set_agent_mute(&mute("agent-a", true), NOW)
+        .await
+        .unwrap();
     let operation = OperationIdV1::new("remove-a").unwrap();
     store
         .finish_agent_runtime_removal(&operation, 30)
@@ -177,7 +181,7 @@ async fn a_finished_removal_deletes_the_agents_mute_and_takes_none_after() {
     assert_eq!(held(&store).await, [mute("agent-b", true)]);
     for id in ["agent-a", "agent-unknown"] {
         assert!(matches!(
-            store.set_agent_mute(&mute(id, true), NOW, 40).await,
+            store.set_agent_mute(&mute(id, true), NOW).await,
             Err(DomainStoreErrorV1::NotFound { .. })
         ));
     }
@@ -209,7 +213,7 @@ async fn schema_eighty_three_gains_mutes() {
         CURRENT_STORE_SCHEMA_VERSION
     );
     let written = migrated
-        .set_agent_mute(&mute("agent-a", true), NOW, 10)
+        .set_agent_mute(&mute("agent-a", true), NOW)
         .await
         .unwrap();
     assert!(written.changed);

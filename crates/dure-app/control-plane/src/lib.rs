@@ -809,7 +809,7 @@ struct ServiceState {
     agent_runtime_changes: agent_change_feed::AgentChangeTopic,
     agent_manager_changes: agent_change_feed::AgentChangeTopic,
     agent_read_changes: agent_change_feed::AgentChangeTopic,
-    agent_mute_changes: agent_change_feed::AgentChangeTopic,
+    agent_mutes: Arc<agent_mute::AgentMutes>,
     /// The client outbox's wake signal, read slots and waiting reads.
     client_outbox: client_outbox::OutboxRuntime,
     agent_runtime_recovery_wake: Notify,
@@ -4170,7 +4170,7 @@ async fn dispatch_authorized(
             boxed_operation(|| agent_mute::list(state, &request.body)).await
         }
         agent_mute::SET_OPERATION => {
-            boxed_operation(|| agent_mute::set_request(state, &request.body)).await
+            boxed_operation(|| agent_mute::set(state, &request.body)).await
         }
         agent_read::MARKS_OPERATION => {
             boxed_operation(|| agent_read::marks(state, &request.body)).await
