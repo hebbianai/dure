@@ -15,6 +15,7 @@ mod agent_conversation_recover;
 mod agent_dispatch_stop_apply;
 mod agent_final_response;
 mod agent_manager;
+mod agent_mute;
 mod agent_operation_lock;
 mod agent_read;
 mod agent_runtime_api;
@@ -808,6 +809,7 @@ struct ServiceState {
     agent_runtime_changes: agent_change_feed::AgentChangeTopic,
     agent_manager_changes: agent_change_feed::AgentChangeTopic,
     agent_read_changes: agent_change_feed::AgentChangeTopic,
+    agent_mute_changes: agent_change_feed::AgentChangeTopic,
     /// The client outbox's wake signal, read slots and waiting reads.
     client_outbox: client_outbox::OutboxRuntime,
     agent_runtime_recovery_wake: Notify,
@@ -4164,6 +4166,12 @@ async fn dispatch_authorized(
         agent_manager::CHOOSE_OPERATION => {
             boxed_operation(|| agent_manager::choose(state, &request.body)).await
         }
+        agent_mute::LIST_OPERATION => {
+            boxed_operation(|| agent_mute::list(state, &request.body)).await
+        }
+        agent_mute::SET_OPERATION => {
+            boxed_operation(|| agent_mute::set_request(state, &request.body)).await
+        }
         agent_read::MARKS_OPERATION => {
             boxed_operation(|| agent_read::marks(state, &request.body)).await
         }
@@ -4748,6 +4756,9 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
         }
         if request.operation == agent_manager::SUBSCRIBE_OPERATION {
             return agent_manager::handle_subscription(state, reader, request).await;
+        }
+        if request.operation == agent_mute::SUBSCRIBE_OPERATION {
+            return agent_mute::handle_subscription(state, reader, request).await;
         }
         if request.operation == agent_read::SUBSCRIBE_OPERATION {
             return agent_read::handle_subscription(state, reader, request).await;

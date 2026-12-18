@@ -26,7 +26,7 @@ CREATE TABLE IF NOT EXISTS agent_read_marks (
 "#;
 
 /// Whether the store knows the Agent `?1` and its removal has not finished.
-const PRESENT_AGENT: &str = "SELECT EXISTS (SELECT 1 FROM agents WHERE agent_id = ?1) \
+pub(crate) const PRESENT_AGENT: &str = "SELECT EXISTS (SELECT 1 FROM agents WHERE agent_id = ?1) \
     AND NOT EXISTS (SELECT 1 FROM agent_runtime_closes WHERE agent_id = ?1 \
     AND json_extract(removal_json, '$.completedAtMs') IS NOT NULL)";
 

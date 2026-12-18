@@ -133,6 +133,7 @@ impl crate::SqliteDomainStore {
             ));
         }
         crate::agent_read_marks::forget_removed_on(&mut transaction, operation.as_str()).await?;
+        crate::agent_mutes::forget_removed_on(&mut transaction, operation.as_str()).await?;
         transaction
             .commit()
             .await

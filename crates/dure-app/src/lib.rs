@@ -9,6 +9,7 @@ mod agent_dispatch_stop;
 mod agent_goal;
 mod agent_integration;
 mod agent_manager_choice;
+mod agent_mute;
 mod agent_notice;
 mod agent_plugin_cli;
 mod agent_plugin_cli_invocation;
@@ -86,6 +87,7 @@ pub use agent_integration::{
     plan_agent_integration_install, plan_agent_integration_uninstall,
 };
 pub use agent_manager_choice::*;
+pub use agent_mute::*;
 pub use agent_notice::*;
 pub use agent_plugin_cli::{
     AgentNativePluginCliCapabilityV2, AgentNativePluginCliCommandV2, AgentNativePluginCliOutputV2,
