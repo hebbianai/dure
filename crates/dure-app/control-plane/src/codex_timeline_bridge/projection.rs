@@ -10,6 +10,7 @@ use dure_app::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use super::edited_files::{EditedFile, edited_files};
 use crate::agent_conversation::AgentProviderCommandErrorV1;
 use crate::json_rpc_socket_client::JsonRpcSocketIncomingV1;
 
@@ -153,6 +154,10 @@ pub(super) struct CodexTimelineProjection {
     pub(super) text: BTreeMap<String, ProjectedText>,
     text_provider_ids_by_turn: BTreeMap<String, Vec<AgentProviderMessageIdV1>>,
     pub(super) tools: BTreeMap<String, AgentTimelineItemBodyV1>,
+    /// The files of the edits under way, by thread and item: also those of
+    /// child agents, which never reach the timeline, and those of an edit too
+    /// large for it.
+    edits: BTreeMap<(String, String), Vec<EditedFile>>,
     pub(super) turn_by_client_message: BTreeMap<String, AgentTurnIdV1>,
     turn_lifecycle: BTreeMap<String, AgentTimelineLifecycleStateV1>,
     /// The provider turn that the newest turn lifecycle row names: the turn
@@ -162,6 +167,13 @@ pub(super) struct CodexTimelineProjection {
     conversation_title: Option<String>,
 }
 
+/// The most edits under way whose files are kept.
+const MAX_EDITS: usize = 256;
+
+fn edit_key(thread_id: Option<&Value>, item_id: Option<&Value>) -> Option<(String, String)> {
+    Some((thread_id?.as_str()?.into(), item_id?.as_str()?.into()))
+}
+
 impl CodexTimelineProjection {
     /// Whether `stream_id` is a live stream that can take more text.
     pub(super) fn holds_live_stream(&self, stream_id: &str) -> bool {
@@ -169,6 +181,54 @@ impl CodexTimelineProjection {
             ProjectedText::Live(streams) => streams.contains_key(stream_id),
             ProjectedText::Completed { .. } => false,
         })
+    }
+
+    /// Keeps the files of an edit that starts, until it ends.
+    pub(super) fn observe_edit(&mut self, method: &str, params: &Value) {
+        let Some(item) = params
+            .get("item")
+            .filter(|item| item.get("type").and_then(Value::as_str) == Some("fileChange"))
+        else {
+            return;
+        };
+        let Some(key) = edit_key(params.get("threadId"), item.get("id")) else {
+            return;
+        };
+        match method {
+            "item/started" => {
+                if self.edits.len() >= MAX_EDITS {
+                    self.edits.pop_first();
+                }
+                let files = item.get("changes").map(edited_files).unwrap_or_default();
+                self.edits.insert(key, files);
+            }
+            "item/completed" => {
+                self.edits.remove(&key);
+            }
+            _ => {}
+        }
+    }
+
+    /// The files of the edit that a file approval is about; none when Codex
+    /// did not say. `None` for any other request.
+    pub(super) fn approval_files(
+        &self,
+        thread_id: &str,
+        method: &str,
+        params: &Value,
+    ) -> Option<Vec<EditedFile>> {
+        if method != "item/fileChange/requestApproval" {
+            return None;
+        }
+        let kept = edit_key(params.get("threadId"), params.get("itemId"))
+            .and_then(|key| self.edits.get(&key).cloned());
+        Some(kept.unwrap_or_else(|| {
+            // One that started before this backend attached.
+            self.file_approval_input(thread_id, method, params)
+                .and_then(|input| input.get("changes"))
+                .map(edited_files)
+                .unwrap_or_default()
+        }))
     }
 
     pub(super) fn file_approval_input(
