@@ -680,6 +680,7 @@ async fn detach_fixture(peers: &[Peer]) -> DetachFixture {
                 binding.clone(),
                 client,
                 format!("thread-{index}"),
+                std::path::PathBuf::new(),
                 None,
                 settings.clone(),
                 Arc::clone(&conversation_service),
