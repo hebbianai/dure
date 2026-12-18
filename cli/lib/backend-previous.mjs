@@ -1,0 +1,155 @@
+// `dure backend previous` shows the older backend a replacement still waits
+// for, and `dure backend end-previous` ends its process once a person decided
+// to (#1995). The control plane of this CLI's own bundle makes every check and
+// sends the signals (crates/dure-app/control-plane/src/previous_backend.rs);
+// this runs it and says what it found. Only the message of an activation that
+// waits and the app's Settings lead here: no agent guide or MCP tool does.
+
+import { homedir } from "node:os";
+import { BACKEND_COMMANDS } from "./backend-commands-help.mjs";
+import { commandUsage } from "./command-help.mjs";
+import { appHome } from "./backend-profiles.mjs";
+import { resolveLocalBackendExecutable } from "./local-backend.mjs";
+import { spawnSync } from "./program-launch.mjs";
+import { iso } from "./owner-record.mjs";
+
+const API_VERSION = "dure.backend-previous/v1";
+const MAX_OUTPUT_BYTES = 64 * 1024;
+// Above the control plane's own limits: 3 s for an answer, and 69 s for an end.
+const READ_TIMEOUT_MS = 15_000;
+const END_TIMEOUT_MS = 90_000;
+/** A process token as `previous` prints it. */
+const PROCESS = /^[a-z0-9-]{1,64}:[a-z0-9:]{1,128}$/;
+
+/** What each failed check says, as the app says it. */
+const FAILED_CHECKS = Object.freeze({
+  process: "its process can't be read, or isn't the one Dure recorded",
+  owner: "it belongs to another user",
+  executable: "it runs another program",
+  start: "its start time doesn't match",
+  lock: "it doesn't have this backend's lock file open",
+});
+
+const REFUSALS = Object.freeze({
+  none: "No older backend is in the way. Nothing was ended.",
+  starting: "A backend is starting on this computer. Nothing was ended; try again shortly.",
+  unreachable: "The older backend still listens, but this shell can't reach its socket to ask whether it hung. " +
+    "Nothing was ended; try from another terminal.",
+  answers: "The older backend answers. `dure backend activate` stops it the usual way.",
+  unverified: "Dure can't confirm it's the same process any more. `dure backend previous` says which check failed.",
+  changed: "Another process is there now than the one named. `dure backend previous` shows it.",
+});
+
+class PreviousBackendError extends Error {
+  constructor(message, options) {
+    super(message, options);
+    this.code = "backend_previous_failed";
+  }
+}
+
+/** What the control plane's `command` prints about this computer's older
+ * backend. Throws when it can't run or says something else. */
+function askControlPlane(command, arguments_, timeout, { cliScriptPath, environment = process.env }) {
+  const result = spawnSync(
+    resolveLocalBackendExecutable(cliScriptPath, environment),
+    [command, "--home", appHome(environment), ...arguments_],
+    { encoding: "utf8", env: environment, maxBuffer: MAX_OUTPUT_BYTES, timeout, windowsHide: true },
+  );
+  if (result.error || result.status !== 0) {
+    const detail = result.stderr?.trim().split("\n").at(-1);
+    throw new PreviousBackendError(
+      `this computer's older backend could not be read: ${detail || result.error?.message || `status ${result.status}`}`,
+      { cause: result.error },
+    );
+  }
+  try {
+    return JSON.parse(result.stdout);
+  } catch (cause) {
+    throw new PreviousBackendError("the control plane answered with something this CLI can't read", { cause });
+  }
+}
+
+const atHome = (path) => {
+  const home = homedir();
+  return path?.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path;
+};
+
+function formatPreviousBackend(previous) {
+  if (previous.state === "none") return "No older backend is in the way.";
+  const facts = [
+    "An older Dure backend is still running.",
+    ...(previous.release ? [`  release: Dure ${previous.release}`] : []),
+    ...(previous.processId ? [`  process: ${previous.processId}`] : []),
+    ...(previous.startedAtMs ? [`  started: ${iso(previous.startedAtMs)}`] : []),
+    ...(previous.executable ? [`  program: ${atHome(previous.executable)}`] : []),
+  ];
+  if (previous.state === "answers") {
+    return [...facts, "It answers. `dure backend activate` stops it the usual way."].join("\n");
+  }
+  if (previous.state === "unreachable") {
+    return [...facts, "It still listens, but this shell can't reach its socket, so Dure can't tell whether it hung.",
+      "Run this from another terminal, outside any sandbox."].join("\n");
+  }
+  if (previous.state === "hung") {
+    return [
+      ...facts,
+      "It doesn't answer, so the current backend can't take over.",
+      "If the person at this computer wants it ended, this ends that process only. Agents in terminals",
+      "keep running; a Chat reply it was still running stops. It is asked once more first, for up to 32 s:",
+      `  dure backend end-previous --process ${previous.process}`,
+    ].join("\n");
+  }
+  const failed = previous.checks?.filter(({ ok }) => !ok) ?? [];
+  return [
+    ...facts,
+    `Dure can't confirm it's the same process: ${
+      failed.map(({ check }) => FAILED_CHECKS[check] ?? check).join("; ") || "it changed while it was read"}.`,
+    ...failed.flatMap(({ check, recorded, found }) =>
+      recorded || found ? [`  ${check}: recorded ${recorded ?? "nothing"}, found ${found ?? "nothing"}`] : []),
+    "So it won't end it. If it stays, restarting this computer ends it.",
+  ].join("\n");
+}
+
+export function formatEndPrevious({ outcome, release, signal, reason }) {
+  switch (outcome) {
+    case "ended":
+      return `Ended the older backend${release ? ` (Dure ${release})` : ""} with ${signal}. ` +
+        "`dure backend activate` puts the current one in its place.";
+    case "stillRunning":
+      return "Dure told it to stop, but it still holds its lock, so the current backend can't take over yet. " +
+        "If it stays, restarting this computer ends it.";
+    default:
+      return `${REFUSALS[reason] ?? "Nothing was ended."}${signal ? ` It was sent ${signal} before that.` : ""}`;
+  }
+}
+
+async function report(opts, kind, perform, format, { stdout = process.stdout, stderr = process.stderr }) {
+  try {
+    const value = perform();
+    stdout.write(`${opts.json ? JSON.stringify({ ...value, schemaVersion: 1, apiVersion: API_VERSION, kind }) : format(value)}\n`);
+    if (value.outcome !== undefined && value.outcome !== "ended") process.exitCode = 1;
+  } catch (error) {
+    const failure = { code: error?.code ?? "backend_previous_failed", message: error?.message ?? String(error) };
+    if (opts.json) {
+      stdout.write(`${JSON.stringify({ schemaVersion: 1, apiVersion: API_VERSION, kind: `${kind}.error`, error: failure })}\n`);
+    } else stderr.write(`\x1b[31m${failure.code}: ${failure.message}\x1b[0m\n`);
+    process.exitCode = 2;
+  }
+}
+
+/** `dure backend previous`: the older backend in the way, if any. */
+export async function runBackendPreviousCommand(opts, context) {
+  if (opts.rest.length !== 1 || opts.backendSpecified) context.fail(`Usage: ${commandUsage(BACKEND_COMMANDS, "previous")}`);
+  await report(opts, "dure.backend.previous",
+    () => askControlPlane("previous-backend", [], READ_TIMEOUT_MS, context), formatPreviousBackend, context);
+}
+
+/** `dure backend end-previous --process TOKEN`: ends exactly that process. */
+export async function runBackendEndPreviousCommand(opts, context) {
+  const [, flag, token] = opts.rest;
+  if (opts.rest.length !== 3 || flag !== "--process" || !PROCESS.test(token) || opts.backendSpecified) {
+    context.fail(`Usage: ${commandUsage(BACKEND_COMMANDS, "end-previous")}`);
+  }
+  await report(opts, "dure.backend.end_previous",
+    () => askControlPlane("end-previous-backend", ["--process", token], END_TIMEOUT_MS, context), formatEndPrevious, context);
+}

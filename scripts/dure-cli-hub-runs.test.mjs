@@ -93,6 +93,22 @@ describe("hub run records", () => {
     );
   });
 
+  it("says once how the hung backend it replaced was ended, without a path", () => {
+    const root = backendRoot();
+    const ended = { schemaVersion: 1, release: "0.2.140", startedAtMs: T0 - HOUR, signal: "SIGKILL", signalledAtMs: T0 };
+    writeRun(root, run(200, T0, { endedPrevious: ended }));
+    writeOwner(path.join(root, "control-plane.json"), {
+      processId: 200, generation: "local-v1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    });
+    const lines = formatHubRunLines(inspectHubRuns({ backendRoot: root, now: T0 + HOUR, isAlive: () => true }));
+    expect(lines).toContain("  ended_previous: Dure 0.2.140, started 2026-11-01T14:59:00.000Z, " +
+      "by SIGKILL at 2026-11-01T15:59:00.000Z, as a person asked");
+
+    writeRun(root, run(200, T0, { endedPrevious: { ...ended, signal: undefined } }));
+    expect(formatHubRunLines(inspectHubRuns({ backendRoot: root, now: T0 + HOUR, isAlive: () => true })).join("\n"))
+      .not.toContain("ended_previous");
+  });
+
   it("treats a run whose process is gone without an ending as unrecorded, bounded by its heartbeat", () => {
     const root = backendRoot();
     writeRun(root, run(100, T0, {

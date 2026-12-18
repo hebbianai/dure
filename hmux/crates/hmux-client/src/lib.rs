@@ -33,6 +33,8 @@ pub mod online_pairing;
 // Meaningless — and, once a manifest can describe another machine, actively
 // dangerous — anywhere the session is not colocated.
 #[cfg(all(unix, feature = "local-runtime"))]
+mod held_process;
+#[cfg(all(unix, feature = "local-runtime"))]
 mod host_socket_owner;
 #[cfg(all(unix, feature = "local-runtime"))]
 mod legacy_terminate;
@@ -164,6 +166,8 @@ pub mod transport;
 // `SessionFence` is part of the public attach seam: a caller supplying its own
 // transport has to name the session it is attaching to, and re-exporting it
 // keeps that from requiring a direct `hmux-host` dependency.
+#[cfg(all(unix, feature = "local-runtime"))]
+pub use held_process::{HeldLocalProcess, LocalFileIdentity, LocalProcessOwner};
 #[cfg(all(unix, feature = "local-runtime"))]
 pub use hmux_host::local_discovery::{DiscoveryGcMode, DiscoveryGcSelection};
 pub use hmux_local_platform::peer_attestation::{AttestationError, PeerAttestation, SessionScope};

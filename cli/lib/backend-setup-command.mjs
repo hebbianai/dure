@@ -25,6 +25,8 @@ import { PROFILES_COMMANDS } from "./profiles-commands-help.mjs";
 // another computer. `backend prepare` runs on the backend's own host.
 // `profiles remove` takes a profile out again, with the host keys it pinned.
 
+export { runBackendEndPreviousCommand, runBackendPreviousCommand } from "./backend-previous.mjs";
+
 const backendUsage = (name) => commandUsage(BACKEND_COMMANDS, name);
 
 const PROGRESS = Object.freeze({

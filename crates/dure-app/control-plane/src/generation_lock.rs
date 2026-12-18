@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use hmux_client::LocalFileIdentity;
+
 use crate::{ControlPlaneError, ensure_backend_root, owner_file, valid_generation};
 
 const STOPPED_POLL: Duration = Duration::from_millis(40);
@@ -61,6 +63,12 @@ pub(crate) fn hold_stopped(
     Ok(Some(lock))
 }
 
+/// The lock file itself, which only the process that serves `generation`
+/// keeps open.
+pub(crate) fn file(root: &Path, generation: &str) -> io::Result<LocalFileIdentity> {
+    LocalFileIdentity::at(&lock_path(root, generation))
+}
+
 /// Whether no process serves `generation`.
 pub(crate) fn released(root: &Path, generation: &str) -> bool {
     hold_stopped(root, generation).is_ok()
@@ -101,6 +109,21 @@ mod tests {
 
     const GENERATION: &str = "local-v1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
+    /// What `attempt` returns once a lock this test just let go of is free.
+    /// Another test that starts a process at that moment holds it on: between
+    /// its fork and exec the child has a copy of every open file.
+    fn once_let_go<T>(attempt: impl Fn() -> Result<T, ControlPlaneError>) -> T {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match attempt() {
+                Err(ControlPlaneError::GenerationRunning) if Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                result => return result.unwrap(),
+            }
+        }
+    }
+
     #[test]
     fn a_generation_is_released_only_while_no_process_holds_it() {
         let root = tempfile::tempdir().unwrap();
@@ -119,15 +142,15 @@ mod tests {
         ));
 
         drop(serving);
-        let held = hold_stopped(root.path(), GENERATION).unwrap();
+        let held = once_let_go(|| hold_stopped(root.path(), GENERATION));
         assert!(held.is_some());
         assert!(matches!(
             acquire(root.path(), GENERATION),
             Err(ControlPlaneError::GenerationRunning)
         ));
         drop(held);
-        assert!(released(root.path(), GENERATION));
-        drop(acquire(root.path(), GENERATION).unwrap());
+        drop(once_let_go(|| acquire(root.path(), GENERATION)));
+        once_let_go(|| hold_stopped(root.path(), GENERATION));
     }
 
     #[test]

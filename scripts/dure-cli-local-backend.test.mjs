@@ -23,10 +23,13 @@ import {
 import {
   activateStagedTarget,
   ensureLocalBackendReplacementIntent,
+  localBackendReplacementIntentExists,
+  removeLocalBackendReplacementIntent,
   replacementConfirmationForDescriptor,
   replacementIntentForDescriptor,
   replacementIntentForVerifiedDescriptor,
   sourceGone,
+  stopSource,
 } from "../cli/lib/local-backend-replacement.mjs";
 import {
   identityFileAuth,
@@ -666,8 +669,81 @@ describe("replacement control plane commands", () => {
     const root = temporaryRoot();
 
     expect(() => activate(root, generationRunning, true)).toThrowError(
-      expect.objectContaining({ code: "recovering" }),
+      expect.objectContaining({
+        code: "recovering",
+        message: expect.stringContaining("`dure backend previous` shows it"),
+      }),
     );
+    // Any other failure doesn't blame the older backend.
+    expect(() => activate(root, 1, true)).toThrowError(
+      expect.objectContaining({
+        code: "recovering",
+        message: expect.not.stringContaining("dure backend previous"),
+      }),
+    );
+  });
+
+  it("tells a source to stop only while it answers, and names one that still runs", async () => {
+    const root = temporaryRoot();
+    const stop = (status, answered, requestStop) => {
+      const turns = [...answered];
+      return stopSource({
+        answers: async () => turns.shift() ?? false,
+        requestStop,
+        executable: controlPlane(root, status),
+        root,
+        generation: intent.source.generation,
+        environment: process.env,
+      });
+    };
+    let asked = 0;
+    const stopping = async () => {
+      asked += 1;
+      return { result: { status: "stopping" } };
+    };
+
+    await stop(0, [true], stopping);
+    expect(asked).toBe(1);
+    // Silent already: nothing to tell it, and its lock decides.
+    await stop(0, [], stopping);
+    expect(asked).toBe(1);
+    await expect(stop(generationRunning, [], stopping)).rejects.toMatchObject({
+      code: "local_backend_upgrade_rejected", previousRunning: true,
+    });
+    // A check that could not be made doesn't blame the older backend.
+    const unknown = await stop(1, [], stopping).catch((error) => error);
+    expect(unknown).toMatchObject({ code: "local_backend_upgrade_rejected" });
+    expect(unknown.previousRunning).toBeUndefined();
+    // A lost answer is settled by the lock too; a refusal is not.
+    await stop(0, [true], async () => { throw new Error("no answer"); });
+    await expect(stop(0, [true], async () => ({ result: { status: "ready" } })))
+      .rejects.toMatchObject({ code: "local_backend_upgrade_rejected" });
+  });
+
+  it("removes the replaced backend's saved descriptor with the intent, and only then", () => {
+    const root = temporaryRoot();
+    mkdirSync(join(root, "backend"), { mode: 0o700 });
+    const generation = "local-v1-11111111111111111111111111111111";
+    const build = "dure-control-plane/v52-bounded-runtime-root";
+    const persisted = ensureLocalBackendReplacementIntent({
+      root,
+      sourceDescriptor: { generation, buildId: build },
+      sourceGeneration: generation,
+      targetBuildId: build,
+      targetControlPlaneIdentity: {
+        executablePath: join(root, "dure-control-plane"), executableDevice: "8", executableInode: "9",
+        executableSize: "10", executableModified: "11:12", executableSha256: "c".repeat(64),
+      },
+      targetHmuxIdentity: hmuxToolchainIdentity(root),
+    });
+    const saved = join(root, "backend", `control-plane.${persisted.source.generation}.replaced.json`);
+    writeFileSync(saved, "{}", { mode: 0o600 });
+
+    removeLocalBackendReplacementIntent(root, persisted.source.generation, "local-v1-another-target");
+    expect(existsSync(saved)).toBe(true);
+    removeLocalBackendReplacementIntent(root, persisted.source.generation, persisted.target.generation);
+    expect(existsSync(saved)).toBe(false);
+    expect(localBackendReplacementIntentExists(root, persisted.source.generation)).toBe(false);
   });
 
   it("takes a source as gone only once it is silent and the control plane proves its generation lock free", async () => {
@@ -681,7 +757,7 @@ describe("replacement control plane commands", () => {
         environment: process.env,
       });
 
-    await expect(gone(0)).resolves.toBe(true);
+    await expect(gone(0)).resolves.toBe("gone");
     expect(readFileSync(join(root, "arguments"), "utf8").trim().split("\n")).toEqual([
       "await-generation-stopped",
       "--home",
@@ -691,12 +767,12 @@ describe("replacement control plane commands", () => {
       "--timeout-ms",
       "10000",
     ]);
-    await expect(gone(generationRunning)).resolves.toBe(false);
-    await expect(gone(1)).resolves.toBe(false);
+    await expect(gone(generationRunning)).resolves.toBe("running");
+    await expect(gone(1)).resolves.toBe("unknown");
 
     // A source that keeps answering is never asked about: it has not stopped.
     rmSync(join(root, "arguments"));
-    await expect(gone(0, async () => true)).resolves.toBe(false);
+    await expect(gone(0, async () => true)).resolves.toBe("answers");
     expect(existsSync(join(root, "arguments"))).toBe(false);
   });
 });

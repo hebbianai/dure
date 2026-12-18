@@ -21,7 +21,7 @@ import {
   parseLocalExecutableIdentity,
   sameInstallation,
 } from "./local-backend-executable-identity.mjs";
-import { SERVICE_POLL_MS, wait } from "./local-backend-service-wait.mjs";
+import { GENERATION_RUNNING_STATUS, SERVICE_POLL_MS, wait } from "./local-backend-service-wait.mjs";
 import { comparePackageVersions } from "./package-version.mjs";
 import { spawnSync } from "./program-launch.mjs";
 import { installedRelease } from "./runtime-diagnostics.mjs";
@@ -700,6 +700,7 @@ export function activateStagedTarget({
   if (activation.error || activation.status !== 0) {
     const detail = activation.stderr?.trim() ?? "";
     fail("recovering", {
+      previousRunning: activation.status === GENERATION_RUNNING_STATUS,
       cause:
         activation.error ??
         new Error(
@@ -717,19 +718,41 @@ const SOURCE_SILENCE_TIMEOUT_MS = 2_000;
 const SOURCE_STOP_TIMEOUT_MS = 10_000;
 
 /**
- * Whether the source told to stop is gone. One that still `answers` has not
+ * Whether the source told to stop is `gone`. One that still `answers` has not
  * stopped. One that went silent may still run: one that acknowledged the stop
  * and then hung keeps running beside its successor (#1995). So `executable`,
  * a control plane of this CLI's own bundle, must then prove its process ended
- * by taking its generation lock.
+ * by taking its generation lock: `gone`, `running`, or `unknown` when it
+ * could not say.
  */
 export async function sourceGone({ answers, ...proof }) {
   const deadline = Date.now() + SOURCE_SILENCE_TIMEOUT_MS;
   do {
-    if (Date.now() >= deadline) return false;
+    if (Date.now() >= deadline) return "answers";
     await wait(SERVICE_POLL_MS);
   } while (await answers());
   return sourceStopped(proof);
+}
+
+/**
+ * Tells the source whose place was taken to stop, and returns once it is gone.
+ * One that is silent already can't be told; its lock says whether it ended.
+ */
+export async function stopSource({ answers, requestStop, ...proof }) {
+  let deliveryError;
+  if (await answers()) {
+    try {
+      const response = await requestStop();
+      if (response.result?.status !== "stopping") fail("local_backend_upgrade_rejected");
+    } catch (error) {
+      if (error instanceof LocalBackendError) throw error;
+      deliveryError = error;
+    }
+  }
+  const source = await sourceGone({ answers, ...proof });
+  if (source !== "gone") {
+    fail("local_backend_upgrade_rejected", { cause: deliveryError, previousRunning: source === "running" });
+  }
 }
 
 function sourceStopped({ executable, root, generation, environment }) {
@@ -752,7 +775,20 @@ function sourceStopped({ executable, root, generation, environment }) {
       windowsHide: true,
     },
   );
-  return !result.error && result.status === 0;
+  if (!result.error && result.status === 0) return "gone";
+  // Any other failure proves nothing about the source.
+  return result.status === GENERATION_RUNNING_STATUS ? "running" : "unknown";
+}
+
+/** The switch keeps the source's descriptor, which identifies its process if
+ * it hangs (previous_backend.rs). It goes with the intent, so first: an intent
+ * is what leads here again. */
+function removeReplacedDescriptor(root, sourceGeneration) {
+  try {
+    unlinkSync(join(root, "backend", `control-plane.${sourceGeneration}.replaced.json`));
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+  }
 }
 
 export function removeLocalBackendReplacementIntent(
@@ -772,6 +808,7 @@ export function removeLocalBackendReplacementIntent(
     return;
   }
   try {
+    removeReplacedDescriptor(root, sourceGeneration);
     unlinkSync(path);
     const directory = intentDirectory(root, { create: false });
     if (directory !== null) syncDirectory(directory);

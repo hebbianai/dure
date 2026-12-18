@@ -1,0 +1,798 @@
+//! The older backend a replacement still waits for, and ending it (#1995).
+//!
+//! A replacement never takes over beside the backend it replaces, so one that
+//! hung keeps the activation waiting. The replacement intent on disk names its
+//! generation, and only that generation's process is ever looked at. It is
+//! identified by what it recorded about itself and what the kernel says of it
+//! now: its owner, the program it runs, when it started, and the generation
+//! lock it has open. A check that fails, or that can't be read, means nothing
+//! is offered and nothing is signalled. So does a socket it still listens on
+//! and that can't be asked from here: only silence says that it hung. All of
+//! them run again before each signal, and the signal goes to the process they
+//! were read from, never to a PID, a name or a process group.
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use hmux_client::{HeldLocalProcess, LocalFileIdentity};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::UnixStream;
+
+use crate::{
+    ControlPlaneError, PERSISTENT_IDLE_TIMEOUT, ServiceDescriptor, ensure_backend_root,
+    generation_lock, hub_run_record, now_ms, private_record, read_descriptor,
+    read_replacement_intent, start_gate, valid_generation,
+};
+
+/// How long the backend has to answer when it is shown: as long as the CLI
+/// gives it (`SERVICE_ANSWER_MS` in local-backend-service-wait.mjs).
+const SHOWN_ANSWER_TIMEOUT: Duration = Duration::from_secs(3);
+/// And before it is ended. A backend whose connections are all taken is silent
+/// too, until it drops the idle ones after `PERSISTENT_IDLE_TIMEOUT`; the
+/// question waits in line until then.
+const ANSWER_TIMEOUT: Duration = PERSISTENT_IDLE_TIMEOUT.saturating_add(Duration::from_secs(2));
+/// Again before SIGKILL, for one that came back after SIGTERM.
+const LAST_ANSWER_TIMEOUT: Duration = Duration::from_secs(2);
+const TERMINATE_TIMEOUT: Duration = Duration::from_secs(5);
+const KILL_TIMEOUT: Duration = Duration::from_secs(10);
+/// A start under way when the end was asked for may still open the store. None
+/// of its own waits are longer (`service_lifecycle::START_TIMEOUT`).
+const GATE_TIMEOUT: Duration = Duration::from_secs(20);
+const POLL: Duration = Duration::from_millis(40);
+
+/// Where a staged activation keeps the descriptor it replaces: the switch
+/// overwrites it, and nothing else records which program that backend runs.
+/// The CLI removes it with the replacement intent.
+pub(crate) fn replaced_descriptor_path(root: &Path, generation: &str) -> PathBuf {
+    root.join(format!("control-plane.{generation}.replaced.json"))
+}
+
+/// What ended an older backend, for the backend that took its place to keep
+/// in its own run record. Names no path.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct EndedBackendV1 {
+    pub(crate) schema_version: u16,
+    /// The Dure release it ran, when its installation still says so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) release: Option<String>,
+    pub(crate) started_at_ms: i64,
+    pub(crate) signal: String,
+    pub(crate) signalled_at_ms: i64,
+}
+
+fn ended_path(root: &Path, generation: &str) -> PathBuf {
+    root.join(format!("service.{generation}.ended.json"))
+}
+
+/// Takes the record of how the older backend `generation` was ended, once.
+pub(crate) fn take_ended(root: &Path, generation: &str) -> Option<EndedBackendV1> {
+    let path = ended_path(root, generation);
+    let source = private_record::read(&path).ok()??;
+    let ended = serde_json::from_slice::<EndedBackendV1>(&source).ok();
+    std::fs::remove_file(&path).ok()?;
+    ended.filter(|ended| ended.schema_version == 1)
+}
+
+/// Drops what says that an earlier process of `generation` was ended.
+pub(crate) fn forget_ended(root: &Path, generation: &str) {
+    let _ = std::fs::remove_file(ended_path(root, generation));
+}
+
+/// Once this backend has authority over `source`'s, what was kept to identify
+/// that one's process is no longer needed. The CLI removes it too, but not one
+/// from before this release.
+pub(crate) fn forget_replaced(root: &Path, source: &str) {
+    let _ = std::fs::remove_file(replaced_descriptor_path(root, source));
+}
+
+#[derive(Clone, Debug)]
+pub struct PreviousBackendOptions {
+    pub home: PathBuf,
+}
+
+#[derive(Clone, Debug)]
+pub struct EndPreviousBackendOptions {
+    pub home: PathBuf,
+    /// The process a person was shown, as `process` in [`PreviousBackendV1`].
+    pub process: String,
+}
+
+/// One thing that has to match, as `recorded` by Dure and as `found` now.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CheckV1 {
+    check: Check,
+    ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recorded: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    found: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum Check {
+    Process,
+    Owner,
+    Executable,
+    Start,
+    Lock,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum PreviousState {
+    /// No replacement waits for an older backend.
+    None,
+    /// It answers, so an activation stops it the usual way.
+    Answers,
+    /// It still listens, but not where this process can ask it.
+    Unreachable,
+    /// A check failed: Dure can't tell which process it is.
+    Unverified,
+    /// Every check held, and `process` names it for an end.
+    Hung,
+}
+
+/// What `dure-control-plane previous-backend` prints.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviousBackendV1 {
+    schema_version: u16,
+    state: PreviousState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    generation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    release: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    process_id: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    started_at_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    executable: Option<PathBuf>,
+    checks: Vec<CheckV1>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    process: Option<String>,
+}
+
+/// What `dure-control-plane end-previous-backend` prints.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(
+    tag = "outcome",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum EndPreviousOutcomeV1 {
+    Ended {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        release: Option<String>,
+        signal: &'static str,
+    },
+    /// Nothing was signalled, or not again after `signal`.
+    Refused {
+        reason: EndRefusal,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        signal: Option<&'static str>,
+    },
+    /// It was sent SIGKILL and still holds its generation lock.
+    StillRunning,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EndRefusal {
+    /// No replacement waits for an older backend.
+    None,
+    /// A backend is starting.
+    Starting,
+    /// It answers, so an activation stops it the usual way.
+    Answers,
+    /// It still listens, but not where this process can ask it.
+    Unreachable,
+    /// A check failed.
+    Unverified,
+    /// Another process than the one named.
+    Changed,
+}
+
+/// What asking the older backend came to.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Answer {
+    /// It did something with the question: it answered, or closed the
+    /// connection. A process that hung does neither.
+    Answers,
+    /// It took the question and did nothing, or it listens no more.
+    Silent,
+    /// It could not be asked, which says nothing about it.
+    Unreachable,
+}
+
+/// The older backend's generation and what it recorded about itself.
+struct Previous {
+    root: PathBuf,
+    generation: String,
+    /// None when a CLI from before this one switched away from it.
+    descriptor: Option<ServiceDescriptor>,
+}
+
+/// The process every check held for.
+struct Verified {
+    process: HeldLocalProcess,
+    started_at_ms: i64,
+}
+
+impl Previous {
+    /// The older backend a replacement on disk waits for, while some process
+    /// still serves its generation.
+    fn find(root: &Path) -> Result<Option<Self>, ControlPlaneError> {
+        let Some(current) = read_descriptor(&root.join("control-plane.json"))? else {
+            return Ok(None);
+        };
+        let replaced = current
+            .activation_source_generation
+            .clone()
+            .filter(|source| valid_generation(source) && intent_exists(root, source));
+        let (generation, descriptor) = match replaced {
+            // The switch is done, and the new backend waits for authority.
+            Some(source) => {
+                let descriptor = read_descriptor(&replaced_descriptor_path(root, &source))
+                    .ok()
+                    .flatten()
+                    .filter(|descriptor| descriptor.generation == source);
+                (source, descriptor)
+            }
+            // The switch waits for this one to stop.
+            None if intent_exists(root, &current.generation) => {
+                (current.generation.clone(), Some(current))
+            }
+            None => return Ok(None),
+        };
+        read_replacement_intent(root, &generation)
+            .map_err(|_| ControlPlaneError::Invalid("the replacement intent is invalid"))?;
+        if generation_lock::released(root, &generation) {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            root: root.to_path_buf(),
+            generation,
+            descriptor,
+        }))
+    }
+
+    /// Asks it whether it is there, waiting up to `timeout`. Only `process`
+    /// itself can tell a socket it closed, which nobody can ask, from one that
+    /// is out of reach from here, as under another `/tmp`.
+    async fn ask(&self, process: Option<&HeldLocalProcess>, timeout: Duration) -> Answer {
+        let Some(descriptor) = self.descriptor.as_ref() else {
+            return Answer::Unreachable;
+        };
+        let request = json!({
+            "schemaVersion": 1,
+            "apiVersion": "dure.backend-transport/v1",
+            "kind": "dure.backend.request",
+            "requestId": "previous-backend",
+            "operation": "backend.ping",
+            "expected": {
+                "backendId": descriptor.backend_id,
+                "generation": descriptor.generation,
+                "protocol": {
+                    "minimum": { "major": 1, "minor": 0 },
+                    "maximum": { "major": 1, "minor": 0 }
+                },
+                "requiredCapabilities": []
+            },
+            "body": { "schemaVersion": 1 }
+        });
+        let listens = || process.map(|process| process.listens_at(&descriptor.socket_path));
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let refused = match UnixStream::connect(&descriptor.socket_path).await {
+                Ok(mut stream) => {
+                    let asked = async {
+                        stream.write_all(format!("{request}\n").as_bytes()).await?;
+                        stream.read(&mut [0; 1]).await
+                    };
+                    return match tokio::time::timeout_at(deadline, asked).await {
+                        Err(_) => Answer::Silent,
+                        Ok(Ok(_)) => Answer::Answers,
+                        // Dropped unread: by a process that still listens, or
+                        // because it closed the socket with everyone in line.
+                        Ok(Err(_)) => match listens() {
+                            Some(Ok(true)) => Answer::Answers,
+                            Some(Ok(false)) => Answer::Silent,
+                            _ => Answer::Unreachable,
+                        },
+                    };
+                }
+                Err(error) => error,
+            };
+            match listens() {
+                Some(Ok(false)) => return Answer::Silent,
+                // Its line of waiting connections is full.
+                Some(Ok(true)) if line_is_full(&refused) => {}
+                _ => return Answer::Unreachable,
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Answer::Silent;
+            }
+            tokio::time::sleep(POLL).await;
+        }
+    }
+
+    /// Runs every check, and returns the process they all held for.
+    fn verify(&self) -> (Vec<CheckV1>, Option<Verified>) {
+        let mut checks = Checks::default();
+        let verified = self.verify_into(&mut checks);
+        (checks.0, verified)
+    }
+
+    fn verify_into(&self, checks: &mut Checks) -> Option<Verified> {
+        let descriptor = self.descriptor.as_ref();
+        let process_id = descriptor.map(|descriptor| descriptor.process_id);
+        let record = process_id.and_then(|process_id| {
+            hub_run_record::running_record(&self.root, &self.generation, process_id)
+        });
+        let process = process_id
+            .filter(|process_id| *process_id != std::process::id())
+            .map(HeldLocalProcess::hold);
+        let held = process.as_ref().and_then(|held| held.as_ref().ok());
+        checks.add(
+            Check::Process,
+            record.is_some() && held.is_some(),
+            process_id.map(|process_id| process_id.to_string()),
+            match (&process, &record) {
+                (Some(Err(error)), _) => Some(error.to_string()),
+                (Some(Ok(_)), None) => Some("no run record names it".into()),
+                _ => None,
+            },
+        );
+        let (held, record, descriptor) = (held?, record?, descriptor?);
+
+        let user = unsafe { libc::geteuid() };
+        let owner = held.owner();
+        checks.add(
+            Check::Owner,
+            owner
+                .as_ref()
+                .is_ok_and(|owner| owner.real_user == user && owner.effective_user == user),
+            Some(user.to_string()),
+            Some(found(&owner, |owner| owner.effective_user.to_string())),
+        );
+
+        let recorded = descriptor.control_plane_identity.as_ref();
+        let recorded_file = recorded.and_then(|identity| {
+            Some(LocalFileIdentity {
+                device: identity.executable_device.parse().ok()?,
+                inode: identity.executable_inode.parse().ok()?,
+            })
+        });
+        let file = |file: &LocalFileIdentity| format!("{}:{}", file.device, file.inode);
+        let executable = held.executable();
+        checks.add(
+            Check::Executable,
+            recorded_file.is_some() && executable.as_ref().ok() == recorded_file.as_ref(),
+            recorded_file.as_ref().map(file),
+            Some(found(&executable, file)),
+        );
+
+        // A process that reused the PID started after the old one ended, so
+        // after the old one wrote its record. From this release on the record
+        // also has the kernel's own start identity, which is exact.
+        let started = held.started_at_unix_ms();
+        let same_start = match record.start_marker.as_deref() {
+            Some(marker) => marker == held.start_marker(),
+            None => started.as_ref().is_ok_and(|started| {
+                i64::try_from(*started).is_ok_and(|started| started <= record.started_at_ms)
+            }),
+        };
+        checks.add(
+            Check::Start,
+            same_start,
+            Some(record.started_at_ms.to_string()),
+            Some(found(&started, u64::to_string)),
+        );
+
+        let lock = generation_lock::file(&self.root, &self.generation);
+        let open = lock.and_then(|lock| held.has_open(lock));
+        checks.add(
+            Check::Lock,
+            lock_check(
+                &open,
+                generation_lock::released(&self.root, &self.generation),
+            ),
+            None,
+            open.as_ref().err().map(io::Error::to_string),
+        );
+
+        // Last: while the held process still has its PID, every read above
+        // was of it.
+        let current = held.is_current().is_ok_and(|current| current);
+        if !current || checks.0.iter().any(|check| !check.ok) {
+            return None;
+        }
+        Some(Verified {
+            started_at_ms: started
+                .ok()
+                .and_then(|started| i64::try_from(started).ok())?,
+            process: process?.ok()?,
+        })
+    }
+
+    /// The process to signal now: the one `token` names, with every check held
+    /// before it was asked and after it stayed silent.
+    async fn ready_to_end(&self, token: &str, timeout: Duration) -> Result<Verified, EndRefusal> {
+        let checked = || match self.verify().1 {
+            None => Err(EndRefusal::Unverified),
+            Some(verified) if verified.process.start_marker() != token => Err(EndRefusal::Changed),
+            Some(verified) => Ok(verified),
+        };
+        // First, so that a refusal that is certain doesn't wait for an answer.
+        let verified = checked()?;
+        match self.ask(Some(&verified.process), timeout).await {
+            // The activation stops a backend that answers, never this.
+            Answer::Answers => Err(EndRefusal::Answers),
+            Answer::Unreachable => Err(EndRefusal::Unreachable),
+            Answer::Silent => checked(),
+        }
+    }
+
+    fn release(&self) -> Option<String> {
+        let executable = &self
+            .descriptor
+            .as_ref()?
+            .control_plane_identity
+            .as_ref()?
+            .executable_path;
+        installed_release(executable)
+    }
+
+    async fn lock_released_within(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        while !generation_lock::released(&self.root, &self.generation) {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(POLL).await;
+        }
+        true
+    }
+}
+
+#[derive(Default)]
+struct Checks(Vec<CheckV1>);
+
+impl Checks {
+    fn add(&mut self, check: Check, ok: bool, recorded: Option<String>, found: Option<String>) {
+        self.0.push(CheckV1 {
+            check,
+            ok,
+            recorded,
+            found,
+        });
+    }
+}
+
+fn found<T>(read: &io::Result<T>, show: impl FnOnce(&T) -> String) -> String {
+    match read {
+        Ok(value) => show(value),
+        Err(error) => error.to_string(),
+    }
+}
+
+/// Whether the process holds its generation's lock: it has the file open
+/// itself, and the lock is held. This is the check a process that only got the
+/// same PID can't pass, so one that can't be read decides it.
+fn lock_check(open: &io::Result<bool>, released: bool) -> bool {
+    open.as_ref().is_ok_and(|open| *open) && !released
+}
+
+/// How the kernel refuses a connection to a listening socket whose line of
+/// waiting connections is full.
+fn line_is_full(error: &io::Error) -> bool {
+    error.kind()
+        == if cfg!(target_os = "linux") {
+            io::ErrorKind::WouldBlock
+        } else {
+            io::ErrorKind::ConnectionRefused
+        }
+}
+
+fn intent_exists(root: &Path, generation: &str) -> bool {
+    std::fs::symlink_metadata(
+        root.join("replacement-intents")
+            .join(format!("{generation}.json")),
+    )
+    .is_ok()
+}
+
+/// The release of the installed version whose `bin/` holds `executable`, as the
+/// CLI's `installedRelease` reads it: a development channel's build has main's
+/// version, which is no release.
+fn installed_release(executable: &Path) -> Option<String> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Installed {
+        package_version: String,
+        bundle: Bundle,
+    }
+    #[derive(Deserialize)]
+    struct Bundle {
+        app: App,
+    }
+    #[derive(Deserialize)]
+    struct App {
+        channel: String,
+    }
+    const MAX_BYTES: u64 = 64 * 1024;
+    let path = executable.parent()?.parent()?.join("install.json");
+    if std::fs::metadata(&path).ok()?.len() > MAX_BYTES {
+        return None;
+    }
+    let installed: Installed = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
+    let version = installed.package_version;
+    (installed.bundle.app.channel == "stable"
+        && version.len() <= 32
+        && version.split('.').count() == 3
+        && version
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit())))
+    .then_some(version)
+}
+
+/// The older backend a replacement waits for, with every check made now.
+/// Changes nothing.
+pub async fn previous_backend(
+    options: PreviousBackendOptions,
+) -> Result<PreviousBackendV1, ControlPlaneError> {
+    let backend_root = ensure_backend_root(&options.home)?;
+    let Some(previous) = Previous::find(backend_root.durable())? else {
+        return Ok(PreviousBackendV1 {
+            schema_version: 1,
+            state: PreviousState::None,
+            generation: None,
+            release: None,
+            process_id: None,
+            started_at_ms: None,
+            executable: None,
+            checks: Vec::new(),
+            process: None,
+        });
+    };
+    let (checks, verified) = previous.verify();
+    let process = verified.as_ref().map(|verified| &verified.process);
+    let state = match previous.ask(process, SHOWN_ANSWER_TIMEOUT).await {
+        Answer::Answers => PreviousState::Answers,
+        _ if verified.is_none() => PreviousState::Unverified,
+        Answer::Unreachable => PreviousState::Unreachable,
+        Answer::Silent => PreviousState::Hung,
+    };
+    let descriptor = previous.descriptor.as_ref();
+    Ok(PreviousBackendV1 {
+        schema_version: 1,
+        state,
+        release: previous.release(),
+        process_id: descriptor.map(|descriptor| descriptor.process_id),
+        started_at_ms: verified.as_ref().map(|verified| verified.started_at_ms),
+        executable: descriptor
+            .and_then(|descriptor| descriptor.control_plane_identity.as_ref())
+            .map(|identity| identity.executable_path.clone()),
+        checks,
+        process: (state == PreviousState::Hung)
+            .then(|| verified.map(|verified| verified.process.start_marker().to_owned()))
+            .flatten(),
+        generation: Some(previous.generation),
+    })
+}
+
+/// Ends the older backend a replacement waits for, when it is the process
+/// `options.process` names and every check holds. It is told to stop with
+/// SIGTERM, and ended with SIGKILL when that doesn't work. Its generation lock
+/// is the proof that it ended. Nothing starts or is switched to meanwhile.
+pub async fn end_previous_backend(
+    options: EndPreviousBackendOptions,
+) -> Result<EndPreviousOutcomeV1, ControlPlaneError> {
+    let refused = |reason, signal| Ok(EndPreviousOutcomeV1::Refused { reason, signal });
+    let backend_root = ensure_backend_root(&options.home)?;
+    let root = backend_root.durable();
+    let Some(_gate) = start_gate::close(root, GATE_TIMEOUT).await? else {
+        return refused(EndRefusal::Starting, None);
+    };
+    let Some(previous) = Previous::find(root)? else {
+        return refused(EndRefusal::None, None);
+    };
+    let release = previous.release();
+    let trail = ended_path(root, &previous.generation);
+    // The last signal it got, and the record of it.
+    let mut sent: Option<(&'static str, EndedBackendV1)> = None;
+    let mut ended = false;
+    for (signal, name, answer_timeout, wait) in [
+        (libc::SIGTERM, "SIGTERM", ANSWER_TIMEOUT, TERMINATE_TIMEOUT),
+        (libc::SIGKILL, "SIGKILL", LAST_ANSWER_TIMEOUT, KILL_TIMEOUT),
+    ] {
+        let verified = match previous
+            .ready_to_end(&options.process, answer_timeout)
+            .await
+        {
+            Ok(verified) => verified,
+            Err(reason) => {
+                // It may have ended while it was looked at.
+                ended = generation_lock::released(root, &previous.generation);
+                if ended {
+                    break;
+                }
+                return refused(reason, sent.map(|(name, _)| name));
+            }
+        };
+        let record = EndedBackendV1 {
+            schema_version: 1,
+            release: release.clone(),
+            started_at_ms: verified.started_at_ms,
+            signal: name.into(),
+            signalled_at_ms: now_ms()?,
+        };
+        // Written first: once the lock is free, the replacement may finish
+        // before this process runs again.
+        private_record::write(&trail, &record)?;
+        let delivered = verified.process.signal(signal);
+        if !matches!(delivered, Ok(true)) {
+            // It never got this signal, so the trail must not say it did.
+            match sent.as_ref() {
+                Some((_, earlier)) => private_record::write(&trail, earlier)?,
+                None => std::fs::remove_file(&trail)?,
+            }
+            // An error, or it had ended by itself.
+            delivered?;
+            ended = true;
+            break;
+        }
+        sent = Some((name, record));
+        ended = previous.lock_released_within(wait).await;
+        if ended {
+            break;
+        }
+    }
+    match sent {
+        // It ended by itself.
+        None => refused(EndRefusal::None, None),
+        Some((signal, _)) if ended => Ok(EndPreviousOutcomeV1::Ended { release, signal }),
+        Some(_) => Ok(EndPreviousOutcomeV1::StillRunning),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixListener;
+    use std::process::{Child, Command, Stdio};
+
+    const GENERATION: &str = "local-v1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const A_MOMENT: Duration = Duration::from_millis(300);
+
+    /// A process that does nothing but keep `input` open.
+    fn idle_process(input: Stdio) -> (Child, HeldLocalProcess) {
+        let child = Command::new("/bin/sleep")
+            .arg("60")
+            .stdin(input)
+            .spawn()
+            .unwrap();
+        let held = HeldLocalProcess::hold(child.id()).unwrap();
+        (child, held)
+    }
+
+    fn previous(root: &Path, socket_path: PathBuf) -> Previous {
+        let descriptor = serde_json::from_value(json!({
+            "schemaVersion": 5,
+            "backendId": crate::BACKEND_ID,
+            "generation": GENERATION,
+            "socketPath": socket_path,
+            "databasePath": root.join("application-state.sqlite3"),
+            "processId": 1,
+            "observedAtMs": 1
+        }))
+        .unwrap();
+        Previous {
+            root: root.into(),
+            generation: GENERATION.into(),
+            descriptor: Some(descriptor),
+        }
+    }
+
+    // Only a backend that took the question and did nothing, or that closed
+    // its own socket, counts as hung. One that can't be asked does not.
+    #[tokio::test]
+    async fn only_a_backend_that_was_asked_or_listens_no_more_is_silent() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("cp.sock");
+        let previous = previous(root.path(), path.clone());
+        let listener = UnixListener::bind(&path).unwrap();
+        let answering = listener.try_clone().unwrap();
+        let (mut listening, held) = idle_process(Stdio::from(OwnedFd::from(listener)));
+        let (mut elsewhere, other) = idle_process(Stdio::null());
+
+        // It accepts connections and does nothing with them.
+        assert_eq!(previous.ask(Some(&held), A_MOMENT).await, Answer::Silent);
+        // Anything it does with one is a sign of life, also closing it. The
+        // first connection in line is the question above.
+        let closing = std::thread::spawn(move || {
+            drop(answering.accept().unwrap());
+            drop(answering.accept().unwrap());
+        });
+        assert_eq!(
+            previous.ask(Some(&held), Duration::from_secs(10)).await,
+            Answer::Answers
+        );
+        closing.join().unwrap();
+
+        // Nothing leads to its socket from here, but it still listens there.
+        std::fs::rename(&path, root.path().join("moved")).unwrap();
+        assert_eq!(
+            previous.ask(Some(&held), A_MOMENT).await,
+            Answer::Unreachable
+        );
+        // Nobody can say whether it does.
+        assert_eq!(previous.ask(None, A_MOMENT).await, Answer::Unreachable);
+        // This one closed its socket, so nobody can ever ask it.
+        assert_eq!(previous.ask(Some(&other), A_MOMENT).await, Answer::Silent);
+
+        for child in [&mut listening, &mut elsewhere] {
+            child.kill().unwrap();
+            child.wait().unwrap();
+        }
+    }
+
+    #[test]
+    fn a_release_is_named_only_for_an_installed_stable_version() {
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let executable = bin.join("dure-control-plane");
+        assert_eq!(installed_release(&executable), None);
+        for (version, channel, release) in [
+            ("0.2.140", "stable", Some("0.2.140")),
+            ("0.2.140", "dev", None),
+            ("0.2", "stable", None),
+            ("../../etc", "stable", None),
+        ] {
+            let installed = json!({
+                "packageVersion": version,
+                "bundle": { "app": { "channel": channel } }
+            });
+            std::fs::write(root.path().join("install.json"), installed.to_string()).unwrap();
+            assert_eq!(installed_release(&executable).as_deref(), release);
+        }
+    }
+
+    // A check that can't be read is one that failed.
+    #[test]
+    fn a_lock_file_that_cannot_be_read_never_counts_as_open() {
+        assert!(lock_check(&Ok(true), false));
+        assert!(!lock_check(&Ok(false), false));
+        assert!(!lock_check(&Ok(true), true));
+        let unreadable = Err(io::Error::from(io::ErrorKind::PermissionDenied));
+        assert!(!lock_check(&unreadable, false));
+    }
+
+    #[test]
+    fn how_a_backend_was_ended_is_taken_once_and_dropped_when_it_serves_again() {
+        let root = tempfile::tempdir().unwrap();
+        let ended = EndedBackendV1 {
+            schema_version: 1,
+            release: None,
+            started_at_ms: 1,
+            signal: "SIGKILL".into(),
+            signalled_at_ms: 2,
+        };
+        let path = ended_path(root.path(), GENERATION);
+        private_record::write(&path, &ended).unwrap();
+        assert_eq!(take_ended(root.path(), GENERATION), Some(ended.clone()));
+        assert_eq!(take_ended(root.path(), GENERATION), None);
+        private_record::write(&path, &ended).unwrap();
+        forget_ended(root.path(), GENERATION);
+        assert_eq!(take_ended(root.path(), GENERATION), None);
+    }
+}
