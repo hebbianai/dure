@@ -7,7 +7,6 @@ import {
 import { PROFILE_SSH_OPTIONS } from "./backend-ssh-options.mjs";
 import { exchangeSshStdio } from "./backend-ssh-stdio.mjs";
 import { MAX_ACCEPTED_BACKEND_CAPABILITIES_V1 } from "./backend-capabilities.mjs";
-import { backendUpdateStep } from "./backend-release-record.mjs";
 import { normalizeBackgroundWork } from "./background-work-summary.mjs";
 import {
   BackendTransportError,
@@ -68,11 +67,17 @@ function failBackendReplaced(profile) {
 }
 
 /** The backend `profile` reaches lacks something the request needs, which an
- * older release explains: the refusal names its release and the command that
- * updates it (#1995). */
+ * older release explains. The error says which backend, and the CLI's report
+ * says what to do about its release (backend-request-failure.mjs, #1995): this
+ * module is also copied into each provider's integration folder, which knows
+ * no release. */
 function failBackendLacks(profile, code, details) {
-  const nextStep = backendUpdateStep(profile);
-  fail(code, { details: { ...details, ...(nextStep === null ? {} : { nextStep }) } });
+  const lackedBy = {
+    id: profile.id,
+    transport: { kind: profile.transport.kind },
+    expected: { generation: profile.expected.generation },
+  };
+  fail(code, { details: { ...details, lackedBy } });
 }
 
 /** Whether a failed exchange is the gateway saying the backend was replaced.

@@ -11,11 +11,10 @@ import {
 import { comparePackageVersions } from "./package-version.mjs";
 import { cliPackageVersion, installedRelease } from "./runtime-diagnostics.mjs";
 
-// What this computer already knows of the Dure release a backend runs, read
-// without asking the backend, and what that says next to this client's own.
-// A refusal over a capability the backend lacks names it (#1995): some callers
-// take that refusal as a normal answer and go on, so it must cost no request.
-// backend-release.mjs asks the backend and records the answer here.
+// The Dure release a backend runs, as far as this computer can tell without
+// asking it, and how that stands against this client's own. The report of a
+// refusal over a capability the backend lacks names it (#1995), so it costs no
+// request. backend-release.mjs asks the backend and records the answer here.
 
 const CLI_SCRIPT_PATH = fileURLToPath(new URL("../dure.mjs", import.meta.url));
 const CACHE_NAMESPACE = "backend-release";
@@ -106,30 +105,53 @@ export function backendReleaseSentence(profileId, currency) {
   return `Backend ${profileId} runs ${release}; this client is ${currency.clientVersion}`;
 }
 
-/**
- * What a refusal over a capability the backend lacks says next: the release
- * it runs and, when that is older than this client's, the command that puts
- * this client's there. Null when this computer doesn't know the release.
- * Without its last full stop, as a transport error's `nextStep` is.
- */
-export function backendUpdateStep(
-  profile,
-  { environment = process.env, clientVersion = cliPackageVersion(CLI_SCRIPT_PATH) } = {},
-) {
-  if (typeof profile?.id !== "string" || typeof profile.expected?.generation !== "string") return null;
+/** What this computer knows of the release behind `profile`. Its own backend
+ * was read for this command, so it runs the release it was installed from. An
+ * SSH backend's was read when this computer pinned it, and another computer
+ * may have updated that backend since. */
+function knownRelease(profile, { environment = process.env, clientVersion = cliPackageVersion(CLI_SCRIPT_PATH) } = {}) {
+  if (typeof profile?.id !== "string" || typeof profile.expected?.generation !== "string") {
+    return { state: "unknown" };
+  }
+  const local = profile.transport?.kind === "local";
   const currency = backendReleaseCurrency(
-    rememberedBackendRelease(profile, environment) ?? installedBackendRelease(profile, environment),
+    local ? installedBackendRelease(profile, environment) : rememberedBackendRelease(profile, environment),
     clientVersion,
   );
-  if (currency.state === "unknown") return null;
-  const releases = backendReleaseSentence(profile.id, currency);
-  if (currency.state !== "older") return releases;
-  return profile.transport?.kind === "local"
-    ? `${releases}. Run \`dure backend activate\` to start the current one`
-    : `${releases}. Run \`dure backend update ${profile.id}\` to update it`;
+  if (currency.state === "unknown") return currency;
+  if (local) {
+    return {
+      ...currency,
+      sentence: backendReleaseSentence(profile.id, currency),
+      command: `Run \`dure backend activate --backend ${profile.id}\` to start the current one`,
+    };
+  }
+  const pinned = currency.version === null ? "a Dure release too old to report its version" : `Dure ${currency.version}`;
+  return {
+    ...currency,
+    sentence: `Backend ${profile.id} ran ${pinned} when this computer pinned it; this client is ${currency.clientVersion}`,
+    command: `Run \`dure backend update ${profile.id}\` to update it, or ` +
+      `\`dure backend repin ${profile.id}\` if it was updated since`,
+  };
 }
 
-/** `backendUpdateStep`, or how to update a backend whose release isn't known,
- * for a command that words the refusal itself. */
-export const backendUpdateAdvice = (profile, options) =>
-  backendUpdateStep(profile, options) ?? "Update Dure on that host, then run `dure backend activate` there";
+/**
+ * What the report of a refusal over a capability the backend lacks adds: the
+ * backend's release and, when that is older than this client's, the command
+ * that puts this client's there. Null when this computer doesn't know the
+ * release. Without its last full stop, as a transport error's `nextStep` is.
+ */
+export function backendUpdateStep(profile, options) {
+  const { state, sentence, command } = knownRelease(profile, options);
+  if (state === "unknown") return null;
+  return state === "older" ? `${sentence}. ${command}` : sentence;
+}
+
+/** The instruction for a command that words the refusal itself: the step for
+ * an older backend, or how to update one that isn't known to be older. */
+export function backendUpdateAdvice(profile, options) {
+  const { state, sentence, command } = knownRelease(profile, options);
+  return state === "older"
+    ? `${sentence}. ${command}`
+    : "Update Dure on that host, then run `dure backend activate` there";
+}

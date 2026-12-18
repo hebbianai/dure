@@ -7,12 +7,17 @@ import {
   backendUpdateStep,
   rememberBackendRelease,
 } from "../cli/lib/backend-release-record.mjs";
-import { backendCapabilityUnsupported } from "../cli/lib/backend-request-failure.mjs";
 import {
+  backendCapabilityUnsupported,
+  backendRequestFailure,
+} from "../cli/lib/backend-request-failure.mjs";
+import {
+  backendTransportErrorReport,
   createBackendTransportRequest,
   parseBackendTransportResponse,
 } from "../cli/lib/backend-transport.mjs";
 import { runClaimCommand } from "../cli/lib/claim-command.mjs";
+import { runGoalCommand } from "../cli/lib/goal-command.mjs";
 import { resolveRunParent } from "../cli/lib/run-parent.mjs";
 import { runStorageCommand } from "../cli/lib/storage-command.mjs";
 import { sshBackendProfile } from "./lib/dure-cli-ssh-fixture.mjs";
@@ -20,6 +25,7 @@ import { sshBackendProfile } from "./lib/dure-cli-ssh-fixture.mjs";
 const CLIENT = JSON.parse(
   readFileSync(new URL("../cli/package.json", import.meta.url), "utf8"),
 ).version;
+const GENERAL = "Update Dure on that host, then run `dure backend activate` there";
 const GENERATION = `local-v1-${"a".repeat(32)}`;
 const roots = [];
 
@@ -70,7 +76,7 @@ describe("what a refusal says of the backend's release", () => {
     runLocalBackend(root, "0.2.140");
     expect(step(localProfile(), root)).toBe(
       "Backend local runs Dure 0.2.140; this client is 0.2.144. " +
-        "Run `dure backend activate` to start the current one",
+        "Run `dure backend activate --backend local` to start the current one",
     );
   });
 
@@ -82,24 +88,28 @@ describe("what a refusal says of the backend's release", () => {
       .toMatch(/^Backend local runs Dure 0\.2\.140;/u);
   });
 
-  it("names an older SSH backend and the command that updates it", () => {
+  it("names what an SSH backend ran when it was pinned, as it may have been updated since", () => {
     const root = home();
     const profile = sshBackendProfile({ id: "vm" });
+    const command = "Run `dure backend update vm` to update it, or `dure backend repin vm` if it was updated since";
     rememberBackendRelease(profile, { state: "reported", version: "0.2.140" }, { DURE_HOME: root });
     expect(step(profile, root)).toBe(
-      "Backend vm runs Dure 0.2.140; this client is 0.2.144. Run `dure backend update vm` to update it",
+      `Backend vm ran Dure 0.2.140 when this computer pinned it; this client is 0.2.144. ${command}`,
     );
     rememberBackendRelease(profile, { state: "unreported" }, { DURE_HOME: root });
     expect(step(profile, root)).toBe(
-      "Backend vm runs a Dure release older than this client's (it does not report its version); " +
-        "this client is 0.2.144. Run `dure backend update vm` to update it",
+      "Backend vm ran a Dure release too old to report its version when this computer pinned it; " +
+        `this client is 0.2.144. ${command}`,
     );
   });
 
-  it.each(["0.2.144", "0.2.150"])("offers no command for a backend on %s", (version) => {
+  it.each(["0.2.144", "0.2.150"])("offers no command of its own for a backend on %s", (version) => {
     const root = home();
     runLocalBackend(root, version);
     expect(step(localProfile(), root)).toBe(`Backend local runs Dure ${version}; this client is 0.2.144`);
+    // A command that words the refusal itself still ends in an instruction.
+    expect(backendUpdateAdvice(localProfile(), { environment: { DURE_HOME: root }, clientVersion: "0.2.144" }))
+      .toBe(GENERAL);
   });
 
   it("says nothing it can't read from this computer, and writes nothing", () => {
@@ -114,13 +124,16 @@ describe("what a refusal says of the backend's release", () => {
     expect(step(localProfile(), root)).toBeNull();
     runLocalBackend(root, "0.2.140", { channel: "dev" });
     expect(step(localProfile(), root)).toBeNull();
+    rememberBackendRelease(localProfile(), { state: "reported", version: "0.2.140" }, { DURE_HOME: root });
+    expect(step(localProfile(), root)).toBeNull();
     expect(backendUpdateAdvice(localProfile(), { environment: { DURE_HOME: root } }))
-      .toBe("Update Dure on that host, then run `dure backend activate` there");
+      .toBe(GENERAL);
   });
 });
 
 describe("a refusal over a capability the backend lacks", () => {
-  const ADVICE = `Backend vm runs Dure 0.0.1; this client is ${CLIENT}. Run \`dure backend update vm\` to update it`;
+  const ADVICE = `Backend vm ran Dure 0.0.1 when this computer pinned it; this client is ${CLIENT}. ` +
+    "Run `dure backend update vm` to update it, or `dure backend repin vm` if it was updated since";
   const profile = sshBackendProfile({ id: "vm" });
 
   function olderBackend() {
@@ -150,24 +163,28 @@ describe("a refusal over a capability the backend lacks", () => {
       ...fields,
     })), { nowMs: 1_000, profile, requestId: "request-1" });
 
-  it("names the backend's release and the command, whichever side found it missing", () => {
+  const undeclared = () => refusal(() => createBackendTransportRequest(profile, {
+    body: {}, operation: "agents.list", requiredCapabilities: ["agents.list"],
+  }));
+  const refused = (code) => refusal(() => answer({ kind: "dure.backend.error", error: { code, message: code } }));
+
+  it("is reported with the backend's release and the command, whichever side found it missing", () => {
     olderBackend();
-    expect(refusal(() => createBackendTransportRequest(profile, {
-      body: {}, operation: "agents.list", requiredCapabilities: ["agents.list"],
-    })).message).toBe("the selected backend profile does not declare a required capability (agents.list). " + ADVICE);
-    expect(refusal(() => answer({ kind: "dure.backend.response", result: {} }, ["sessions.list"])).message)
-      .toBe("the backend does not provide a required capability (sessions.list.bounded_catalog_v1). " + ADVICE);
-    expect(refusal(() => answer({
-      kind: "dure.backend.error",
-      error: { code: "backend_operation_unsupported", message: "unsupported" },
-    })).message).toBe("the backend rejected the request. " + ADVICE);
+    const missing = refusal(() => answer({ kind: "dure.backend.response", result: {} }, ["sessions.list"]));
+    for (const error of [undeclared(), missing, refused("backend_operation_unsupported")]) {
+      expect(error.message).not.toContain("0.0.1");
+      // As a command with no profile in hand reports it, too.
+      expect(backendRequestFailure(error).message).toBe(`${error.message}. ${ADVICE}`);
+      expect(backendRequestFailure(error, profile)).toEqual({
+        ...backendTransportErrorReport(error, profile).error, message: `${error.message}. ${ADVICE}`,
+      });
+    }
   });
 
-  it("leaves every other refusal as it was", () => {
+  it("leaves every other refusal, and a backend whose release isn't known, as they were", () => {
+    expect(backendRequestFailure(undeclared()).message).toBe(undeclared().message);
     olderBackend();
-    expect(refusal(() => answer({
-      kind: "dure.backend.error", error: { code: "backend_busy", message: "busy" },
-    })).message).toBe("the backend rejected the request");
+    expect(backendRequestFailure(refused("backend_busy")).message).toBe("the backend rejected the request");
   });
 
   it("is named by the commands that word it themselves", async () => {
@@ -188,6 +205,11 @@ describe("a refusal over a capability the backend lacks", () => {
     };
     expect(await said((args, options) => runClaimCommand("claims", args, options), []))
       .toMatch(new RegExp(`^This backend does not support work claims \\(.+\\)\\. ${ADVICE.replace(/[.()]/g, "\\$&")}\\.$`));
+    const printed = [];
+    await runGoalCommand(["show", "agent-1"], {
+      resolveBackend: async () => ({ profile, transportOptions: {} }), output: (text) => printed.push(text),
+    });
+    expect(JSON.parse(printed[0]).error.message).toContain(ADVICE);
     expect(await said(runStorageCommand, []))
       .toMatch(new RegExp(`^This backend cannot report storage \\(.+\\)\\. ${ADVICE.replace(/[.()]/g, "\\$&")}\\.$`));
   });

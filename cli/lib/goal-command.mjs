@@ -1,8 +1,6 @@
 import { randomUUID } from "node:crypto";
-import {
-  backendTransportErrorReport,
-  performBackendProfileRequest,
-} from "./backend-transport.mjs";
+import { backendRequestErrorReport } from "./backend-request-failure.mjs";
+import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import {
   createOrchestrationRequest,
@@ -150,7 +148,7 @@ export async function runGoalCommand(
   } catch (error) {
     output(
       JSON.stringify({
-        ...backendTransportErrorReport(error),
+        ...backendRequestErrorReport(error),
         ...(command.action === "put"
           ? { requestId: command.body.idempotencyKey }
           : {}),

@@ -1,10 +1,8 @@
 import { spawnSync } from "./program-launch.mjs";
 import { realpathSync } from "node:fs";
 import { isAbsolute, posix, relative, resolve } from "node:path";
-import {
-  backendTransportErrorReport,
-  performBackendProfileRequest,
-} from "./backend-transport.mjs";
+import { backendRequestErrorReport } from "./backend-request-failure.mjs";
+import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { backendUpdateAdvice } from "./backend-release-record.mjs";
 import { ageAgo, repositoryDisplay } from "./phrases.mjs";
 
@@ -356,7 +354,7 @@ export async function runClaimCommand(
     if (!parsed.json) output(formatClaimReceipt(result, nowMs));
     return result.overlaps.length > 0 ? CLAIM_OVERLAP_EXIT_CODE : 0;
   } catch (error) {
-    const report = backendTransportErrorReport(error, backend?.profile);
+    const report = backendRequestErrorReport(error, backend?.profile);
     if (parsed.json) output(JSON.stringify(report));
     else {
       errorOutput(

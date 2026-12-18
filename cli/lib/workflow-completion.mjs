@@ -1,7 +1,5 @@
-import {
-  backendTransportErrorReport,
-  performBackendProfileRequest,
-} from "./backend-transport.mjs";
+import { backendRequestErrorReport } from "./backend-request-failure.mjs";
+import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { collectSessionQuery } from "./session-query.mjs";
 import { record } from "./contracts/wire-validation.mjs";
 
@@ -396,7 +394,7 @@ export async function readDelegatedWorkflow({
 
 export function workflowCompletionErrorReport(error, profile) {
   if (!(error instanceof WorkflowCompletionError)) {
-    return backendTransportErrorReport(error, profile);
+    return backendRequestErrorReport(error, profile);
   }
   return {
     schemaVersion: WORKFLOW_COMPLETION_SCHEMA_VERSION,

@@ -2,7 +2,7 @@ import {
   BackendProfileError,
   backendProfilesErrorReport,
 } from "./backend-profiles.mjs";
-import { backendUpdateAdvice } from "./backend-release-record.mjs";
+import { backendUpdateAdvice, backendUpdateStep } from "./backend-release-record.mjs";
 import { BackendTransportError, backendTransportErrorReport } from "./backend-transport.mjs";
 import {
   LocalBackendError,
@@ -26,6 +26,19 @@ function projectLocalBackendReceipt(report) {
   };
 }
 
+/**
+ * `backendTransportErrorReport` as the CLI's commands print it. A refusal over
+ * something the backend lacks also names that backend's release and, when it
+ * is older than this CLI's, the command that updates it (#1995).
+ */
+export function backendRequestErrorReport(error, profile) {
+  const report = backendTransportErrorReport(error, profile);
+  const step = backendUpdateStep(error?.details?.lackedBy);
+  return step === null
+    ? report
+    : { ...report, error: { ...report.error, message: `${report.error.message}. ${step}` } };
+}
+
 export function backendRequestFailure(error, profile) {
   if (error instanceof LocalBackendError) {
     return projectLocalBackendReceipt(localBackendErrorReport(error));
@@ -33,7 +46,7 @@ export function backendRequestFailure(error, profile) {
   if (error instanceof BackendProfileError) {
     return backendProfilesErrorReport(error).error;
   }
-  return backendTransportErrorReport(error, profile).error;
+  return backendRequestErrorReport(error, profile).error;
 }
 
 /** Why the selected backend can't do `what`, or null when its profile

@@ -1,7 +1,5 @@
-import {
-  backendTransportErrorReport,
-  performBackendProfileRequest,
-} from "./backend-transport.mjs";
+import { backendRequestErrorReport } from "./backend-request-failure.mjs";
+import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { backendUpdateAdvice } from "./backend-release-record.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 
@@ -291,7 +289,7 @@ async function removeWorktrees(rows, request, { json, output, errorOutput, profi
         throw new Error("the backend's answer named no outcome");
       }
     } catch (error) {
-      const report = backendTransportErrorReport(error, profile);
+      const report = backendRequestErrorReport(error, profile);
       // A backend that answered with an error refused the request, unless
       // the error is its own deadline: the removal may still be under way,
       // as it may be whenever the answer was lost or unreadable.
@@ -415,7 +413,7 @@ export async function runStorageCommand(
       profile: backend.profile,
     });
   } catch (error) {
-    const report = backendTransportErrorReport(error, backend?.profile);
+    const report = backendRequestErrorReport(error, backend?.profile);
     if (parsed.json) output(JSON.stringify(report));
     else errorOutput(errorText(report, "measure storage", backend?.profile));
     return 2;
