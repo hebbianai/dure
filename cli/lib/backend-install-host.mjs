@@ -466,6 +466,12 @@ const list = (value) => (Array.isArray(value) ? value : []);
 const records = (value) => list(value).filter((entry) => entry !== null && typeof entry === "object");
 const texts = (value) => list(value).map((entry) => hostText(String(entry)));
 
+const outOfPlace = ({ id, path, reason }) => ({
+  id: hostText(id),
+  path: hostText(path),
+  reason: hostText(reason),
+});
+
 /** What the host's cleanup of unused releases did, as its `releases` step
  * reported it, with what it said as `incomplete` when it ended without a
  * report; null when it never ran. */
@@ -498,11 +504,8 @@ export function hostReleaseCleanup(steps) {
     })),
     changed: texts(document.changed),
     unrecognized: texts(document.unrecognized),
-    unfinished: records(document.unfinished).map(({ id, path, reason }) => ({
-      id: hostText(id),
-      path: hostText(path),
-      reason: hostText(reason),
-    })),
+    misplaced: records(document.misplaced).map(outOfPlace),
+    unfinished: records(document.unfinished).map(outOfPlace),
     unknown: hostText(document.unknown),
   };
 }
@@ -513,6 +516,7 @@ const NO_CLEANUP = Object.freeze({
   kept: [],
   changed: [],
   unrecognized: [],
+  misplaced: [],
   unfinished: [],
   unknown: null,
   incomplete: null,

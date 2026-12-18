@@ -54,9 +54,7 @@ export function releaseCleanupLines(cleanup, { there = false } = {}) {
   if (cleanup.incomplete) {
     return [...lines, `The cleanup of older Dure releases${at} did not finish: ${cleanup.incomplete}`];
   }
-  if (cleanup.unknown !== null) {
-    return [...lines, `No older Dure release was removed${at}: ${cleanup.unknown}`];
-  }
+  if (cleanup.unknown !== null) lines.push(`No older Dure release was removed${at}: ${cleanup.unknown}`);
   if (cleanup.removed.length > 0) {
     const bytes = cleanup.removed.reduce((sum, release) => sum + (release.bytes ?? 0), 0);
     lines.push(
@@ -64,13 +62,17 @@ export function releaseCleanupLines(cleanup, { there = false } = {}) {
         cleanup.removed.map(({ version }) => version).join(", "),
     );
   }
-  for (const { version, uses } of cleanup.kept) {
+  for (const { version, uses } of cleanup.unknown === null ? cleanup.kept : []) {
     if (!uses.some(({ use }) => use === "current")) lines.push(`Dure ${version} stays${at}, used by ${usesText(uses)}`);
   }
   for (const id of cleanup.changed) lines.push(`${id} stays${at}: its files changed since Dure installed it`);
   for (const name of cleanup.unrecognized) lines.push(`${name} stays${at}: it is not a Dure release of this account`);
+  for (const { id, path, reason } of cleanup.misplaced) {
+    const why = reason === null ? "" : ` and could not go back (${reason})`;
+    lines.push(`${id} is out of its place${at}${why}: ${path}. It is not deleted while anything uses it.`);
+  }
   for (const { id, path, reason } of cleanup.unfinished) {
-    lines.push(`${id} is unused but could not be deleted completely${at} (${reason}): ${path}. The next cleanup tries again.`);
+    lines.push(`${id} is not deleted yet${at} (${reason}): ${path}. The next cleanup tries again.`);
   }
   return lines;
 }
@@ -148,5 +150,5 @@ export function runBackendReleasesCommand(opts, { cliScriptPath, channel, fail }
   }
   const cleanup = report.kind === "dure.releases.cleanup";
   process.stdout.write(`${opts.json ? JSON.stringify(report) : cleanup ? formatCleanup(report) : formatList(report)}\n`);
-  return cleanup && (report.unknown !== null || report.unfinished.length > 0) ? 1 : 0;
+  return cleanup && (report.unknown !== null || report.misplaced.length + report.unfinished.length > 0) ? 1 : 0;
 }

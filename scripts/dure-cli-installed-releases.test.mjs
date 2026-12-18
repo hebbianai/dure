@@ -251,10 +251,94 @@ describe("the uses that keep an installed release", () => {
 
     const report = removeUnusedReleases(fixture.store, { machineUse });
 
-    expect(reads).toBe(2);
     expect(usesOf(report, fixture.old)).toEqual(["process"]);
     expect(report.removed.map(({ version }) => version)).toEqual(["0.2.1"]);
     expect(existsSync(fixture.path(fixture.old))).toBe(true);
+  });
+});
+
+/** Answers the reads of one cleanup in turn, the last answer from then on. */
+function inTurn(...answers) {
+  let reads = 0;
+  return () => {
+    const answer = answers[Math.min(reads, answers.length - 1)];
+    reads += 1;
+    if (answer instanceof Error) throw answer;
+    return answer;
+  };
+}
+
+describe("after a release left its place", () => {
+  const started = (id) => ({ processes: { [id]: [7] }, sessions: {} });
+
+  it("puts back one a process started from between the last read and the move", () => {
+    const fixture = account();
+
+    const report = removeUnusedReleases(fixture.store, {
+      machineUse: inTurn(NOTHING, NOTHING, started(fixture.old)),
+    });
+
+    expect(usesOf(report, fixture.old)).toEqual(["process"]);
+    expect(ids(report.removed)).toEqual([fixture.older]);
+    expect(fixture.versions()).toEqual([fixture.old, fixture.current].sort());
+    expect(readdirSync(fixture.installRoot).sort()).toEqual(["current", "versions"]);
+  });
+
+  it("puts back one a session started from, found by the Hmux it carries", () => {
+    const fixture = account();
+    const other = writeInstalledRelease(fixture.installRoot, "0.2.0", { hmuxBuild: "0.1.9+96e018e3a7d8" });
+    const session = { processes: {}, sessions: { "0.1.9+96e018e3a7d8": ["live_host"] } };
+
+    const report = removeUnusedReleases(fixture.store, { machineUse: inTurn(NOTHING, NOTHING, session) });
+
+    expect(usesOf(report, other)).toEqual(["session"]);
+    expect(fixture.versions()).toEqual([other, fixture.current].sort());
+  });
+
+  it("puts every one back when that cannot be read", () => {
+    const fixture = account();
+
+    const report = removeUnusedReleases(fixture.store, {
+      machineUse: inTurn(NOTHING, NOTHING, new ReleaseUseUnknownError("the processes could not be read")),
+    });
+
+    expect(report).toMatchObject({ removed: [], unknown: "the processes could not be read", misplaced: [] });
+    expect(fixture.versions()).toHaveLength(3);
+    expect(readdirSync(fixture.installRoot).sort()).toEqual(["current", "versions"]);
+  });
+
+  it("never deletes one it could not put back, in that run or a later one, while something uses it", () => {
+    const fixture = account();
+    const inUse = started(fixture.old);
+    // Its place is taken by the time it would go back.
+    let reads = 0;
+    const machineUse = () => {
+      reads += 1;
+      if (reads < 3) return NOTHING;
+      if (reads === 3) mkdirSync(fixture.path(fixture.old, "bin"), { recursive: true });
+      return inUse;
+    };
+
+    const first = removeUnusedReleases(fixture.store, { machineUse });
+
+    const holding = expect.stringContaining(`.remove.${fixture.old}.`);
+    expect(first.misplaced).toEqual([{ id: fixture.old, path: holding, reason: expect.stringMatching(/ENOTEMPTY|EEXIST/) }]);
+    expect(ids(first.removed)).toEqual([fixture.older]);
+
+    const second = removeUnusedReleases(fixture.store, { machineUse });
+    expect(second.misplaced).toEqual([{ id: fixture.old, path: holding, reason: null }]);
+    expect(existsSync(join(second.misplaced[0].path, "bin", "node"))).toBe(true);
+    const unread = removeUnusedReleases(fixture.store, {
+      machineUse: () => {
+        throw new ReleaseUseUnknownError("no answer");
+      },
+    });
+    expect(unread).toMatchObject({ unknown: "no answer", unfinished: [{ id: fixture.old, path: holding }] });
+    expect(existsSync(second.misplaced[0].path)).toBe(true);
+
+    // Once nothing uses it, the next cleanup finishes it.
+    expect(removeUnusedReleases(fixture.store, nobody).misplaced).toEqual([]);
+    expect(existsSync(second.misplaced[0].path)).toBe(false);
   });
 });
 
@@ -489,6 +573,7 @@ describe("what a cleanup says", () => {
     kept: [{ id: "0.2.3+a", version: "0.2.3", uses: [{ use: "current", by: ["/x"] }] }],
     changed: [],
     unrecognized: [],
+    misplaced: [],
     unfinished: [],
     unknown: null,
   };
@@ -529,7 +614,22 @@ describe("what a cleanup says", () => {
       "Claude's Dure integration there stays on its older release: it was changed, or this release asks for more. To approve this one: dure integration update --global",
       "Removed 2 older Dure releases there, 250 MiB: 0.2.0, 0.2.1",
       "Dure 0.2.2 stays there, used by Claude's or Codex's settings, 2 running processes",
-      "0.1.9+e is unused but could not be deleted completely there (EACCES): /r/.remove.0.1.9+e.00000000. The next cleanup tries again.",
+      "0.1.9+e is not deleted yet there (EACCES): /r/.remove.0.1.9+e.00000000. The next cleanup tries again.",
+    ]);
+  });
+
+  it("names a release in use that is out of its place, and what is left, whatever else it could not read", () => {
+    const cleanup = {
+      ...quiet,
+      misplaced: [{ id: "0.2.2+d", path: "/r/.remove.0.2.2+d.00000000", reason: "ENOTEMPTY" }],
+      unfinished: [{ id: "0.2.1+c", path: "/r/.remove.0.2.1+c.00000000", reason: "EACCES" }],
+      unknown: "/x could not be read",
+    };
+
+    expect(releaseCleanupLines(cleanup, { there: true })).toEqual([
+      "No older Dure release was removed there: /x could not be read",
+      "0.2.2+d is out of its place there and could not go back (ENOTEMPTY): /r/.remove.0.2.2+d.00000000. It is not deleted while anything uses it.",
+      "0.2.1+c is not deleted yet there (EACCES): /r/.remove.0.2.1+c.00000000. The next cleanup tries again.",
     ]);
   });
 

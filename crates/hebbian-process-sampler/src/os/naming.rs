@@ -218,6 +218,31 @@ mod tests {
     }
 
     #[test]
+    fn a_program_whose_folder_moved_is_named_by_where_it_is_now() {
+        let folder = tempfile::tempdir().unwrap();
+        let release = name("moved");
+        let versions = folder.path().join("versions").join(&release);
+        std::fs::create_dir_all(&versions).unwrap();
+        let copied = versions.join("sleep");
+        std::fs::copy("/bin/sleep", &copied).unwrap();
+        // Started by a name that says nothing, so only the program it runs does.
+        let alias = folder.path().join("alias");
+        std::os::unix::fs::symlink(&copied, &alias).unwrap();
+        let running = sleeping(Command::new(&alias).arg("60"));
+
+        std::fs::rename(
+            &versions,
+            folder.path().join(format!(".remove.{release}.0a1b2c3d")),
+        )
+        .unwrap();
+
+        assert_eq!(
+            naming(&[&release]).get(&release),
+            Some(&vec![running.0.id()])
+        );
+    }
+
+    #[test]
     fn what_the_kernel_hides_and_a_process_that_exited_are_no_errors() {
         // The first process's program and environment are hidden from every
         // user but its own.

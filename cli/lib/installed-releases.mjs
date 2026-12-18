@@ -5,12 +5,17 @@
 // one owner of taking a release out again, under that lock;
 // cli/lib/release-uses.mjs knows what still uses one.
 //
-// Nothing is removed while any use cannot be read. An unused release is first
-// checked to be exactly what Dure installed there, then every use is read once
-// more, then every unused folder is renamed out of `versions/`, and only then
-// are they deleted. So a
-// removal that stops halfway never leaves a broken release behind, and one
-// that could not be deleted whole is named and finished by the next cleanup.
+// Nothing is removed while any use cannot be read. In order:
+// 1. An unused release is checked to be exactly what Dure installed there.
+// 2. Every use is read once more.
+// 3. Every unused folder is renamed out of `versions/`, where nothing can
+//    start from it any more.
+// 4. Every use is read a last time, for what started in between. A release in
+//    use after all goes back, and so does every one when that cannot be read.
+// 5. The rest are deleted.
+// So a removal that stops halfway never leaves a broken release in `versions/`.
+// What is left outside it is named, and the next cleanup asks again before it
+// deletes it.
 
 import { randomBytes } from "node:crypto";
 import { chmodSync, lstatSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync } from "node:fs";
@@ -102,7 +107,7 @@ function releaseAt(versions, id) {
     if (!stat.isFile() || stat.size > MAX_METADATA_BYTES) return null;
     const metadata = JSON.parse(readFileSync(metadataPath, "utf8"));
     if (metadata.buildId !== id || typeof metadata.packageVersion !== "string") return null;
-    return { id, version: metadata.packageVersion };
+    return { id, version: metadata.packageVersion, folder };
   } catch {
     return null;
   }
@@ -185,29 +190,25 @@ function deleteTree(directory) {
   }
 }
 
-/** Delete what earlier removals renamed but could not delete. */
-function finishRemovals({ installRoot }, removeTree) {
-  const unfinished = [];
-  for (const entry of readdirSync(installRoot)) {
-    const id = HOLDING.exec(entry)?.[1];
-    const path = join(installRoot, entry);
-    if (id === undefined || !isOwnFolder(lstatSync(path))) continue;
-    const reason = removeTree(path);
-    if (reason !== null) unfinished.push({ id, path, reason });
-  }
-  return unfinished;
+/** The releases earlier cleanups took out of `versions/` and did not delete. */
+function leftovers({ installRoot }) {
+  return readdirSync(installRoot)
+    .map((entry) => ({ id: HOLDING.exec(entry)?.[1], folder: join(installRoot, entry) }))
+    .filter(({ id, folder }) => id !== undefined && isOwnFolder(lstatSync(folder)))
+    // One cut halfway may have lost its metadata; its id starts with its version.
+    .map(({ id, folder }) => ({ id, version: id.split("+", 1)[0], folder }));
 }
 
 const unused = ({ uses }) => uses.length === 0;
 
 /** `unused` releases split into the ones that are exactly what Dure installed
  * and the ones that are not, which stay. */
-function checkUnchanged({ installRoot }, releases) {
+function checkUnchanged(releases) {
   const intact = new Set();
   const changed = [];
-  for (const { id } of releases) {
+  for (const { id, folder } of releases) {
     try {
-      ownedVersionMetadata(join(installRoot, "versions", id));
+      ownedVersionMetadata(folder);
       intact.add(id);
     } catch {
       changed.push(id);
@@ -229,12 +230,82 @@ function lockStore({ installRoot }) {
   }
 }
 
+/** Move unused releases out of `versions/`: from then on nothing can start
+ * from them. Returns the ones that moved, and why another could not. */
+function takeOut({ installRoot }, releases) {
+  const taken = [];
+  const failed = [];
+  for (const { id, version, folder } of releases) {
+    const holding = join(installRoot, `${HOLDING_PREFIX}${id}.${randomBytes(4).toString("hex")}`);
+    try {
+      makeWritable(folder);
+      renameSync(folder, holding);
+      taken.push({ id, version, folder: holding });
+    } catch (error) {
+      failed.push({ id, path: folder, reason: error?.code ?? "unreadable" });
+    }
+  }
+  return { taken, failed };
+}
+
+/**
+ * Settle `holdings`, releases that are out of `versions/`, by one more read of
+ * what uses them. Nothing can start from them there, so its answer is final:
+ * a process that started before the move shows the release's id in its old
+ * path or its new one, as both hold it. Each is then deleted, or stays:
+ * `recover` gets one that is in use, or whose use is `unknown`, and returns
+ * what it became in the report.
+ */
+function settle(store, holdings, { removeTree, recover, ...options }) {
+  const outcome = { removed: [], kept: [], misplaced: [], unfinished: [], unknown: null };
+  if (holdings.length === 0) return outcome;
+  let uses = new Map();
+  try {
+    uses = readReleaseUses(store, holdings, options);
+  } catch (error) {
+    if (!(error instanceof ReleaseUseUnknownError)) throw error;
+    outcome.unknown = error.what;
+  }
+  for (const holding of holdings) {
+    const found = { ...holding, uses: uses.get(holding.id) ?? [] };
+    if (outcome.unknown !== null || !unused(found)) {
+      for (const [list, entry] of Object.entries(recover(found, outcome.unknown))) outcome[list].push(entry);
+      continue;
+    }
+    const bytes = treeBytes(holding.folder);
+    const reason = removeTree(holding.folder);
+    if (reason === null) outcome.removed.push({ id: holding.id, version: holding.version, bytes });
+    else outcome.unfinished.push({ id: holding.id, path: holding.folder, reason });
+  }
+  return outcome;
+}
+
+/** Put a release that was just taken out, and is whole, back in its place. */
+function putBack({ installRoot }, { id, version, folder, uses }) {
+  const place = join(installRoot, "versions", id);
+  try {
+    renameSync(folder, place);
+    return { kept: { id, version, folder: place, uses } };
+  } catch (error) {
+    return { misplaced: { id, path: folder, reason: error?.code ?? "unreadable" } };
+  }
+}
+
+/** Leave an earlier cleanup's leftover where it is: a deletion that was cut
+ * may have taken part of it, so it is no release to put back. */
+function leave({ id, folder }, unknown) {
+  return unknown === null
+    ? { misplaced: { id, path: folder, reason: null } }
+    : { unfinished: { id, path: folder, reason: "its use is unknown" } };
+}
+
 const report = (store, details) => ({
   installRoot: store.installRoot,
   removed: [],
   kept: [],
   changed: [],
   unrecognized: [],
+  misplaced: [],
   unfinished: [],
   unknown: null,
   ...details,
@@ -243,54 +314,48 @@ const report = (store, details) => ({
 /**
  * Remove the releases nothing uses. The report names the `removed` ones with
  * their size, the `kept` ones with their uses, the unused ones that are
- * `changed` since Dure installed them, the folders that are no release, and
- * the `unfinished` ones that are out of `versions/` but not all deleted. When
- * a use cannot be read, `unknown` says what and nothing is removed.
+ * `changed` since Dure installed them, and the folders that are no release.
+ * Out of `versions/` but not deleted are the `misplaced` ones, which something
+ * uses, and the `unfinished` ones. When a use cannot be read, `unknown` says
+ * what and nothing is removed.
  */
 export function removeUnusedReleases(store, { deleteTree: removeTree = deleteTree, ...options } = {}) {
   const lock = lockStore(store);
   try {
-    const unfinished = finishRemovals(store, removeTree);
-    let before;
+    // What an earlier cleanup left counts as its removal, not as this one's.
+    const { misplaced, unfinished } = settle(store, leftovers(store), {
+      removeTree,
+      recover: leave,
+      ...options,
+    });
     let now;
     let checked = { intact: new Set(), changed: [] };
     try {
-      before = survey(store, options);
-      checked = checkUnchanged(store, before.releases.filter(unused));
+      now = survey(store, options);
+      checked = checkUnchanged(now.releases.filter(unused));
       // The check reads every byte, so a release may have come into use since.
-      now = checked.intact.size === 0 ? before : survey(store, options);
+      if (checked.intact.size > 0) now = survey(store, options);
     } catch (error) {
       if (!(error instanceof ReleaseUseUnknownError)) throw error;
-      return report(store, { unfinished, unknown: error.what });
+      return report(store, { misplaced, unfinished, unknown: error.what });
     }
-    const kept = now.releases.filter((release) => !unused(release));
-    // Every one leaves `versions/` right after that read. Deleting them takes
-    // far longer, and by then nothing can start from them.
-    const taken = [];
-    for (const { id, version } of now.releases.filter((release) => unused(release) && checked.intact.has(release.id))) {
-      const folder = join(store.installRoot, "versions", id);
-      const holding = join(store.installRoot, `${HOLDING_PREFIX}${id}.${randomBytes(4).toString("hex")}`);
-      try {
-        makeWritable(folder);
-        renameSync(folder, holding);
-        taken.push({ id, version, holding });
-      } catch (error) {
-        unfinished.push({ id, path: folder, reason: error?.code ?? "unreadable" });
-      }
-    }
-    const removed = [];
-    for (const { id, version, holding } of taken) {
-      const bytes = treeBytes(holding);
-      const reason = removeTree(holding);
-      if (reason === null) removed.push({ id, version, bytes });
-      else unfinished.push({ id, path: holding, reason });
-    }
+    const { taken, failed } = takeOut(
+      store,
+      now.releases.filter((release) => unused(release) && checked.intact.has(release.id)),
+    );
+    const settled = settle(store, taken, {
+      removeTree,
+      recover: (release) => putBack(store, release),
+      ...options,
+    });
     return report(store, {
-      removed,
-      kept,
+      removed: settled.removed,
+      kept: [...now.releases.filter((release) => !unused(release)), ...settled.kept],
       changed: checked.changed,
       unrecognized: now.unrecognized,
-      unfinished,
+      misplaced: [...misplaced, ...settled.misplaced],
+      unfinished: [...unfinished, ...failed, ...settled.unfinished],
+      unknown: settled.unknown,
     });
   } finally {
     releaseDureCliMutationLock(lock);
@@ -304,7 +369,7 @@ export function listInstalledReleases(store, options) {
     installRoot: store.installRoot,
     releases: releases.map((release) => ({
       ...release,
-      bytes: treeBytes(join(store.installRoot, "versions", release.id)),
+      bytes: treeBytes(release.folder),
     })),
     unrecognized,
   };

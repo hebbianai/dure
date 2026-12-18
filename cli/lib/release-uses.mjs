@@ -232,18 +232,17 @@ function readMachineUse(controlPlane, releases, hmuxDiscoveryRoots) {
   }
 }
 
-/** Which of `builds`, the Hmux builds sessions need, release `id` carries: the
+/** Which of `builds`, the Hmux builds sessions need, a release carries: the
  * ones its own Hmux runtime has compiled in. One that only shares the
  * release's version counts too. */
-function carriedBuilds({ installRoot }, { id, version }, builds) {
+function carriedBuilds({ version, folder }, builds) {
   if (builds.length === 0) return [];
-  const runtime = join(installRoot, "versions", id, "bin", "hmux-runtime");
-  const program = readIfPresent(runtime, readFileSync, Buffer.alloc(0));
+  const program = readIfPresent(join(folder, "bin", "hmux-runtime"), readFileSync, Buffer.alloc(0));
   return builds.filter((build) => build.split("+", 1)[0] === version || program.includes(build));
 }
 
 /**
- * Why each of `releases` (`{ id, version }`) is in use: a map from its id to
+ * Why each of `releases` (`{ id, version, folder }`) is in use: a map from its id to
  * `{ use, by }` entries, empty for one nothing names. `by` lists the paths,
  * process ids or Hmux build ids that name it. Reads only.
  */
@@ -268,7 +267,7 @@ export function readReleaseUses(store, releases, { machineUse = readMachineUse }
   );
   for (const { id } of releases) for (const pid of processes[id] ?? []) add(id, "process", pid);
   for (const release of releases) {
-    for (const build of carriedBuilds(store, release, Object.keys(sessions))) add(release.id, "session", build);
+    for (const build of carriedBuilds(release, Object.keys(sessions))) add(release.id, "session", build);
   }
   return new Map([...uses].map(([id, found]) => [id, [...found].map(([use, by]) => ({ use, by }))]));
 }
