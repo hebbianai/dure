@@ -2144,7 +2144,7 @@ mod tests {
         let mut cover = ReplayCover::new(6);
         // "Answer" was stored, " 1" was lost, " 2" and " 3" were kept, and
         // " 4" came after Codex took its snapshot.
-        cover.replayed(&stream("answer"), "Answer 1 2 3");
+        cover.replayed(stream("answer"), " 1 2 3".into());
         let approval = JsonRpcSocketIncomingV1 {
             sequence: 3,
             method: "item/commandExecution/requestApproval".into(),
@@ -2173,6 +2173,20 @@ mod tests {
                 &cover
             ),
             [1]
+        );
+        // Only what the replay appended can hold a kept delta: of "go go go"
+        // the stored "go go" can't, so the second " go" is new.
+        let mut cover = ReplayCover::new(2);
+        cover.replayed(stream("answer"), " go".into());
+        assert_eq!(
+            kept(
+                vec![
+                    event(1, "item/agentMessage/delta", "answer", " go"),
+                    event(2, "item/agentMessage/delta", "answer", " go"),
+                ],
+                &cover
+            ),
+            [2]
         );
     }
 

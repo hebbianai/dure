@@ -28,7 +28,7 @@ pub(super) const TEXT_DELTA_METHODS: [&str; 3] = [
 pub(super) struct ReplayCover {
     /// Incoming messages with a sequence up to this arrived before the reply.
     incoming_before: u64,
-    /// Per live stream, the text it holds after the replay.
+    /// Per live stream, the text the replay appended to it.
     replayed: BTreeMap<String, String>,
 }
 
@@ -44,18 +44,20 @@ impl ReplayCover {
         self.incoming_before
     }
 
-    /// Records the text `stream_id` holds after the replay.
-    pub(super) fn replayed(&mut self, stream_id: &str, text: &str) {
-        self.replayed.insert(stream_id.to_owned(), text.to_owned());
+    /// Records the text the replay appended to the live stream `stream_id`.
+    pub(super) fn replayed(&mut self, stream_id: String, text: String) {
+        self.replayed.insert(stream_id, text);
     }
 
     /// `arrived`, the messages that arrived before the snapshot's reply, in
     /// order, without the deltas that repeat text the replay already holds.
     /// For each replayed stream that is the longest run of its first deltas
-    /// whose text the stream's text ends with: a delta the old backend took
-    /// and never stored is missing before them, and one Codex sent after it
-    /// took the snapshot follows them, so neither a prefix match nor arrival
-    /// order alone tells which deltas the snapshot holds.
+    /// whose text ends what the replay appended to it. They all reached
+    /// this backend after the one before it let go, so none is in the text
+    /// that one stored, only in what the snapshot added. A delta the old
+    /// backend took and never stored is missing before them, and one Codex
+    /// sent after it took the snapshot follows them, so neither a prefix
+    /// match nor arrival order alone tells which deltas the snapshot holds.
     pub(super) fn without_repeats(
         &self,
         arrived: Vec<JsonRpcSocketIncomingV1>,
@@ -161,11 +163,11 @@ pub(super) struct CodexTimelineProjection {
 }
 
 impl CodexTimelineProjection {
-    /// The text the live stream `stream_id` holds.
-    pub(super) fn live_stream_text(&self, stream_id: &str) -> Option<&str> {
-        self.text.values().find_map(|text| match text {
-            ProjectedText::Live(streams) => streams.get(stream_id).map(|live| live.text.as_str()),
-            ProjectedText::Completed { .. } => None,
+    /// Whether `stream_id` is a live stream that can take more text.
+    pub(super) fn holds_live_stream(&self, stream_id: &str) -> bool {
+        self.text.values().any(|text| match text {
+            ProjectedText::Live(streams) => streams.contains_key(stream_id),
+            ProjectedText::Completed { .. } => false,
         })
     }
 

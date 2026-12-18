@@ -90,8 +90,8 @@ where
             };
             self.commit_history_boundary(oldest, boundary).await?;
         }
-        // The live streams this replay leaves text in while their turn runs.
-        let mut replayed_streams = std::collections::BTreeSet::new();
+        // The text this replay appends to each stream while its turn runs.
+        let mut appended = std::collections::BTreeMap::<String, String>::new();
         for turn in &window.turns {
             let provider_turn_id = field_string(turn, "id")?;
             let provider_turn = provider_turn_identity(provider_turn_id);
@@ -212,12 +212,14 @@ where
                 projection.observe_turn_lifecycle(&turn_id, state, provider_turn.as_ref());
             }
             if running {
-                replayed_streams.extend(mutations.iter().filter_map(|mutation| match mutation {
-                    AgentTimelineMutationV1::AppendText { fragment } => {
-                        Some(fragment.stream_id.as_str().to_owned())
+                for mutation in &mutations {
+                    if let AgentTimelineMutationV1::AppendText { fragment } = mutation {
+                        appended
+                            .entry(fragment.stream_id.as_str().to_owned())
+                            .or_default()
+                            .push_str(&fragment.fragment);
                     }
-                    _ => None,
-                }));
+                }
             }
             if !mutations.is_empty() {
                 self.commit_history_turn(provider_turn_id, turn, mutations)
@@ -225,8 +227,8 @@ where
             }
         }
         let mut cover = ReplayCover::new(window.incoming_before);
-        for stream_id in &replayed_streams {
-            if let Some(text) = projection.live_stream_text(stream_id) {
+        for (stream_id, text) in appended {
+            if projection.holds_live_stream(&stream_id) {
                 cover.replayed(stream_id, text);
             }
         }

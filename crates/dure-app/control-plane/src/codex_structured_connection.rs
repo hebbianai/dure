@@ -266,7 +266,8 @@ mod tests {
     /// turn that goes on during the attach. `sent` counts them. Besides
     /// them it sends `retained` once a client is `initialized`, `between`
     /// after its `thread/resume` reply and `later` after the launch's last
-    /// question (`model/list`).
+    /// question (`model/list`). With `whole`, the `thread/resume` reply
+    /// holds the thread's turns rather than leaving them to pages.
     #[derive(Clone, Default)]
     struct Streaming {
         kept: usize,
@@ -275,6 +276,7 @@ mod tests {
         retained: Vec<Value>,
         between: Vec<Value>,
         later: Vec<Value>,
+        whole: bool,
     }
 
     fn answer_event(method: &str, mut params: Value) -> Value {
@@ -339,6 +341,12 @@ mod tests {
                                 json!({ "id": id, "result": { "account": { "type": "apiKey" } } })
                             }
                             Some("config/read") => json!({ "id": id, "result": { "config": {} } }),
+                            Some("thread/resume") if streaming.whole => {
+                                json!({ "id": id, "result": {
+                                    "thread": { "id": "thread-history", "turns": turns },
+                                    "cwd": cwd,
+                                }})
+                            }
                             Some("thread/resume") => json!({ "id": id, "result": {
                                 "thread": { "id": "thread-history", "turns": [] },
                                 "cwd": cwd,
@@ -672,7 +680,8 @@ mod tests {
 
     /// A delta that arrives before the snapshot's reply but that the
     /// snapshot doesn't hold, as one Codex sent after it took the snapshot,
-    /// is new text: no word is lost and none is stored twice.
+    /// is new text: no word is lost and none is stored twice. A delta after
+    /// it shows a lost one, which the finished text would otherwise fill.
     #[tokio::test]
     async fn a_delta_before_the_reply_that_the_snapshot_lacks_is_kept_once() {
         let stored = reattach_mid_answer(
@@ -684,12 +693,12 @@ mod tests {
                     answer_delta("1"),
                     answer_delta(" more"),
                 ],
-                later: vec![answer_completed("Answer 1 more")],
+                later: vec![answer_delta(" end"), answer_completed("Answer 1 more end")],
                 ..Streaming::default()
             },
         )
         .await;
-        assert_eq!(stored, (vec!["Answer 1 more".to_owned()], 0));
+        assert_eq!(stored, (vec!["Answer 1 more end".to_owned()], 0));
     }
 
     /// Repeated words keep each delta once: of three kept deltas " go", the
@@ -706,12 +715,51 @@ mod tests {
                     answer_delta(" go"),
                     answer_delta(" go"),
                 ],
-                later: vec![answer_completed("go go go go")],
+                later: vec![answer_delta(" end"), answer_completed("go go go go end")],
                 ..Streaming::default()
             },
         )
         .await;
-        assert_eq!(stored, (vec!["go go go go".to_owned()], 0));
+        assert_eq!(stored, (vec!["go go go go end".to_owned()], 0));
+    }
+
+    /// A delta that repeats the stored words is new when the snapshot
+    /// added less than it: of two kept " go", the snapshot "go go go"
+    /// holds only the first beyond the stored "go go", though it also ends
+    /// with both.
+    #[tokio::test]
+    async fn a_repeat_of_the_stored_words_that_the_snapshot_lacks_is_kept() {
+        let stored = reattach_mid_answer(
+            Some("go go"),
+            "go go go",
+            Streaming {
+                retained: vec![answer_delta(" go"), answer_delta(" go")],
+                later: vec![answer_delta(" end"), answer_completed("go go go go end")],
+                ..Streaming::default()
+            },
+        )
+        .await;
+        assert_eq!(stored, (vec!["go go go go end".to_owned()], 0));
+    }
+
+    /// A thread whose `thread/resume` reply holds its turns has that reply
+    /// as its snapshot: a delta after it is new, though the snapshot ends
+    /// with it too.
+    #[tokio::test]
+    async fn a_delta_after_a_whole_thread_reply_is_not_in_its_snapshot() {
+        let stored = reattach_mid_answer(
+            Some("go go"),
+            "go go go go",
+            Streaming {
+                retained: vec![answer_delta(" go")],
+                between: vec![answer_delta(" go")],
+                later: vec![answer_delta(" end"), answer_completed("go go go go go end")],
+                whole: true,
+                ..Streaming::default()
+            },
+        )
+        .await;
+        assert_eq!(stored, (vec!["go go go go go end".to_owned()], 0));
     }
 
     /// A paged thread's snapshot is its turns page, which came after the
