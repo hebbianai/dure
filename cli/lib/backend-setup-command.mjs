@@ -234,6 +234,19 @@ export async function runBackendRepinCommand(opts, context) {
   });
 }
 
+/** `dure backend remove <ID>`: what removing the backend on the host profile
+ * `<ID>` reaches would stop, remove and leave. It changes nothing. */
+export async function runBackendRemoveCommand(opts, context) {
+  const { profileId } = profileIdArguments(opts, context, backendUsage("remove"));
+  const { backendRemoveErrorReport, formatBackendRemovalPlan, planBackendRemoval } = await import(
+    "./backend-remove.mjs"
+  );
+  await reportOutcome(opts, () => planBackendRemoval({ profileId }), {
+    format: formatBackendRemovalPlan,
+    errorReport: backendRemoveErrorReport,
+  });
+}
+
 /** `dure backend prepare`: download what this host's agents need ahead of their first turn. */
 export async function runBackendPrepareCommand(opts, { cliScriptPath, fail }) {
   if (opts.rest.length !== 1 || opts.backendSpecified) fail(`Usage: ${backendUsage("prepare")}`);
