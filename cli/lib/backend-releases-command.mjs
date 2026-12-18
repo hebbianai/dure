@@ -3,6 +3,7 @@
 // and `update` run the removal on the host and report it in the same words, and
 // the app runs it on its own computer after it starts.
 
+import { join } from "node:path";
 import { BACKEND_COMMANDS } from "./backend-commands-help.mjs";
 import { commandUsage } from "./command-help.mjs";
 import {
@@ -11,12 +12,19 @@ import {
   listInstalledReleases,
   removeUnusedReleases,
 } from "./installed-releases.mjs";
+import { replaceOwnerStateFile } from "./local-backend.mjs";
 import { refreshApprovedIntegrations } from "./orchestration-integration-dependency.mjs";
+import { readOwnerFile } from "./owner-file-read.mjs";
 import { ReleaseUseUnknownError } from "./release-uses.mjs";
 import { formatBytes } from "./storage-command.mjs";
 
 const API_VERSION = "dure.releases/v1";
 const PROVIDERS = Object.freeze({ claude: "Claude", codex: "Codex" });
+/** Where each removal is noted, in `<DURE_HOME>/backend/logs` beside the
+ * backend's own log: nobody sees what the app's cleanup prints. */
+const REMOVED_LOG = "removed-releases.log";
+const MAX_REMOVED_LOG_LINES = 500;
+const MAX_REMOVED_LOG_BYTES = 1024 * 1024;
 
 /** What a use says to a person, by how many things name the release. */
 const USES = Object.freeze({
@@ -43,6 +51,15 @@ const NOT_MOVED = Object.freeze({
   failed: (reason) => `could not be moved to this release (${reason}). To try again`,
 });
 
+/** What was removed and how much room that made. */
+function removedText(removed, at = "") {
+  const bytes = removed.reduce((sum, release) => sum + (release.bytes ?? 0), 0);
+  return (
+    `Removed ${count(removed.length, "older Dure release")}${at}, ${formatBytes(bytes)}: ` +
+    removed.map(({ version }) => version).join(", ")
+  );
+}
+
 /** The lines that say what a cleanup did. `there` is for one that ran on
  * another computer. */
 export function releaseCleanupLines(cleanup, { there = false } = {}) {
@@ -56,13 +73,7 @@ export function releaseCleanupLines(cleanup, { there = false } = {}) {
     return [...lines, `The cleanup of older Dure releases${at} did not finish: ${cleanup.incomplete}`];
   }
   if (cleanup.unknown !== null) lines.push(`No older Dure release was removed${at}: ${cleanup.unknown}`);
-  if (cleanup.removed.length > 0) {
-    const bytes = cleanup.removed.reduce((sum, release) => sum + (release.bytes ?? 0), 0);
-    lines.push(
-      `Removed ${count(cleanup.removed.length, "older Dure release")}${at}, ${formatBytes(bytes)}: ` +
-        cleanup.removed.map(({ version }) => version).join(", "),
-    );
-  }
+  if (cleanup.removed.length > 0) lines.push(removedText(cleanup.removed, at));
   for (const { version, uses } of cleanup.unknown === null ? cleanup.kept : []) {
     if (!uses.some(({ use }) => use === "current")) lines.push(`Dure ${version} stays${at}, used by ${usesText(uses)}`);
   }
@@ -100,6 +111,20 @@ const listReport = (store) => ({
   ...listInstalledReleases(store),
 });
 
+/** Note what was removed. The releases are gone by now, so a note that cannot
+ * be written is left out, as where no backend has made the folder. */
+function noteRemoved(dureHome, removed) {
+  const path = join(dureHome, "backend", "logs", REMOVED_LOG);
+  try {
+    const source = readOwnerFile(path, MAX_REMOVED_LOG_BYTES);
+    const lines = (source ?? "").split("\n").filter(Boolean).slice(1 - MAX_REMOVED_LOG_LINES);
+    const note = `${new Date().toISOString()} ${removedText(removed)}`;
+    replaceOwnerStateFile(path, `${[...lines, note].join("\n")}\n`, source);
+  } catch {
+    // The command's own answer still says it.
+  }
+}
+
 /** Move the approved integrations to this release, so that their settings no
  * longer name an older one, then remove what nothing uses. */
 function cleanupReport(store, { cliScriptPath, channel }) {
@@ -110,12 +135,14 @@ function cleanupReport(store, { cliScriptPath, channel }) {
     homeDirectory,
     dureHome: store.dureHomes[0],
   });
+  const cleanup = removeUnusedReleases(store);
+  if (cleanup.removed.length > 0) noteRemoved(store.dureHomes[0], cleanup.removed);
   return {
     schemaVersion: 1,
     apiVersion: API_VERSION,
     kind: "dure.releases.cleanup",
     integrations,
-    ...removeUnusedReleases(store),
+    ...cleanup,
   };
 }
 

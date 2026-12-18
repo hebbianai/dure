@@ -4,6 +4,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   readdirSync,
   realpathSync,
   renameSync,
@@ -14,7 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { releaseCleanupLines } from "../cli/lib/backend-releases-command.mjs";
+import { releaseCleanupLines, runBackendReleasesCommand } from "../cli/lib/backend-releases-command.mjs";
 import {
   installedReleaseStore,
   listInstalledReleases,
@@ -22,6 +23,9 @@ import {
 } from "../cli/lib/installed-releases.mjs";
 import { ReleaseUseUnknownError } from "../cli/lib/release-uses.mjs";
 import { writeInstalledRelease } from "./lib/installed-release-fixture.mjs";
+
+// The fixture's releases carry no integration to move.
+vi.mock("../cli/lib/orchestration-integration-dependency.mjs", () => ({ refreshApprovedIntegrations: () => [] }));
 
 const roots = [];
 afterEach(() => {
@@ -585,6 +589,69 @@ describe("removing an installed release", () => {
     const current = fixture.path(fixture.current, "bin/dure.mjs");
     for (const platform of ["linux", "darwin"]) expect(store(current, platform).homeDirectory).toBe(fixture.home);
     expect(() => store(current, "win32")).toThrow("only on Linux and macOS");
+  });
+});
+
+describe("the note of what was removed", () => {
+  /** `dure backend releases prune --yes`, as the app and an install run it. */
+  function prune(fixture) {
+    vi.stubEnv("HOME", fixture.home);
+    vi.stubEnv("DURE_HOME", join(fixture.home, ".dure"));
+    const said = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    const fail = (message) => {
+      throw new Error(message);
+    };
+    const cliScriptPath = fixture.path(fixture.current, "bin/dure.mjs");
+    try {
+      const code = runBackendReleasesCommand(
+        { rest: ["releases", "prune"], yes: true },
+        { cliScriptPath, channel: "stable", fail },
+      );
+      return { code, said: said.mock.calls.join("") };
+    } finally {
+      said.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  }
+
+  /** The installed release's control plane finds nothing in use. */
+  function idle(fixture) {
+    writeFileSync(
+      fixture.path(fixture.current, "bin/dure-control-plane"),
+      `#!/bin/sh\ncat > /dev/null\necho '${JSON.stringify(NOTHING)}'\n`,
+      { mode: 0o755 },
+    );
+  }
+
+  it("is one line each time something was, in the backend's logs", () => {
+    const fixture = account();
+    idle(fixture);
+    const logs = join(fixture.home, ".dure", "backend", "logs");
+    mkdirSync(logs, { mode: 0o700 });
+    const log = join(logs, "removed-releases.log");
+    writeFileSync(log, Array.from({ length: 600 }, (_, line) => `earlier ${line}\n`).join(""), { mode: 0o600 });
+
+    const { code, said } = prune(fixture);
+    expect(code, said).toBe(0);
+
+    const lines = readFileSync(log, "utf8").trimEnd().split("\n");
+    expect(lines.at(-1)).toMatch(/^\d{4}-\d\d-\d\dT[\d:.]+Z Removed 2 older Dure releases, .+: 0\.2\.1, 0\.2\.2$/);
+    expect(lines).toHaveLength(500);
+    expect(lines[0]).toBe("earlier 101");
+    // Nothing more to remove, nothing more to say.
+    prune(fixture);
+    expect(readFileSync(log, "utf8").trimEnd().split("\n")).toEqual(lines);
+  });
+
+  it("never fails the removal", () => {
+    const fixture = account();
+    idle(fixture);
+
+    const { code, said } = prune(fixture);
+
+    expect(code).toBe(0);
+    expect(said).toMatch(/^Removed 2 older Dure releases/);
+    expect(fixture.versions()).toEqual([fixture.current]);
   });
 });
 

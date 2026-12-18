@@ -341,7 +341,8 @@ async fn prepare_and_publish_startup<F, Fut>(
 
 /// Removes the installed releases nothing uses, as each update leaves one. It
 /// runs after every start, so that what one start could not read or finish,
-/// the next one does. A failure is only logged.
+/// the next one does. The CLI notes what it removed in the backend's logs; the
+/// rest is only printed.
 async fn clean_up_releases(channel: &'static str) {
     // A development channel's install has hooks the cleanup does not read, and
     // on Windows it cannot tell what is in use.
