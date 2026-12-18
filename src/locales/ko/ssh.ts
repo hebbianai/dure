@@ -142,7 +142,7 @@ export const ssh: Record<string, string> = {
 	"ssh.removeHost.confirmWithKey": "'{name}'를 제거하고 키 신뢰도 중단할까요?",
 	"ssh.removeHost.failedTitle": "SSH 호스트 제거 실패",
 	"ssh.removeHost.keepsRemoteData": "원격 폴더와 워크트리는 삭제하지 않습니다.",
-	"ssh.removeHost.keepsBackend": "백엔드는 그곳에서 계속 실행됩니다.",
+	"ssh.removeHost.keepsBackend": "백엔드는 그곳에 남습니다.",
 	"ssh.removeHost.backendFirst": "백엔드 먼저 제거…",
 	"ssh.removeHost.profileLeft": "호스트는 제거했지만 이 컴퓨터에 그 백엔드 프로필이 남아 있습니다({error}). dure profiles remove 명령으로 지우세요.",
 	"ssh.ports.menu": "포트…",
