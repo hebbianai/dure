@@ -1,6 +1,8 @@
-//! Where a saved Host is taken to be, over the real `ssh -G` and `ssh-keygen`
-//! reading scratch files only. Nothing here dials: the `.test` names resolve
-//! nowhere.
+//! Where a saved Host is taken to be, over the real `ssh -G` and `ssh-keygen`.
+//! The config and known_hosts are scratch files, never the user's `~/.ssh`.
+//! `ssh` also reads the machine's own `/etc/ssh/ssh_config`, as it does for
+//! every connection, after the options set here. Nothing here dials: the
+//! `.test` names resolve nowhere.
 
 use super::*;
 use crate::{SavedAlias, SshEndpoint};
@@ -32,17 +34,24 @@ impl Desk {
                 .unwrap();
             assert!(made.success());
         }
+        desk.configure(alias, host_name, "known_hosts");
+        desk.trust(&[]);
+        desk
+    }
+
+    /// `alias` leads to `host_name`, whose key is checked in the file
+    /// `known_hosts` of this desk.
+    fn configure(&self, alias: &str, host_name: &str, known_hosts: &str) {
         fs::write(
-            desk.path("config"),
+            self.path("config"),
             format!(
                 "Host {alias}\n HostName {host_name}\n Port 2222\n User dev\n\
-                 Host *\n UserKnownHostsFile \"{}\"\n GlobalKnownHostsFile none\n",
-                desk.path("known_hosts").display()
+                 Host *\n UserKnownHostsFile \"{}\"\n GlobalKnownHostsFile none\n \
+                 KnownHostsCommand none\n RevokedHostKeys none\n",
+                self.path(known_hosts).display()
             ),
         )
         .unwrap();
-        desk.trust(&[]);
-        desk
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -156,6 +165,9 @@ fn an_alias_that_leads_elsewhere_is_pinned_to_the_saved_machine_alone() {
     assert_eq!(located.destination.endpoint.host, "office.test");
     assert_eq!(located.same_machine, Some(vec![desk.pin("saved")]));
     assert_eq!(located.pins(), Ok(vec![desk.pin("saved")]));
+    let keys = located.trusted_keys().unwrap();
+    let pins = keys.iter().map(|key| &key.fingerprint).collect::<Vec<_>>();
+    assert_eq!(pins, [&desk.pin("saved")]);
 
     // A saved password is for the address it was saved with.
     assert_eq!(
@@ -196,28 +208,56 @@ fn an_alias_that_leads_to_an_unknown_machine_names_it() {
     }
 }
 
-/// Once the saved machine presented its key, that key tells it, whatever is
-/// filed under its name.
+/// Once the saved machine presented its key, that key tells it in place of the
+/// ones filed under its name.
 #[test]
 fn the_key_the_saved_machine_presented_decides() {
-    let desk = Desk::with_alias("presented", "home.test");
-    desk.trust(&[(HOME, "saved"), (HOME, "another"), (OFFICE, "saved")]);
+    let desk = Desk::with_alias("presented", "office.test");
     let home = home();
     let place = at_home(&home).place("presented");
-    place.record_presented(&desk.pin("saved"));
 
-    let config = fs::read_to_string(desk.path("config")).unwrap();
-    fs::write(
-        desk.path("config"),
-        config.replace("home.test", "office.test"),
-    )
-    .unwrap();
+    // Two keys of one type at home say nothing until one was presented.
+    desk.trust(&[(HOME, "saved"), (HOME, "another"), (OFFICE, "saved")]);
+    place.record_presented(&desk.pin("saved"));
     let located = desk.locate("presented", false).unwrap();
     assert_eq!(located.pins(), Ok(vec![desk.pin("saved")]));
 
+    // The files alone would follow it: the one key at home is at the office.
+    desk.trust(&[(HOME, "saved"), (OFFICE, "saved")]);
     place.record_presented(&desk.pin("another"));
     assert_eq!(
         route_code(desk.locate("presented", false)),
         "hmux_ssh_alias_moved"
     );
+}
+
+/// Keys in other known_hosts files than the Host was saved with say nothing
+/// about its machine, at its own address too.
+#[test]
+fn keys_in_other_known_hosts_files_do_not_tell_the_saved_machine() {
+    let desk = Desk::with_alias("refiled", "home.test");
+    desk.trust(&[(HOME, "saved")]);
+    desk.file_keys("other_known_hosts", &[(HOME, "saved")]);
+    let located = desk.locate("refiled", false).unwrap();
+    let route_digest = located.destination.route_digest.unwrap().to_string();
+    let home = home();
+    let saved = SavedHost {
+        reached: SavedAlias {
+            known_as: None,
+            route_digest: Some(&route_digest),
+        },
+        ..at_home(&home)
+    };
+    let locate = || {
+        desk.openssh()
+            .locate_saved_machine(saved, Some("refiled"), LIMIT)
+    };
+    assert_eq!(locate().unwrap().same_machine, None);
+
+    desk.configure("refiled", "home.test", "other_known_hosts");
+    assert_eq!(route_code(locate()), "hmux_ssh_alias_rerouted");
+
+    // The key it presented where it was saved does.
+    saved.place("refiled").record_presented(&desk.pin("saved"));
+    assert_eq!(locate().unwrap().pins(), Ok(vec![desk.pin("saved")]));
 }

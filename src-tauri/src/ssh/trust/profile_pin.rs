@@ -14,7 +14,7 @@
 //! ask again.
 
 use super::super::accepted::{is_sha256_fingerprint, writable_name, Said};
-use super::{trusted_on_file, uncoded, KeyQuestion, Local};
+use super::{uncoded, KeyQuestion, Local};
 use dure_backend_client::pinned_keys::pinned_copy;
 use dure_backend_client::ssh_route::profile_known_hosts_name;
 use serde::{Deserialize, Serialize};
@@ -140,7 +140,7 @@ impl Local {
                 ),
             )
         };
-        let Ok(trusted) = trusted_on_file(&located) else {
+        let Ok(trusted) = located.trusted_keys() else {
             return changed();
         };
         let fingerprints: Vec<String> = trusted.iter().map(|key| key.fingerprint.clone()).collect();

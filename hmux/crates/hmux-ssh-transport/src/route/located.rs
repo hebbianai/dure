@@ -3,21 +3,39 @@
 //! [`OpenSsh::locate`] says where a Host goes and where its key is trusted.
 //! An SSH config alias can lead somewhere else than the Host was saved with.
 //! It is followed there only where the keys on file say it is the same
-//! machine, and then only to those keys. It is one lookup for every process
-//! that logs in to a Host the app saved, so they all trust the same keys.
+//! machine, and then only to those keys. It is one rule for every process that
+//! logs in to a Host the app saved.
 //!
-//! Nothing here dials, and nothing here writes. A caller that keeps keys of
-//! its own, or a record of them, does that around these calls.
+//! What a machine presented is kept by each process for itself
+//! ([`super::Place::presented`]), so one that has not seen the saved machine
+//! yet decides by the files alone. It can refuse a Host another process
+//! follows. A caller that shakes hands itself notes the key it was shown
+//! ([`Destination::presentation`]), as the SSH client of this crate does.
+//!
+//! Nothing here dials or changes a file that says what is trusted. Around it,
+//! a caller:
+//! - asks [`OpenSsh::untrusted_jump_host`] before it dials, so a hop `ssh`
+//!   would refuse is named. The endpoint's pins hold without that;
+//! - takes a key a person accepted in Dure out of its file once their own
+//!   files hold one for the name ([`super::superseded_in_dure`]), if it trusts
+//!   that file. Left there, the key would count again once theirs goes.
 
-use super::trusted::keys_of_one_machine;
-use super::{Destination, KnownHost, OpenSsh, SavedHost, Untrusted, trusted_fingerprints};
+use super::trusted::{keys_of_one_machine, trusted_keys};
+use super::{Destination, HostKey, KnownHost, OpenSsh, SavedHost, Untrusted, trusted_fingerprints};
 use crate::error::SshTransportError;
 use std::time::Duration;
 
-/// Where a Host goes now, which is the machine it was saved with.
+/// Where a Host goes now: to the place it was saved with, or to another one of
+/// the same machine. Whether a key is trusted there is for [`Self::pins`] to
+/// say. Good for one connection: a key revoked since may still be among the
+/// pins, so the next one locates the Host again.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct Located {
     pub destination: Destination,
+    /// Where its key is looked up. The keys on file there can be more than the
+    /// saved machine's: [`Self::pins`] and [`Self::trusted_keys`] leave the
+    /// others out.
     pub known_host: KnownHost,
     /// The keys that tell the machine the Host was saved with, where its alias
     /// leads to another address of that.
@@ -32,6 +50,15 @@ impl Located {
             None => trusted_fingerprints(&self.known_host),
         }
     }
+
+    /// The same keys whole, as the files hold them now, or why there are none.
+    pub fn trusted_keys(&self) -> Result<Vec<HostKey>, Untrusted> {
+        let mut keys = trusted_keys(&self.known_host)?;
+        if let Some(same_machine) = &self.same_machine {
+            keys.retain(|key| same_machine.contains(&key.fingerprint));
+        }
+        Ok(keys)
+    }
 }
 
 /// Why a Host is not taken to be anywhere.
@@ -40,8 +67,9 @@ pub enum NotLocated {
     /// OpenSSH could not say where it goes, or its alias leads to a place the
     /// person has not accepted for it.
     Route(SshTransportError),
-    /// Its alias leads elsewhere, to a machine no key is trusted for, so
-    /// nothing tells whether it is the saved one.
+    /// Its alias leads elsewhere, and no key is trusted there: none is on
+    /// file, every one is revoked, or a file could not be read. So nothing
+    /// tells whether it is the saved machine.
     Untrusted {
         known_host: Box<KnownHost>,
         why: Untrusted,
@@ -58,6 +86,7 @@ impl OpenSsh {
     /// [`Self::locate`], refusing an alias that leads to another machine than
     /// the Host was saved with until the person has seen that: agents run on
     /// the saved one, and login files are copied to the one that is reached.
+    /// `limit` is for `ssh -G`. Reading the keys afterwards has its own.
     pub fn locate_saved_machine(
         &self,
         saved: SavedHost<'_>,

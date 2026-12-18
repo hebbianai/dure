@@ -17,7 +17,8 @@
 //! address by another route. Either way it must be the same machine: the one
 //! whose key was presented where the Host was saved ([`Place::presented`]).
 //! Before one was, only known_hosts can tell, and only the files the Host was
-//! saved with, so the caller that reads them chooses the pins.
+//! saved with. [`OpenSsh::locate_saved_machine`] holds to all of that and gives
+//! the pins.
 //!
 //! When the route goes through a proxy, the proxy OpenSSH itself would start
 //! is started here, with its standard input and output on one end of a socket
@@ -285,7 +286,7 @@ impl OpenSsh {
     /// one. A Host without one is dialled at its address, and OpenSSH still
     /// says where its key is trusted. Where a destination is not the saved one
     /// ([`Destination::is_where_saved`]), the caller makes sure that it is the
-    /// same machine.
+    /// same machine, as [`Self::locate_saved_machine`] does.
     pub fn locate(
         &self,
         saved: SavedHost<'_>,
