@@ -13,8 +13,9 @@ import type { PairedDevice } from "@/lib/ipc/system";
 import type { SshHostConfig } from "@/types";
 
 /**
- * The first released phone app that can pair with a server. Until one is out
- * the page lists no servers: an older app would only say it needs an update.
+ * The first phone app release that is right with a server. Until it is out the
+ * page lists no servers. It must be later than 0.1.13, which can pair but shows
+ * a server's agents twice and alerts twice (#2495, #2533, #2537).
  * Two more things come before this is set (#2247): a server's agents show
  * their state on a phone (#1246 S4), and the relay says how many hubs it has.
  */
@@ -103,11 +104,19 @@ const NO_HOST_KEY = {
 	offer: "showInBackends",
 } as const satisfies ServerRowCopy;
 
-/** What a server's row says of its phones, besides listing them. */
-export function serverRowCopy(read: ServerPhonesRead): ServerRowCopy {
+/** What a server's row says of its phones, besides listing them. `gone`: Settings
+ *  → Backends says that Dure isn't installed there any more. */
+export function serverRowCopy(read: ServerPhonesRead, gone = false): ServerRowCopy {
 	if (read.kind === "reading") return { id: "settings.mobile.servers.reading" };
 	if (read.kind === "failed") {
 		const { code } = refusal(read.cause);
+		// The one code of a server whose login finds no Dure.
+		if (gone && code === "backend_transport_ssh_failed")
+			return {
+				id: "settings.backends.host.gone",
+				failed: true,
+				offer: "showInBackends",
+			};
 		if (NO_ANSWER.has(code))
 			return {
 				id: "settings.mobile.servers.unreachable",
