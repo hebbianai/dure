@@ -4,7 +4,7 @@ import {
   bootServiceDependency,
 } from "./backend-boot-service.mjs";
 import {
-  ENABLE_LINGERING,
+  DEFINE_ENABLE_LINGERING,
   LINGERING_STATE,
   LOGOUT_FACTS_SCRIPT,
   stopsAtLogout,
@@ -358,7 +358,7 @@ echo restored
 /** Asks the host to let this user linger and prints `Linger=` as logind then
  * has it, after what loginctl said. */
 export const HOST_LINGERING_SCRIPT = `# dure-backend-install lingering
-${ENABLE_LINGERING} 2>&1
+${DEFINE_ENABLE_LINGERING}enable_lingering 2>&1
 ${LINGERING_STATE} 2>&1
 exit 0
 `;
