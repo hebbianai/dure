@@ -17,7 +17,8 @@
 //! address by another route. Either way it must be the same machine: the one
 //! whose key was presented where the Host was saved ([`Place::presented`]).
 //! Before one was, only known_hosts can tell, and only the files the Host was
-//! saved with, so the caller that reads them chooses the pins.
+//! saved with. [`OpenSsh::locate_saved_machine`] holds to all of that and gives
+//! the pins.
 //!
 //! When the route goes through a proxy, the proxy OpenSSH itself would start
 //! is started here, with its standard input and output on one end of a socket
@@ -41,6 +42,7 @@
 
 mod digest;
 mod known_host;
+mod located;
 mod presented;
 mod process;
 #[cfg(unix)]
@@ -64,6 +66,7 @@ use std::time::{Duration, Instant};
 pub use digest::RouteDigest;
 pub(crate) use known_host::name_of;
 pub use known_host::{ConnectCommand, KnownHost, OnFile, OtherHostKey};
+pub use located::{Located, NotLocated};
 pub use presented::{LearnedRoute, Place, Presentation, tell_learned_routes_to};
 
 #[cfg(unix)]
@@ -76,8 +79,7 @@ pub use resolve::{JumpHost, PrintedConfig};
 #[cfg(unix)]
 pub use stdio::{Joined, Joint, Stopper};
 pub use trusted::{
-    HostKey, Untrusted, forget_known_host_lookups, keys_of_one_machine, trusted_fingerprints,
-    trusted_keys, types_of,
+    HostKey, Untrusted, forget_known_host_lookups, trusted_fingerprints, trusted_keys, types_of,
 };
 pub use trusted::{filed_in, superseded_in_dure};
 #[cfg(not(unix))]
@@ -329,7 +331,7 @@ impl OpenSsh {
     /// one. A Host without one is dialled at its address, and OpenSSH still
     /// says where its key is trusted. Where a destination is not the saved one
     /// ([`Destination::is_where_saved`]), the caller makes sure that it is the
-    /// same machine.
+    /// same machine, as [`Self::locate_saved_machine`] does.
     pub fn locate(
         &self,
         saved: SavedHost<'_>,
