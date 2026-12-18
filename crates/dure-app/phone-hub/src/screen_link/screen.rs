@@ -8,6 +8,7 @@
 use super::wire::{self, Detached, FromScreen, Greeting, Refusal, Stream, ToScreen};
 use super::{ScreenKind, UntilStream};
 use crate::alerts::AlertRules;
+use crate::box_access::BoxAccess;
 use crate::host::ListedBox;
 use crate::layout::SidebarLayout;
 use crate::roundtrip::ROUND_TRIP_DEADLINE;
@@ -164,15 +165,17 @@ pub fn attach(
 
 impl Attachment {
     /// Tell the hub the sidebar the main window published, each remote box by
-    /// its id and name only: the hub asks this screen to reach a box by its id
-    /// ([`ScreenBoxes`](super::remote_boxes::ScreenBoxes)), so how to reach it
-    /// stays in the app.
+    /// its id and name only: while this screen is attached the hub asks it to
+    /// reach a box by its id ([`ScreenBoxes`](super::remote_boxes::ScreenBoxes)).
+    /// Beside it goes what the hub may know to reach a box once the screen is
+    /// gone ([`BoxAccess`]), which holds no secret and no name of one.
     pub fn publish_layout(&self, mut layout: SidebarLayout) {
+        let box_access = BoxAccess::of_layout(&layout);
         for host in &mut layout.remote_hosts {
             host.ssh = None;
         }
         self.published
-            .change(|waiting| waiting.layout = Some(layout));
+            .change(|waiting| waiting.layout = Some((layout, box_access)));
     }
 
     /// Tell the hub where a phone may start an agent.
@@ -265,7 +268,7 @@ struct Published {
 
 #[derive(Debug, Default)]
 struct Waiting {
-    layout: Option<SidebarLayout>,
+    layout: Option<(SidebarLayout, Vec<BoxAccess>)>,
     offer: Option<HubLaunchOffer>,
     rules: Option<AlertRules>,
     key_asks: Option<Vec<HubSshKeyAsk>>,
@@ -301,8 +304,8 @@ impl Published {
             if let Some(rows) = waiting.rows.pop_front() {
                 return Some(rows);
             }
-            if let Some(layout) = waiting.layout.take() {
-                return Some(FromScreen::Layout { layout });
+            if let Some((layout, box_access)) = waiting.layout.take() {
+                return Some(FromScreen::Layout { layout, box_access });
             }
             if let Some(offer) = waiting.offer.take() {
                 return Some(FromScreen::LaunchOffer { offer });

@@ -122,6 +122,17 @@ impl DesktopScreen {
         state.takes_alert_rules = takes_alert_rules;
     }
 
+    /// The hub this app is attached to was turned on. Off, it kept nothing of
+    /// how to reach the sidebar's remote boxes, so it is told the sidebar again.
+    pub fn hub_turned_on(&self, layout: &LayoutState) {
+        let state = self.state();
+        if state.layout_published
+            && let Some(attachment) = state.attachment.upgrade()
+        {
+            attachment.publish_layout(layout.get());
+        }
+    }
+
     /// The hub told attachment `number` the widths. Returns them as the windows
     /// take them, or None when that attachment is over.
     ///

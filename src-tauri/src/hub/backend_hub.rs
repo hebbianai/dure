@@ -101,6 +101,10 @@ pub trait PhoneHubRequests: Send + Sync {
         operation: &'static str,
         body: Value,
     ) -> impl Future<Output = Result<Value, BackendHubError>> + Send;
+
+    /// The hub said it is on. Off, it kept nothing of how to reach the
+    /// sidebar's servers, so the screen attached to it tells it again (#1246).
+    fn hub_turned_on(&self) {}
 }
 
 /// The app's own backend transport, on the local profile.
@@ -127,6 +131,12 @@ impl PhoneHubRequests for LocalBackend {
             )
         })?
         .map_err(|error| BackendHubError::from_transport(&error))
+    }
+
+    fn hub_turned_on(&self) {
+        use tauri::Manager as _;
+        let state = self.0.state::<super::commands::HubState>();
+        state.screen.hub_turned_on(&state.layout);
     }
 }
 
@@ -300,7 +310,9 @@ impl<R: PhoneHubRequests> BackendHub<R> {
         if let Some(app_data) = &self.app_data {
             body["appData"] = json!(app_data.to_string_lossy());
         }
-        self.call("phone_hub.enable", body).await
+        let status = self.call("phone_hub.enable", body).await?;
+        self.requests.hub_turned_on();
+        Ok(status)
     }
 
     /// Turn team chat on or off for this computer. The answer is the status
@@ -453,6 +465,8 @@ pub(super) mod script {
     pub struct ScriptedBackend {
         answers: Mutex<VecDeque<(&'static str, Result<Value, BackendHubError>)>>,
         pub asked: Mutex<Vec<(&'static str, Value)>>,
+        /// How often the screen was told that the hub is on.
+        pub turned_on: std::sync::atomic::AtomicUsize,
     }
 
     impl ScriptedBackend {
@@ -494,6 +508,10 @@ pub(super) mod script {
                 .unwrap_or_else(|| panic!("nothing scripted for {operation}"));
             assert_eq!(expected, operation, "the script expected another operation");
             answer
+        }
+
+        fn hub_turned_on(&self) {
+            self.turned_on.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
     }
 
@@ -596,6 +614,21 @@ mod tests {
             json!({ "schemaVersion": 1, "relayEndpoint": "relay:1", "ownerChannel": "stable" })
         );
         assert_eq!(asked[1].1["appData"], "/app/data");
+    }
+
+    /// Whoever turns the hub on, the screen hears of it once the hub said so,
+    /// and not when it refused.
+    #[tokio::test]
+    async fn the_screen_hears_that_the_hub_was_turned_on() {
+        use std::sync::atomic::Ordering;
+        let relay = json!({ "running": true, "registered": false, "endpoint": "relay:1", "server_id": null, "detail": null });
+        let script = ScriptedBackend::default()
+            .then("phone_hub.enable", Err(BackendHubError::NotHosted))
+            .then("phone_hub.enable", Ok(status(relay)));
+        assert!(hub(&script).enable("relay:1").await.is_err());
+        assert_eq!(script.turned_on.load(Ordering::Relaxed), 0);
+        hub(&script).enable("relay:1").await.unwrap();
+        assert_eq!(script.turned_on.load(Ordering::Relaxed), 1);
     }
 
     /// Asked through the operations the app's transport sends, as every one

@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 struct Nothing;
 
 impl Published for Nothing {
-    fn layout(&self, _: SidebarLayout) {}
+    fn layout(&self, _: SidebarLayout, _: Vec<crate::box_access::BoxAccess>) {}
     fn launch_offer(&self, _: HubLaunchOffer) {}
     fn alert_rules(&self, _: AlertRules) {}
     fn ssh_key_asks(&self, _: Vec<dure_hub_protocol::ssh_key_ask::HubSshKeyAsk>) {}

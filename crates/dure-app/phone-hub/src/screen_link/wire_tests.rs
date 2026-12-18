@@ -72,6 +72,7 @@ fn the_screen_publishes() {
                 desktop_order: vec!["Workspace".into()],
                 ..Default::default()
             },
+            box_access: Vec::new(),
         },
         json!({
             "type": "layout",
@@ -79,6 +80,27 @@ fn the_screen_publishes() {
                 "placements": {}, "desktop_order": ["Workspace"], "remote_hosts": [],
                 "chat_agents": [],
             },
+        }),
+    );
+    let reached = json!([
+        {
+            "id": "box-1", "auth": "key", "host": "box.example", "port": 22, "user": "dev",
+            "key_path": null, "ssh_config_alias": null, "known_hosts_name": null,
+            "route_digest": null,
+        },
+        { "id": "box-2", "auth": "password" },
+    ]);
+    is(
+        FromScreen::Layout {
+            layout: SidebarLayout::default(),
+            box_access: serde_json::from_value(reached.clone()).unwrap(),
+        },
+        json!({
+            "type": "layout",
+            "layout": {
+                "placements": {}, "desktop_order": [], "remote_hosts": [], "chat_agents": [],
+            },
+            "box_access": reached,
         }),
     );
     let offer = HubLaunchOffer::unpublished();

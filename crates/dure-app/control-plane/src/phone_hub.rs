@@ -54,13 +54,16 @@
 //! It keeps the sidebar layout the screen last published (`kept_layout.rs`),
 //! and seats this backend's running agents that layout does not place
 //! (`unplaced.rs`), so a phone that remembers the sidebar lists an agent
-//! started while the app was closed.
+//! started while the app was closed. How to reach the sidebar's remote servers
+//! it keeps apart, without a secret, and only while the hub is on
+//! (`kept_boxes.rs`).
 
 mod alerts;
 mod chat_watch;
 mod chats;
 mod home;
 mod inbox_wakes;
+mod kept_boxes;
 mod kept_layout;
 mod live_states;
 mod local_box;
@@ -105,6 +108,7 @@ use dure_phone_hub::session_file::{LocalPastes, PasteBudget};
 use dure_phone_hub::watched_rows::{self, WatchedRows};
 pub(crate) use home::HostLock;
 use home::{Adoption, HomeOwner, HomeState, HostedIdentity, HubHome};
+use kept_boxes::{KeptBoxes, Switch};
 use kept_layout::KeptLayout;
 pub(crate) use live_states::LiveStates;
 use local_box::NudgedConversations;
@@ -359,6 +363,8 @@ struct Hosting {
     link: Arc<RelayLink>,
     /// The sidebar layout this hub keeps for its phones.
     kept: Arc<KeptLayout>,
+    /// How its remote servers are reached, while the person keeps the hub on.
+    boxes: Arc<KeptBoxes>,
     /// The one way an alert leaves this backend.
     alerts: Arc<AlertOwner>,
     /// What the hub's readers read of each agent, in memory only.
@@ -385,6 +391,22 @@ impl Hosting {
         self.state = home.state(&self.lock);
         self.retired = home.retired(&self.lock);
         self.screen.link.set_owner(self.screen_channel());
+        self.boxes.follow_or_say(self.kept_on());
+    }
+
+    /// Whether the person keeps this hub on, as its home says. A full Host's
+    /// own hub has no screen, which alone tells it of servers.
+    fn kept_on(&self) -> Switch {
+        match &self.state {
+            HomeState::Broken(_) => Switch::Unknown,
+            HomeState::Absent => Switch::Off,
+            HomeState::Hosted(identity) => match &identity.record {
+                Some(record) if record.relay_endpoint.is_some() && !record.owner().is_host() => {
+                    Switch::On
+                }
+                _ => Switch::Off,
+            },
+        }
     }
 
     /// Whose home this is, as its record names it, also for a copy.
@@ -712,7 +734,11 @@ impl PhoneHubService {
                         .remember_relay(&hosting.lock, identity, None, &record.owner())
                         .map_err(storage_failure)?;
                 }
+                // Off also where the home is broken and can't say so. The hub
+                // is off either way, and the person hears what stayed.
+                let forgotten = hosting.boxes.follow(Switch::Off);
                 hosting.read(&self.home);
+                forgotten.map_err(storage_failure)?;
                 Ok(status(hosting, &self.push))
             }
             START_OVER => {
@@ -727,6 +753,8 @@ impl PhoneHubService {
                 }
                 // It may have broken while its hub was on.
                 hosting.stop_link().await;
+                // The folder is kept aside, so this goes first.
+                hosting.boxes.follow(Switch::Off).map_err(storage_failure)?;
                 let begun = self.home.start_over(&hosting.lock, &owner);
                 // The notices were read under the identity that is gone.
                 self.notices.store.clear();
@@ -1026,6 +1054,7 @@ impl PhoneHubService {
 
     async fn begin(&self, lock: HostLock, backend: Weak<ServiceState>) {
         let directory = self.home.directory();
+        let boxes = Arc::new(KeptBoxes::new(&directory));
         let (kept, alerts) = tokio::task::spawn_blocking(move || {
             (
                 Arc::new(KeptLayout::open(&directory)),
@@ -1043,6 +1072,7 @@ impl PhoneHubService {
             self.runtime_root.clone(),
             &self.generation,
             Arc::clone(&kept),
+            Arc::clone(&boxes),
             Arc::clone(&alerts),
         );
         let rows = Arc::new(WatchedRows::timed(
@@ -1067,6 +1097,7 @@ impl PhoneHubService {
             link: Arc::new(RelayLink::default()),
             screen,
             kept,
+            boxes,
             alerts,
             rows,
             registrations: Arc::default(),
