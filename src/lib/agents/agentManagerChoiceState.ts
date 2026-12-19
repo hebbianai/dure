@@ -1,7 +1,5 @@
-import {
-	agentManagerBackendProfileId,
-	holdAgentManagerChoices,
-} from "@/lib/agents/agentManagerLinkSync";
+import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
+import { holdAgentManagerChoices } from "@/lib/agents/agentManagerLinkSync";
 import type { AgentManagerChoiceV1 } from "@/lib/agents/relations/agentManagerChoice";
 import { sameAgentManagerChoice } from "@/lib/agents/relations/agentManagerLink";
 import {

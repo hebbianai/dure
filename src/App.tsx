@@ -28,7 +28,7 @@ import { installAutomaticManagedRehostService } from "@/lib/sessions/managed/aut
 import { installAutomaticManagedShellService } from "@/lib/sessions/managed/automaticManagedShellService";
 import { startBackendCompatibilityWatch } from "@/lib/platform/backendCompatibilityStore";
 import { startPreviousBackendWatch } from "@/lib/platform/previousBackend";
-import { resumeInterruptedQuickDispatchIntents } from "@/lib/agents/quickDispatch/quickDispatchRun";
+import { followQuickDispatchIntents } from "@/lib/agents/quickDispatch/quickDispatchRun";
 import { resumeInterruptedSpawnSagas } from "@/lib/sessions/launch/spawnResume";
 import { resumeInterruptedDelegateOnceIntents } from "@/lib/workflows/delegateOnceRuntime";
 import { installDeferredCredentialSwitchWatch } from "@/lib/sessions/credentials/deferredCredentialSwitchRuntime";
@@ -323,7 +323,7 @@ export default function App() {
     if (!isMainWindow()) return;
     void resumeInterruptedSpawnSagas();
     void resumeInterruptedDelegateOnceIntents();
-    void resumeInterruptedQuickDispatchIntents();
+    return followQuickDispatchIntents();
   }, []);
   // The main window projects app and agent-tooling updates without duplicating
   // installation authority in auxiliary windows.
@@ -510,6 +510,9 @@ export default function App() {
               {mainView === "channels" && <TeamChannelsMainArea />}
               {/* Brief toasts centre on the workspace, not the window. */}
               <BriefToasts className="absolute inset-x-0 bottom-4" />
+              {/* Here for its line about starting agents, which stands over
+                  the content and never over the sidebar. */}
+              <LazyQuickDispatchOverlay />
             </main>
           </div>
         </div>
@@ -518,7 +521,6 @@ export default function App() {
       <TeamFlowsDialogsHost />
       <SshRegistrationDialog />
       <LazyNativeSearchDialog />
-      <LazyQuickDispatchOverlay />
       <LazyFeedbackDialog />
       <Toaster brief={false} />
       {/* dev 게이트를 두지 않는다 — 내 앱을 열어 짚는 경로(B단계)는 프로덕션

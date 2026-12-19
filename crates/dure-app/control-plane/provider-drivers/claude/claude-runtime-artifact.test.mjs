@@ -9,6 +9,7 @@ import {
 	attestClaudeRuntimeArtifact,
 	claudeRuntimeArtifactDescriptor,
 	claudeRuntimeTarget,
+	hasClaudeRuntimeArtifact,
 	installClaudeRuntimeArtifact,
 	resolveClaudeRuntimeArtifact,
 } from "./claude-runtime-artifact.mjs";
@@ -198,6 +199,20 @@ test("current and previous SDK/CLI tuples coexist without a mutable current syml
 		assert.equal(fs.existsSync(previousDescriptor.executablePath), true);
 		assert.equal(fs.existsSync(currentDescriptor.executablePath), true);
 		assert.equal(fs.existsSync(path.join(runtimeRoot, "current")), false);
+	} finally {
+		fs.rmSync(root, { force: true, recursive: true });
+	}
+});
+
+test("a runtime is there once one is installed, not while only its folders are", () => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-claude-has-runtime-"));
+	try {
+		assert.equal(hasClaudeRuntimeArtifact(path.join(root, "gone")), false);
+		const installed = path.join(root, "sdk-0.3.100", "cli-2.1.100", TARGET);
+		fs.mkdirSync(installed, { recursive: true });
+		assert.equal(hasClaudeRuntimeArtifact(root), false);
+		fs.writeFileSync(path.join(installed, "manifest.json"), "{}");
+		assert.equal(hasClaudeRuntimeArtifact(root), true);
 	} finally {
 		fs.rmSync(root, { force: true, recursive: true });
 	}

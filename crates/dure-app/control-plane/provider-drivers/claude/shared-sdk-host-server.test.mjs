@@ -129,6 +129,32 @@ test("DCH1 codec reassembles fragmented bounded JSON frames", () => {
 	);
 });
 
+test("a refused bind tells why in the host's own words, and only then", async () => {
+	const boundary = createBoundary();
+	const failure = new Error("dure_claude_runtime_provision_no_room");
+	const server = await startSharedClaudeSdkHostServer({
+		...boundary,
+		createQuery: async () => {
+			throw failure;
+		},
+		hostGeneration,
+	});
+	try {
+		const { client } = await connection(boundary.endpoint, "client-server-refusal");
+		const refusal = () =>
+			client.bind({ identity: queryIdentity, cwd: "/workspace", env: {} }).then(
+				() => assert.fail("the bind must be refused"),
+				(error) => [error.message, error.detail],
+			);
+		const reason = "dure_claude_sdk_host_remote_runtime_provision_no_room";
+		assert.deepEqual(await refusal(), [reason, undefined]);
+		failure.detail = "No room here.";
+		assert.deepEqual(await refusal(), [reason, "No room here."]);
+	} finally {
+		await server.close();
+	}
+});
+
 test("owner-only host survives detach and reconnects with uncommitted replay", async () => {
 	const boundary = createBoundary();
 	const server = await startSharedClaudeSdkHostServer({

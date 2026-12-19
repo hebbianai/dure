@@ -791,6 +791,98 @@ async fn history_reconciliation_atomically_extends_and_finishes_live_assistant_t
     }));
 }
 
+/// A runtime replaced in the middle of a turn keeps what that turn had
+/// streamed (#2583): its answer and reasoning become rows before the row that
+/// says the turn was cut off. Tool input cut off midway says nothing whole and
+/// is not kept. Before, the replacement dropped all of it.
+#[tokio::test]
+async fn a_replacement_keeps_the_answer_its_cut_turn_had_streamed() {
+    let temp_dir = TempDir::new().unwrap();
+    let store = provision(&temp_dir.path().join("domain.sqlite")).await;
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+    let fragment = |key: &str, kind, text: &str| AgentTimelineMutationV1::AppendText {
+        fragment: AgentTimelineTextFragmentV1 {
+            stream_id: AgentTimelineStreamIdV1::new(format!("{key}-stream")).unwrap(),
+            item_id: AgentTimelineItemIdV1::new(format!("{key}-item")).unwrap(),
+            kind,
+            fragment: text.into(),
+            turn_id: Some(AgentTurnIdV1::new("turn-1").unwrap()),
+            client_message_id: Some(AgentClientMessageIdV1::new("client-message-1").unwrap()),
+            provider_message_id: AgentProviderMessageIdV1::new(format!("{key}-message")).unwrap(),
+            observed_at_ms: 121,
+        },
+    };
+    store
+        .apply_agent_provider_event(&provider_event(
+            1,
+            vec![
+                fragment(
+                    "reasoning",
+                    AgentTimelineTextKindV1::Reasoning,
+                    "Thinking it over",
+                ),
+                fragment(
+                    "answer",
+                    AgentTimelineTextKindV1::Assistant,
+                    "Half an answer",
+                ),
+                fragment(
+                    "tool",
+                    AgentTimelineTextKindV1::ToolInput,
+                    "{\"path\": \"src/",
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+
+    store
+        .replace_agent_interaction_runtime(&AgentRuntimeReplacementV1 {
+            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            interaction_session_id: interaction_binding().interaction_session_id,
+            expected_binding_revision: 1,
+            source: runtime(1),
+            source_execution_profile: interaction_binding().execution_profile,
+            target: runtime(2),
+            target_execution_profile: interaction_binding().execution_profile,
+            provider_conversation_ref: Some("conversation-1".into()),
+            replaced_at_ms: 130,
+        })
+        .await
+        .unwrap();
+
+    let page = tail(&store).await;
+    assert!(page.live_text.is_empty());
+    let kept = page
+        .rows
+        .iter()
+        .filter_map(|row| match &row.item.body {
+            AgentTimelineItemBodyV1::Message {
+                role: dure_app::AgentTimelineMessageRoleV1::Assistant,
+                markdown,
+            } => Some(format!("answer: {markdown}")),
+            AgentTimelineItemBodyV1::Reasoning { text } => Some(format!("reasoning: {text}")),
+            AgentTimelineItemBodyV1::ToolInput { json_text } => Some(format!("tool: {json_text}")),
+            AgentTimelineItemBodyV1::Lifecycle {
+                state: AgentTimelineLifecycleStateV1::TurnFailed,
+                detail,
+            } => Some(format!("failed: {}", detail.as_deref().unwrap_or(""))),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        kept,
+        [
+            "answer: Half an answer",
+            "reasoning: Thinking it over",
+            "failed: runtime_replaced"
+        ]
+    );
+}
+
 #[tokio::test]
 async fn pending_snapshots_converge_and_runtime_replacement_fences_stale_answers_and_events() {
     let temp_dir = TempDir::new().unwrap();

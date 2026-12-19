@@ -525,7 +525,17 @@ where
             .ok_or_else(invalid)?;
         let workspace = target_workspace.unwrap_or(&workspace);
         workspace.validate().map_err(|_| invalid())?;
-        let cwd = exact_directory(Path::new(&workspace.root_path))?;
+        // A stop goes by the recorded process: a folder that is gone since
+        // doesn't keep it running. Only a launch needs the folder (#2639).
+        let cwd = match exact_directory(Path::new(&workspace.root_path)) {
+            Err(_)
+                if mode == ManagedLaunchMode::RecoverExistingForStop
+                    && !Path::new(&workspace.root_path).exists() =>
+            {
+                PathBuf::from(&workspace.root_path)
+            }
+            cwd => cwd?,
+        };
         if target_workspace.is_some() && cwd.to_str() != Some(workspace.root_path.as_str()) {
             return Err(conflict());
         }

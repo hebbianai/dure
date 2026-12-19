@@ -357,6 +357,10 @@ same way at Codex's sign-in screen, with `agent_spawn_prompt_behind_login`
 and a `login` startup gate. A Claude Run on such an account gets the same
 error and gate after Claude fails the prompt's turn at sign-in; Claude does not
 retry that turn, so send the prompt again after signing in with `/login`.
+A Codex Run with a hook that is new or changed stops at Codex's question about
+it ("Hooks need review"), with `agent_spawn_prompt_behind_hook_review` and the
+gate `hook_review`: the person answers it in the session, and Codex then submits
+the prompt.
 With `--json` the receipt's `summary.startupGate` names the gate.
 
 Generated worktrees inside a checkout are excluded through Git's local

@@ -10,9 +10,9 @@
 //!
 //! All three are gated by the one `agent_mute.v1` capability. A mute changes
 //! nothing the Agent does, and never hides that it needs the person.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use dure_app::{
     AGENT_MUTE_SCHEMA_VERSION_V1, AgentIdV1, AgentMuteV1, AgentMuteWriteV1, DomainStoreErrorV1,
@@ -35,6 +35,12 @@ pub(crate) const MAX_AGENTS: usize = 128;
 /// The mutes this backend holds, and who hears of a change.
 pub(crate) struct AgentMutes {
     store: Arc<SqliteDomainStore>,
+    /// What the store holds, for this backend's phone hub: it asks on every
+    /// alert and every row, and can't wait for the store.
+    held: RwLock<BTreeMap<AgentIdV1, bool>>,
+    /// Held from the store's write until it is kept in `held`, so that the last
+    /// one stored is the last one kept.
+    writing: tokio::sync::Mutex<()>,
     changes: AgentChangeTopic,
 }
 
@@ -51,6 +57,8 @@ impl AgentMutes {
     pub(crate) fn new(store: Arc<SqliteDomainStore>) -> Arc<Self> {
         Arc::new(Self {
             store,
+            held: RwLock::default(),
+            writing: tokio::sync::Mutex::default(),
             changes: AgentChangeTopic::new(
                 "agent_mute.changes",
                 "agent_mute_changes_request_invalid",
@@ -59,12 +67,32 @@ impl AgentMutes {
         })
     }
 
+    /// Whether the Agent is muted, where anybody set that here.
+    pub(crate) fn held(&self, agent_id: &str) -> Option<bool> {
+        let agent_id = AgentIdV1::new(agent_id).ok()?;
+        let held = self.held.read().unwrap_or_else(PoisonError::into_inner);
+        held.get(&agent_id).copied()
+    }
+
+    fn keep(&self, mutes: impl IntoIterator<Item = AgentMuteV1>) {
+        let mut held = self.held.write().unwrap_or_else(PoisonError::into_inner);
+        held.extend(mutes.into_iter().map(|mute| (mute.agent_id, mute.muted)));
+    }
+
+    /// Keeps what the store holds, before a hub asks: another backend may have
+    /// written it since this one began.
+    pub(crate) async fn recall(&self) -> Result<(), DomainStoreErrorV1> {
+        let _writing = self.writing.lock().await;
+        self.keep(self.store.agent_mutes().await?);
+        Ok(())
+    }
+
     /// Sets one Agent's mute, and names the Agent to the clients that show it
     /// when that changed it. The one path every writer takes.
     ///
     /// It runs to its end also when the caller stops waiting. The store may have
     /// taken the write by then, and a change nobody was told of would stay
-    /// wrong on every other screen: asking again finds nothing to change.
+    /// wrong here and on every other screen: asking again finds nothing to change.
     pub(crate) async fn set(
         self: &Arc<Self>,
         mute: AgentMuteV1,
@@ -72,7 +100,10 @@ impl AgentMutes {
     ) -> Result<AgentMuteWriteV1, SetRefusal> {
         let mutes = Arc::clone(self);
         tokio::spawn(async move {
+            let writing = mutes.writing.lock().await;
             let written = mutes.store.set_agent_mute(&mute, initial).await?;
+            mutes.keep([written.mute.clone()]);
+            drop(writing);
             if written.changed {
                 mutes.changes.announce(&written.mute.agent_id);
             }

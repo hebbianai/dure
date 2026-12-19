@@ -141,18 +141,23 @@ impl OneMachine {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use dure_backend_client::test_support::{write_catalog, write_owner_file};
     use std::os::unix::fs::PermissionsExt as _;
     use std::path::Path;
 
-    const FIRST: &str = "AAAAfirst";
-    const SECOND: &str = "AAAAsecond";
+    pub(in super::super) const FIRST: &str = "AAAAfirst";
+    pub(in super::super) const SECOND: &str = "AAAAsecond";
 
     /// A server whose `ssh` stand-in accepts it only while the known_hosts it
-    /// is given holds `held`, and then answers every request.
-    fn server(root: &Path, held: &str, copy: &str) -> DureBackendTransportState {
+    /// is given holds `held`, and then answers every request. While there is a
+    /// file `once`, it ends after its first answer.
+    pub(in super::super) fn server(
+        root: &Path,
+        held: &str,
+        copy: &str,
+    ) -> DureBackendTransportState {
         std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
         let copy_file = root.join("known-hosts");
         write_owner_file(&copy_file, copy.as_bytes(), false);
@@ -171,9 +176,11 @@ grep -q ' {held}$' "$known_hosts" || exit 255
 while IFS= read -r line; do
   request_id=$(printf '%s\n' "$line" | sed -E 's/.*"requestId":"([^"]+)".*/\1/')
   printf '{{"schemaVersion":1,"apiVersion":"dure.backend-transport/v1","kind":"dure.backend.response","requestId":"%s","backend":{{"id":"remote-backend","generation":"remote-v1","protocol":{{"major":1,"minor":0}},"capabilities":["backend.connection.persistent","backend.transport.ssh_gateway","phone_hub.v1"],"observedAtMs":%s}},"result":{{"schemaVersion":1}}}}\n' "$request_id" "$(($(date +%s) * 1000))"
+  [ -e '{once}' ] && exit 255
 done
 "#,
                 tried = root.join("tried").display(),
+                once = root.join("once").display(),
             )
             .as_bytes(),
             true,
@@ -216,14 +223,14 @@ done
         }
     }
 
-    fn home() -> tempfile::TempDir {
+    pub(in super::super) fn home() -> tempfile::TempDir {
         tempfile::Builder::new()
             .prefix("dure-one-machine-")
             .tempdir_in("/tmp")
             .unwrap()
     }
 
-    fn both() -> String {
+    pub(in super::super) fn both() -> String {
         ["ssh-ed25519 AAAAfirst", "ssh-rsa AAAAsecond"]
             .map(|key| format!("build.example.test {key}\n"))
             .concat()

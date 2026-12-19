@@ -1,5 +1,9 @@
 export const terminal: Record<string, string> = {
 	"terminal.chrome.scrollToBottom": "Ir para o fim",
+	"terminal.chrome.contentReduced":
+		"Esta tela tem detalhes demais para ser mostrada por inteiro, então faltam algumas cores e links. O terminal continua em execução.",
+	"terminal.chrome.smallerThanPane":
+		"Este painel é maior do que esta sessão consegue mostrar, então o terminal aparece menor. O terminal continua em execução e preencherá o painel quando a sessão for iniciada novamente.",
 	"terminal.find.label": "Localizar no terminal",
 	"terminal.find.placeholder": "Localizar",
 	"terminal.find.older": "Ocorrência anterior",

@@ -21,6 +21,8 @@ pub struct ClaudeDch1Error {
     boundary: ClaudeDch1FailureBoundary,
     remote_failure: Option<ClaudeDch1RemoteFailure>,
     reason: String,
+    /// The host's own line for the person, where it has one.
+    detail: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +46,7 @@ impl ClaudeDch1Error {
             boundary: ClaudeDch1FailureBoundary::LocalOrTransport,
             remote_failure: None,
             reason: reason.into(),
+            detail: None,
         }
     }
 
@@ -59,11 +62,21 @@ impl ClaudeDch1Error {
                 _ => ClaudeDch1RemoteFailure::Other,
             }),
             reason: format!("remote_{reason}"),
+            detail: None,
         }
+    }
+
+    fn with_detail(mut self, detail: Option<&str>) -> Self {
+        self.detail = detail.filter(|line| safe_detail(line)).map(str::to_owned);
+        self
     }
 
     pub fn reason(&self) -> &str {
         &self.reason
+    }
+
+    pub fn detail(&self) -> Option<&str> {
+        self.detail.as_deref()
     }
 
     pub fn is_remote_response(&self) -> bool {
@@ -430,14 +443,11 @@ async fn read_frames(
                 let response = match object.get("ok").and_then(Value::as_bool) {
                     Some(true) => Ok(object.get("result").cloned().unwrap_or(Value::Null)),
                     Some(false) => {
-                        let reason = object
-                            .get("error")
-                            .and_then(Value::as_object)
-                            .and_then(|error| error.get("reason"))
-                            .and_then(Value::as_str)
+                        let field = |name| object.get("error")?.get(name)?.as_str();
+                        let reason = field("reason")
                             .filter(|reason| safe_reason(reason))
                             .ok_or_else(|| ClaudeDch1Error::new("remote_error_invalid"))?;
-                        Err(ClaudeDch1Error::remote(reason))
+                        Err(ClaudeDch1Error::remote(reason).with_detail(field("detail")))
                     }
                     None => return Err(ClaudeDch1Error::new("response_invalid")),
                 };
@@ -498,6 +508,11 @@ fn safe_token(value: &str) -> bool {
         && value.bytes().enumerate().all(|(index, byte)| {
             byte.is_ascii_alphanumeric() || index > 0 && matches!(byte, b'.' | b'_' | b':' | b'-')
         })
+}
+
+/// One bounded line; a host that sends anything else has its reason alone.
+fn safe_detail(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 1024 && !value.chars().any(char::is_control)
 }
 
 fn safe_reason(value: &str) -> bool {
@@ -611,6 +626,40 @@ mod tests {
             .await
             .unwrap();
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_refusal_carries_the_hosts_line_for_the_person() {
+        for (detail, expected) in [
+            (serde_json::json!("No room here."), Some("No room here.")),
+            (serde_json::json!("two\nlines"), None),
+            (serde_json::json!(7), None),
+            (Value::Null, None),
+        ] {
+            let (client_stream, server_stream) = UnixStream::pair().unwrap();
+            let (client, _events, _terminal) =
+                ClaudeDch1Client::from_stream(client_stream, "host-generation-1");
+            let server = tokio::spawn(async move {
+                let (mut requests, mut replies) = server_stream.into_split();
+                read_frame(&mut requests).await.unwrap();
+                let refusal = encode_frame(serde_json::json!({
+                    "error": { "detail": detail, "reason": "runtime_provision_no_room" },
+                    "hostGeneration": "host-generation-1",
+                    "kind": "response",
+                    "ok": false,
+                    "requestSequence": 1,
+                    "serverSequence": 1
+                }));
+                replies.write_all(&refusal.unwrap()).await.unwrap();
+            });
+
+            let refused = client.request("bind", serde_json::json!({})).await;
+
+            let refused = refused.unwrap_err();
+            assert_eq!(refused.reason(), "remote_runtime_provision_no_room");
+            assert_eq!(refused.detail(), expected);
+            server.await.unwrap();
+        }
     }
 
     #[tokio::test]

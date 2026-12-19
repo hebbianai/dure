@@ -215,6 +215,7 @@ pub fn existing_kinds() -> Vec<HubRequest> {
                 box_id: id(),
                 device_id: "device_qa".to_string(),
             }],
+            not_held: vec![id()],
         },
     ]
 }

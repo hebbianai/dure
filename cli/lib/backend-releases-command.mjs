@@ -25,6 +25,7 @@ const USES = Object.freeze({
   install_backup: () => "an install that can still be undone",
   published_file: () => "a hook Dure published",
   provider_settings: () => "Claude's or Codex's settings",
+  own_settings: () => "your own entries in Claude's or Codex's settings",
   project_settings: () => "a project's settings",
   process: (count) => `${count} running process${count === 1 ? "" : "es"}`,
   session: () => "a session",
@@ -77,18 +78,22 @@ export function releaseCleanupLines(cleanup, { there = false } = {}) {
   return lines;
 }
 
-function formatList({ installRoot, releases, unrecognized }) {
-  const total = releases.reduce((sum, { bytes }) => sum + (bytes ?? 0), 0);
-  const unused = releases.filter(({ uses }) => uses.length === 0);
-  const width = Math.max(0, ...releases.map(({ id }) => id.length));
+/** Why a release is there, or that a cleanup would take it. */
+const listedText = ({ uses, changed }) =>
+  uses.length > 0 ? usesText(uses) : changed ? "unused, and kept: its files changed since Dure installed it" : "unused";
+
+function formatList({ installRoot, releases, unrecognized, leftovers }) {
+  const total = [...releases, ...leftovers].reduce((sum, { bytes }) => sum + (bytes ?? 0), 0);
+  const removable = [...releases, ...leftovers].some(({ uses, changed = false }) => uses.length === 0 && !changed);
+  const width = Math.max(0, ...[...releases, ...leftovers].map(({ id }) => id.length));
+  const line = (id, bytes, text) => `  ${id.padEnd(width)}  ${sizeText(bytes).padStart(9)}  ${text}`;
   return [
     `${count(releases.length, "Dure release")} in ${installRoot}, ${formatBytes(total)}`,
-    ...releases.map(
-      ({ id, bytes, uses }) =>
-        `  ${id.padEnd(width)}  ${sizeText(bytes).padStart(9)}  ${uses.length === 0 ? "unused" : usesText(uses)}`,
-    ),
+    ...releases.map((release) => line(release.id, release.bytes, listedText(release))),
+    ...leftovers.map(({ id, bytes, uses }) =>
+      line(id, bytes, `left by a cleanup that was cut short${uses.length > 0 ? `, and used by ${usesText(uses)}` : ""}`)),
     ...unrecognized.map((name) => `  ${name.padEnd(width)}  not a Dure release of this account`),
-    ...(unused.length === 0 ? [] : ["Remove what is unused: dure backend releases prune --yes"]),
+    ...(removable ? ["Remove what is unused: dure backend releases prune --yes"] : []),
   ].join("\n");
 }
 
