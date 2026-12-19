@@ -152,6 +152,9 @@ pub(crate) struct HubRunRecordV1 {
     /// The hung backend a person ended so that this one could take over.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) ended_previous: Option<EndedBackendV1>,
+    /// Why it ended itself before it ever took a change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) ended_unused: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) last_panic: Option<HubPanicRecordV1>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -187,6 +190,7 @@ impl HubRunRecorder {
             last_alive_at_ms: started_at_ms,
             launch,
             ended_previous: None,
+            ended_unused: None,
             last_panic: None,
             exit: None,
         };
@@ -512,7 +516,11 @@ impl HubRun {
     }
 
     /// Records how serve ended.
-    pub(crate) fn finish(mut self, result: &Result<(), ControlPlaneError>) {
+    pub(crate) fn finish(
+        mut self,
+        result: &Result<(), ControlPlaneError>,
+        ended_unused: Option<String>,
+    ) {
         self.finished = true;
         if let Some(heartbeat) = self.heartbeat.take() {
             heartbeat.abort();
@@ -520,6 +528,7 @@ impl HubRun {
         let Some(recorder) = self.recorder.as_ref() else {
             return;
         };
+        recorder.lock().ended_unused = ended_unused;
         let recorded = match result {
             Ok(()) => recorder.record_exit(HubExitCause::Shutdown, None, None),
             Err(error) => recorder.record_exit(HubExitCause::Error, None, Some(&error.to_string())),
@@ -652,6 +661,7 @@ mod tests {
                 launcher_process_id: None,
             },
             ended_previous: None,
+            ended_unused: None,
             last_panic: None,
             exit: None,
         }

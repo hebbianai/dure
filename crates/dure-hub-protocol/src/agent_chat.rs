@@ -23,7 +23,9 @@
 //! Reasoning, plans and provider evidence stay too, except what a failed
 //! turn's provider reported about it: its error class, HTTP status and
 //! required runtime version ([`AgentChatItem::TurnFailureCause`]), so the
-//! phone can say why the turn failed.
+//! phone can say why the turn failed, and which hooks the provider doesn't run
+//! because nobody has approved them ([`AgentChatItem::SkippedHooks`]), by
+//! event and kind of source and never by path or command.
 //!
 //! What the person is asked crosses while it waits, because it cannot be
 //! answered unseen: a question with its choices, and a permission request with
@@ -83,6 +85,9 @@ pub const MAX_AGENT_CHAT_TEXT_BYTES: usize = crate::conversation::MAX_ENTRY_TEXT
 
 /// The longest name, label or question one field carries.
 pub const MAX_AGENT_CHAT_LABEL_BYTES: usize = 2 * 1024;
+
+/// The most skipped hooks one row names; its count has them all.
+pub const MAX_AGENT_CHAT_SKIPPED_HOOKS: usize = 20;
 
 /// The most queued messages one answer previews.
 pub const MAX_AGENT_CHAT_QUEUED: usize = 32;
@@ -363,9 +368,33 @@ pub enum AgentChatItem {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         at_ms: Option<u64>,
     },
+    /// The hooks the agent's provider doesn't run from here on, because nobody
+    /// has approved them (`dure_app::AgentSkippedHooksV1`). The newest row says
+    /// what is true now, and one with a `count` of 0 that there are none any
+    /// more, so the phone draws only the newest, and nothing for that one. An
+    /// older phone reads it as [`Self::Unknown`] and leaves it out.
+    SkippedHooks {
+        sequence: u64,
+        count: u64,
+        /// The first of them; `count` has them all.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        hooks: Vec<AgentChatSkippedHook>,
+    },
     /// A kind of row a later build sends.
     #[serde(other)]
     Unknown,
+}
+
+/// One hook the provider skips, in the fixed words of
+/// `dure_app::AgentSkippedHookV1`.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AgentChatSkippedHook {
+    /// The event it runs on, such as `Stop`.
+    pub event: String,
+    /// `project`, `user`, `plugin` or `other`.
+    pub source: String,
+    /// `new` or `changed`.
+    pub reason: String,
 }
 
 impl AgentChatItem {
@@ -378,7 +407,8 @@ impl AgentChatItem {
             | Self::Status { sequence, .. }
             | Self::Error { sequence, .. }
             | Self::TurnFailureCause { sequence, .. }
-            | Self::ConversationSummary { sequence, .. } => Some(*sequence),
+            | Self::ConversationSummary { sequence, .. }
+            | Self::SkippedHooks { sequence, .. } => Some(*sequence),
             Self::Unknown => None,
         }
     }
@@ -916,6 +946,14 @@ fn bound_item(item: &mut AgentChatItem) {
                 truncate_on_char_boundary(command, MAX_AGENT_CHAT_TEXT_BYTES);
             }
         }
+        AgentChatItem::SkippedHooks { hooks, .. } => {
+            hooks.truncate(MAX_AGENT_CHAT_SKIPPED_HOOKS);
+            for hook in hooks {
+                for text in [&mut hook.event, &mut hook.source, &mut hook.reason] {
+                    truncate_on_char_boundary(text, MAX_AGENT_CHAT_LABEL_BYTES);
+                }
+            }
+        }
         AgentChatItem::Status { .. }
         | AgentChatItem::TurnFailureCause { .. }
         | AgentChatItem::Unknown => {}
@@ -1155,6 +1193,47 @@ mod tests {
             serde_json::from_value(serde_json::json!({"path": "a", "change": "link", "more": 1}))
                 .expect("reads");
         assert_eq!(later.change, AgentChatFileChange::Unknown);
+    }
+
+    /// The row says what is true from here on, also that no hook is skipped any
+    /// more, and an answer carries no more of it than it may.
+    #[test]
+    fn skipped_hooks_cross_in_fixed_words_and_bounded() {
+        let hook = |event: &str| AgentChatSkippedHook {
+            event: event.into(),
+            source: "project".into(),
+            reason: "new".into(),
+        };
+        let row = AgentChatItem::SkippedHooks {
+            sequence: 4,
+            count: 1,
+            hooks: vec![hook("Stop")],
+        };
+        let wire = serde_json::json!({"kind": "skipped_hooks", "sequence": 4, "count": 1,
+            "hooks": [{"event": "Stop", "source": "project", "reason": "new"}]});
+        assert_eq!(serde_json::to_value(&row).expect("encodes"), wire);
+        assert_eq!(
+            serde_json::from_value::<AgentChatItem>(wire).expect("reads"),
+            row
+        );
+        assert_eq!(row.sequence(), Some(4));
+        let none: AgentChatItem = serde_json::from_value(
+            serde_json::json!({"kind": "skipped_hooks", "sequence": 9, "count": 0}),
+        )
+        .expect("reads");
+        assert!(matches!(none, AgentChatItem::SkippedHooks { count: 0, .. }));
+
+        let mut many = AgentChatItem::SkippedHooks {
+            sequence: 4,
+            count: 70,
+            hooks: vec![hook(&"A".repeat(MAX_AGENT_CHAT_LABEL_BYTES + 1)); 70],
+        };
+        bound_item(&mut many);
+        let AgentChatItem::SkippedHooks { count, hooks, .. } = many else {
+            unreachable!()
+        };
+        assert_eq!((count, hooks.len()), (70, MAX_AGENT_CHAT_SKIPPED_HOOKS));
+        assert_eq!(hooks[0].event.len(), MAX_AGENT_CHAT_LABEL_BYTES);
     }
 
     /// A row or request kind a later build adds does not break the answer.

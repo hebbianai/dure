@@ -50,7 +50,8 @@ export function previousBackendInTheWay({
 
 type PreviousBackendLine =
 	| `end.${PreviousBackendEnd}`
-	| `state.${PreviousBackend["state"]}`;
+	| `state.${PreviousBackend["state"]}`
+	| "state.beingEnded";
 
 /** Said of one that can still be ended. Of anything else in the way, what it
  * is says more than that nothing was ended. */
@@ -83,7 +84,9 @@ export function previousBackendView({
 	const saysEnd =
 		end !== null && (backend.state === "hung" || !ENDED_NOTHING.has(end));
 	return {
-		line: saysEnd ? `end.${end}` : `state.${backend.state}`,
+		line: saysEnd
+			? `end.${end}`
+			: `state.${backend.beingEnded ? "beingEnded" : backend.state}`,
 		failedCheck: backend.checks.find(({ ok }) => !ok)?.check ?? null,
 		// One that was told to stop and still runs takes no second try: only
 		// what it holds, or a restart, settles that.

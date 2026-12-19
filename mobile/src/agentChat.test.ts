@@ -294,6 +294,27 @@ describe("a failed turn in the chat", () => {
     expect(sequences(shownItems(items))).toEqual([1, 4]);
   });
 
+  it("shows only the skipped hooks that are true now, before the message they came after", () => {
+    const hooks = (sequence: number, count: number): AgentChatItem => ({
+      kind: "skipped_hooks",
+      sequence,
+      count,
+      hooks: count ? [{ event: "Stop", source: "project", reason: "new" }] : [],
+    });
+    const said = (sequence: number, role: "user" | "agent"): AgentChatItem => ({
+      kind: "message",
+      sequence,
+      role,
+      text: `${sequence}`,
+    });
+    const first = [said(4, "user"), hooks(5, 1), said(6, "agent"), said(8, "user"), said(9, "agent")];
+    expect(sequences(shownItems(first))).toEqual([5, 4, 6, 8, 9]);
+    // A later start found more; then everything was approved.
+    expect(sequences(shownItems([...first, hooks(12, 2)]))).toEqual([4, 6, 8, 9, 12]);
+    expect(sequences(shownItems([...first, hooks(12, 2), hooks(15, 0)]))).toEqual([4, 6, 8, 9]);
+    expect(sequences(shownItems([hooks(3, 1)]))).toEqual([3]);
+  });
+
   it("leads with the turn failed, and the error rows right before it beneath, where the computer does not say why", () => {
     const generic = (detail: string | null) => ({ copy: "agentChat.status.turnFailed", detail, recoveries: [] });
     const older: AgentChatItem[] = [

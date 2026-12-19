@@ -12,10 +12,21 @@ import {
 	failedJumpHostOf,
 } from "@/lib/ipc/dureBackendJumpHost";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
+import { asRecord } from "@/lib/payloadGuards";
 
 // The Dure release a backend runs (#1133). A backend runs the release last
 // activated on its host, so it can run an older release than the computers
 // that use it.
+
+/** A backend that can't change anything yet, because the older one it replaced
+ * has not ended: since when, by this computer's clock, whether that is so long
+ * that a person has to know, and the release of the older one when that is
+ * known. */
+interface BackendWaitForPrevious {
+	readonly sinceMs: number;
+	readonly long: boolean;
+	readonly release: string | null;
+}
 
 /** What a backend says about its release: `reported` with its version,
  * `unreported` when it answers but predates the report, `unreachable` when
@@ -26,7 +37,11 @@ import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
  * `notPinned` when the profile pins no host key, so nothing was asked (#2232),
  * `unknown` when its answer could not be read. */
 export type DureBackendReleaseObservation =
-	| { readonly state: "reported"; readonly version: string }
+	| {
+			readonly state: "reported";
+			readonly version: string;
+			readonly waitsForPrevious?: BackendWaitForPrevious;
+	  }
 	| { readonly state: "unreported" }
 	| {
 			readonly state: "unreachable";
@@ -66,6 +81,22 @@ function releaseVersion(result: Record<string, unknown>): string | undefined {
 		: undefined;
 }
 
+function waitForPrevious(
+	result: Record<string, unknown>,
+	nowMs: number,
+): BackendWaitForPrevious | undefined {
+	const wait = asRecord(result.waitsForPrevious);
+	return wait &&
+		Number.isSafeInteger(wait.waitedMs) &&
+		Number(wait.waitedMs) >= 0
+		? {
+				sinceMs: nowMs - Number(wait.waitedMs),
+				long: wait.long === true,
+				release: isBackendReleaseVersion(wait.release) ? wait.release : null,
+			}
+		: undefined;
+}
+
 /** A request that failed: unreachable, replaced, refused for a profile that
  * pins no host key, or answered in a way not read here. */
 export function failedReleaseObservation(
@@ -102,11 +133,30 @@ export async function observeDureBackendRelease(
 		requestFailedCode: "backend_release_request_failed",
 		requestFailedMessage: "ipc.dureRun.requestFailed",
 	});
-	const ask = (operation: "backend.release" | "backend.ping") =>
-		request(operation, { schemaVersion: 1 }, { kind: "exact", authority });
+	const ask = (
+		operation: "backend.release" | "backend.ping",
+		body: Record<string, unknown> = {},
+	) =>
+		request(
+			operation,
+			{ schemaVersion: 1, ...body },
+			{ kind: "exact", authority },
+		);
 	try {
 		const version = releaseVersion((await ask("backend.release")).result);
-		return version ? { state: "reported", version } : UNKNOWN;
+		if (!version) return UNKNOWN;
+		// One from before the question refuses it, and then says nothing of it.
+		const waitsForPrevious = await ask("backend.release", {
+			waitsForPrevious: true,
+		}).then(
+			({ result }) => waitForPrevious(result, Date.now()),
+			() => undefined,
+		);
+		return {
+			state: "reported",
+			version,
+			...(waitsForPrevious && { waitsForPrevious }),
+		};
 	} catch (error) {
 		if (!dureBackendCapabilityMissing(error, BACKEND_RELEASE_CAPABILITY))
 			return failedReleaseObservation(error);

@@ -1020,11 +1020,56 @@ fn a_message_the_agent_has_not_taken_up_crosses_as_held() {
     assert!(!timeline.turn.expect("a turn").held);
 }
 
+/// The hooks a provider skips cross as their own row (#2614), the one that
+/// says there are none any more as well, and never a value that doesn't read.
+#[test]
+fn skipped_hooks_cross_as_their_row() {
+    let skipped = |value: Value| {
+        json!({"type": "provider_evidence", "namespace": "provider.codex",
+            "kind": "hooks_skipped", "value": value})
+    };
+    let timeline = shown(read(
+        &chats(&backend_with_prompt_states(vec![
+            row(
+                7,
+                skipped(json!({"count": 1, "hooks": [
+                    {"event": "Stop", "source": "project", "reason": "new"}]})),
+            ),
+            row(8, skipped(json!({"count": 0, "hooks": []}))),
+            row(
+                9,
+                skipped(json!({"count": 1, "command": "/secret/program"})),
+            ),
+        ])),
+        "agent-1",
+        None,
+        None,
+    ));
+    assert_eq!(
+        timeline.items[3..],
+        [
+            AgentChatItem::SkippedHooks {
+                sequence: 7,
+                count: 1,
+                hooks: vec![AgentChatSkippedHook {
+                    event: "Stop".into(),
+                    source: "project".into(),
+                    reason: "new".into(),
+                }],
+            },
+            AgentChatItem::SkippedHooks {
+                sequence: 8,
+                count: 0,
+                hooks: Vec::new(),
+            },
+        ]
+    );
+}
+
 /// A compaction crosses as its own row, as the desktop chat draws it. It and
 /// the person's messages name their prompt, so the phone draws a typed
 /// `/compact` as that row across every page it holds. Evidence that does not
-/// read as a summary, or of a kind the phone has no row for, stays on the
-/// desktop.
+/// read as a summary stays on the desktop.
 #[test]
 fn a_compaction_crosses_as_its_summary_row_naming_its_prompt() {
     let summary = |value: Value| {
@@ -1046,12 +1091,6 @@ fn a_compaction_crosses_as_its_summary_row_naming_its_prompt() {
             row(10, summary(json!({"markdown": "Summary", "hook": true}))),
             row(11, summary(json!({"markdown": "Summary", "command": null}))),
             of_prompt(12, "steer-d", said("assistant", "Compacted.")),
-            row(
-                13,
-                json!({"type": "provider_evidence", "namespace": "provider.codex",
-                    "kind": "hooks_skipped", "value": {"count": 1, "hooks": [
-                        {"event": "Stop", "source": "project", "reason": "new"}]}}),
-            ),
         ])),
         "agent-1",
         None,

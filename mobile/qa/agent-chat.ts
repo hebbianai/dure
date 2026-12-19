@@ -17,6 +17,9 @@
  * - `tools`: the tool calls between the messages, one run of them between
  *   two, a failed call among them, and a turn still running one (#2015).
  *   `&open=tools`: the first run opened.
+ * - `hooks`: hooks the provider skips because nobody approved them (#2614).
+ *   `&list=long`: more of them than the row names. `&list=new`: before the
+ *   first message. `&open`: the row opened.
  * - `files`: a request to change files outside the working folder, with one
  *   behind a link and one that moves (#2569). `&list=inside`: only files in
  *   it. `&list=long`: more files than a card lists, so only Deny.
@@ -229,10 +232,18 @@ if (shown === "notices") {
     said("user", "Run the login suite now.", "prompt-2"),
     ...ran("Bash:running"),
   );
-} else if (shown === "none" || shown === "files") {
+} else if (shown === "none" || shown === "files" || shown === "hooks") {
   items.push(...turn("prompt-2", "Run the login suite now.", undefined, "All 42 login tests pass."));
 } else {
   items.push(...turn("prompt-2", "Run the login suite now.", FAILURES[shown] ?? FAILURES.overloaded));
+}
+if (shown === "hooks") {
+  const hooks = [
+    { event: "Stop", source: "project", reason: "new" },
+    { event: "SessionStart", source: "user", reason: "changed" },
+  ];
+  if (query.get("list") === "new") items.length = 0;
+  items.unshift({ kind: "skipped_hooks", sequence: 0, count: query.get("list") === "long" ? 23 : 2, hooks });
 }
 const last = [...items].reverse().find((item) => item.kind === "status");
 const opened = [...items].reverse().find((item) => item.kind === "message" && item.role === "user");
@@ -271,6 +282,8 @@ if (query.has("open")) {
     const row =
       query.get("open") === "tools"
         ? document.querySelector<HTMLDetailsElement>("details.chat__tools")
+        : shown === "hooks"
+        ? document.querySelector<HTMLDetailsElement>("details[data-skipped-hooks]")
         : document.querySelector<HTMLDetailsElement>(`.chat__notice[data-notice="${kind}"] details`);
     if (row) row.open = true;
   }, 300);

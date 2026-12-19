@@ -10,7 +10,9 @@ import { MAX_ACCEPTED_BACKEND_CAPABILITIES_V1 } from "./backend-capabilities.mjs
 import { normalizeBackgroundWork } from "./background-work-summary.mjs";
 import {
   BackendTransportError,
+  parseWaitsForPrevious,
   validTransportToken as validToken,
+  waitsForPreviousSentence,
 } from "./backend-transport-error.mjs";
 import { sharingRefusalSentence } from "./contracts/conversation-sharing-refusal.mjs";
 import { record } from "./contracts/wire-validation.mjs";
@@ -442,8 +444,10 @@ export function parseBackendTransportResponse(
     const backgroundWork = normalizeBackgroundWork(
       response.error.details?.backgroundWork,
     );
+    const waits = parseWaitsForPrevious(response.error.details?.waitsForPrevious);
     const details = {
       code: response.error.code,
+      ...(waits ? { waitsForPrevious: waits, nextStep: waitsForPreviousSentence(profile, waits) } : {}),
       ...(disposition ? { disposition } : {}),
       ...(validToken(response.error.details?.reasonCode)
         ? { reasonCode: response.error.details.reasonCode }

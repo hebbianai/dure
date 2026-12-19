@@ -273,6 +273,30 @@ describe("BackendsPage", () => {
 		);
 	});
 
+	it("says how long a backend has been waiting for the older one, and where to look", () => {
+		show([
+			{
+				profileId: "gpu-box",
+				remote,
+				kind: "waiting",
+				sinceMs: Date.now() - 3 * 60_000 - 5_000,
+				previousRelease: "0.2.146",
+				version: "0.2.150",
+			},
+		]);
+
+		const text = row("gpu-box")?.textContent;
+		expect(text).toContain("Waiting for the older backend to end · 3 min");
+		expect(text).toContain(
+			"The new Dure backend on gpu-box has been waiting 3 min for the older one (Dure 0.2.146) to end. " +
+				"Until then it can't change anything, such as start an agent. To see why, run this on gpu-box:",
+		);
+		expect(text).toContain("dure backend previous");
+		// The line says it all, and nothing here ends the wait.
+		expect(row("gpu-box")?.querySelector('[role="status"]')).toBeNull();
+		expect(screen.queryByRole("button", { name: /update|pin/i })).toBeNull();
+	});
+
 	it("names the jump host that stopped the way to a backend, and why, instead of the pin", () => {
 		const reasons = {
 			refused:

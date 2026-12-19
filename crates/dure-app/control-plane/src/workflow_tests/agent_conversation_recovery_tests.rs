@@ -700,15 +700,20 @@ async fn a_turn_whose_provider_ended_is_cut_off_and_relaunched_without_a_message
 
     provider_ends(&state, &binding, true).await;
 
-    eventually(async || runtime.relaunch_attempts.load(Ordering::SeqCst) > 0)
+    // The attempt counts before the store names the provider it launched, and
+    // only the store says that the relaunch is done.
+    let stored = async || {
+        state
+            .store
+            .agent_interaction_for_agent(&binding.agent_id)
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    eventually(async || stored().await.runtime != binding.runtime)
         .await
         .expect("the turn its provider left was never relaunched");
-    let current = state
-        .store
-        .agent_interaction_for_agent(&binding.agent_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let current = stored().await;
     assert_eq!(current.runtime.runtime_generation, "runtime-relaunched-1");
     let page = crate::timeline_bridge_test_support::newest_page(
         state.agent_conversations.service(),

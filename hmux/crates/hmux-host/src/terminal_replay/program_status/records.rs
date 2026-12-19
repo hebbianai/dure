@@ -5,7 +5,7 @@
 //! prompt; `idle`, `done` and `error` last until replaced or cleared. A
 //! starting agent keeps only the records `attribution` lets it call its own.
 use super::attribution::{StartAttribution, StartingAgentKeeps, Tick};
-use super::report::{RecordId, ReportedRecord};
+use super::report::RecordId;
 use crate::local_protocol::{ProgramStatusProjection, ProgramStatusState};
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -14,7 +14,7 @@ use std::time::Instant;
 pub(super) const MAX_RECORDS: usize = 256;
 
 struct StoredRecord {
-    record: ReportedRecord,
+    record: ProgramStatusProjection,
     updated: Tick,
 }
 
@@ -28,7 +28,7 @@ pub(super) struct ProgramStatusRecords {
 impl ProgramStatusRecords {
     /// Returns whether any record changed. A full table evicts its least
     /// recently updated record.
-    pub(super) fn report(&mut self, id: RecordId, record: ReportedRecord) -> bool {
+    pub(super) fn report(&mut self, id: RecordId, record: ProgramStatusProjection) -> bool {
         let updated = self.tick();
         if let Some(stored) = self.records.get_mut(&id) {
             stored.updated = updated;
@@ -106,12 +106,7 @@ impl ProgramStatusRecords {
     pub(super) fn root(&self) -> Option<ProgramStatusProjection> {
         self.records
             .get(&RecordId::root())
-            .map(|stored| ProgramStatusProjection {
-                state: stored.record.state,
-                blocked_kind: stored.record.blocked_kind,
-                app: stored.record.app.clone(),
-                message: stored.record.message.clone(),
-            })
+            .map(|stored| stored.record.clone())
     }
 
     fn tick(&mut self) -> Tick {

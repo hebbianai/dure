@@ -70,6 +70,7 @@ mod live_states;
 mod local_box;
 mod mutes;
 pub(crate) mod notices;
+pub(crate) mod personal_ops;
 mod reads;
 mod recorded_conversations;
 mod recovery;
@@ -300,6 +301,8 @@ pub(crate) struct PhoneHubService {
     attachments: PathBuf,
     switch: SwitchHome,
     team: TeamHome,
+    /// Where its person's personal workspace is kept (#2651).
+    personal: TeamHome,
     hmux: HmuxToolchainIdentity,
     /// Where this user's agents keep their transcripts.
     transcripts: TranscriptLocations,
@@ -368,6 +371,9 @@ struct Hosting {
     /// Declared before the lock, so that however hosting ends, the stores
     /// are told to let go of their files before the lock goes.
     team: Arc<TeamHost>,
+    /// Its person's personal workspace, with its own switch. Declared before
+    /// the lock for the same reason.
+    personal: Arc<team::PersonalWorkspace>,
     /// Whether members may reach the team organizations here.
     switch: TeamSwitch,
     /// What turned it off and is not kept yet: tried again at each request, by
@@ -703,6 +709,7 @@ impl PhoneHubService {
             attachments: dure_home.join("chat-attachments"),
             switch: SwitchHome::new(dure_home.to_path_buf(), Offers::of_this_build()),
             team: TeamHome::in_dure_home(dure_home),
+            personal: TeamHome::personal_in(dure_home),
             hmux,
             transcripts,
             ssh: persons_ssh(dure_home),
@@ -1295,6 +1302,12 @@ impl PhoneHubService {
             &lock,
             team::system_clock(),
         ));
+        let personal = Arc::new(team::PersonalWorkspace::open(
+            self.personal.clone(),
+            &lock,
+            team::system_clock(),
+            self.switch.personal(&lock),
+        ));
         let screen = ScreenHost::new(
             self.runtime_root.clone(),
             &self.generation,
@@ -1312,6 +1325,7 @@ impl PhoneHubService {
         rows.wakes(Arc::new(move || nudges.pass_now()));
         let mut hosting = Hosting {
             team,
+            personal,
             switch: self.switch.read(&lock),
             unsaved: Unsaved::default(),
             team_link: Arc::new(RelayLink::default()),
@@ -1582,9 +1596,10 @@ impl PhoneHubService {
     /// Stop hosting. The watch raises nothing more here, and the screen goes
     /// first, which answers every phone that waits for it. The relay link then
     /// stops and is joined before the lock goes, so the next host's
-    /// registration is the relay's route, the team organizations are closed,
-    /// so the next host can open them, and the alert record and the kept
-    /// layout are written, so the next host reads them.
+    /// registration is the relay's route, the team organizations and the
+    /// personal workspace are closed, so the next host can open them, and
+    /// the alert record and the kept layout are written, so the next host
+    /// reads them.
     pub(crate) async fn shutdown(&self) {
         let Some(mut hosting) = self.hosting.lock().await.take() else {
             return;
@@ -1595,6 +1610,7 @@ impl PhoneHubService {
         stop_link(&hosting.link).await;
         hosting.stop_team_link().await;
         hosting.team.close().await;
+        hosting.personal.close().await;
         let own_home = matches!(&hosting.state, HomeState::Hosted(identity) if !identity.copied);
         let alerts = Arc::clone(&hosting.alerts);
         let _ = tokio::task::spawn_blocking(move || alerts.close(own_home)).await;

@@ -7,6 +7,7 @@ import {
   rememberBackendRelease,
   rememberedBackendRelease,
 } from "./backend-release-record.mjs";
+import { backendRefusalCode, parseWaitsForPrevious } from "./backend-transport-error.mjs";
 import { BackendTransportError, performBackendProfileRequest } from "./backend-transport.mjs";
 
 export { backendReleaseCurrency, isBackendRelease };
@@ -39,6 +40,39 @@ function predatesReleaseReport(error) {
   return error instanceof BackendTransportError &&
     error.code === "backend_transport_remote_error" &&
     error.details?.code === "backend_operation_unsupported";
+}
+
+/** What `backend.release` is asked for its wait too. A backend from before the
+ * question refuses it. */
+export const RELEASE_AND_WAIT = Object.freeze({
+  operation: BACKEND_RELEASE_OPERATION, body: Object.freeze({ schemaVersion: 1, waitsForPrevious: true }),
+});
+
+/** Whether `error` is the refusal of a backend from before that question. */
+export function predatesWaitReport(error) {
+  return ["backend_release_invalid", "backend_operation_unsupported"].includes(backendRefusalCode(error));
+}
+
+/**
+ * Whether the backend behind `profile` waits for an older one to end, and so
+ * long that a person has to know, which it says itself: what
+ * `parseWaitsForPrevious` reads, or null. It answers that without
+ * authority, unlike most requests, so it is what a status can ask. One from
+ * before the question, or that can't be asked, says nothing of it.
+ */
+export async function observeWaitForPrevious({
+  profile, transportOptions = {}, deadlineMs, request = performBackendProfileRequest,
+}) {
+  try {
+    const { result } = await request(
+      profile,
+      RELEASE_AND_WAIT,
+      { ...transportOptions, deadlineMs },
+    );
+    return result?.waitsForPrevious?.long === true ? parseWaitsForPrevious(result.waitsForPrevious) : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
