@@ -10,8 +10,8 @@ use std::collections::BTreeSet;
 
 use dure_team::conversation::DeliveryState;
 use dure_team::home::{
-    HomeChange, HomeFacts, InboxItem, Moved, Observed, Receipt, Released, Turn, TurnCause,
-    observe, receive,
+    HomeChange, HomeFacts, InboxItem, Moved, Observed, Receipt, Released, Turn, TurnCause, observe,
+    receive,
 };
 use dure_team::host::{Command, Dispatch, HostFacts, Served, Settlement, dispatch, serve_command};
 use dure_team::id::{AgentRef, DeliveryId, HomeId, PrincipalId, TurnId};

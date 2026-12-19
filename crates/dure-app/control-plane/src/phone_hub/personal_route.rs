@@ -26,8 +26,7 @@ use futures_util::future::BoxFuture;
 use sha2::{Digest, Sha256};
 
 use crate::agent_conversation_outcome::{
-    ConversationAttention, ConversationOutcome, OUTCOME_TAIL_ROWS, latest_turn_completed,
-    read_tail,
+    ConversationAttention, ConversationOutcome, OUTCOME_TAIL_ROWS, latest_turn_completed, read_tail,
 };
 use crate::agent_final_response::inspect_terminal;
 use crate::agent_inbox::{AgentInbox, Away, Hearing, InboxMessage, InboxMessageIds};
@@ -67,8 +66,11 @@ pub(crate) enum AgentTurns {
 
 /// Reads an Agent's turns: its runtime, or a test's stand-in.
 pub(crate) trait TurnReader: Send + Sync {
-    fn read<'a>(&'a self, state: &'a ServiceState, agent: &'a AgentIdV1)
-    -> BoxFuture<'a, AgentTurns>;
+    fn read<'a>(
+        &'a self,
+        state: &'a ServiceState,
+        agent: &'a AgentIdV1,
+    ) -> BoxFuture<'a, AgentTurns>;
 }
 
 /// Reads them where the backend reads a Run's child: a terminal Agent's
@@ -81,7 +83,11 @@ impl TurnReader for Runtimes {
         state: &'a ServiceState,
         agent: &'a AgentIdV1,
     ) -> BoxFuture<'a, AgentTurns> {
-        Box::pin(async move { read_runtime(state, agent).await.unwrap_or(AgentTurns::Unknown) })
+        Box::pin(async move {
+            read_runtime(state, agent)
+                .await
+                .unwrap_or(AgentTurns::Unknown)
+        })
     }
 }
 
@@ -120,7 +126,9 @@ async fn read_runtime(
                     page.binding.interaction_session_id.as_str(),
                     page.binding.timeline_epoch.as_str(),
                 ),
-                finished: finished.and_then(|row| u64::try_from(row).ok()).unwrap_or(0),
+                finished: finished
+                    .and_then(|row| u64::try_from(row).ok())
+                    .unwrap_or(0),
                 working: match activity.attention {
                     ConversationAttention::ApprovalRequired
                     | ConversationAttention::InputRequired => true,
@@ -176,7 +184,9 @@ impl Route {
                 working,
             } => (epoch, finished, working),
         };
-        let last = self.counted.insert(agent.clone(), (epoch.clone(), finished));
+        let last = self
+            .counted
+            .insert(agent.clone(), (epoch.clone(), finished));
         if working {
             return Some(Reading::Working(turn_id(&epoch, finished + 1)));
         }
@@ -203,14 +213,21 @@ fn digest(parts: &[&str]) -> String {
         hash.update(part.as_bytes());
     }
     let digest = hash.finalize();
-    digest[..16].iter().map(|byte| format!("{byte:02x}")).collect()
+    digest[..16]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
-/// Runs the route of `workspace` while `backend` lives and hosts it.
+/// Runs the route of `workspace` while `backend` lives and hosts it. It
+/// passes again soon after it moved something, less often the longer what
+/// waits stays as it is, and not at all while nothing waits, until the
+/// workspace wakes it.
 pub(crate) async fn follow(backend: Weak<ServiceState>, workspace: Arc<PersonalWorkspace>) {
     let wake = workspace.route_wake();
     let mut route = Route::default();
     let mut rest = FIRST_REST;
+    let mut failed: Option<String> = None;
     loop {
         let Some(state) = backend.upgrade() else {
             return;
@@ -221,27 +238,37 @@ pub(crate) async fn follow(backend: Weak<ServiceState>, workspace: Arc<PersonalW
             Err(error) => Err(error),
         };
         drop(state);
-        let wait = match passed {
-            Ok(Passed { moved: true, .. }) => Some(FIRST_REST),
-            Ok(Passed { waiting: true, .. }) => Some(rest),
-            Ok(Passed { waiting: false, .. }) | Err(PersonalError::Off) => None,
+        if passed.is_ok() {
+            failed = None;
+        }
+        // How long to wait, and how long after that if nothing moves.
+        let (wait, next) = match passed {
+            Ok(Passed { moved: true, .. }) => (Some(FIRST_REST), FIRST_REST),
+            Ok(Passed { waiting: true, .. }) => (Some(rest), rest * 2),
+            Ok(Passed { waiting: false, .. }) | Err(PersonalError::Off) => (None, FIRST_REST),
             Err(error) => {
-                eprintln!("[team-personal] The route could not pass: {error}");
-                Some(LONGEST_REST)
-            }
-        };
-        rest = match wait {
-            Some(wait) if wait == rest => (rest * 2).min(LONGEST_REST),
-            _ => FIRST_REST,
-        };
-        match wait {
-            Some(wait) => {
-                tokio::select! {
-                    () = tokio::time::sleep(wait) => {}
-                    () = wake.notified() => rest = FIRST_REST,
+                // Said once, not at every pass while it lasts.
+                let error = error.to_string();
+                if failed.as_ref() != Some(&error) {
+                    eprintln!("[team-personal] The route could not pass: {error}");
                 }
+                failed = Some(error);
+                (Some(rest), rest * 2)
             }
-            None => wake.notified().await,
+        };
+        rest = next.min(LONGEST_REST);
+        let woken = match wait {
+            Some(wait) => tokio::select! {
+                () = tokio::time::sleep(wait) => false,
+                () = wake.notified() => true,
+            },
+            None => {
+                wake.notified().await;
+                true
+            }
+        };
+        if woken {
+            rest = FIRST_REST;
         }
     }
 }
@@ -352,7 +379,9 @@ async fn give(
         None if mention.item.sender.author == opened.person => Author::Person,
         None => Author::Other(mention.item.sender.author.as_str().to_owned()),
     };
-    inbox.deliver(state, message(opened, mention, &author)).await
+    inbox
+        .deliver(state, message(opened, mention, &author))
+        .await
 }
 
 /// Who wrote a mention, as its agent is told.
@@ -392,10 +421,10 @@ fn message(opened: &Opened, mention: &Mention, author: &Author) -> InboxMessage 
         item.conversation.as_str(),
         item.delivery.as_str(),
     );
-    let place = mention
-        .channel
-        .as_ref()
-        .map_or_else(|| "a direct conversation".to_owned(), |name| format!("#{name}"));
+    let place = mention.channel.as_ref().map_or_else(
+        || "a direct conversation".to_owned(),
+        |name| format!("#{name}"),
+    );
     let who = match author {
         Author::Person => "The user".to_owned(),
         Author::Agent(name) => format!("Agent `{name}`"),

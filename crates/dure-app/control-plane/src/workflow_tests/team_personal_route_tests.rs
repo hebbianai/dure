@@ -186,7 +186,23 @@ async fn a_mention_held_through_a_restart_reaches_its_agent_once_its_turn_ends()
     assert_eq!(sender["origin"]["delivery"], delivery.as_str(), "{sender}");
     assert_eq!(sender["origin"]["seq"], seq, "{sender}");
     assert_eq!(sender["origin"]["byOwner"], true, "{sender}");
-    assert_eq!(mentioned.wakes.requests().len(), 1);
+    let wakes = mentioned.wakes.requests();
+    assert_eq!(wakes.len(), 1);
+    // What the app reads for that wake: the mention, by its origin.
+    let wake =
+        dure_provider_profile::transcript::inbox_wake::InboxWake::read(&wakes[0].handoff).unwrap();
+    let receipt = invoke_orchestration(
+        &mentioned.state,
+        "mention-wake-receipt",
+        "interaction.wake.inspect",
+        json!({ "schemaVersion": 1, "reference": wake.reference }),
+    )
+    .await["receipt"]
+        .clone();
+    let shown = &receipt["messages"][0];
+    assert_eq!(shown["origin"], sender["origin"], "{receipt}");
+    // The channel's text is the person's own, not framed by a link.
+    assert_eq!(shown.get("framed"), None, "{receipt}");
 
     // Read again, here and after another restart: nothing more goes.
     mentioned.pass(&mut route, &turns).await;
@@ -235,10 +251,7 @@ async fn a_mention_of_an_agent_between_turns_goes_at_once() {
     let mut route = Route::default();
     let (_, first) = mentioned.mention("@coordinator one", "c-1").await;
     mentioned.pass(&mut route, &turns).await;
-    assert_eq!(
-        mentioned.state_of(&first).await,
-        Some(DeliveryState::Taken)
-    );
+    assert_eq!(mentioned.state_of(&first).await, Some(DeliveryState::Taken));
     assert_eq!(mentioned.wakes.requests().len(), 1);
 
     // It reads it in a turn that runs and ends.
