@@ -446,7 +446,11 @@ fn a_source_that_hangs_after_the_switch_is_ended_from_its_saved_descriptor() {
     fs::remove_file(home.intent(&source.generation)).unwrap();
     assert_eq!(home.previous()["process"], shown["process"]);
     assert_waits_for_an_older_backend(&home.activate());
-    assert!(home.intent(&source.generation).exists());
+    // The successor writes it again when it next asks the source to stop: after
+    // its longest pause and an answer's time at the latest.
+    until(Duration::from_secs(80), "the intent, written again", || {
+        home.intent(&source.generation).exists().then_some(())
+    });
     // It comes back once it was told to stop, and SIGTERM ends it.
     let trail = root.join(format!("backend/service.{}.ended.json", source.generation));
     let (status, ended) = thread::scope(|scope| {
