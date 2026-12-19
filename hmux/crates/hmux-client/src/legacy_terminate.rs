@@ -20,6 +20,11 @@ use platform::{
 #[cfg(target_os = "macos")]
 use platform::{process_unique_generation_is_current, process_unique_identity};
 
+/// A bounded snapshot for discovery only. A PID is not a process identity.
+pub fn local_process_ids() -> io::Result<Vec<libc::pid_t>> {
+    process_ids()
+}
+
 const PROCESS_START_TOLERANCE: Duration = Duration::from_secs(2);
 const FREEZE_ROUNDS: usize = 4;
 const REQUIRED_STABLE_SNAPSHOTS: usize = 2;

@@ -4,7 +4,7 @@ use hmux_client::local_boot_identity;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
@@ -61,14 +61,19 @@ fn read(dir: &Path) -> io::Result<Option<Removal>> {
 }
 
 fn lock_file(dir: &Path, count: u64) -> io::Result<File> {
-    OpenOptions::new()
+    let file = OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(dir.join(format!("{LOCK_PREFIX}{count}")))
+        .open(dir.join(format!("{LOCK_PREFIX}{count}")))?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.nlink() != 1 {
+        return Err(io::Error::other("expected a private gateway lock file"));
+    }
+    Ok(file)
 }
 
 /// Called with the authorized_keys lock still held, after the rename.
@@ -110,6 +115,9 @@ fn publish(home: &Path, deadline: Instant) -> io::Result<Connections> {
         else {
             continue;
         };
+        if entry.file_name().to_str() != Some(&format!("{LOCK_PREFIX}{count}")) {
+            continue;
+        }
         let lock = lock_file(&dir, count)?;
         match crate::pairing::authorized_keys::lock_until(&lock, deadline) {
             Ok(()) => {}
@@ -122,6 +130,9 @@ fn publish(home: &Path, deadline: Instant) -> io::Result<Connections> {
             result = Connections::Unchecked;
         }
         fs::remove_file(entry.path())?;
+    }
+    if result == Connections::Ended && connection::other_gateway_binary()? {
+        return Ok(Connections::Unchecked);
     }
     Ok(result)
 }

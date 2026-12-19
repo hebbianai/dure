@@ -1,7 +1,7 @@
 //! The connection process of a non-PTY OpenSSH command. Follow only the
 //! direct parent or the shell running this command. An interactive shell,
 //! a listener and a privilege monitor are never candidates.
-use hmux_client::HeldLocalProcess;
+use hmux_client::{HeldLocalProcess, local_process_ids};
 use std::io;
 
 pub(super) use platform::now;
@@ -61,10 +61,39 @@ fn connection_title(program: &str, title: &str) -> bool {
             .is_some_and(|user| !user.is_empty() && !user.contains([' ', '/', '[', ']']))
 }
 
+/// Only downgrade a receipt. A gateway started before an upgrade might not
+/// participate in the lock protocol. Never signal anything found this way.
+pub(super) fn other_gateway_binary() -> io::Result<bool> {
+    let this = HeldLocalProcess::hold(std::process::id())?.executable()?;
+    // SAFETY: geteuid takes no arguments.
+    let uid = unsafe { libc::geteuid() };
+    for pid in local_process_ids()? {
+        let Ok(pid) = u32::try_from(pid) else {
+            continue;
+        };
+        let Some(process) = platform::process(pid, Some(uid)) else {
+            continue;
+        };
+        if process
+            .args
+            .get(1)
+            .is_some_and(|arg| arg == "mobile-gateway")
+            && !process
+                .args
+                .iter()
+                .any(|arg| arg == "--login" || arg.starts_with("--login="))
+            && HeldLocalProcess::hold(pid)?.executable()? != this
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn ancestor() -> Option<Identity> {
     // SAFETY: getppid takes no arguments.
     let mut pid = u32::try_from(unsafe { libc::getppid() }).ok()?;
-    let mut process = platform::process(pid)?;
+    let mut process = platform::process(pid, None)?;
     if process.args.get(1).is_some_and(|arg| arg == "-c")
         && process
             .args
@@ -72,7 +101,7 @@ fn ancestor() -> Option<Identity> {
             .is_some_and(|arg| arg.contains("mobile-gateway"))
     {
         pid = process.parent;
-        process = platform::process(pid)?;
+        process = platform::process(pid, None)?;
     }
     if !connection_title(&process.program, process.args.first()?) {
         return None;
@@ -116,12 +145,20 @@ mod platform {
         ))
     }
 
-    pub(super) fn process(pid: u32) -> Option<Process> {
+    pub(super) fn process(pid: u32, gateway_user: Option<u32>) -> Option<Process> {
         let (program, parent, started) = stat(pid)?;
+        if let Some(uid) = gateway_user {
+            use std::os::unix::fs::MetadataExt;
+            if !program.starts_with("hmux")
+                || fs::metadata(format!("/proc/{pid}")).ok()?.uid() != uid
+            {
+                return None;
+            }
+        }
         let args = fs::read_to_string(format!("/proc/{pid}/cmdline"))
             .ok()?
             .split('\0')
-            .take(3)
+            .take(32)
             .map(str::to_owned)
             .collect();
         Some(Process {
@@ -147,7 +184,10 @@ mod platform {
 
     pub(crate) fn now() -> io::Result<u64> {
         // SAFETY: reads the same absolute clock as ri_proc_start_abstime.
-        Ok(unsafe { libc::mach_absolute_time() })
+        unsafe extern "C" {
+            fn mach_absolute_time() -> u64;
+        }
+        Ok(unsafe { mach_absolute_time() })
     }
 
     fn started(pid: i32) -> Option<u64> {
@@ -161,7 +201,7 @@ mod platform {
         }
     }
 
-    pub(super) fn process(pid: u32) -> Option<Process> {
+    pub(super) fn process(pid: u32, gateway_user: Option<u32>) -> Option<Process> {
         let pid = i32::try_from(pid).ok()?;
         let mut info = MaybeUninit::<libc::proc_bsdinfo>::zeroed();
         let size = size_of::<libc::proc_bsdinfo>() as i32;
@@ -179,12 +219,15 @@ mod platform {
             }
             info.assume_init()
         };
-        let program = info
+        let program: String = info
             .pbi_comm
             .iter()
             .take_while(|c| **c != 0)
             .map(|c| *c as u8 as char)
             .collect();
+        if gateway_user.is_some_and(|uid| info.pbi_uid != uid || !program.starts_with("hmux")) {
+            return None;
+        }
         let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
         let mut bytes = vec![0u8; 1024 * 1024];
         let mut len = bytes.len();
@@ -203,12 +246,13 @@ mod platform {
             return None;
         }
         // The argument count and executable path precede NUL padding and argv.
+        let argc = i32::from_ne_bytes(bytes.get(..4)?.try_into().ok()?);
         let bytes = bytes.get(size_of::<i32>()..len)?;
         let first = bytes.iter().position(|b| *b == 0)?;
         let args = bytes[first..]
             .split(|b| *b == 0)
             .skip_while(|s| s.is_empty())
-            .take(3)
+            .take(usize::try_from(argc).ok()?.min(32))
             .map(|s| String::from_utf8_lossy(s).into_owned())
             .collect();
         Some(Process {
@@ -233,7 +277,7 @@ mod platform {
         Err(io::Error::other("no SSH connection clock on this platform"))
     }
 
-    pub(super) fn process(_: u32) -> Option<Process> {
+    pub(super) fn process(_: u32, _: Option<u32>) -> Option<Process> {
         None
     }
     pub(super) fn connection_start(_: &Process) -> Option<u64> {
