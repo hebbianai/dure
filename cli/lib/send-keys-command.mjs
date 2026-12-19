@@ -47,7 +47,8 @@ Use dure send for literal text, files, and stdin; no Enter is added here.
 Enter (or Ctrl+M or Ctrl+J, which submit the same way) is guarded as dure enter is,
 together with the keys before it: they are one Host write, admitted only while the
 user has no typed text they have not submitted, the agent reports no question or
-approval prompt, and no dialog its program reports is open. Otherwise it waits up to
+approval prompt, no dialog its program reports is open, and nothing their last Enter
+opened may still be on screen. Otherwise it waits up to
 --draft-wait and fails with hmux_input_draft_pending, so none of those keys reaches
 the prompt. Each Enter makes its own write ('y Enter n Enter' is two), so a refusal
 leaves the earlier writes done and reports the keyIndex to resend from. A digit picks

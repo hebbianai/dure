@@ -8,7 +8,8 @@ const MAX_DRAFT_WAIT_SECONDS = 60;
 /** Draft-guard options precede `--` like the other send flags. The guard is
  * on by default. --ignore-draft writes over the user's unsubmitted draft
  * (`overDraft`), still waiting up to --draft-wait for an open question,
- * approval prompt or dialog, or a brief on its way, to clear. */
+ * approval prompt or dialog, what the user's Enter may have opened, or a
+ * brief on its way, to clear. */
 export function extractDraftGuard(args) {
   const remaining = [];
   let waitSeconds;
@@ -62,6 +63,11 @@ export function warnUnguardedDelivery(command, name, cause, overDraft = false) {
   );
 }
 
+/** What holds the keys after the user's Enter: no program says that a list or
+ * panel it opened is on screen, so the Host waits for what shows it is not. */
+const ENTER_OPENED = "they pressed Enter, and what that opened (such as a /model list) may still be on screen";
+const ENTER_SETTLES = "what their Enter opened clears once the agent starts new work or Dure sees its prompt again";
+
 /** Actionable guidance for the two stable draft-guard refusal codes. Only
  * input that carries text has a durable message to queue instead; a bare
  * Enter (`dure enter`) is retried or forced, and forcing is also how the
@@ -75,20 +81,22 @@ export function draftGuardGuidance(code, draftGuard, text) {
       return ` The target terminal is still held for its user${waited}, so nothing was sent:` +
         " the agent there shows a question or approval prompt, a first-run question (such as Claude's" +
         " Code Mode question), or another dialog, that only they should answer, or it has not taken" +
-        " the brief it was started with yet. --ignore-draft writes over text they typed, but never into" +
+        ` the brief it was started with yet, or ${ENTER_OPENED}.` +
+        " --ignore-draft writes over text they typed, but never into" +
         " those; the guard clears when the user answers the first-run question, and when the agent" +
-        ` moves past its prompt or dialog or takes its brief.${retry} To answer a dialog for the user, when they asked` +
-        " you to, use dure send-keys --ignore-draft.";
+        ` moves past its prompt or dialog or takes its brief; ${ENTER_SETTLES}.${retry}` +
+        " To answer a dialog for the user, when they asked you to, use dure send-keys --ignore-draft.";
     }
     return ` The target terminal is still reserved for its user${waited}, so nothing was sent:` +
-      " either they typed text they have not submitted, or the agent there shows a question or approval" +
+      ` either they typed text they have not submitted, or ${ENTER_OPENED},` +
+      " or the agent there shows a question or approval" +
       " prompt, a first-run question (such as Claude's Code Mode question), or another dialog, that only" +
       " they should answer, or it has not taken the brief it was started with yet. The guard clears when" +
       " the user submits (presses Enter) or erases every typed character with Backspace, when the user" +
       " answers the first-run question, and when the agent moves past its prompt or dialog or takes its" +
-      ` brief; input Dure cannot count stays a draft until Enter.${retry}` +
-      " --ignore-draft writes over the user's draft; a current local session still holds it for a prompt" +
-      " or dialog, but through the Dure app (SSH agents, --idempotency-key, --window-label) or to a" +
+      ` brief; ${ENTER_SETTLES}; input Dure cannot count stays a draft until Enter.${retry}` +
+      " --ignore-draft writes over the user's draft; a current local session still holds it for a prompt," +
+      " a dialog or what their Enter opened, but through the Dure app (SSH agents, --idempotency-key, --window-label) or to a" +
       " session started before guarded writes over a draft it goes as typed and answers what is open;" +
       (text
         ? " use it only when the user asks for that."

@@ -55,8 +55,8 @@ pub(crate) async fn dispatch(
         QUERY => {
             let request: QueryRequest = parse(body)?;
             let (workspace, opened, home) = opened(state).await?;
-            let who = match &request.agent {
-                Some(claim) => Who::Agent(this_backends(state, claim).await?),
+            let who = match speaker(state, request.agent.as_ref()).await? {
+                Some(agent) => Who::Agent(agent),
                 None => Who::Person {
                     present: BTreeSet::new(),
                 },
@@ -73,8 +73,8 @@ pub(crate) async fn dispatch(
         COMMAND => {
             let request: CommandRequest = parse(body)?;
             let (workspace, opened, home) = opened(state).await?;
-            let who = match &request.agent {
-                Some(claim) => Who::Agent(this_backends(state, claim).await?),
+            let who = match speaker(state, request.agent.as_ref()).await? {
+                Some(agent) => Who::Agent(agent),
                 None => Who::Person {
                     present: present(state, &opened, &home, &request.command).await?,
                 },
@@ -169,9 +169,45 @@ async fn failed(workspace: &PersonalWorkspace, error: PersonalError) -> BackendD
     personal_error(error)
 }
 
+/// Who a request speaks as: the agent its process says it runs as, or
+/// `None` for the person. A request that names no agent is the person's,
+/// and so is one from a terminal no agent ever ran in, the person's own
+/// shell: the local socket checks the user only, so either could leave the
+/// claim out (#2651's design, "One limit"). Any other claim must name an
+/// agent this backend runs, and is refused, never taken as the person's: a
+/// Session an agent left (a process it left there still names it), one two
+/// agents are bound to, or one the store can't say of, too. So an agent's
+/// post never passes as the person's, past the agents' limits.
+async fn speaker(
+    state: &ServiceState,
+    claim: Option<&CallerAgentClaimV1>,
+) -> Result<Option<AgentRef>, BackendDispatchError> {
+    let Some(claim) = claim else {
+        return Ok(None);
+    };
+    if unbound_terminal(state, claim).await {
+        return Ok(None);
+    }
+    this_backends(state, claim).await.map(Some)
+}
+
+/// Whether a claim names only a Session, and the store says no agent was
+/// ever bound to it: its history holds each Session an agent's binding
+/// named, the current one too.
+async fn unbound_terminal(state: &ServiceState, claim: &CallerAgentClaimV1) -> bool {
+    let (None, Some(session)) = (&claim.agent_id, &claim.session) else {
+        return false;
+    };
+    claim.is_valid()
+        && state
+            .store
+            .recorded_session_agents(std::slice::from_ref(session))
+            .await
+            .is_ok_and(|agents| agents.is_empty())
+}
+
 /// The agent a request's process says it runs as, when this backend runs
-/// it. A request that names another is refused, and never taken as its
-/// person's: only one that names none is.
+/// it. A request that names another is refused.
 async fn this_backends(
     state: &ServiceState,
     claim: &CallerAgentClaimV1,

@@ -34,6 +34,18 @@ pub enum AgentHookSourceV1 {
     Other,
 }
 
+impl AgentHookSourceV1 {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Project => "project",
+            Self::User => "user",
+            Self::Plugin => "plugin",
+            Self::Other => "other",
+        }
+    }
+}
+
 /// Why nobody's approval holds for a hook.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -42,6 +54,16 @@ pub enum AgentSkippedHookReasonV1 {
     New,
     /// It changed since it was approved.
     Changed,
+}
+
+impl AgentSkippedHookReasonV1 {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::New => "new",
+            Self::Changed => "changed",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -77,6 +99,20 @@ impl AgentSkippedHooksV1 {
             }
         }
         skipped
+    }
+
+    /// The hooks `body` holds when it is evidence of this kind that reads as
+    /// one; `None` for any other body.
+    #[must_use]
+    pub fn read(body: &AgentTimelineItemBodyV1) -> Option<Self> {
+        match body {
+            AgentTimelineItemBodyV1::ProviderEvidence { kind, value, .. }
+                if kind == AGENT_HOOKS_SKIPPED_EVIDENCE_KIND_V1 =>
+            {
+                serde_json::from_value(value.clone()).ok()
+            }
+            _ => None,
+        }
     }
 
     /// The evidence body of these hooks under `namespace`.
@@ -115,6 +151,7 @@ mod tests {
         ])
         .into_body("provider.codex");
         assert!(body.validate().is_ok());
+        assert_eq!(AgentSkippedHooksV1::read(&body).unwrap().count, 2);
         let AgentTimelineItemBodyV1::ProviderEvidence { kind, value, .. } = body else {
             unreachable!()
         };

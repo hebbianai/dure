@@ -330,6 +330,7 @@ async function withReleaseFormat(arch, version, attempt) {
 }
 
 const RESTORED = "The host's previous Dure commands were restored.";
+const KEPT = "The new Dure stays installed there, as its backend is in place already.";
 
 /** Put back the global commands install `token` replaced; says what
  * happened. A connection refused before it dialled, as when the app stopped
@@ -343,6 +344,7 @@ async function rollBack(run, token) {
   }
   const said = exchange?.kind === "success" ? exchange.stdout.toString("utf8") : "";
   if (said.includes("restored")) return RESTORED;
+  if (said.includes("kept")) return KEPT;
   if (said.includes("superseded")) {
     return "Another install there has replaced them since, so they were left as it put them.";
   }
@@ -400,7 +402,9 @@ async function installOnHost(run, file, data, token, { root, allowDowngrade, ...
     const undone = await rollBack(run, token);
     const older = last === "activate" ? await olderBackendInTheWay(run, steps, named) : null;
     if (older === null) fail("backend_install_host_failed", { detail: `${failure} ${undone}` });
-    fail("backend_install_host_failed", { message: undone === RESTORED ? older : `${older}\n${undone}` });
+    fail("backend_install_host_failed", {
+      message: undone === RESTORED || undone === KEPT ? older : `${older}\n${undone}`,
+    });
   }
   const build = installedBuild(steps);
   if (build === null) {
