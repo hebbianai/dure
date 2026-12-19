@@ -29,7 +29,8 @@ running, and use a session started from the installed app for desktop control.
   existing process through AppKit; it does not send a launch event to an app.
   The older `apps`, `state` and `menu` error path still appends an Accessibility
   hint regardless of cause. A denied `state` exits 1 without state output.
-- **Screen Recording** is required by `screenshot`, and a denial is not reliably
+- **Screen Recording** is required by `screenshot` (`--app` also looks the name
+  up in System Events, as `apps` does), and a denial is not reliably
   an error: macOS can return a capture with the windows omitted while
   `screencapture` exits 0 and the CLI prints a path. Check the image, not the code.
 - `apps` is the cheap probe — System Events only, so a fresh machine may prompt
@@ -43,12 +44,25 @@ has a 5-second deadline; the osascript subprocess has a 15-second deadline.
 
 ```sh
 dure computer apps            # one visible app name per line
-dure computer state           # frontmost: <app>  /  windows(<app>): <titles>
+dure computer state           # the frontmost app, its windows and the displays
 dure computer state --app Safari
 ```
 
-`state` reports the frontmost app and the window titles of that app, or of
-`--app` when given. Both commands are read-only and steal no focus.
+`state` reports the frontmost app and the windows of that app, or of `--app`
+when given, front to back. Each display follows by its number, with the app's
+windows on it:
+
+```text
+frontmost: Safari
+windows(Safari): Docs, Inbox
+display 1 (main, 1920x1080): "Inbox"
+display 2 (1728x1117)
+display 3 (1920x1080): "Docs"
+```
+
+`on no display` lists windows that aren't shown: minimized, hidden or in
+another Space. A window across two displays counts for the one with most of it.
+Both commands are read-only and steal no focus.
 
 ## Acting on an app
 
@@ -151,11 +165,19 @@ and enabled; it does not walk submenus.
 ## Screenshots
 
 ```sh
-dure computer screenshot            # prints the path it chose
+dure computer screenshot                    # the main display; prints the path it chose
 dure computer screenshot /tmp/x.png
+dure computer screenshot --display 3 /tmp/x.png
+dure computer screenshot --app Safari /tmp/x.png
 ```
 
-The whole screen is captured silently. With no path the file lands under the
+One whole display is captured silently: the main one, the one `--display`
+numbers as `state` does, or the one that shows the front window of `--app`.
+On a Mac with several displays a plain `screenshot` can miss the app you are
+checking, so name the app. Other windows can still cover it: look at the image.
+Without a window on any display the command captures nothing and answers
+`computer_window_not_on_display`. The path is the only positional argument, so
+the app always needs `--app` here. With no path the file lands under the
 app-channel directory (`~/.dure`, or `~/.dure/channels/<channel>`) as
 `screenshot-<epoch-ms>.png`, and the only output is that path — read it back
 rather than guessing the name. Nothing prunes these, so delete the ones you

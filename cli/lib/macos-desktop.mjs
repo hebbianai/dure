@@ -1,0 +1,138 @@
+// What `dure computer` reads of the macOS desktop: the displays, and where the
+// windows of one app are.
+
+// Runs in osascript's JavaScript (JXA), not in Node, so it must stay
+// self-contained. All bounds are in the desktop's global coordinates.
+function readDesktopFacts(request) {
+  ObjC.import("AppKit");
+  ObjC.import("CoreGraphics");
+  ObjC.bindFunction("CGGetActiveDisplayList", ["int", ["unsigned int", "void *", "void *"]]);
+  ObjC.bindFunction("CGWindowListCopyWindowInfo", ["id", ["unsigned int", "unsigned int"]]);
+  var MAX_DISPLAYS = 32;
+  // `screencapture -D` numbers the displays by this list, the main one first.
+  function displays() {
+    var ids = $.NSMutableData.dataWithLength(4 * MAX_DISPLAYS);
+    var count = Ref("unsigned int");
+    if ($.CGGetActiveDisplayList(MAX_DISPLAYS, ids.mutableBytes, count) !== 0) {
+      throw new Error("The displays could not be read.");
+    }
+    var list = [];
+    for (var index = 0; index < count[0]; index++) {
+      var id = Ref("unsigned int");
+      ids.getBytesRange(id, $.NSMakeRange(index * 4, 4));
+      var bounds = $.CGDisplayBounds(id[0]);
+      list.push({ x: bounds.origin.x, y: bounds.origin.y, width: bounds.size.width, height: bounds.size.height });
+    }
+    return list;
+  }
+  // The windows of these processes that a display shows now, front to back.
+  // Needs no permission, and leaves out minimized and hidden windows and
+  // those in another Space.
+  function windowsOnScreen(pids) {
+    var ON_SCREEN_ONLY = 1;
+    var WITHOUT_DESKTOP = 16;
+    // Normal, floating and panel windows; from the Dock's level up come the
+    // menu bar, its items and open menus.
+    var DOCK_LEVEL = 20;
+    return (ObjC.deepUnwrap($.CGWindowListCopyWindowInfo(ON_SCREEN_ONLY | WITHOUT_DESKTOP, 0)) || []).filter(function (entry) {
+      return pids.indexOf(entry.kCGWindowOwnerPID) >= 0 && entry.kCGWindowAlpha > 0 &&
+        entry.kCGWindowLayer >= 0 && entry.kCGWindowLayer < DOCK_LEVEL;
+    }).map(function (entry) {
+      var bounds = entry.kCGWindowBounds;
+      return { x: bounds.X, y: bounds.Y, width: bounds.Width, height: bounds.Height };
+    });
+  }
+  // All windows of these processes with their titles, shown now or not, each
+  // process's front to back. Needs Accessibility.
+  function titledWindows(processes, pids) {
+    var list = [];
+    pids.forEach(function (pid) {
+      var windows = processes.whose({ unixId: pid })[0].windows;
+      // By index: the windows of windows() are found by title, so of two with
+      // one title it answers the first twice.
+      for (var index = 0, count = windows.length; index < count; index++) {
+        var entry = windows[index].properties();
+        list.push({ title: entry.name || "", x: entry.position[0], y: entry.position[1], width: entry.size[0], height: entry.size[1] });
+      }
+    });
+    return list;
+  }
+
+  var facts = { displays: displays() };
+  if (request.sub === "screenshot" && request.app === undefined) return facts;
+  var processes = Application("System Events").applicationProcesses;
+  var front = request.sub === "state" ? processes.whose({ frontmost: true })[0] : undefined;
+  facts.pids = request.app === undefined ? [front.unixId()] : processes.whose({ name: request.app }).unixId();
+  facts.onScreen = windowsOnScreen(facts.pids);
+  if (front) {
+    facts.frontmost = front.name();
+    facts.windows = titledWindows(processes, facts.pids);
+  }
+  return facts;
+}
+
+/** The desktop as `request` (the parsed `state` or `screenshot` command) needs
+ * it, read in one go. `osa` runs an osascript script and answers its output. */
+function readDesktop({ sub, app }, osa) {
+  const facts = JSON.parse(osa(
+    `${readDesktopFacts.toString()}\nJSON.stringify(readDesktopFacts(${JSON.stringify({ sub, app })}));`,
+    ["-l", "JavaScript"],
+  ));
+  if (facts.pids?.length === 0) {
+    throw new Error(`computer_app_not_running: No running app is named ${app}. dure computer apps lists them.`);
+  }
+  return facts;
+}
+
+/** The number of the display that shows most of `window`, undefined where none does. */
+function displayNumber(window, displays) {
+  const overlap = (start, length, otherStart, otherLength) =>
+    Math.max(0, Math.min(start + length, otherStart + otherLength) - Math.max(start, otherStart));
+  const shown = displays.map((display) =>
+    overlap(window.x, window.width, display.x, display.width) * overlap(window.y, window.height, display.y, display.height));
+  const most = Math.max(0, ...shown);
+  return most > 0 ? shown.indexOf(most) + 1 : undefined;
+}
+
+/** Whether two readings of one window's bounds agree, up to rounding. */
+function sameBounds(one, other) {
+  return ["x", "y", "width", "height"].every((key) => Math.abs(one[key] - other[key]) <= 1);
+}
+
+/** What `dure computer state` prints: the frontmost app, the app's window
+ * titles, then each display by its number with the app's windows on it. */
+export function desktopState(request, osa) {
+  const { displays, frontmost, windows, onScreen } = readDesktop(request, osa);
+  const titles = new Map();
+  for (const window of windows) {
+    // A window that isn't shown keeps its last position, so only one that is
+    // found on screen has a display.
+    const shown = onScreen.findIndex((candidate) => sameBounds(candidate, window));
+    const number = shown < 0 ? undefined : displayNumber(onScreen.splice(shown, 1)[0], displays);
+    titles.set(number, [...(titles.get(number) ?? []), JSON.stringify(window.title)]);
+  }
+  const line = (label, number) => (titles.has(number) ? `${label}: ${titles.get(number).join(", ")}` : label);
+  return [
+    `frontmost: ${frontmost}`,
+    ...(windows.length > 0 ? [`windows(${request.app ?? frontmost}): ${windows.map(({ title }) => title).join(", ")}`] : []),
+    ...displays.map(({ width, height }, index) =>
+      line(`display ${index + 1} (${index === 0 ? "main, " : ""}${width}x${height})`, index + 1)),
+    ...(titles.has(undefined) ? [line("on no display", undefined)] : []),
+  ].join("\n");
+}
+
+/** The number of the display a `screenshot` request picks, by itself or by the
+ * app whose front window it shows; undefined where it picks none. */
+export function displayToCapture(request, osa) {
+  if (request.display === undefined && request.app === undefined) return undefined;
+  const { displays, onScreen } = readDesktop(request, osa);
+  if (request.app === undefined) {
+    if (request.display <= displays.length) return request.display;
+    throw new Error(`computer_display_not_found: There is no display ${request.display}. This Mac has ${displays.length}; dure computer state lists them.`);
+  }
+  const number = onScreen.map((window) => displayNumber(window, displays)).find((shown) => shown !== undefined);
+  if (number === undefined) {
+    throw new Error(`computer_window_not_on_display: ${request.app} has no window on a display. It may be minimized, hidden or in another Space.`);
+  }
+  return number;
+}

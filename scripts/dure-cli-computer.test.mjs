@@ -50,8 +50,22 @@ cp.spawnSync = (command, args) => {
     let activePid = fixture.frontmostPid ?? 7;
     let postedCount = 0;
     const record = (kind, value) => fs.appendFileSync(${JSON.stringify(inputPath)}, JSON.stringify({ kind, ...value }) + "\\n");
+    const apps = fixture.desktop?.apps ?? [];
+    // As JXA: a filter answers for all its matches, and index 0 is the first.
+    const matching = (selector) => {
+      const matches = apps.filter((app) => Object.entries(selector).every(([key, value]) => app[key] === value));
+      const first = matches[0] && { name: () => matches[0].name, unixId: () => matches[0].unixId,
+        // As the real list: only a window picked by its index answers for itself.
+        get windows() {
+          if (fixture.desktop.accessibility === false) throw new Error("osascript is not allowed assistive access. (-25211)");
+          return matches[0].windows.map((window) => ({ properties: () => window }));
+        } };
+      return { 0: first, unixId: () => matches.map((app) => app.unixId) };
+    };
     const events = {
-      applicationProcesses: { whose: (selector) => ({ unixId: () => { record("resolve", selector); return [42]; } }) },
+      applicationProcesses: { whose: (selector) => fixture.desktop
+        ? matching(selector)
+        : { unixId: () => { record("resolve", selector); return [42]; } } },
       keystroke: () => { throw new Error("Global input is forbidden"); },
       keyCode: () => { throw new Error("Global input is forbidden"); },
     };
@@ -64,11 +78,25 @@ cp.spawnSync = (command, args) => {
         activateWithOptions: () => { activePid = pid; record("activate", { pid }); return true; },
       }) },
       NSMutableData: { dataWithLength: () => {
-        const data = { subdataWithRange: () => ({ base64EncodedStringWithOptions: () => "fixture-generation" }) };
+        const data = { subdataWithRange: () => ({ base64EncodedStringWithOptions: () => "fixture-generation" }),
+          getBytesRange: (into, offset) => { into[0] = data.values[offset / 4]; } };
         data.mutableBytes = data;
         return data;
       } },
-      proc_pidinfo: () => 56, NSMakeRange: () => null,
+      proc_pidinfo: () => 56, NSMakeRange: (offset) => offset,
+      CGGetActiveDisplayList: (limit, ids, count) => {
+        // An ID says nothing about the display's number.
+        ids.values = fixture.desktop.displays.map((_display, index) => 90 - index);
+        count[0] = ids.values.length;
+        return 0;
+      },
+      CGDisplayBounds: (id) => {
+        const [x, y, width, height] = fixture.desktop.displays[90 - id];
+        return { origin: { x, y }, size: { width, height } };
+      },
+      CGWindowListCopyWindowInfo: () => fixture.desktop.onScreen.map(([pid, [X, Y, Width, Height], window = {}]) => ({
+        kCGWindowOwnerPID: pid, kCGWindowBounds: { X, Y, Width, Height }, kCGWindowLayer: 0, kCGWindowAlpha: 1, ...window,
+      })),
       responsibility_get_pid_responsible_for_pid: (pid) => (fixture.responsible ?? {})[pid] ?? pid,
       NSWorkspace: { sharedWorkspace: { frontmostApplication: { get processIdentifier() { return activePid; } } } },
       NSProcessInfo: { processInfo: { systemUptime: 0 } },
@@ -100,11 +128,15 @@ cp.spawnSync = (command, args) => {
       },
       CGEventSourceFlagsState: (state) => { record("flush", { state }); return 0; },
     });
+    try {
     const stdout = require("node:vm").runInNewContext(args[3], {
-      Application: () => events, $: native,
-      ObjC: { import() {}, bindFunction() {}, unwrap: (value) => value },
+      Application: () => events, $: native, Ref: () => ({}),
+      ObjC: { import() {}, bindFunction() {}, unwrap: (value) => value, deepUnwrap: (value) => value },
     });
     return { status: 0, stdout, stderr: "" };
+    } catch (error) {
+      return { status: 1, stdout: "", stderr: "execution error: " + error + "\\n" };
+    }
   }
   if (String(args[1]).includes("get unix id of every process")) {
     return { status: 0, stdout: (fixture.menuPids ?? "42") + "\\n", stderr: "" };
@@ -452,12 +484,140 @@ describe("dure computer input", () => {
     });
   });
 
-  it("keeps apps and state available without a registry", () => {
+  it("keeps apps available without a registry", () => {
     expectScript(["apps"], "every process whose background only is false");
-    const result = run(["computer", "state", "--app", "Notes"]);
+  });
+});
+
+// Three displays: the main one, one below it, and one to its left.
+const DISPLAYS = [[0, 0, 1920, 1080], [66, 1080, 1728, 1117], [-1920, 0, 1920, 1080]];
+const window = (name, [x, y, width, height]) => ({ name, position: [x, y], size: [width, height] });
+const ON_MAIN = [100, 100, 800, 600];
+const ON_SECOND = [200, 1200, 800, 600];
+const ON_THIRD = [-1800, 50, 800, 600];
+
+/** A desktop whose frontmost app is Safari, with Notes behind it. */
+function desktop({ displays = DISPLAYS, safari = [["Docs", ON_MAIN]], notes = [["Ideas", ON_THIRD]], onScreen, ...overrides } = {}) {
+  return { desktop: {
+    displays,
+    apps: [
+      { name: "Safari", unixId: 41, frontmost: true, windows: safari.map(([name, bounds]) => window(name, bounds)) },
+      { name: "Notes", unixId: 42, frontmost: false, windows: notes.map(([name, bounds]) => window(name, bounds)) },
+    ],
+    onScreen: onScreen ?? [...safari.map(([, bounds]) => [41, bounds]), ...notes.map(([, bounds]) => [42, bounds])],
+    ...overrides,
+  } };
+}
+
+describe("dure computer state", () => {
+  it("lists every display by its number with the app's windows on it", () => {
+    const result = run(["computer", "state"], desktop({ safari: [["Docs, draft", ON_SECOND], ["Inbox", ON_MAIN], ["News", ON_SECOND]] }));
     expect(result).toMatchObject({ status: 0, stderr: "" });
-    expect(result.calls).toHaveLength(2);
-    expect(result.calls[1].args[1]).toContain('tell process "Notes" to get name of every window');
+    expect(result.stdout).toBe([
+      "frontmost: Safari",
+      "windows(Safari): Docs, draft, Inbox, News",
+      'display 1 (main, 1920x1080): "Inbox"',
+      'display 2 (1728x1117): "Docs, draft", "News"',
+      "display 3 (1920x1080)",
+      "",
+    ].join("\n"));
+  });
+
+  it("tells two windows with one title and one size apart", () => {
+    const result = run(["computer", "state"], desktop({ safari: [["New Tab", ON_SECOND], ["New Tab", ON_MAIN]] }));
+    expect(result.stdout).toContain('display 1 (main, 1920x1080): "New Tab"\ndisplay 2 (1728x1117): "New Tab"\n');
+  });
+
+  it("places only one of two windows with the same bounds when one is in another Space", () => {
+    const result = run(["computer", "state"], desktop({ safari: [["Here", ON_MAIN], ["Elsewhere", ON_MAIN]], onScreen: [[41, ON_MAIN]] }));
+    expect(result.stdout).toContain('display 1 (main, 1920x1080): "Here"\n');
+    expect(result.stdout).toContain('on no display: "Elsewhere"\n');
+  });
+
+  it("reads the windows of --app, whichever app is in front", () => {
+    const result = run(["computer", "state", "--app", "Notes"], desktop());
+    expect(result).toMatchObject({ status: 0, stderr: "" });
+    expect(result.stdout).toContain("frontmost: Safari\nwindows(Notes): Ideas\n");
+    expect(result.stdout).toContain('display 3 (1920x1080): "Ideas"\n');
+  });
+
+  it("puts a window across two displays on the one that shows most of it", () => {
+    const result = run(["computer", "state"], desktop({ safari: [["Wide", [-300, 100, 1000, 600]]] }));
+    expect(result.stdout).toContain('display 1 (main, 1920x1080): "Wide"\n');
+    expect(result.stdout).toContain("display 3 (1920x1080)\n");
+  });
+
+  it("names no display for a window that is not on screen, though it keeps a position", () => {
+    const result = run(["computer", "state"], desktop({ safari: [["Docs", ON_MAIN], ["Hidden", ON_THIRD]], onScreen: [[41, ON_MAIN], [42, ON_THIRD]] }));
+    expect(result.stdout).toContain('display 1 (main, 1920x1080): "Docs"\n');
+    expect(result.stdout).toContain("display 3 (1920x1080)\n");
+    expect(result.stdout).toContain('on no display: "Hidden"\n');
+  });
+
+  it("lists the displays also when the app has no window", () => {
+    const result = run(["computer", "state"], desktop({ safari: [] }));
+    expect(result.stdout).toBe("frontmost: Safari\ndisplay 1 (main, 1920x1080)\ndisplay 2 (1728x1117)\ndisplay 3 (1920x1080)\n");
+  });
+
+  it("says that the app isn't running", () => {
+    const result = run(["computer", "state", "--app", "Pages"], desktop());
+    expect(result).toMatchObject({ status: 1, stdout: "" });
+    expect(result.stderr).toContain("computer_app_not_running");
+  });
+
+  it("prints no state when the windows can't be read", () => {
+    const result = run(["computer", "state"], desktop({ accessibility: false }));
+    expect(result).toMatchObject({ status: 1, stdout: "" });
+    expect(result.stderr).toContain("assistive access");
+    expect(result.stderr).toContain("Accessibility permission");
+  });
+});
+
+describe("dure computer screenshot of a chosen display", () => {
+  const captures = ({ calls }) => calls.filter(({ command }) => command === "screencapture").map(({ args }) => args);
+
+  it.each([
+    ["--display", ["--display", "2"], ["-D", "2"]],
+    ["the only window's display", ["--app", "Notes"], ["-D", "3"]],
+    ["a literal path after --", ["--display", "3", "--"], ["-D", "3"]],
+  ])("captures by %s", (_name, options, display) => {
+    const result = run(["computer", "screenshot", ...options, "shot.png"], desktop());
+    expect(result).toMatchObject({ status: 0, stderr: "", stdout: "shot.png\n" });
+    expect(captures(result)).toEqual([["-x", ...display, resolve("shot.png")]]);
+  });
+
+  it("captures the display of the app's front window, without Accessibility", () => {
+    const result = run(["computer", "screenshot", "--app", "Safari", "shot.png"], desktop({
+      accessibility: false,
+      onScreen: [[42, ON_THIRD], [41, ON_SECOND], [41, ON_MAIN]],
+    }));
+    expect(result).toMatchObject({ status: 0, stderr: "" });
+    expect(captures(result)).toEqual([["-x", "-D", "2", resolve("shot.png")]]);
+  });
+
+  it("passes over what is no window of the app: an invisible one, and its menu bar item", () => {
+    const result = run(["computer", "screenshot", "--app", "Safari", "shot.png"], desktop({
+      onScreen: [[41, ON_MAIN, { kCGWindowLayer: 25 }], [41, ON_MAIN, { kCGWindowAlpha: 0 }], [41, ON_THIRD, { kCGWindowLayer: 3 }]],
+    }));
+    expect(captures(result)).toEqual([["-x", "-D", "3", resolve("shot.png")]]);
+  });
+
+  it("finds the front window among several processes of one name", () => {
+    const fixture = desktop({ onScreen: [[43, ON_SECOND], [41, ON_MAIN]] });
+    fixture.desktop.apps.push({ name: "Safari", unixId: 43, frontmost: false, windows: [] });
+    expect(captures(run(["computer", "screenshot", "--app", "Safari", "shot.png"], fixture))).toEqual([["-x", "-D", "2", resolve("shot.png")]]);
+  });
+
+  it.each([
+    ["a display that isn't there", ["--display", "4"], "computer_display_not_found", "This Mac has 3"],
+    ["an app that isn't running", ["--app", "Pages"], "computer_app_not_running", "Pages"],
+    ["an app with no window on a display", ["--app", "Notes"], "computer_window_not_on_display", "Notes"],
+  ])("captures nothing for %s", (_name, options, code, detail) => {
+    const result = run(["computer", "screenshot", ...options], desktop({ onScreen: [[41, ON_MAIN]] }));
+    expect(result).toMatchObject({ status: 1, stdout: "" });
+    expect(result.stderr).toContain(code);
+    expect(result.stderr).toContain(detail);
+    expect(captures(result)).toEqual([]);
   });
 });
 
@@ -513,6 +673,17 @@ describe("dure computer validation before OS effects", () => {
     ["menu", "Notes", "File", "New Note", "extra"],
     ["screenshot", "first.png", "second.png"],
     ["screenshot", ""],
+    ["screenshot", "--display"],
+    ["screenshot", "--display", "0"],
+    ["screenshot", "--display", "-1"],
+    ["screenshot", "--display", "1.5"],
+    ["screenshot", "--display", "main"],
+    ["screenshot", "--display", "1", "--display", "2"],
+    ["screenshot", "--display", "1", "--app", "Notes"],
+    ["screenshot", "--app", ""],
+    ["screenshot", "--app", "Notes", "first.png", "second.png"],
+    ["screenshot", "--pid", "42"],
+    ["state", "--display", "1"],
     ["type", "--pid", "0", "hello"],
     ["type", "--pid", "1", "hello"],
     ["type", "--pid", "-1", "hello"],
