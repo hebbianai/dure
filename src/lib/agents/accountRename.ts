@@ -6,12 +6,13 @@ import {
 } from "@/lib/ipc/dureBackend";
 import {
 	ACCOUNT_NAME_CAPABILITY,
+	clearDureProviderCredentialProfileName,
 	registerDureProviderCredentialProfile,
 	renameDureProviderCredentialProfile,
 } from "@/lib/ipc/dureProviderCredentialProfile";
 import { t } from "@/lib/i18n";
 import { useStore } from "@/store";
-import { PROVIDERS, type Provider } from "@/types";
+import { type AccountProfile, PROVIDERS, type Provider } from "@/types";
 
 /** What became of a rename: done, refused because another account of the
  * provider has the name, or not saved. */
@@ -106,4 +107,20 @@ export async function renameAccount(
 			? renameInApp()
 			: "failed";
 	}
+}
+
+/**
+ * Forgets the name this computer's backend keeps for an account the app no
+ * longer lists (#2659): `--account NAME` then selects nothing, and another
+ * account of the provider may take the name. The login stays registered and
+ * its folder stays. Best effort: a backend that never registered the
+ * account, keeps no names or did not answer keeps what it had.
+ */
+export async function forgetAccountName(
+	account: Pick<AccountProfile, "id" | "provider">,
+): Promise<void> {
+	await clearDureProviderCredentialProfileName({
+		providerId: account.provider,
+		referenceId: account.id,
+	}).catch(() => {});
 }

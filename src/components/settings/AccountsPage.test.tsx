@@ -8,6 +8,7 @@ import type { UsageRecentReport } from "@/lib/ipc";
 const {
 	addPanel,
 	checkWhenBehindMock,
+	forgetAccountNameMock,
 	openCommandTerminalOn,
 	renameAccountMock,
 	useBackendLoginRegistriesMock,
@@ -17,6 +18,7 @@ const {
 	const addPanel = vi.fn();
 	return {
 		addPanel,
+		forgetAccountNameMock: vi.fn(async (_account: { id: string; provider: string }) => {}),
 		renameAccountMock: vi.fn(
 			async (_id: string, _name: string): Promise<"renamed" | "taken" | "failed"> =>
 				"renamed",
@@ -76,6 +78,7 @@ vi.mock("@/lib/agents/registeredAccountSync", () => ({
 vi.mock("@/lib/agents/accountRename", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/agents/accountRename")>()),
 	renameAccount: renameAccountMock,
+	forgetAccountName: forgetAccountNameMock,
 }));
 vi.mock("@/lib/agents/backendLoginRegistry", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/agents/backendLoginRegistry")>()),
@@ -153,6 +156,7 @@ afterEach(() => {
 	useStore.setState({ accounts: [], activeAccounts: {}, installedAgents: [] });
 	addPanel.mockReset();
 	openCommandTerminalOn.mockClear();
+	forgetAccountNameMock.mockClear();
 	preflightAccountProfileCreationMock.mockReset();
 	preflightAccountProfileCreationMock.mockResolvedValue();
 	createAccountDirMock.mockReset();
@@ -775,6 +779,26 @@ describe("AccountsPage account rows", () => {
 				}),
 			),
 		).toBeTruthy();
+	});
+
+	it("forgets the backend's name for an account removed from the app (#2659)", async () => {
+		useStore.setState({
+			accounts: [{ id: "acc-work", provider: "claude", name: "Office", dir: "/tmp/claude-work" }],
+		});
+		render(<AccountsPage onClose={() => {}} />);
+		const [menu] = screen.getAllByTitle(t("settings.accounts.actionsMenu"));
+		fireEvent.pointerDown(menu, { button: 0, ctrlKey: false });
+		fireEvent.click(
+			await screen.findByRole("menuitem", { name: t("settings.accounts.removeFromApp") }),
+		);
+		expect(forgetAccountNameMock).not.toHaveBeenCalled();
+		fireEvent.click(
+			await screen.findByRole("button", { name: t("settings.accounts.removeConfirmLabel") }),
+		);
+		expect(useStore.getState().accounts).toEqual([]);
+		expect(forgetAccountNameMock).toHaveBeenCalledWith(
+			expect.objectContaining({ id: "acc-work", provider: "claude" }),
+		);
 	});
 
 	it("never adds a second account of a provider under a name one has, in any case (#2659)", async () => {

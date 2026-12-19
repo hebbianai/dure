@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-const { register, rename } = vi.hoisted(() => ({
+const { clearName, register, rename } = vi.hoisted(() => ({
+	clearName: vi.fn(),
 	register: vi.fn(),
 	rename: vi.fn(),
 }));
@@ -10,6 +11,7 @@ vi.mock("@/lib/ipc/dureProviderCredentialProfile", async (importOriginal) => ({
 	>()),
 	registerDureProviderCredentialProfile: register,
 	renameDureProviderCredentialProfile: rename,
+	clearDureProviderCredentialProfileName: clearName,
 }));
 
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
@@ -17,7 +19,7 @@ import { ACCOUNT_NAME_CAPABILITY } from "@/lib/ipc/dureProviderCredentialProfile
 import { t } from "@/lib/i18n";
 import { useStore } from "@/store";
 import { type AccountProfile, PROVIDERS } from "@/types";
-import { accountNameRefusal, renameAccount } from "./accountRename";
+import { accountNameRefusal, forgetAccountName, renameAccount } from "./accountRename";
 
 const work: AccountProfile = {
 	id: "acc-work",
@@ -132,4 +134,17 @@ it("says which account has a refused name, and that an unsaved one keeps the old
 	expect(accountNameRefusal("codex", "home", "failed")).toBe(
 		t("settings.accounts.renameFailed"),
 	);
+});
+
+it("forgets the backend's name of a removed account by its ID, and never fails the removal", async () => {
+	clearName.mockResolvedValueOnce(undefined);
+	await forgetAccountName(work);
+	expect(clearName).toHaveBeenCalledWith({ providerId: "codex", referenceId: "acc-work" });
+	for (const error of [
+		refusedForGood("provider_credential_profile_unregistered"),
+		refusal("dure_backend_unreachable"),
+	]) {
+		clearName.mockRejectedValueOnce(error);
+		await expect(forgetAccountName(work)).resolves.toBeUndefined();
+	}
 });

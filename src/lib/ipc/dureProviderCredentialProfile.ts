@@ -140,3 +140,19 @@ export async function renameDureProviderCredentialProfile(
 	}
 	return name;
 }
+
+/** Forgets the name of the login registered under `referenceId`, any of its
+ * IDs, on this computer's backend, once the app no longer lists the account:
+ * the name then selects nothing and another login may take it. The login
+ * stays registered. Fails with `provider_credential_profile_unregistered`
+ * when no login has the ID, and on a backend that keeps no names. */
+export async function clearDureProviderCredentialProfileName(
+	request: { providerId: Provider; referenceId: string },
+	options?: { profileId?: string; invokeCommand?: DureBackendInvoke },
+): Promise<void> {
+	const response = await createCredentialProfileRequester(options)(
+		"provider_credential_profile.clear_name",
+		{ schemaVersion: 1, ...request },
+	);
+	if (response.result.schemaVersion !== 1) throw contractError();
+}

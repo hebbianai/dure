@@ -74,6 +74,9 @@ pub(super) async fn dispatch(
         provider_account_name::RENAME_OPERATION => {
             provider_account_name::rename(state, &request.body).await
         }
+        provider_account_name::CLEAR_NAME_OPERATION => {
+            provider_account_name::clear_name(state, &request.body).await
+        }
         // Served with the sign-in, which a backend advertises as
         // `provider_credential_profile.sign_in.v1`.
         provider_sign_in::REMOVE_OPERATION => {

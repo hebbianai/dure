@@ -44,7 +44,7 @@ import { useRecentUsage } from "@/components/usage/useRecentUsage";
 import { accountsWithoutAgentRuns } from "@/lib/agents/accountAgentRuns";
 import { appAccountReadings } from "@/lib/agents/agentAccountChoices";
 import { preflightAccountProfileCreation } from "@/lib/agents/accountProfilePreflight";
-import { accountNameRefusal, accountNameTaken } from "@/lib/agents/accountRename";
+import { accountNameRefusal, accountNameTaken, forgetAccountName } from "@/lib/agents/accountRename";
 import { useAvailableProviders } from "@/lib/agents/agentInstalls";
 import { useBackendLoginRegistries } from "@/lib/agents/backendLoginRegistry";
 import type { CredentialProfileRecovery } from "@/lib/agents/credentialSwitchRecovery";
@@ -751,6 +751,8 @@ export function AccountsPage({
 																return;
 															}
 															removeAccount(a.id);
+															// The login and its folder stay; the name goes (#2659).
+															if (!PROVIDERS[provider].accountsThroughDure) void forgetAccountName(a);
 														}}
 														onCancel={() => setConfirmingRemoveId(null)}
 													/>

@@ -283,6 +283,55 @@ async fn an_unregistered_id_names_nothing_and_a_removed_login_loses_its_name() {
     );
 }
 
+#[tokio::test]
+async fn a_cleared_name_selects_no_login_and_is_free_again() {
+    let root = TempDir::new().unwrap();
+    let store = store(&root).await;
+    let claude = provider("claude");
+    assert_eq!(
+        rename(&store, "acc-work", "Office").await,
+        ProviderAccountRenameV1::Renamed(named("claude-work", "Office"))
+    );
+    // Any ID of the login clears it, and clearing again changes nothing.
+    for reference_id in ["acc-work-laptop", "acc-work"] {
+        assert!(
+            store
+                .clear_provider_account_name(&claude, reference_id)
+                .await
+                .unwrap()
+        );
+    }
+    assert!(
+        store
+            .provider_account_names(&claude)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        rename(&store, "acc-home", "office").await,
+        ProviderAccountRenameV1::Renamed(named("claude-home", "office"))
+    );
+    // The login stays registered and can be named again.
+    assert_eq!(
+        rename(&store, "acc-work", "Lab").await,
+        ProviderAccountRenameV1::Renamed(named("claude-work", "Lab"))
+    );
+    // Another provider's login and an unknown ID are no login of Claude's.
+    for reference_id in ["acc-codex", "acc-unknown"] {
+        assert!(
+            !store
+                .clear_provider_account_name(&claude, reference_id)
+                .await
+                .unwrap()
+        );
+    }
+    assert_eq!(
+        store.provider_account_names(&claude).await.unwrap(),
+        [named("claude-work", "Lab"), named("claude-home", "office")]
+    );
+}
+
 /// A store from before names gains their table, and its registered logins
 /// can be named.
 #[tokio::test]
