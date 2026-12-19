@@ -120,7 +120,7 @@ describe.skipIf(process.platform === "win32")("the worktrees with uncommitted wo
     expect(look([shop, fromBare])).toEqual({ uncommitted: [fromBare], unread: [] });
   });
 
-  it("names what it can't look at, and never takes it for gone", () => {
+  it.skipIf(process.getuid?.() === 0)("names what it can't look at, and never takes it for gone", () => {
     const { root, git, repository, worktree, look } = server();
     const shop = repository("shop");
     mkdirSync(join(root, "elsewhere"));
@@ -149,18 +149,50 @@ describe.skipIf(process.platform === "win32")("the worktrees with uncommitted wo
     expect(look([apart])).toEqual({ uncommitted: [apart], unread: [] });
   });
 
-  it("counts changes in a submodule, whatever the repository's settings say of them", () => {
-    const { git, repository, look } = server();
-    const shop = repository("shop");
+  it.skipIf(process.getuid?.() === 0)("looks into each submodule by its own settings, and runs no program they name", () => {
+    const { root, git, repository, look } = server();
     const library = repository("library");
-    git(shop, "-c", "protocol.file.allow=always", "submodule", "add", "-q", library, "library");
-    git(shop, "config", "-f", ".gitmodules", "submodule.library.ignore", "all");
-    git(shop, "add", ".");
-    git(shop, "commit", "-q", "-m", "two");
+    const inner = repository("inner");
+    const shop = repository("shop");
+    const add = (folder, from, name) => {
+      git(folder, "-c", "protocol.file.allow=always", "submodule", "add", "-q", from, name);
+      git(folder, "config", "-f", ".gitmodules", `submodule.${name}.ignore`, "all");
+      git(folder, "add", ".");
+      git(folder, "commit", "-q", "-m", `add ${name}`);
+    };
+    add(library, inner, "inner one");
+    add(shop, library, "library");
+    git(shop, "-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init", "--recursive");
     git(shop, "config", "diff.ignoreSubmodules", "all");
+    const [submodule, nested] = [join(shop, "library"), join(shop, "library", "inner one")];
+    // A filter that only the submodule's own settings name.
+    writeFileSync(join(submodule, ".gitattributes"), "*.txt filter=mine\n");
+    git(submodule, "add", ".gitattributes");
+    git(submodule, "commit", "-q", "-m", "attributes");
+    git(shop, "add", "--force", "library");
+    git(shop, "commit", "-q", "-m", "library");
+    git(submodule, "config", "filter.mine.clean", `sh -c 'echo ran >> "${join(root, "ran")}"; cat'`);
+    git(submodule, "config", "filter.mine.required", "true");
+    const later = new Date(Date.now() + 60_000);
+    utimesSync(join(submodule, "file.txt"), later, later);
     expect(look([shop])).toEqual({ uncommitted: [], unread: [] });
-    writeFileSync(join(shop, "library", "file.txt"), "mine\n");
-    expect(look([shop])).toEqual({ uncommitted: [shop], unread: [] });
+    expect(existsSync(join(root, "ran"))).toBe(false);
+
+    // Each is named by its own folder.
+    writeFileSync(join(nested, "file.txt"), "mine\n");
+    expect(look([shop])).toEqual({ uncommitted: [nested], unread: [] });
+    writeFileSync(join(submodule, "new.txt"), "");
+    expect(look([shop]).uncommitted.sort()).toEqual([nested, submodule].sort());
+    // A commit there that the repository doesn't have yet is its own change.
+    git(nested, "commit", "-q", "-a", "-m", "mine");
+    expect(look([shop]).uncommitted).toEqual([submodule]);
+    expect(existsSync(join(root, "ran"))).toBe(false);
+    chmodSync(nested, 0o000);
+    try {
+      expect(look([shop]).unread).toContain(nested);
+    } finally {
+      chmodSync(nested, 0o755);
+    }
   });
 
   it("runs no filter and fetches nothing that a repository's settings name", () => {
