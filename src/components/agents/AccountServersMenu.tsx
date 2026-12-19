@@ -54,7 +54,7 @@ export function AccountServersMenu({ offer }: { offer: AccountServersOffer }) {
 			{left?.notCopied.map(({ names, why }) => (
 				<DropdownMenuLabel
 					key={why}
-					className="text-xs font-normal whitespace-normal text-destructive"
+					className="pl-7 text-xs font-normal whitespace-normal text-destructive"
 				>
 					{t("agents.servers.notCopied", { names, account: left.to, why })}
 				</DropdownMenuLabel>
@@ -134,7 +134,7 @@ export function AccountServersMenu({ offer }: { offer: AccountServersOffer }) {
 			)}
 			{left && (
 				<DropdownMenuItem onSelect={keepOpen(left.close)}>
-					<span className="size-3.5 shrink-0" />
+					<span className="w-3 shrink-0" />
 					<span className="text-xs whitespace-normal">
 						{t("agents.servers.leave", { account: from })}
 					</span>
