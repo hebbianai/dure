@@ -1479,5 +1479,7 @@ fn a_decision_stays_with_its_hook_or_goes() {
         let text = std::fs::read_to_string(own.join(name)).unwrap();
         let position = |command| text.find(&format!("\"{command}\"")).unwrap();
         assert!(position("again") < position("more") && position("more") < position("own"));
+        // Codex asks again, so an approval that went is no loss of a person's.
+        assert!(account.kept("config.toml").is_empty(), "{name}");
     }
 }
