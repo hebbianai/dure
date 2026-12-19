@@ -123,6 +123,9 @@ interface Standing {
 }
 
 const ANSWERED_RECHECK_MS = 5 * 60_000;
+/** One that waits for an older backend to end is asked again sooner: that is
+ * over within seconds, or it becomes something to show. */
+const WAITING_RECHECK_MS = 30_000;
 
 /** How long a refusal that stands is kept: the backend there may change
  * again under the same pin, updated after a downgrade, say. */
@@ -284,9 +287,11 @@ export function createBackendReleaseTracker(
 			failures,
 			retryAt:
 				runtime.now() +
-				(failures === 0
-					? ANSWERED_RECHECK_MS
-					: backendFeedRetryDelayMs(failures)),
+				(failures > 0
+					? backendFeedRetryDelayMs(failures)
+					: observation.state === "reported" && observation.waitsForPrevious
+						? WAITING_RECHECK_MS
+						: ANSWERED_RECHECK_MS),
 		});
 		return answer(observation);
 	}
