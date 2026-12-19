@@ -195,20 +195,40 @@ function failedTurns(
 }
 
 /**
+ * `items` with only the skipped hooks that are true now: the newest row of
+ * them, and none once that one counts no hook. A provider may say so while its
+ * first turn runs, so the row stands before the message it came right after.
+ */
+function withCurrentSkippedHooks(items: readonly AgentChatItem[]): readonly AgentChatItem[] {
+  const reports = items.flatMap((item) => (item.kind === "skipped_hooks" ? [item] : []));
+  const newest = reports[reports.length - 1];
+  if (!newest) return items;
+  const others = items.filter((item) => item.kind !== "skipped_hooks");
+  if (newest.count === 0) return others;
+  let at = others.findIndex((item) => item.kind !== "unknown" && item.sequence > newest.sequence);
+  if (at < 0) at = others.length;
+  const opening = others[at - 1];
+  if (opening?.kind === "message" && opening.role === "user") at -= 1;
+  return [...others.slice(0, at), newest, ...others.slice(at)];
+}
+
+/**
  * The rows the chat draws, by the desktop's rules. A typed `/compact` is its
  * summary's row, not a message of its own (`summarizedPrompt`). What a failed
- * turn's provider reported is drawn with its failure (`failedTurns`). It
- * reads every page the chat holds, so the rows of one rule may arrive in
+ * turn's provider reported is drawn with its failure (`failedTurns`). Of the
+ * hooks a provider skips, only what is true now (`withCurrentSkippedHooks`).
+ * It reads every page the chat holds, so the rows of one rule may arrive in
  * different answers.
  */
 export function shownItems(items: readonly AgentChatItem[]): readonly AgentChatItem[] {
   const rows = items.map(timelineRow);
   const stands = summarizedPrompt(rows.filter((row) => row !== undefined));
   const folded = new Set(failedTurns(items, rows).flatMap((failure) => failure.folded));
-  return items.filter((item, index) => {
+  const shown = items.filter((item, index) => {
     const row = rows[index];
     return !folded.has(item) && !(row && stands(row.item));
   });
+  return withCurrentSkippedHooks(shown);
 }
 
 /** The statuses that end a turn without an answer. */

@@ -10,8 +10,10 @@ import {
   backendReleaseCurrency,
   backendReleaseNotice,
   observeBackendRelease,
+  observeWaitForPrevious,
 } from "./backend-release.mjs";
 import { resolveBackendSshReferencesFromEnvironment } from "./backend-ssh-references.mjs";
+import { waitsForPreviousSentence } from "./backend-transport-error.mjs";
 import { BackendTransportError } from "./backend-transport.mjs";
 import { cliPackageVersion } from "./runtime-diagnostics.mjs";
 
@@ -22,6 +24,10 @@ const CONTROL_PLANE_NOT_DEPLOYED_REASON =
 /** A backend that answers but runs an older Dure release than this CLI: it
  * keeps that release's bugs, and misses what this CLI's commands need. */
 const OLDER_RELEASE_REASON = "backend_release_older";
+
+/** A backend that answers and can't change anything yet: an older one that it
+ * replaced still runs. */
+const WAITS_FOR_PREVIOUS_REASON = "backend_waits_for_previous";
 
 const OUTDATED_TRANSPORT_ERRORS = new Set([
   "backend_transport_backend_mismatch",
@@ -96,20 +102,26 @@ function unavailableControlPlane({
 }
 
 /** How the release `profile`'s backend runs stands against this CLI's, by the
- * owner `dure ls` and `dure doctor` read it through; `unknown` when there is
- * no time left to ask. Status is a read-only check, so it caches nothing. */
-async function releaseCurrency(profile, { clientVersion, deadlineMs, environment, observe }) {
-  const observation = deadlineMs < 1 ? { state: "unknown" } : await observe({
+ * owner `dure ls` and `dure doctor` read it through, and whether it waits for
+ * an older one; `unknown` and null when there is no time left to ask. Status is
+ * a read-only check, so it caches nothing. */
+async function releaseAndWait(profile, { clientVersion, deadlineMs, environment, observe, observeWait }) {
+  if (deadlineMs < 1) {
+    return { release: backendReleaseCurrency({ state: "unknown" }, clientVersion), waits: null };
+  }
+  const asked = {
     profile,
     deadlineMs,
-    environment,
-    remember: false,
     transportOptions: {
       resolveSshReferences: (references) =>
         resolveBackendSshReferencesFromEnvironment(references, environment),
     },
-  });
-  return backendReleaseCurrency(observation, clientVersion);
+  };
+  const [observation, waits] = await Promise.all([
+    observe({ ...asked, environment, remember: false }),
+    observeWait(asked),
+  ]);
+  return { release: backendReleaseCurrency(observation, clientVersion), waits };
 }
 
 function failureObservation(error, profile, observedAtMs, durationMs) {
@@ -170,6 +182,7 @@ export async function inspectSelectedControlPlane({
   selectProfile = selectBackendProfile,
   testProfile = testBackendProfile,
   observeRelease = observeBackendRelease,
+  observeWait = observeWaitForPrevious,
   clientVersion = cliPackageVersion(CLI_SCRIPT_PATH),
 } = {}) {
   const started = process.hrtime.bigint();
@@ -183,18 +196,24 @@ export async function inspectSelectedControlPlane({
     const selection = selectProfile(catalog, { environment });
     profile = selection.profile;
     const report = await testProfile(selection, { deadlineMs, environment });
-    const release = await releaseCurrency(profile, {
+    const { release, waits } = await releaseAndWait(profile, {
       clientVersion,
       deadlineMs: deadlineAt - Date.now(),
       environment,
       observe: observeRelease,
+      observeWait,
     });
     const older = release.state === "older";
+    const error = waits
+      ? typedError(WAITS_FOR_PREVIOUS_REASON, waitsForPreviousSentence(profile, waits), "control_plane_replacement")
+      : older
+        ? typedError(OLDER_RELEASE_REASON, backendReleaseNotice(profile.id, release), "control_plane_release")
+        : null;
     const observedAtMs = now();
     const endpoint = safeEndpoint(profile);
     return {
-      state: older ? "outdated" : "ready",
-      reasonCode: older ? OLDER_RELEASE_REASON : null,
+      state: waits ? "degraded" : older ? "outdated" : "ready",
+      reasonCode: error?.code ?? null,
       identity: {
         backendId: report.backend.id,
         generation: report.backend.generation,
@@ -214,13 +233,7 @@ export async function inspectSelectedControlPlane({
         ageMs: report.backend.sourceAgeMs,
       },
       release,
-      lastTypedError: older
-        ? typedError(
-          OLDER_RELEASE_REASON,
-          backendReleaseNotice(profile.id, release),
-          "control_plane_release",
-        )
-        : null,
+      lastTypedError: error,
       observedAtMs,
       sourceAgeMs: Math.max(0, observedAtMs - report.backend.observedAtMs),
       durationMs: elapsedMs(started),

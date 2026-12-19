@@ -383,3 +383,14 @@ test("a message the backend never stored ends its wait as failed instead of unkn
   expect(result).toMatchObject({ state: "failed", exitCode: 1, error: { code: "wait_message_not_stored" } });
   expect(result.error.message).toContain("was not stored");
 });
+
+test("a tracked send to a target its backend knows no Agent by says it is neither an Agent nor a Session", async () => {
+  const options = { ...fixture(), querySession: vi.fn(async () => ({ error: { code: "backend_transport_remote_error", remoteCode: "hmux_session_query_failed" } })) };
+  const request = vi.fn();
+  await expect(sendTrackedMessage({ sessionId: "mac-lead" }, "hello", { ...options, request, notAgent: "No Agent on backend local matches mac-lead." }))
+    .rejects.toMatchObject({ code: "dure_send_target_unavailable", deliveryState: "not_sent", message:
+      "No Agent on backend local matches mac-lead. Looking up mac-lead as a Session ID failed too (hmux_session_query_failed). " +
+      "Input was not sent. If it is a Session ID, retry: a busy Host can also fail the lookup, so this does not show that " +
+      "the Session exited." });
+  expect(request).not.toHaveBeenCalled();
+});

@@ -229,6 +229,9 @@ enum Limit {
     /// A list of rules that refuse or ask, each for itself: the home's, and
     /// those that were added in the account in a shape the provider takes.
     Refusals(&'static Shape),
+    /// The hooks of one of Codex's events: the home's, and for these events
+    /// after them those that were added in the account in this shape.
+    Hooks(&'static [&'static str], &'static Shape),
     /// A folder's trust: a home's `untrusted` counts, any other answer is the
     /// account's own.
     Trust,
@@ -530,6 +533,10 @@ impl Rules {
             {
                 return merged;
             }
+            if let Limit::Hooks(events, shape) = limit {
+                let is_open = place.last().is_some_and(|it| events.contains(&it.as_str()));
+                return merge_hooks(place, home, account.filter(|_| is_open), last, shape);
+            }
             if matches!(limit, Limit::Trust) {
                 let untrusted = home_value.is_some_and(|value| value == "untrusted");
                 return if untrusted { home } else { own(place) }.cloned();
@@ -741,12 +748,7 @@ fn merge_lists<D: Document>(
         None => Some(Vec::new()),
     };
     let (homes, accounts) = (entries(home)?, entries(account)?);
-    let was_homes = |entry: &D| {
-        let entry = digests_at(&mut place.to_vec(), &D::of_list(vec![entry.clone()]));
-        last.flatten()
-            .and_then(Value::as_array)
-            .is_some_and(|last| entry.as_array().is_some_and(|it| last.contains(&it[0])))
-    };
+    let was_homes = |entry: &D| was_homes(place, entry, last);
     let merged: Vec<D> = if let Limit::Refusals(shape) = limit {
         let fits = |entry: &D| serde_json::to_value(entry).is_ok_and(|entry| shape.fits(&entry));
         let added = |entry: &&D| !was_homes(entry) && !homes.contains(entry) && fits(entry);
@@ -757,6 +759,70 @@ fn merge_lists<D: Document>(
         homes.iter().filter(stays).cloned().collect()
     };
     Some((home.is_some() || !merged.is_empty()).then(|| D::of_list(merged)))
+}
+
+/// Whether an entry of the list at `place` was in the home's at the last launch.
+fn was_homes<D: Document>(place: &[String], entry: &D, last: Last<'_>) -> bool {
+    let entry = digests_at(&mut place.to_vec(), &D::of_list(vec![entry.clone()]));
+    last.flatten()
+        .and_then(Value::as_array)
+        .is_some_and(|last| entry.as_array().is_some_and(|it| last.contains(&it[0])))
+}
+
+/// The home's hooks of one event and after them the account's own, as Codex
+/// ties an approval to the position. With nothing known of the last launch an
+/// old one of the home's would look like the account's own, so none is added.
+fn merge_hooks<D: Document>(
+    place: &[String],
+    home: Option<&D>,
+    account: Option<&D>,
+    last: Last<'_>,
+    shape: &Shape,
+) -> Option<D> {
+    let homes = match home.map(Document::list) {
+        Some(None) => return home.cloned(),
+        Some(Some(homes)) => homes.clone(),
+        None => Vec::new(),
+    };
+    let accounts = account.filter(|_| last.is_some()).and_then(Document::list);
+    let value = |it: &D| serde_json::to_value(it).unwrap_or_default();
+    let of_homes: Vec<_> = homes.iter().map(value).collect();
+    let mut merged = homes;
+    for group in accounts.into_iter().flatten() {
+        let content = value(group);
+        if was_homes(place, group, last) || !shape.fits(&content) {
+            continue;
+        }
+        // One the home has as well would run twice.
+        let same_matcher = of_homes
+            .iter()
+            .filter(|it| matcher(it) == matcher(&content));
+        let theirs: Vec<_> = same_matcher
+            .filter_map(|it| it["hooks"].as_array())
+            .flatten()
+            .collect();
+        let is_theirs = |hook: &D| {
+            let hook = value(hook);
+            theirs.iter().any(|it| it["command"] == hook["command"])
+        };
+        let hooks = group.entry("hooks").and_then(Document::list);
+        let hooks = hooks.into_iter().flatten().filter(|it| !is_theirs(it));
+        let hooks: Vec<_> = hooks.cloned().collect();
+        if !hooks.is_empty() {
+            let mut entries = owned_entries(group);
+            for (_, value) in entries.iter_mut().filter(|(name, _)| name == "hooks") {
+                *value = D::of_list(hooks.clone());
+            }
+            merged.push(D::table(entries));
+        }
+    }
+    (home.is_some() || !merged.is_empty()).then(|| D::of_list(merged))
+}
+
+/// What a group of hooks is for, where none is everything.
+fn matcher(group: &Value) -> &str {
+    let matcher = group["matcher"].as_str().unwrap_or_default();
+    if matcher == "*" { "" } else { matcher }
 }
 
 fn owned_entries<D: Document>(document: &D) -> Vec<(String, D)> {
@@ -910,7 +976,7 @@ pub(super) const CODEX_CONFIG: Rules = Rules {
         (&["notify"], Limit::Dures),
         // What Codex saves about them stays in its account. Dure adds that.
         (&["hooks", "state"], Limit::Dures),
-        (&["hooks", "*"], Limit::Unordered),
+        (&["hooks", "*"], CODEX_EVENTS),
         (&["tools", "web_search"], Limit::Unordered),
         (
             &["sandbox_workspace_write", "network_access"],
@@ -980,12 +1046,53 @@ pub(super) const CODEX_CONFIG: Rules = Rules {
     shape_at: None,
 };
 
-/// Codex's `hooks.json`: the home's, whatever is in it.
+/// The events whose hooks an account can have for itself. They can stop Codex,
+/// have it go on or tell it something. `PermissionRequest` can answer for a
+/// person and `PreToolUse` can change a command after the home's hooks have seen
+/// it, so those follow the home, as does any event Dure doesn't know.
+const CODEX_EVENTS: Limit = Limit::Hooks(
+    &[
+        "Interrupt",
+        "PostCompact",
+        "PostToolUse",
+        "PreCompact",
+        "SessionEnd",
+        "SessionStart",
+        "Stop",
+        "SubagentStart",
+        "SubagentStop",
+        "UserPromptSubmit",
+    ],
+    &CODEX_HOOKS_OF_A_MATCHER,
+);
+
+/// Codex 0.178 leaves out a whole `hooks.json`, and refuses a `config.toml`,
+/// over one hook it can't read.
+const CODEX_HOOKS_OF_A_MATCHER: Shape = Shape::Fields(&[
+    ("matcher", false, Shape::Text),
+    ("hooks", true, Shape::List(&CODEX_HOOK)),
+]);
+const CODEX_HOOK: Shape = Shape::Fields(&[
+    ("type", true, Shape::OneOf(&["command"])),
+    ("command", true, Shape::FilledText),
+    ("commandWindows", false, Shape::Text),
+    ("timeout", false, Shape::Whole(0)),
+    ("async", false, Shape::Switch),
+    ("statusMessage", false, Shape::Text),
+    ("additionalContextLimit", false, Shape::Whole(0)),
+    ("includeWorkspaceRoots", false, Shape::Switch),
+]);
+
+/// Codex's `hooks.json`.
 pub(super) const CODEX_HOOKS: Rules = Rules {
     whole: &[],
     chosen: &[],
     limits: &[],
-    limits_at: &[(&["*"], Limit::Unordered)],
+    limits_at: &[
+        (&["hooks"], Limit::Each),
+        (&["hooks", "*"], CODEX_EVENTS),
+        (&["*"], Limit::Unordered),
+    ],
     limits_about: &[],
     dures: &[],
     references: &[],
