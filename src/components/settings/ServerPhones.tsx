@@ -23,6 +23,7 @@ import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilit
 import { saidGone } from "@/lib/platform/backendStatus";
 import {
 	type PhoneServer,
+	phonesOf,
 	refusalDetails,
 	serverRowCopy,
 } from "@/lib/settings/serverPhones";
@@ -169,12 +170,6 @@ function ServerRow({
 }
 
 type ServerPhone = ReturnType<typeof phonesOf>[number];
-
-/** The phones a row lists: those the server named, or the last it named. */
-function phonesOf(read: ServerPhonesRow["read"]) {
-	if (read.kind !== "read") return read.known;
-	return read.phones.state === "on" ? read.phones.devices : [];
-}
 
 /** A failure in words, with what the server or the connection said of it. */
 function Failure({ text, details }: { text: React.ReactNode; details: string }) {

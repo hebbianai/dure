@@ -19,6 +19,7 @@ use super::backend_hub::{
 };
 use super::host_account::HostAccount;
 use super::phones::{registered_by, LastFailure, PairingOffer};
+use dure_hub_protocol::redemption::KnownAs;
 use dure_phone_hub::app_host::Home;
 use dure_phone_hub::devices::PairedDevice;
 use dure_phone_hub::pairing::{encode, offer_for_host, OfferGrant};
@@ -286,6 +287,43 @@ impl<R: PhoneHubRequests> HostHub<R> {
     pub(super) async fn remove_phone(&self, device_id: &str) -> Result<bool, BackendHubError> {
         self.is_its_own().await?;
         backend_hub::revoke(&self.0, device_id).await
+    }
+
+    /// Remove from the Host's hub whatever it has on record as `phone`: who a
+    /// phone said it is at the computer that drew its code. Also in a copied
+    /// home, which would let it in once it is turned on. A Host without a hub of
+    /// its own has nobody.
+    ///
+    /// Fails where the phone says it is `held_as` there and the Host has another
+    /// record of that device, as after pairing again: only a person can tell.
+    pub(super) async fn forget(
+        &self,
+        phone: &KnownAs,
+        held_as: Option<&str>,
+    ) -> Result<(), BackendHubError> {
+        if self.status().await?.is_none() {
+            return Ok(());
+        }
+        let (own, others): (Vec<_>, Vec<_>) = backend_hub::devices(&self.0)
+            .await?
+            .into_iter()
+            .partition(|device| device.known_as.as_ref() == Some(phone));
+        for device in own {
+            backend_hub::revoke(&self.0, &device.device_id).await?;
+        }
+        match others
+            .iter()
+            .find(|device| Some(device.device_id.as_str()) == held_as)
+        {
+            None => Ok(()),
+            Some(device) => Err(BackendHubError::failed(
+                "host_hub_phone_unmatched",
+                format!(
+                    "This phone says it is \"{}\" there. If it is, remove it there too",
+                    device.label
+                ),
+            )),
+        }
     }
 
     /// Fails for a hub that is an app's: its phones have keys on servers too,

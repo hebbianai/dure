@@ -316,6 +316,63 @@ describe("removing a phone", () => {
 		expect(ipc.hubDeviceRevoke).not.toHaveBeenCalled();
 	});
 
+	describe("from this computer", () => {
+		const remove = () => row("My Pixel").getByText(t("settings.mobile.devices.revoke"));
+		const box = (holds: boolean) => ({ profileId: "box", name: "box", holds });
+		beforeEach(() => {
+			const known_as = { computer: "SHA256:a", device_id: "here-1" };
+			servers.box.phones = [{ ...phone("there-1", "Pixel"), known_as }];
+			ipc.hubDevices.mockResolvedValue([phone("here-1", "My Pixel")]);
+			ipc.hubDeviceRevoke.mockImplementation(async () => {
+				servers.box.phones = [];
+				ipc.hubDevices.mockResolvedValue([]);
+				return { revoked: true, failures: [] };
+			});
+		});
+
+		it("asks the servers that may hold it with the same button", async () => {
+			await open();
+			await press(remove());
+			expect(ipc.hubDeviceRevoke.mock.calls).toEqual([["here-1", false, [box(true)]]]);
+			// The server's own row follows.
+			expect(row("box").getByText(t("settings.mobile.servers.noPhones"))).toBeTruthy();
+			expect(row("other").getByText("Pixel")).toBeTruthy();
+		});
+
+		it("asks one whose list is still being read too", async () => {
+			servers.box.answerMs = 5_000;
+			await open();
+			await press(remove());
+			expect(ipc.hubDeviceRevoke.mock.calls).toEqual([["here-1", false, [box(false)]]]);
+		});
+
+		it("asks them again on Retry, and tells them on Remove anyway", async () => {
+			const failures = [{ name: "box", failure: "No route" }];
+			ipc.hubDeviceRevoke.mockImplementation(async (_id: string, forget: boolean) => ({
+				revoked: forget,
+				failures,
+			}));
+			await open();
+			await press(remove());
+			expect(alerts().join()).toContain("No route");
+			await press(screen.getByText(t("common.retry")));
+			await press(screen.getByText(t("settings.mobile.devices.forget")));
+			await press(screen.getByText(t("settings.mobile.devices.forgetConfirm")));
+			expect(ipc.hubDeviceRevoke.mock.calls).toEqual(
+				[false, false, true].map((forget) => ["here-1", forget, [box(true)]]),
+			);
+		});
+
+		it("lets go of the page although the server is still not answering", async () => {
+			await open();
+			servers.box.answerMs = 60_000;
+			ipc.hubDeviceRevoke.mockResolvedValue({ revoked: true, failures: [] });
+			await press(remove());
+			expect(screen.queryByText(t("settings.mobile.devices.revoking"))).toBeNull();
+		});
+	});
+
+
 	it("goes by the list, also where the answer was lost", async () => {
 		await open();
 		servers.box.losesAnswer = true;

@@ -59,6 +59,7 @@ import { Segmented } from "@/components/ui/segmented";
 import { useHubHostState } from "@/lib/hub/useHubHostState";
 import { t } from "@/lib/i18n";
 import {
+	type AskedServer,
 	type HubDeviceRevokeFailure,
 	type PairedDevice,
 	type QrMatrix,
@@ -85,7 +86,11 @@ import {
 	type PushServiceLine,
 	pushServiceLine,
 } from "@/lib/settings/mobilePairing";
-import { type PhoneServer, SERVER_PHONES_SINCE } from "@/lib/settings/serverPhones";
+import {
+	type PhoneServer,
+	SERVER_PHONES_SINCE,
+	serversToAsk,
+} from "@/lib/settings/serverPhones";
 import { cn } from "@/lib/utils";
 
 /**
@@ -135,6 +140,13 @@ export function MobileConnectivityPage({
 	/** The server a phone is being paired with, in place of this computer. */
 	const [pairingServer, setPairingServer] = useState<PhoneServer | undefined>();
 	const servers = useServerPhones(SERVER_PHONES_SINCE !== undefined);
+	/** The servers to ask when a phone of this computer is removed. A ref, for
+	 *  the reason `offerRef` gives. */
+	const serversOf = useRef<(deviceId: string) => AskedServer[]>(() => []);
+	serversOf.current = (deviceId) => {
+		const phone = devices.find(({ device_id }) => device_id === deviceId);
+		return serversToAsk(phone ?? { device_id: deviceId, label: "" }, servers.rows);
+	};
 	/** 지금 해지가 도는 기기. 서버들을 ssh 로 도는 동안 화면이 멈춘 것처럼
 	 *  보이면 안 되고, 그 사이 다른 줄이 눌려서도 안 된다. */
 	const [revoking, setRevoking] = useState<string | undefined>();
@@ -230,7 +242,7 @@ export function MobileConnectivityPage({
 				}
 				if (alive.current) showLeftKeys(previous, taken.failures);
 			} else if (previous) {
-				const cleanup = await hubDeviceRevoke(previous);
+				const cleanup = await hubDeviceRevoke(previous, false, serversOf.current(previous));
 				if (!cleanup.revoked && cleanup.failures.length > 0) {
 					if (alive.current) {
 						setOffer(offerRef.current);
@@ -331,15 +343,19 @@ export function MobileConnectivityPage({
 	 * 키를 ssh 로 하나씩 거둬들이므로 서버 수만큼 시간이 걸리고, 서버 하나가
 	 * 꺼져 있으면 실패한다. 그래서 도는 동안 그 줄을 잠그고, hmux가 돌려준
 	 * 서버 이름과 원인은 재시도 및 명시적인 기록 포기 선택과 함께 보여준다.
+	 *
+	 * A server whose own hub may hold the phone too takes it off with the same
+	 * button (#2247). One that does and doesn't answer is named as well.
 	 */
 	const revoke = (deviceId: string, forgetUnreachable = false) => {
 		if (revoking) return;
+		const asked = serversOf.current(deviceId);
 		setRevoking(deviceId);
 		setError(undefined);
 		void (async () => {
 			let removed = false;
 			try {
-				const outcome = await hubDeviceRevoke(deviceId, forgetUnreachable);
+				const outcome = await hubDeviceRevoke(deviceId, forgetUnreachable, asked);
 				if (alive.current) {
 					if (
 						!forgetUnreachable &&
@@ -356,6 +372,8 @@ export function MobileConnectivityPage({
 			} catch (cause) {
 				if (alive.current) setError(String(cause));
 			}
+			// Their rows follow by themselves: one that is off is not waited for again.
+			for (const { profileId } of asked) void servers.read(profileId);
 			await load();
 			if (alive.current) setRevoking(undefined);
 			// The phone that used the code on screen is gone, so is the code.

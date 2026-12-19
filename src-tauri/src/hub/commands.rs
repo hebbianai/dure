@@ -444,7 +444,9 @@ pub async fn hub_devices(app: tauri::AppHandle) -> Result<Vec<PairedDevice>, Str
 
 /// 기기를 지운다. `revoked`는 실제로 지워졌는지 — 없던 기기를 지우는 것은
 /// 실패가 아니다. `forget_unreachable`은 서버에 키가 남을 수 있음을 사용자가
-/// 확인한 뒤에만 온다.
+/// 확인한 뒤에만 온다. The servers whose own hub may hold the phone too take it
+/// off first (#2247), outside the host task: one that is off holds up no other
+/// phone.
 ///
 /// 리스너를 다시 켤 필요가 없다. 연결마다 목록을 다시 읽으므로 다음 연결부터
 /// 즉시 막힌다.
@@ -452,14 +454,23 @@ pub async fn hub_devices(app: tauri::AppHandle) -> Result<Vec<PairedDevice>, Str
 pub async fn hub_device_revoke(
     app: tauri::AppHandle,
     device_id: String,
+    servers: Vec<phones::AskedServer>,
     forget_unreachable: Option<bool>,
 ) -> Result<HubDeviceRevokeOutcome, String> {
+    let left = if servers.is_empty() {
+        Vec::new()
+    } else {
+        let computer = super::host_commands::own_certificate(&app).await?;
+        let hubs = phones::AppHubs(&app);
+        phones::leave_servers(&hubs, computer.as_deref(), &device_id, &servers).await
+    };
     host::task(&app)?
         .inside(move |route| async move {
             phones::revoke_device(
                 &phones::AppHubs(&app),
                 route,
                 &device_id,
+                left,
                 forget_unreachable.unwrap_or(false),
             )
             .await

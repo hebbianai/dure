@@ -482,6 +482,12 @@ export interface PairedDevice {
 	/** Whether alerts reach the phone, and until when (#660). Absent while it
 	 *  takes none, and from a computer that predates it. */
 	alerts?: DeviceAlerts;
+	/** On a server's own hub (#2247): who the phone said it is at the computer
+	 *  that drew its code, by that computer's certificate. */
+	known_as?: { computer: string; device_id: string };
+	/** The servers the phone says it reaches by itself, by the SSH Host this
+	 *  computer lists each as (`box_id`). */
+	held_hosts?: { box_id: string; device_id: string }[];
 }
 
 /** `AlertState` in dure-phone-hub: alerts `on`, of every kind or approvals
@@ -526,9 +532,28 @@ export const hubPushService = () => invoke<PushServiceInUse | null>("hub_push_se
  * ends a moment after the last one is removed (#2485). */
 export const hubConnectionOn = () => invoke<boolean>("hub_connection_on");
 
-/** Remove one device. Its open connections close, and it is refused from then on. */
-export const hubDeviceRevoke = (deviceId: string, forgetUnreachable = false) =>
-	invoke<HubDeviceRevokeOutcome>("hub_device_revoke", { deviceId, forgetUnreachable });
+/** A server whose own hub may hold one of this computer's phones too (#2247). */
+export interface AskedServer {
+	profileId: string;
+	name: string;
+	/** Something says that it does, so the removal waits for its answer. */
+	holds: boolean;
+	/** The phone's id there, as the phone says. */
+	heldAs?: string;
+}
+
+/** Remove one device, also from `servers`. Its open connections close, and it is
+ * refused from then on. */
+export const hubDeviceRevoke = (
+	deviceId: string,
+	forgetUnreachable = false,
+	servers: AskedServer[] = [],
+) =>
+	invoke<HubDeviceRevokeOutcome>("hub_device_revoke", {
+		deviceId,
+		servers,
+		forgetUnreachable,
+	});
 
 export interface CodeWithdrawal {
 	/** `redeemed`: a phone used the code, and it stays paired. */
