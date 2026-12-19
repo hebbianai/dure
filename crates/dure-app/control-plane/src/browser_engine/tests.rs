@@ -1,6 +1,19 @@
 use super::*;
 use cdp::BrowserCdp;
 
+#[test]
+fn the_browser_runs_on_apple_silicon_macs_only() {
+    for (os, arch, runs) in [
+        ("macos", "aarch64", true),
+        ("macos", "x86_64", false),
+        ("linux", "x86_64", false),
+        ("linux", "aarch64", false),
+        ("windows", "x86_64", false),
+    ] {
+        assert_eq!(runs_on(os, arch), runs, "{os} {arch}");
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires the pinned native engine and Chromium paths"]
 async fn worker_disconnect_requires_terminal_exit_before_replacement() {

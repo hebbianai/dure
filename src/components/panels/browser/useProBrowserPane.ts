@@ -8,6 +8,7 @@ import {
 } from "react";
 import { usePaneFirstReveal } from "@/components/workspace/usePaneFirstReveal";
 import { useWorkspaceRuntimeActive } from "@/components/workspace/WorkspaceRuntimeContext";
+import { requireBrowserPlatform } from "@/lib/browser/browserAvailability";
 import {
 	type BrowserPaneBinding,
 	type BrowserPaneCreation,
@@ -15,6 +16,7 @@ import {
 	sameBrowserPaneBinding,
 	sameBrowserPaneCreation,
 } from "@/lib/browser/browserPaneBinding";
+import { trackBrowserPaneParameters } from "@/lib/browser/browserPaneParameters";
 import {
 	BrowserPaneSession,
 	type BrowserPaneView,
@@ -84,10 +86,12 @@ export function useProBrowserPane(
 	);
 	const connectionRequested = revealed || bindingRequested;
 	const bindingError = useRef(restored.error);
-	const receivedParameters = useRef({
-		binding: props.params.browserBinding,
-		creation: props.params.browserCreation,
-	});
+	const [parameters] = useState(() =>
+		trackBrowserPaneParameters({
+			binding: props.params.browserBinding,
+			creation: props.params.browserCreation,
+		}),
+	);
 	const savedBinding = useRef(restored.binding);
 	const creation = useRef(restored.creation);
 	// The backend this view was opened for, until it has a route of its own.
@@ -102,12 +106,13 @@ export function useProBrowserPane(
 		(binding: BrowserPaneBinding | undefined, pending = creation.current) => {
 			savedBinding.current = binding;
 			creation.current = pending;
+			parameters.save({ binding, creation: pending });
 			props.api.updateParameters({
 				browserBinding: binding,
 				browserCreation: pending,
 			});
 		},
-		[props.api],
+		[props.api, parameters],
 	);
 	const createResource = useCallback(
 		async (
@@ -170,18 +175,20 @@ export function useProBrowserPane(
 			followCurrent: followingCurrent,
 		});
 	}, [selectedPageId, followingCurrent, session, connection, persist]);
+	/** Runs one action at a time for the pane and shows how it failed. Answers
+	 *  what the action did, or undefined after a failure. */
 	const run = useCallback(
-		async (
-			action: (current: () => boolean) => Promise<unknown>,
+		async <Outcome>(
+			action: (current: () => boolean) => Promise<Outcome>,
 			{ rethrow = false }: { rethrow?: boolean } = {},
-		) => {
+		): Promise<Outcome | undefined> => {
 			const ticket = selection.current;
 			const job = ++operation.current;
 			const current = () => ticket === selection.current;
 			setBusy(true);
 			setError(undefined);
 			try {
-				await action(current);
+				return await action(current);
 			} catch (caught) {
 				if (current() && job === operation.current) setError(caught);
 				if (rethrow) throw caught;
@@ -238,7 +245,11 @@ export function useProBrowserPane(
 				const rebound = binding !== savedBinding.current;
 				let resource = pending ? undefined : binding?.resource;
 				const client = createDureBrowserClient(authority);
-				let resources = await client.list();
+				// A pane with no browser yet says at once when none can run there.
+				let [resources] = await Promise.all([
+					client.list(),
+					pending || resource ? undefined : requireBrowserPlatform(client),
+				]);
 				if (!current()) return;
 				setConnection({ authority, client });
 				if (pending) {
@@ -328,16 +339,11 @@ export function useProBrowserPane(
 		};
 	}, [connectionRequested, connect]);
 	useEffect(() => {
-		const previous = receivedParameters.current;
-		if (
-			previous.binding === props.params.browserBinding &&
-			previous.creation === props.params.browserCreation
-		)
-			return;
-		receivedParameters.current = {
+		const requested = parameters.receive({
 			binding: props.params.browserBinding,
 			creation: props.params.browserCreation,
-		};
+		});
+		if (!requested) return;
 		const incoming = readBrowserPaneBinding(props.params);
 		if (
 			!incoming.error &&
@@ -376,6 +382,7 @@ export function useProBrowserPane(
 		connection,
 		connectionRequested,
 		connect,
+		parameters,
 	]);
 	useEffect(() => {
 		const subscription = props.api.onDidVisibilityChange(() =>
@@ -493,6 +500,26 @@ export function useProBrowserPane(
 		creation.current = undefined;
 		return attach(created);
 	};
+	/** Opens `url` here, in a new browser when the pane has none. A pane nobody
+	 *  sees takes no control, so `url` still waits after "hidden". */
+	const open = async (
+		current: () => boolean,
+		url: string,
+	): Promise<"hidden" | undefined> => {
+		if (!active.current) return "hidden";
+		const opened = session ?? (await create(current));
+		if (!opened || !current()) return;
+		if (!session) {
+			if (!active.current) return "hidden";
+			await opened.refresh();
+			if (!current()) return;
+			if (!active.current) return "hidden";
+			await opened.handoff(controllerId);
+			if (!current()) return;
+		}
+		if (!active.current) return "hidden";
+		await opened.input({ kind: "navigate", url });
+	};
 	const renderedSelection = selection.current;
 	return {
 		active: visible && workspaceActive,
@@ -514,7 +541,9 @@ export function useProBrowserPane(
 				const rows = await connection.client.list();
 				if (current()) setResources(rows);
 			}),
-		installRuntime: () =>
+		/** Installs the runtime, then opens `url`, or a browser without one. It is
+		 * one operation, so nothing after a refusal takes its reason away. */
+		installRuntime: (url?: string) =>
 			run(async (current) => {
 				if (!connection) return;
 				setInstalling(true);
@@ -532,7 +561,9 @@ export function useProBrowserPane(
 						if (!current()) return;
 						status = await connection.client.runtimeInstallation();
 					}
-					if (current()) await create(current);
+					if (!current()) return;
+					if (url) return await open(current, url);
+					await create(current);
 				} finally {
 					if (current()) setInstalling(false);
 				}
@@ -627,21 +658,8 @@ export function useProBrowserPane(
 		create: () => run(create),
 		navigate: (url: string) =>
 			run(async (current) => {
-				if (
-					renderedSelection !== selection.current ||
-					!visible ||
-					!workspaceActive
-				)
-					return;
-				const opened = session ?? (await create(current));
-				if (!opened || !current() || !active.current) return;
-				if (!session) {
-					await opened.refresh();
-					if (!current() || !active.current) return;
-					await opened.handoff(controllerId);
-					if (!current() || !active.current) return;
-				}
-				await opened.input({ kind: "navigate", url });
+				if (renderedSelection === selection.current)
+					return await open(current, url);
 			}),
 		close: () =>
 			run(async (current) => {

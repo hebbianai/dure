@@ -16,7 +16,7 @@ use tokio::task::JoinSet;
 use crate::agent_runtime_transition_apply::deferred::idle;
 use crate::hub_run_record::{HubLaunch, HubRun};
 use crate::installation_identity::descriptor_records_installation;
-use crate::{generation_lock, previous_backend, private_record, start_gate};
+use crate::{generation_lock, previous_backend, private_record, replacement, start_gate};
 
 use crate::managed_structured_runtime;
 
@@ -181,10 +181,11 @@ pub fn activate_staged(
         } else {
             None
         };
-        // The switch overwrites what the source recorded about itself, which
-        // is what identifies its process if it hangs (previous_backend.rs).
+        // The switch overwrites what the source recorded about itself. The
+        // staged backend needs it to ask the source to stop, a person to end
+        // one that hung, and while it is kept, the source's end is waited for.
         private_record::write(
-            &previous_backend::replaced_descriptor_path(&root, &options.source_generation),
+            &replacement::kept_descriptor_path(&root, &options.source_generation),
             &current,
         )?;
         fs::rename(&candidate_path, canonical_path)?;
@@ -412,6 +413,7 @@ impl PreparedControlPlane {
         background_tasks.spawn(agent_runtime_recovery::run(Arc::clone(&state)));
         background_tasks.spawn(crate::managed_rehost_recovery::run(Arc::clone(&state)));
         background_tasks.spawn(idle::run(Arc::clone(&state)));
+        background_tasks.spawn(replacement::finish(Arc::clone(&state)));
         background_tasks.spawn(crate::client_link::keep_links(Arc::clone(&state)));
         background_tasks.spawn(crate::slack_connector::restore_when_active(Arc::clone(
             &state,
@@ -535,16 +537,19 @@ pub async fn serve(options: ServeOptions, launch: HubLaunch) -> Result<(), Contr
             .unwrap_or(control_plane_build_id()),
         launch,
     );
-    if let Some(source) = descriptor.activation_source_generation.clone() {
-        let state = Arc::clone(&prepared.runtime.state);
+    let state = Arc::clone(&prepared.runtime.state);
+    if descriptor.activation_source_generation.is_some() {
+        let state = Arc::clone(&state);
         tokio::spawn(run.record_ended_previous(async move {
             state.wait_for_mutation_authority().await;
-            previous_backend::forget_replaced(&backend_root, &source);
-            previous_backend::take_ended(&backend_root, &source)
+            replacement::forget(&backend_root, &state.descriptor)
+                .iter()
+                .filter_map(|generation| previous_backend::take_ended(&backend_root, generation))
+                .next()
         }));
     }
     let result = prepared.serve().await;
-    run.finish(&result);
+    run.finish(&result, replacement::ended_unused(&state));
     result
 }
 
@@ -759,7 +764,6 @@ pub async fn prepare_with_agent_conversation_runtimes(
         }
         Arc::new(registry)
     };
-    let structured_providers = structured_runtimes.providers();
     // On a host without a Dure app, the backend publishes the providers'
     // terminal integrations itself. Chat Runs and every route work without
     // them; `dure doctor` names the check a failed publication leaves unmet
@@ -781,7 +785,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
     }
     let agent_providers = Arc::new(provider_extension::local_agent_provider_registry(
         &options.home,
-        structured_providers,
+        Arc::clone(&structured_runtimes) as Arc<dyn provider_extension::StructuredSessionSource>,
     ));
     let profile_dialing = crate::client_link::profile_dialing(&hmux_identity.executable_path);
     let state = Arc::new(ServiceState {
@@ -873,9 +877,13 @@ pub async fn prepare_with_agent_conversation_runtimes(
         workflow_lock: Mutex::new(()),
         agent_manager_lock: Mutex::new(()),
         request_slots: Arc::new(Semaphore::new(MAX_ACTIVE_REQUESTS)),
+        // One that was frozen finds every request that waited at once, and only
+        // the last still has someone to hear the answer.
+        stop_slots: Arc::new(Semaphore::new(MAX_ACTIVE_REQUESTS)),
         subscription_slots: Arc::new(Semaphore::new(MAX_ACTIVE_SUBSCRIPTIONS)),
         connection_slots: Arc::new(Semaphore::new(MAX_ACTIVE_CONNECTIONS)),
         storage_inspection: Default::default(),
+        replacement: Default::default(),
         shutdown: Notify::new(),
     });
 
@@ -1011,6 +1019,175 @@ mod tests {
             .unwrap();
         first.join().unwrap();
         second.join().unwrap();
+    }
+
+    // A newer backend may take the place of one that still waits. It then waits
+    // for both, so that no two ever change the same store.
+    #[test]
+    fn a_backend_waits_for_the_one_it_replaced_and_for_those_that_one_waited_for() {
+        // Of the first one, an older CLI dropped the intent of one that only
+        // hung, or a switch by an older release kept no descriptor, or both.
+        for (intent, kept) in [(false, true), (true, false), (false, false)] {
+            waits_for_both(intent, kept);
+        }
+    }
+
+    fn waits_for_both(intent: bool, kept: bool) {
+        let home = tempfile::tempdir().unwrap();
+        let backend_root = ensure_backend_root(home.path()).unwrap();
+        let root = backend_root.durable().to_path_buf();
+        let canonical_path = root.join("control-plane.json");
+        let generations = ["a", "b", "c"].map(|name| format!("local-v1-{}", name.repeat(32)));
+        let [first, second, third] = generations.each_ref().map(String::as_str);
+        let switch = |current: &ServiceDescriptor, next: &ServiceDescriptor| {
+            write_descriptor(&candidate_descriptor_path(&root, &next.generation), next).unwrap();
+            write_replacement_intent(&root, current, next);
+            activate_staged(ActivateStagedOptions {
+                home: home.path().into(),
+                source_generation: current.generation.clone(),
+                target_generation: next.generation.clone(),
+                require_source_stopped: false,
+            })
+            .unwrap();
+        };
+        let a = descriptor(&root, first, None, 1);
+        let b = descriptor(&root, second, Some(first), 2);
+        let c = descriptor(&root, third, Some(second), 3);
+        write_descriptor(&canonical_path, &a).unwrap();
+        let a_runs = generation_lock::acquire(&root, first).unwrap();
+        let b_runs = generation_lock::acquire(&root, second).unwrap();
+        switch(&a, &b);
+        assert_eq!(replacement::waits_for(&root, &b).as_deref(), Some(first));
+        if !intent {
+            fs::remove_file(root.join(format!("replacement-intents/{first}.json"))).unwrap();
+        }
+        if !kept {
+            fs::remove_file(replacement::kept_descriptor_path(&root, first)).unwrap();
+        }
+        switch(&b, &c);
+
+        // A test that starts a process now holds a lock on for a moment.
+        let until = |expected: Option<&str>| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while replacement::waits_for(&root, &c).as_deref() != expected {
+                assert!(std::time::Instant::now() < deadline, "{expected:?}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        until(Some(second));
+        drop(b_runs);
+        until(Some(first));
+        assert_eq!(
+            previous_backend::waits_for(&root).unwrap(),
+            Some((first.to_owned(), kept.then_some(a)))
+        );
+        // The lock decides: B's intent is still there.
+        drop(a_runs);
+        until(None);
+        let mut gone = replacement::forget(&root, &c);
+        gone.sort_unstable();
+        assert_eq!(gone, [first, second]);
+        for generation in [first, second] {
+            assert!(!replacement::has_intent(&root, generation));
+            assert!(replacement::kept_descriptor(&root, generation).is_none());
+        }
+    }
+
+    // One that still works on what it took on refuses, and can be slow to.
+    #[tokio::test]
+    async fn a_refused_stop_is_no_end_and_a_broken_intent_is_mended_for_it() {
+        use std::io::{BufRead, BufReader, Write};
+
+        let home = tempfile::tempdir().unwrap();
+        let backend_root = ensure_backend_root(home.path()).unwrap();
+        let root = backend_root.durable().to_path_buf();
+        let generations = ["a", "b"].map(|name| format!("local-v1-{}", name.repeat(32)));
+        let [source, own] = generations.each_ref().map(String::as_str);
+        let a = descriptor(&root, source, None, 1);
+        let b = descriptor(&root, own, Some(source), 2);
+        write_descriptor(&replacement::kept_descriptor_path(&root, source), &a).unwrap();
+        write_replacement_intent(&root, &a, &b);
+        let intent = root.join(format!("replacement-intents/{source}.json"));
+        fs::write(&intent, b"{").unwrap();
+        let _a_runs = generation_lock::acquire(&root, source).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(&a.socket_path).unwrap();
+        let old = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = String::new();
+            BufReader::new(&stream).read_line(&mut request).unwrap();
+            std::thread::sleep(Duration::from_millis(3_500));
+            let refusal = serde_json::json!({ "error": { "code": "backend_busy" } });
+            stream.write_all(refusal.to_string().as_bytes()).unwrap();
+            serde_json::from_str::<serde_json::Value>(&request).unwrap()
+        });
+
+        let refusal = replacement::ask_to_stop(&b, &root, source).await;
+        assert_eq!(refusal.as_deref(), Some("backend_busy"));
+        let asked = old.join().unwrap();
+        assert_eq!(asked["operation"], "backend.shutdown");
+        assert_eq!(asked["body"]["target"]["generation"], own);
+        let mended = crate::read_replacement_intent(&root, source).ok().unwrap();
+        assert_eq!(mended.target.generation, own);
+        assert_eq!(replacement::waits_for(&root, &b).as_deref(), Some(source));
+    }
+
+    #[test]
+    fn a_staged_backend_ends_only_once_nothing_can_switch_to_it_any_more() {
+        let home = tempfile::tempdir().unwrap();
+        let backend_root = ensure_backend_root(home.path()).unwrap();
+        let root = backend_root.durable().to_path_buf();
+        let canonical_path = root.join("control-plane.json");
+        let generations = ["a", "b", "c"].map(|name| format!("local-v1-{}", name.repeat(32)));
+        let [source, own, newer] = generations.each_ref().map(String::as_str);
+        let a = descriptor(&root, source, None, 1);
+        let b = descriptor(&root, own, Some(source), 2);
+        let c = descriptor(&root, newer, Some(source), 3);
+        let candidate = candidate_descriptor_path(&root, own);
+        write_descriptor(&canonical_path, &a).unwrap();
+        let staged = || write_descriptor(&candidate, &b).unwrap();
+        let ends = |late| replacement::ends_unused(&root, source, own, late);
+
+        staged();
+        write_replacement_intent(&root, &a, &b);
+        assert_eq!(ends(false), None);
+        assert!(candidate.exists());
+        let late = ends(true).unwrap();
+        assert!(late.contains("nothing switched to it"), "{late}");
+        assert!(!candidate.exists());
+
+        // The intent is another one's now, but a switch to this one is under
+        // way: it read the intent before.
+        staged();
+        write_replacement_intent(&root, &a, &c);
+        let switching = with_descriptor_transition(&root, |_| Ok(ends(true))).unwrap();
+        assert_eq!(switching, None);
+        assert!(candidate.exists());
+        let overtaken = format!("{newer} overtook it");
+        assert_eq!(ends(false), Some(overtaken.clone()));
+        assert!(!candidate.exists());
+
+        // In its place it stays, however late, until another one is there.
+        write_descriptor(&canonical_path, &b).unwrap();
+        assert_eq!(ends(true), None);
+        write_descriptor(&canonical_path, &c).unwrap();
+        assert_eq!(ends(false), Some(overtaken));
+    }
+
+    // One from before the generation locks left no lock file.
+    #[test]
+    fn without_a_lock_file_the_intent_says_whether_the_replaced_backend_is_gone() {
+        let home = tempfile::tempdir().unwrap();
+        let backend_root = ensure_backend_root(home.path()).unwrap();
+        let root = backend_root.durable().to_path_buf();
+        let generations = ["a", "b"].map(|name| format!("local-v1-{}", name.repeat(32)));
+        let a = descriptor(&root, &generations[0], None, 1);
+        let b = descriptor(&root, &generations[1], Some(&generations[0]), 2);
+        assert!(replacement::waits_for(&root, &b).is_none());
+        write_replacement_intent(&root, &a, &b);
+        assert_eq!(
+            replacement::waits_for(&root, &b).as_deref(),
+            Some(a.generation.as_str())
+        );
     }
 
     #[test]

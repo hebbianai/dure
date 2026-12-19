@@ -25,7 +25,8 @@ pub(super) struct AgentRuntimeStopBodyV1 {
 
 pub(super) enum CloseDriveOutcome {
     Stopped,
-    SourceRetained,
+    /// The process stays; when the stop said why, its code.
+    SourceRetained(Option<String>),
 }
 
 pub(super) async fn apply(
@@ -41,7 +42,7 @@ pub(super) async fn apply(
     state.agent_runtime_recovery_wake.notify_one();
     match drive_locked(state, &close).await? {
         CloseDriveOutcome::Stopped => Ok(stopped_receipt()),
-        CloseDriveOutcome::SourceRetained => Err(terminal(SOURCE_RETAINED_CODE)),
+        CloseDriveOutcome::SourceRetained(reason) => Err(source_retained(reason)),
     }
 }
 
@@ -52,7 +53,7 @@ pub(super) async fn drive_locked(
     match close.state {
         AgentRuntimeCloseStateV1::SourceRetained => {
             unblock_retained_structured_source(state, close)?;
-            return Ok(CloseDriveOutcome::SourceRetained);
+            return Ok(CloseDriveOutcome::SourceRetained(None));
         }
         AgentRuntimeCloseStateV1::Stopped => {
             super::agent_runtime_remove_apply::finish_locked(state, close).await?;
@@ -87,7 +88,7 @@ pub(super) async fn drive_locked(
                 .ok_or_else(|| retry("agent_runtime_stop_runtime_unavailable"))?;
             if let Err(error) = runtime.stop_current(binding).await {
                 if error.retains_source() {
-                    return retain_source(state, close).await;
+                    return retain_source(state, close, Some(error.code)).await;
                 }
                 return Err(structured_provider_runtime_error(error));
             }
@@ -103,7 +104,7 @@ pub(super) async fn drive_locked(
             {
                 Ok(()) => {}
                 Err(SourceStopFailure::SourceRetained) => {
-                    return retain_source(state, close).await;
+                    return retain_source(state, close, None).await;
                 }
                 Err(SourceStopFailure::Failed(error)) => {
                     return Err(BackendDispatchError::from(error)
@@ -156,10 +157,22 @@ async fn stop_failed_structured_target(
 async fn retain_source(
     state: &ServiceState,
     close: &AgentRuntimeCloseRecordV1,
+    reason: Option<String>,
 ) -> Result<CloseDriveOutcome, BackendDispatchError> {
     advance_close(state, close, AgentRuntimeCloseAdvanceV1::SourceRetained).await?;
     unblock_retained_structured_source(state, close)?;
-    Ok(CloseDriveOutcome::SourceRetained)
+    Ok(CloseDriveOutcome::SourceRetained(reason))
+}
+
+/// The refusal of a stop whose process stays, with why when the stop said
+/// (#2639): "source retained" alone tells a person nothing.
+pub(super) fn source_retained(reason: Option<String>) -> BackendDispatchError {
+    match reason {
+        Some(reason) => terminal(SOURCE_RETAINED_CODE)
+            .with_message(&format!("the Agent's process was not stopped: {reason}"))
+            .with_details(serde_json::json!({ "reasonCode": reason })),
+        None => terminal(SOURCE_RETAINED_CODE),
+    }
 }
 
 async fn advance_close(
@@ -381,6 +394,23 @@ fn retry(code: &'static str) -> BackendDispatchError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stop whose process stays says why, when the stop said (#2639).
+    #[test]
+    fn a_retained_source_names_its_reason() {
+        let named = source_retained(Some("agent_runtime_workspace_unavailable".into()));
+        assert_eq!(named.code, SOURCE_RETAINED_CODE);
+        assert!(
+            named
+                .message
+                .contains("agent_runtime_workspace_unavailable")
+        );
+        assert_eq!(
+            named.details,
+            Some(serde_json::json!({ "reasonCode": "agent_runtime_workspace_unavailable" }))
+        );
+        assert_eq!(source_retained(None).details, None);
+    }
 
     #[test]
     fn close_identity_is_stable_only_for_the_exact_transport_attempt() {

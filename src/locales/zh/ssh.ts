@@ -144,6 +144,8 @@ export const ssh: Record<string, string> = {
 	"ssh.removeHost.keepsRemoteData": "远程文件夹和 Worktree 不会被删除。",
 	"ssh.removeHost.keepsBackend": "它的后端会留在那里。",
 	"ssh.removeHost.backendFirst": "先移除它的后端…",
+	"ssh.removeHost.messagesStop": "那里的智能体发给你的智能体的消息会停止。",
+	"ssh.removeHost.messagesStopAlso": "那里的智能体发给你的智能体的消息会停止，{hosts} 也一样。",
 	"ssh.removeHost.profileLeft": "已移除主机，但这台计算机上仍有它的后端配置（{error}）。请用 dure profiles remove 将其删除。",
 	"ssh.ports.menu": "端口…",
 	"ssh.ports.title": "{name} 上的端口",

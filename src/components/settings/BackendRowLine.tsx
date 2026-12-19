@@ -1,7 +1,9 @@
 import { CopyableCommand } from "@/components/common/CopyableCommand";
 import { KeepWhole } from "@/components/common/KeepWhole";
+import { useClockValue } from "@/components/spaces/useNowTick";
 import { DureLoader } from "@/components/ui/dure-loader";
 import { currentLang, t } from "@/lib/i18n";
+import type { BackendStatus } from "@/lib/platform/backendStatus";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
 import { type PublicDocsSection, publicDocsSectionUrl } from "@/lib/platform/publicDocs";
 import { cn } from "@/lib/utils";
@@ -76,6 +78,70 @@ export function StepLine({ step }: { step: RowLine }) {
 			<CopyableCommand command={command} wrap className="self-stretch" />
 			{docs}
 		</span>
+	);
+}
+
+/** How long, in whole minutes, or hours from the second one on. */
+function waitLabel(minutes: number): string {
+	const [value, unit] =
+		minutes < 120 ? [minutes, "minute"] : [Math.floor(minutes / 60), "hour"];
+	return new Intl.NumberFormat(currentLang(), {
+		style: "unit",
+		unit,
+		unitDisplay: "short",
+	}).format(value);
+}
+
+/** That a backend waits for the older one to end, with what shows why. */
+export function WaitingLine({
+	backend,
+	server,
+}: {
+	backend: Extract<BackendStatus, { kind: "waiting" }>;
+	server: string;
+}) {
+	const waited = waitLabel(
+		useClockValue((now) =>
+			Math.max(1, Math.floor((now - backend.sinceMs) / 60_000)),
+		),
+	);
+	const { previousRelease: release } = backend;
+	return (
+		<>
+			<StepLine
+				step={{
+					text: t("settings.backends.next.waiting", { waited }),
+					tone: "waiting",
+				}}
+			/>
+			<details className="text-xs text-muted-foreground">
+				<summary className="cursor-pointer">{t("common.details")}</summary>
+				<span className="mt-1.5 flex flex-col items-start gap-1.5">
+					<span>
+						<KeepWhole
+							text={
+								release
+									? t("settings.backends.next.waitingWhy", {
+											server,
+											waited,
+											release,
+										})
+									: t("settings.backends.next.waitingWhyUnnamed", {
+											server,
+											waited,
+										})
+							}
+							name={server}
+						/>
+					</span>
+					<CopyableCommand
+						command="dure backend previous"
+						wrap
+						className="self-stretch"
+					/>
+				</span>
+			</details>
+		</>
 	);
 }
 

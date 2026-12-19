@@ -12,7 +12,13 @@
 // the SSH sidebar, where removing build-box asks first, and `shared` has a
 // second Host at build-box's address, which has no backend of its own.
 // `shared-both` has the backend set up for that Host too, with its messages on
-// for build-box. `gone` has build-box's server answer without Dure on it, a
+// through build-box (#2498); `shared-refused` has them turned on there after the
+// page read them, so turning them on for the other Host is refused, and
+// `remove-shared` shows the SSH sidebar, where removing build-box stops them,
+// which `shared-stopped` says on the other Host's row afterwards.
+// `shared-relay` has gpu-rig's messages on as well, and a relay to it from
+// build-box's backend, which both its Hosts' rows show.
+// `gone` has build-box's server answer without Dure on it, a
 // profile of no Host whose backend is gone too, and gpu-rig's server give no
 // answer. `pins-one` has build-box's profile pin
 // no host key (#2232), `pins-many` three such profiles (one Pin again…
@@ -51,6 +57,7 @@ import {
 	useBackendActionStore,
 } from "@/lib/platform/backendActions";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
+import { noteMessagesStopped } from "@/lib/settings/stoppedMessages";
 import type { BackendFailedCheck } from "@/lib/platform/backendReleaseWatch";
 import type {
 	BackendRemovalPlan,
@@ -72,6 +79,14 @@ const query = new URLSearchParams(location.search);
 const scene = query.get("scene") ?? "page";
 const pins = scene.startsWith("pins-");
 const removes = scene.startsWith("remove") && scene !== "remove-host";
+/** Two Hosts of one backend. */
+const both = [
+	"shared-both",
+	"shared-refused",
+	"remove-shared",
+	"shared-stopped",
+	"shared-relay",
+].includes(scene);
 const lang = (query.get("lang") ?? "en") as Lang;
 const VERSION = "0.2.131";
 const WIDTH = Number(query.get("width") ?? 720);
@@ -136,7 +151,7 @@ function backend(
 
 /** The consents this computer's backend keeps. */
 const CONSENTS =
-	scene === "shared-both"
+	scene === "shared-both" || scene === "remove-shared" || scene === "shared-relay"
 		? [
 			{
 				consent: {
@@ -146,6 +161,7 @@ const CONSENTS =
 					grantedAtMs: FOLLOWED_AT,
 				},
 				holds: true,
+				alsoFor: ["build-box-2"],
 				link: {
 					phase: "reading",
 					lastReadAtMs: FOLLOWED_AT,
@@ -155,6 +171,34 @@ const CONSENTS =
 					failuresInARow: 0,
 					lastFailure: null,
 				},
+			},
+			...(scene === "shared-relay"
+				? [
+					{
+						consent: {
+							profileId: "gpu-rig",
+							scope: "any",
+							grantedVia: "presence",
+							grantedAtMs: FOLLOWED_AT,
+						},
+						holds: true,
+						alsoFor: [],
+					},
+				]
+				: []),
+		]
+		: [];
+const RELAYS =
+	scene === "shared-relay"
+		? [
+			{
+				relay: {
+					from: { profileId: "build-box" },
+					to: { profileId: "gpu-rig" },
+					grantedVia: "presence",
+					grantedAtMs: FOLLOWED_AT,
+				},
+				holds: true,
 			},
 		]
 		: [];
@@ -415,8 +459,12 @@ bridge.invoke = (cmd, args) => {
 								catalogEntry("ci-runner", ci),
 								catalogEntry("old-vm", OLD_VM, OLD_VM.host, false),
 							]
-						: scene === "shared-both"
-							? [catalogEntry("build-box", build), catalogEntry("build-box-2", TWIN)]
+						: both
+							? [
+								catalogEntry("build-box", build),
+								catalogEntry("build-box-2", TWIN),
+								...(scene === "shared-relay" ? [catalogEntry("gpu-rig", gpu)] : []),
+							]
 							: [
 							catalogEntry("build-box", build),
 							catalogEntry("ci-runner", ci),
@@ -429,8 +477,19 @@ bridge.invoke = (cmd, args) => {
 						],
 		});
 	}
-	// This computer's backend keeps no consent yet, but in `shared-both`: every
-	// row says messages from its agents are off.
+	if (
+		scene === "shared-refused" &&
+		cmd === "dure_backend_request" &&
+		(args as { operation?: string } | undefined)?.operation === "client_link.consent.ask"
+	) {
+		return Promise.reject({
+			code: "client_link_consent_same_backend",
+			message: "messages from this backend are on through another of its profiles",
+			details: { throughProfileId: "build-box", disposition: "terminal" },
+		});
+	}
+	// This computer's backend keeps no consent yet, but where two Hosts share
+	// one: every row says messages from its agents are off.
 	if (
 		cmd === "dure_backend_request" &&
 		(args as { operation?: string } | undefined)?.operation === "client_link.consents"
@@ -441,7 +500,13 @@ bridge.invoke = (cmd, args) => {
 			backendId: "dure-local",
 			backendGeneration: "local-qa",
 			routeAuthority,
-			result: { schemaVersion: 1, asks: "presence", keyUsable: true, consents: CONSENTS },
+			result: {
+				schemaVersion: 1,
+				asks: "presence",
+				keyUsable: true,
+				consents: CONSENTS,
+				...(scene === "shared-relay" && { passesRelays: true, relays: RELAYS }),
+			},
 		});
 	}
 	return canned(cmd, args);
@@ -494,7 +559,7 @@ function seed() {
 				? [gpu, lab, laptop]
 				: scene === "jump-hosts"
 					? JUMP_HOSTS.map(({ hostOf }) => hostOf)
-				: scene === "shared" || scene === "shared-both"
+				: scene === "shared" || both
 					? [build, TWIN, gpu]
 					: scene === "gone"
 						? [build, gpu, lab, ci]
@@ -540,10 +605,13 @@ function seed() {
 							backend("ci-runner", ci, { kind: "current", version: VERSION }),
 							backend("old-vm", OLD_VM, { kind: "gone" }),
 						]
-					: scene === "shared-both"
+					: both
 						? [
 							backend("build-box", build, { kind: "current", version: VERSION }),
 							backend("build-box-2", TWIN, { kind: "current", version: VERSION }),
+							...(scene === "shared-relay"
+								? [backend("gpu-rig", gpu, { kind: "current", version: VERSION })]
+								: []),
 						]
 					: scene === "pins-many"
 						? [
@@ -794,6 +862,13 @@ function seed() {
 	}
 	if (scene === "agents-gone") seedAgentsElsewhere(build, gpu);
 	if (scene.startsWith("confirm-")) askBackendSetup(lab.id);
+	if (scene === "shared-stopped") {
+		noteMessagesStopped(["build-box-2"], build.name);
+		useStore.setState({ sshHosts: [TWIN, gpu] });
+		useBackendCompatibilityStore.setState(({ backends }) => ({
+			backends: backends.filter(({ profileId }) => profileId !== "build-box"),
+		}));
+	}
 	void staging;
 }
 
@@ -806,7 +881,7 @@ async function render() {
 	createRoot(document.getElementById("root") as HTMLElement).render(
 		scene === "add-host" ? (
 			<AddSshHostDialog onClose={() => {}} />
-		) : scene === "remove-host" ? (
+		) : scene === "remove-host" || scene === "remove-shared" ? (
 			<aside
 				className="bg-sidebar text-sidebar-foreground"
 				style={{ width: 300, height: 640, display: "flex" }}

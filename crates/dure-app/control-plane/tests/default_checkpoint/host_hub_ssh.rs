@@ -12,7 +12,6 @@
 
 use super::client_link_ssh::{
     StopOnFailure, add_profile, backend_home, backend_home_with, capabilities, remote_machine,
-    until,
 };
 use super::*;
 
@@ -231,7 +230,7 @@ fn a_computer_turns_a_hosts_own_hub_on_over_ssh_and_a_phone_pairs_with_it() {
 
     // The computer tells the Host the person's alert choices, and before it
     // alerts the phone itself it asks whether the Host did.
-    let choices = json!({ "managedAgentDone": false, "agentMessages": true, "muted": ["agent-1"] });
+    let choices = json!({ "managedAgentDone": false, "agentMessages": true });
     ask("phone_hub.alert_rules", choices).unwrap();
     take_alerts(&code, &token);
     let event =

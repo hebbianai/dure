@@ -9,6 +9,7 @@ const {
 	addPanel,
 	checkWhenBehindMock,
 	openCommandTerminalOn,
+	useBackendLoginRegistriesMock,
 	useRecentUsageMock,
 	useRegisteredAccountSyncMock,
 } = vi.hoisted(() => {
@@ -20,6 +21,13 @@ const {
 			():
 				| { providerId: string; agentRan: unknown[] | null; profiles?: unknown[] }[]
 				| undefined => undefined,
+		),
+		useBackendLoginRegistriesMock: vi.fn(
+			(
+				_profileId: string,
+				_providers: readonly string[],
+				_options: { open: boolean; observe: boolean },
+			): ReadonlyMap<string, unknown> => new Map(),
 		),
 		useRecentUsageMock: vi.fn(() => ({
 			u5: null as UsageRecentReport | null,
@@ -59,6 +67,10 @@ vi.mock("@/components/usage/useRecentUsage", () => ({
 }));
 vi.mock("@/lib/agents/registeredAccountSync", () => ({
 	useRegisteredAccountSync: useRegisteredAccountSyncMock,
+}));
+vi.mock("@/lib/agents/backendLoginRegistry", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/agents/backendLoginRegistry")>()),
+	useBackendLoginRegistries: useBackendLoginRegistriesMock,
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ confirm: vi.fn(async () => false) }));
 vi.mock("@tauri-apps/plugin-opener", () => ({
@@ -138,6 +150,8 @@ afterEach(() => {
 	createAccountDirMock.mockResolvedValue("/tmp/claude-work");
 	useRegisteredAccountSyncMock.mockReset();
 	useRegisteredAccountSyncMock.mockReturnValue(undefined);
+	useBackendLoginRegistriesMock.mockReset();
+	useBackendLoginRegistriesMock.mockReturnValue(new Map());
 	useRecentUsageMock.mockReset();
 	useRecentUsageMock.mockReturnValue({
 		u5: null,
@@ -619,6 +633,70 @@ describe("AccountsPage sign-in state", () => {
 		expect(onClose).toHaveBeenCalledOnce();
 		// The sign-in is not a click on the row, which would switch accounts.
 		expect(useStore.getState().activeAccounts.claude).toBeUndefined();
+	});
+
+	// #2658: the provider refused a login whose file is still there.
+	it("reads a login its backend found signed out as signed out, though its file is there", async () => {
+		const refused: AccountProfile = {
+			id: "acc-refused",
+			provider: "codex",
+			name: "refused",
+			dir: "/tmp/codex-refused",
+		};
+		useStore.setState({
+			accounts: [
+				refused,
+				{ id: "acc-unchecked", provider: "codex", name: "unchecked", dir: "/tmp/codex-unchecked" },
+			],
+			activeAccounts: { codex: refused.id },
+		});
+		accountLoginIdentityMock.mockResolvedValue({
+			status: "authenticated",
+			email: "me@example.com",
+			plan: "pro",
+		});
+		const registered = (referenceId: string) => ({
+			schemaVersion: 1,
+			providerId: "codex",
+			referenceId,
+			credentialGeneration: `generation-${referenceId}`,
+		});
+		useBackendLoginRegistriesMock.mockReturnValue(
+			new Map([
+				[
+					"codex",
+					{
+						policy: null,
+						profiles: [registered(refused.id), registered("acc-unchecked")],
+						// Nobody could check the other login: it says nothing either way.
+						logins: new Map([
+							[`generation-${refused.id}`, { signedIn: false, usage: null }],
+							["generation-acc-unchecked", { signedIn: null, usage: null }],
+						]),
+					},
+				],
+			]),
+		);
+		render(<AccountsPage onClose={() => {}} />);
+		// This computer's backend observes every account provider's logins.
+		expect(useBackendLoginRegistriesMock).toHaveBeenCalledWith(
+			"local",
+			accountProviders(),
+			{ open: true, observe: true },
+		);
+		const signIn = await screen.findByRole("button", {
+			name: t("common.loginWithName", { name: "refused" }),
+		});
+		expect(signIn).toBeTruthy();
+		// It is the active login, so the row says what that costs.
+		expect(screen.getByText(t("settings.accounts.activeSignedOut"))).toBeTruthy();
+		const unchecked = screen.getByText("unchecked").closest('[role="radio"]') as HTMLElement;
+		expect(await within(unchecked).findByText("me@example.com · pro")).toBeTruthy();
+		expect(
+			screen.queryByRole("button", {
+				name: t("common.loginWithName", { name: "unchecked" }),
+			}),
+		).toBeNull();
 	});
 
 	it("warns that new agents use the active login when it is signed out", async () => {

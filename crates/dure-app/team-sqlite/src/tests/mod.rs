@@ -5,6 +5,7 @@ mod app;
 #[path = "../../../team/tests/support/keys.rs"]
 mod keys;
 
+mod agents;
 mod differential;
 mod file;
 mod flood;

@@ -660,7 +660,7 @@ const PLAN_KINDS: &[(&str, &[&str], ProviderOrganizationKindV1)] = &[
     ),
     (
         "codex",
-        &["free", "go", "plus", "pro", "prolite"],
+        &["free", "go", "plus", "pro", "prolite", "promax"],
         ProviderOrganizationKindV1::Personal,
     ),
     (

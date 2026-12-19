@@ -14,6 +14,7 @@ import {
 	backendHostRows,
 	hostsCanHaveBackends,
 } from "@/lib/platform/backendHostRows";
+import { usePreviousBackendStore } from "@/lib/platform/previousBackend";
 import { useStore } from "@/store";
 
 const NO_HOSTS: never[] = [];
@@ -88,12 +89,15 @@ export function useAgentNameBySession() {
 	};
 }
 
-/** Whether Settings lists Backends: while a backend is configured, or a Host
- * could have one set up. */
+/** Whether Settings lists Backends: while a backend is configured, a Host
+ * could have one set up, or an older backend is in this computer's way. */
 export function useBackendsPageShown(): boolean {
 	const backends = useBackendCompatibilityStore(
 		(state) => state.backends.length > 0,
 	);
 	const hosts = useBackendHosts().length > 0;
-	return backends || hosts;
+	const previous = usePreviousBackendStore(
+		(state) => state.shown.backend !== null,
+	);
+	return backends || hosts || previous;
 }

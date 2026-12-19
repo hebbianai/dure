@@ -303,25 +303,96 @@ test("a sign-in that fails says why and how to start again", async () => {
   assert.match(report.error.guidance, /dure accounts add codex --name 1 --backend vm/u);
 });
 
-test("a backend that predates add says to update it or register a login signed in there", async () => {
+/** A backend whose profile doesn't declare `missing`. */
+function olderBackend(...missing) {
   const f = fixture(backend({}));
   const { resolveBackend } = f.options;
   f.options.resolveBackend = async () => {
     const resolved = await resolveBackend();
-    resolved.profile.expected.capabilities = resolved.profile.expected.capabilities
-      .filter((capability) => capability !== SIGN_IN_CAPABILITY);
+    const { expected } = resolved.profile;
+    expected.capabilities = expected.capabilities.filter((capability) => !missing.includes(capability));
     return resolved;
   };
-  assert.equal(await runAccountsCommand(["add", "codex", "--name", "work", "--backend", "vm"], f.options), false);
-  assert.deepEqual(f.requests, []);
-  assert.deepEqual(f.errors, ["Backend vm predates dure accounts add. Update Dure on that host, then run " +
-    "`dure backend activate` there. Or sign in on that host and register the folder with dure accounts register (see dure accounts help)."]);
+  return f;
+}
+
+const PREDATES = "Backend vm predates dure accounts add. Update Dure on that host, then run " +
+  "`dure backend activate` there (its agents keep running; a Chat reply in progress can be lost).";
+
+test("a backend that predates add prints the commands that sign in on its host and register the login", async () => {
+  for (const [args, expected] of [
+    [["codex", "--name", "work"], [
+      "To sign codex in by hand instead, run on that host:",
+      "  mkdir -p ~/.dure/accounts/codex-work",
+      "  chmod 700 ~/.dure/accounts ~/.dure/accounts/codex-work",
+      "  CODEX_HOME=~/.dure/accounts/codex-work codex login --device-auth",
+      "Then register it from this computer:",
+      "  dure accounts register codex --dir codex-work --backend vm"]],
+    // Only the backend knows which names are free there.
+    [["claude"], [
+      "To sign claude in by hand instead, run on that host, with a name of your own for NAME:",
+      "  mkdir -p ~/.dure/accounts/claude-NAME",
+      "  chmod 700 ~/.dure/accounts ~/.dure/accounts/claude-NAME",
+      "  CLAUDE_CONFIG_DIR=~/.dure/accounts/claude-NAME claude auth login",
+      "Then register it from this computer:",
+      "  dure accounts register claude --dir claude-NAME --backend vm"]],
+  ]) {
+    const f = olderBackend(SIGN_IN_CAPABILITY);
+    assert.equal(await runAccountsCommand(["add", ...args, "--backend", "vm"], f.options), false);
+    assert.deepEqual(f.requests, []);
+    assert.deepEqual(f.errors, [[PREDATES, ...expected].join("\n")]);
+  }
+
+  const json = olderBackend(SIGN_IN_CAPABILITY);
+  assert.equal(await runAccountsCommand(["add", "codex", "--name", "work", "--json"], json.options), false);
+  assert.match(JSON.parse(json.output[0]).error.guidance, /\n {2}dure accounts register codex --dir codex-work --backend vm$/u);
 
   // A backend its profile says signs in, but that no longer does.
   const live = fixture(backend({ start: [new BackendTransportError("backend_transport_capability_missing",
     { details: { capability: SIGN_IN_CAPABILITY } })] }));
   assert.equal(await runAccountsCommand(["add", "codex", "--backend", "vm"], live.options), false);
-  assert.match(live.errors[0], /^Backend vm predates dure accounts add\./u);
+  assert.match(live.errors[0], /^Backend vm predates dure accounts add\..+\nTo sign codex in by hand instead/u);
+});
+
+test("the way by hand is left out where it can't work", async () => {
+  for (const [provider, missing] of [
+    // The backend can't register a login either.
+    ["codex", [SIGN_IN_CAPABILITY, REGISTER]],
+    // Its own sign-in would sign the person's own login in, not the folder's.
+    ["antigravity", [SIGN_IN_CAPABILITY]],
+  ]) {
+    const f = olderBackend(...missing);
+    assert.equal(await runAccountsCommand(["add", provider, "--backend", "vm"], f.options), false);
+    assert.deepEqual(f.errors, [PREDATES]);
+  }
+});
+
+test("an update is suggested only for a provider a newer backend signs in", async () => {
+  const unsupported = () => fixture(backend({ start: [remoteError("provider_sign_in_unsupported")] }));
+  const older = unsupported();
+  assert.equal(await runAccountsCommand(["add", "antigravity", "--backend", "vm"], older.options), false);
+  assert.deepEqual(older.errors, [PREDATES.replace("accounts add.", "accounts add antigravity.")]);
+
+  const never = "dure accounts add signs in claude, codex and antigravity.";
+  // Whether the backend predates add or refuses the provider itself.
+  for (const refusing of [unsupported, () => olderBackend(SIGN_IN_CAPABILITY)]) {
+    const kimi = refusing();
+    assert.equal(await runAccountsCommand(["add", "kimi", "--name", "work", "--backend", "vm"], kimi.options), false);
+    assert.deepEqual(kimi.errors, [[
+      `Backend vm can't sign kimi in. ${never}`,
+      "To sign kimi in by hand instead, run on that host:",
+      "  mkdir -p ~/.dure/accounts/kimi-work",
+      "  chmod 700 ~/.dure/accounts ~/.dure/accounts/kimi-work",
+      "  KIMI_CODE_HOME=~/.dure/accounts/kimi-work kimi login",
+      "Then register it from this computer:",
+      "  dure accounts register kimi --dir kimi-work --backend vm",
+    ].join("\n")]);
+
+    // It has no separate accounts to sign in to.
+    const gemini = refusing();
+    assert.equal(await runAccountsCommand(["add", "gemini", "--backend", "vm"], gemini.options), false);
+    assert.deepEqual(gemini.errors, [`Backend vm can't sign gemini in. ${never}`]);
+  }
 });
 
 test("interrupting the wait cancels the sign-in on the backend", async () => {

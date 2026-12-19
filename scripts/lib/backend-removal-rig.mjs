@@ -134,7 +134,9 @@ esac
         wait: async () => {},
         // Never the systemd of whoever runs this test.
         systemd: (words) => systemd.push(words.join(" ")),
-        releases: { machineUse, ...releases },
+        // Nothing is starting, so there is nothing to wait for.
+        releases: { machineUse, letStartsFinish: () => {}, ...releases },
+        platform: "linux",
         ...more,
       }),
   };

@@ -4,6 +4,7 @@ import { KeepWhole } from "@/components/common/KeepWhole";
 import { BackendLaunchFeatures } from "@/components/settings/BackendLaunchFeatures";
 import {
 	BackendMessages,
+	type ClientLinkConsentsRead,
 	useClientLinkConsents,
 } from "@/components/settings/BackendMessages";
 import { BackendRelays } from "@/components/settings/BackendRelays";
@@ -30,6 +31,7 @@ import {
 	SettingRow,
 	SettingsSection,
 } from "@/components/settings/SettingsSection";
+import { ThisComputerRow } from "@/components/settings/ThisComputerRow";
 import {
 	useAgentNameBySession,
 	useBackendsPageState,
@@ -70,7 +72,7 @@ import {
 	type BackendStatus,
 	MINIMUM_BACKEND_RELEASE,
 } from "@/lib/platform/backendStatus";
-import { messagesOnThroughOther } from "@/lib/settings/backendRelays";
+import { usePreviousBackendStore } from "@/lib/platform/previousBackend";
 import { momentLabel } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
 import type { SshHostConfig } from "@/types";
@@ -90,7 +92,8 @@ import { LINGERING_FIX_COMMAND } from "../../../cli/lib/host-lingering.mjs";
  * or off, and which other backend's agents they may message through this
  * computer (#1799). Each also has its own launch features, such as Code
  * Mode (#2263). A row also offers to remove its backend, and to forget it here
- * when it can't be reached or is gone (#2245). */
+ * when it can't be reached or is gone (#2245). This computer comes first while
+ * an older backend keeps this app's own from taking over (#1995). */
 export function BackendsPage({
 	onClose,
 	shown,
@@ -114,7 +117,17 @@ export function BackendsPage({
 		// So the keyboard goes on from there.
 		row?.focus({ preventScroll: true });
 	}, [sentTo, shown]);
-	const { read, reload } = useClientLinkConsents();
+	const consents = useClientLinkConsents();
+	const { reload } = consents;
+	// While an older backend is in this computer's way, nothing here can read
+	// what its own backend holds. Its row says why; the others don't repeat it.
+	const inTheWay = usePreviousBackendStore(
+		(state) => state.shown.backend !== null,
+	);
+	const read: ClientLinkConsentsRead =
+		inTheWay && consents.read.kind === "unreadable"
+			? { kind: "reading" }
+			: consents.read;
 	const [settingUp, setSettingUp] = useState<{
 		readonly host: SshHostConfig;
 		readonly profileId: string;
@@ -177,18 +190,11 @@ export function BackendsPage({
 					(row.host !== undefined && row.host.id === run.hostId),
 			),
 	);
-	/** The name of the other Host whose row has this backend's messages on. */
-	const messagesOnFor = ({ profileId }: BackendStatus) => {
-		const other =
-			read.kind === "read"
-				? messagesOnThroughOther(profileId, read.consents, backends)
-				: undefined;
-		const row = rows.find(
-			(candidate) =>
-				candidate.kind === "backend" && candidate.backend.profileId === other,
-		);
-		return row?.host?.name ?? other;
-	};
+	/** The title of a backend's row. */
+	const nameOf = (profileId: string) =>
+		rows.find(
+			(row) => row.kind === "backend" && row.backend.profileId === profileId,
+		)?.host?.name ?? profileId;
 	return (
 		<>
 			<PageTitle
@@ -196,6 +202,7 @@ export function BackendsPage({
 				desc={t("settings.backends.description")}
 			/>
 			<SettingsSection first>
+				<ThisComputerRow />
 				{rows.length === 0 ? (
 					<p className="font-mono text-xs text-muted-foreground">
 						{t("settings.backends.empty")}
@@ -205,7 +212,7 @@ export function BackendsPage({
 						row.kind === "backend" ? (
 							<BackendRow
 								key={row.backend.profileId}
-								title={row.host?.name ?? row.backend.profileId}
+								title={nameOf(row.backend.profileId)}
 								backend={row.backend}
 								host={row.host}
 								appVersion={appVersion}
@@ -220,7 +227,7 @@ export function BackendsPage({
 										<BackendMessages
 											backend={row.backend}
 											read={read}
-											onFor={messagesOnFor(row.backend)}
+											nameOf={nameOf}
 											onChanged={reload}
 										/>
 										<BackendRelays
@@ -233,7 +240,7 @@ export function BackendsPage({
 								)}
 								<BackendLaunchFeatures
 									backend={row.backend}
-									name={row.host?.name ?? row.backend.profileId}
+									name={nameOf(row.backend.profileId)}
 								/>
 							</BackendRow>
 						) : (
@@ -421,8 +428,11 @@ function actionLine(
 			};
 		case "failed":
 			return {
-				text: t(`settings.backends.${run.action}.failed.${run.failure}`, { user }),
-				link: FAILURE_STEPS[run.failure]?.() ?? actionSteps(run.action, ui.steps),
+				text: t(`settings.backends.${run.action}.failed.${run.failure}`, {
+					user,
+				}),
+				link:
+					FAILURE_STEPS[run.failure]?.() ?? actionSteps(run.action, ui.steps),
 				command: FAILURE_COMMANDS[run.failure],
 				// What the host is, said plainly: nothing failed that a retry fixes.
 				tone: backendActionFailureIsFact(run.failure)
@@ -681,8 +691,13 @@ function BackendRow({
 				}
 			>
 				<RowControls
-					// While it is removed, and once that stopped, its line says it.
-					status={removal ? null : t(`settings.backends.status.${kind}`)}
+					// While it is removed, once that stopped, and while it waits, its
+					// line says it.
+					status={
+						removal || kind === "waiting"
+							? null
+							: t(`settings.backends.status.${kind}`)
+					}
 					warns={warns}
 					action={removal ? null : action}
 					instead={
@@ -715,6 +730,9 @@ function BackendRow({
 				<KeptBackendNote profileId={backend.profileId} lost={latest.lost} />
 			)}
 			{step && <StepLine step={step} />}
+			{!removal && !step && backend.kind === "waiting" && kind === "waiting" && (
+				<WaitingLine backend={backend} server={title} />
+			)}
 			{!removal && (
 				<RunDetails detail={run?.phase === "failed" ? run.detail : undefined} />
 			)}
@@ -790,7 +808,10 @@ function HostRow({
 	const stopsAtLogout = useBackendActionStore(
 		(state) => state.stopsAtLogout[host.id] === true,
 	);
-	const note: HostSetupNote | Extract<HostSetup, { kind: "blocked" }> | undefined =
+	const note:
+		| HostSetupNote
+		| Extract<HostSetup, { kind: "blocked" }>
+		| undefined =
 		setup.kind === "blocked"
 			? setup
 			: setup.kind === "offer"

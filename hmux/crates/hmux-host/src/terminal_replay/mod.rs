@@ -21,6 +21,8 @@ mod dropped_prompt;
 mod execution_location;
 mod first_run_prompt;
 #[cfg(feature = "ghostty-core")]
+mod frame_tables;
+#[cfg(feature = "ghostty-core")]
 mod ghostty_core;
 #[cfg(feature = "ghostty-core")]
 mod ghostty_state_projection;
@@ -75,6 +77,7 @@ pub use held_brief::FreshPromptHold;
 use held_prompts::HeldAgentPrompts;
 pub use held_prompts::{AgentPromptKey, HeldAgentPrompt, HeldMessages};
 pub use process_load::ProcessLoadObservation;
+pub use program_status::OpenReviewCheck;
 pub use provider_prompt::{ALWAYS_RULE_SETTLE, APPROVAL_ANSWER_DELAY};
 use provider_prompt::{AlwaysRule, AnswerableSince, AskedRequest, ProviderPrompt};
 use reported_prompt::PromptRequest;
@@ -1758,8 +1761,8 @@ impl TerminalReplay {
         if !self.agent_state_report_observation_matches(report.expected_observation.as_ref()) {
             return Ok(AgentStateReportFold::NoOp);
         }
-        if report.turn_completion_id.is_some() && !report.turn_completed {
-            return Err(TerminalReplayError::InvalidAgentRuntimeState);
+        if report.names_resumed_turn() {
+            return self.follow_resumed_turn(&report, now);
         }
         self.provider_reported_past_first_run_prompt();
         if (report.attention != AgentRuntimeAttention::None
@@ -1786,6 +1789,13 @@ impl TerminalReplay {
         {
             return Ok(AgentStateReportFold::NoOp);
         }
+        // Taken as delivered: the program says the same within milliseconds,
+        // long before an identified completion settles.
+        let review_ended = if delivered {
+            self.follow_open_review(&report, now)?
+        } else {
+            None
+        };
         if self.signs_in_at_no_gate(&report) {
             return self.open_sign_in_confirmation(&report, now, arrival);
         }
@@ -1854,11 +1864,11 @@ impl TerminalReplay {
                 } else {
                     input_projection
                 };
-                return Ok(
-                    input_projection.map_or(AgentStateReportFold::NoOp, |projection| {
+                return Ok(input_projection
+                    .or(review_ended)
+                    .map_or(AgentStateReportFold::NoOp, |projection| {
                         AgentStateReportFold::Applied(Box::new(projection))
-                    }),
-                );
+                    }));
             }
         }
         // What the report says once it is read beside the program's dialog.
@@ -2227,9 +2237,6 @@ impl TerminalReplay {
                     .flatten(),
                 false,
             ));
-        }
-        if report.turn_completion_id.is_some() && !report.turn_completed {
-            return Err(TerminalReplayError::InvalidAgentRuntimeState);
         }
         if report
             .turn_completion_id

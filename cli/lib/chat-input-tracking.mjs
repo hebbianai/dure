@@ -153,7 +153,7 @@ export function chatInputObserver(tracking, { requestBackend = performBackendPro
     // The provider has it and has not said it holds it. Input sent straight
     // to the provider reached it when it was sent; queued input when this
     // wait first saw its turn start.
-    const since = inputId === tracking.messageIds.direct ? tracking.sentAtMs : (reachedAtMs ??= now());
+    const since = found.kind === "turn" ? tracking.sentAtMs : (reachedAtMs ??= now());
     return report(now() - since >= PROMPT_HOLD_SETTLE_MS ? "taken_up" : "reached");
   };
 }

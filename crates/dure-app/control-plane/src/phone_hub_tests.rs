@@ -159,6 +159,7 @@ async fn turning_the_hub_on_registers_and_pairs_phones() {
             "one_time_codes.v1",
             "host_hub.v1",
             "host_off.v1",
+            "held_mutes.v1",
             "live_states.v1"
         ])
     );
@@ -304,7 +305,8 @@ async fn a_restarted_backend_still_sends_the_kept_sidebar() {
         .find(|it| it.box_id == "gate")
         .expect("the remote server is named");
     assert_eq!(away.box_label, "Gate");
-    assert!(away.detail.contains("only while Dure is open"), "{away:?}");
+    let told = "Open Dure on the computer to reach this server";
+    assert_eq!(away.detail, told, "the app said nothing of how");
     assert_eq!(
         next.kept_layout().await.unwrap().layout().get(),
         published.kept()
@@ -646,6 +648,7 @@ async fn a_phone_its_host_told_is_not_sent_the_alert_again() {
     let answer: HubHeldHostsResult = phone
         .ask(HubRequest::HeldHostsV1 {
             hosts: held.clone(),
+            not_held: Vec::new(),
         })
         .await;
     assert_eq!(answer, HubHeldHostsResult::of(true));
@@ -1103,7 +1106,7 @@ async fn a_phone_reaches_what_only_the_app_reaches_while_it_is_attached() {
     .await;
     let (listed, away) = seen().await;
     assert!(listed.is_empty(), "{listed:?}");
-    assert!(away.unwrap().contains("only while Dure is open"));
+    assert!(away.unwrap().contains("Open Dure on the computer"));
     let answer = read().await;
     assert_eq!(answer["code"], "unavailable", "{answer}");
     assert_eq!(

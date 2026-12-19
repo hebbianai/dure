@@ -144,6 +144,8 @@ export const ssh: Record<string, string> = {
 	"ssh.removeHost.keepsRemoteData": "원격 폴더와 워크트리는 삭제하지 않습니다.",
 	"ssh.removeHost.keepsBackend": "백엔드는 그곳에 남습니다.",
 	"ssh.removeHost.backendFirst": "백엔드 먼저 제거…",
+	"ssh.removeHost.messagesStop": "그곳의 에이전트가 내 에이전트에게 보내는 메시지는 멈춥니다.",
+	"ssh.removeHost.messagesStopAlso": "그곳의 에이전트가 내 에이전트에게 보내는 메시지는 멈추고, {hosts} 호스트에서도 멈춥니다.",
 	"ssh.removeHost.profileLeft": "호스트는 제거했지만 이 컴퓨터에 그 백엔드 프로필이 남아 있습니다({error}). dure profiles remove 명령으로 지우세요.",
 	"ssh.ports.menu": "포트…",
 	"ssh.ports.title": "{name}의 포트",

@@ -11,7 +11,7 @@ fn second_recovering_receipt_cleans_up_replacement_fixture() {
 }
 
 #[test]
-fn lost_activation_receipt_cleans_up_replacement_fixture() {
+fn a_lost_activation_receipt_recovers_on_the_next_command() {
     mislabeled_replacement_fixture(ActivationFailure::After);
 }
 
@@ -203,21 +203,15 @@ fn run_replacement_fixture(root: &Path, failure: ActivationFailure) {
     let profile_catalog: Value =
         serde_json::from_slice(&fs::read(root.join("backend-profiles.json")).unwrap()).unwrap();
     let target = read_descriptor(root);
-    let failed_activation = !matches!(failure, ActivationFailure::None);
+    let attempts = || {
+        let attempts = fs::read_to_string(&activation_attempts).unwrap();
+        attempts.lines().count()
+    };
+    let failed_activation = matches!(failure, ActivationFailure::Before);
     if failed_activation {
         assert!(is_recovering_output(&recovered));
-        assert_eq!(
-            fs::read_to_string(activation_attempts)
-                .unwrap()
-                .lines()
-                .count(),
-            2
-        );
-        match failure {
-            ActivationFailure::Before => assert_eq!(target.generation, source_generation),
-            ActivationFailure::After => assert_ne!(target.generation, source_generation),
-            ActivationFailure::None => unreachable!(),
-        }
+        assert_eq!(attempts(), 2);
+        assert_eq!(target.generation, source_generation);
         assert_eq!(
             profile_catalog["profiles"][0]["expected"]["generation"],
             source_generation
@@ -225,6 +219,14 @@ fn run_replacement_fixture(root: &Path, failure: ActivationFailure) {
         assert!(intent_path.exists());
         assert!(backend_ping_available(&source_descriptor));
         eprintln!("replacement-failure-fixture: {}", root.display());
+    } else {
+        if matches!(failure, ActivationFailure::After) {
+            assert_eq!(attempts(), 1, "the switch was done");
+        }
+        // The new backend removes it once it is in charge.
+        until(Duration::from_secs(15), "the intent's removal", || {
+            (!intent_path.exists()).then_some(())
+        });
     }
     finish_replacement_fixture(root, &source_descriptor, source, &intent_path);
     assert!(!backend_ping_available(&source_descriptor));

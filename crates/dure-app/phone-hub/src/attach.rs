@@ -7,30 +7,40 @@
 //! width ([`super::terminal_width`]). A box this hub does not know gets
 //! nothing.
 
-use super::host::RemoteGateway;
+use super::host::{RemoteGateway, StillAsked};
 use super::listener::TlsConnection;
 use super::server::{GatewayProcess, ServedHub};
 use super::terminal_width::{self, ConnectionObserver, Direction};
-use hebbian_bounded_process::person_launch;
+use hebbian_bounded_process::{CommandSpec, person_launch};
+use hmux_client::gateway_invocation;
 use hmux_client::transport::DEFAULT_MAX_FRAME_BYTES;
 use std::io::{Read, Write};
 use std::process::Stdio;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// Serve the terminal stream of `box_id` until either side closes.
+///
+/// A phone that is removed meanwhile loses it at once, and nothing it typed is
+/// passed on after that.
 pub(super) fn serve(tls: TlsConnection, hub: &ServedHub<'_>, writable: bool, box_id: &str) {
+    let asked = hub.still_asked();
     if let Some(gateway) = hub.gateway.filter(|gateway| gateway.box_id == box_id) {
         let observer = hub
             .terminal_widths
             .map(|widths| widths.connect(terminal_width::Route::local()));
-        serve_gateway(tls, gateway, writable, observer);
+        serve_gateway(tls, gateway, writable, observer, asked);
     } else if let Some(host) = hub.source.remote_host(box_id) {
-        match hub.source.remote_gateway(&host, writable) {
+        match hub.source.remote_gateway(&host, writable, &asked) {
             Ok(gateway) => {
                 let observer = hub
                     .terminal_widths
                     .map(|widths| widths.connect(terminal_width::Route::remote(host.id.clone())));
-                serve_remote_gateway(tls, gateway, observer);
+                if let Some(connection) = hub.connection {
+                    let ends = Arc::clone(&gateway.interrupt);
+                    connection.ends_with(move || ends.interrupt());
+                }
+                serve_remote_gateway(tls, gateway, observer, asked);
             }
             Err(error) => eprintln!("[hub] Could not open the remote Hmux gateway: {error}"),
         }
@@ -41,11 +51,27 @@ fn serve_remote_gateway(
     tls: TlsConnection,
     gateway: RemoteGateway,
     observer: Option<Arc<ConnectionObserver>>,
+    asked: StillAsked,
 ) {
     let Ok((reader, writer, interrupt)) = dure_hub_protocol::tls::split(tls) else {
         return;
     };
+    let reader = WhileAsked { reader, asked };
     copy_gateway(reader, writer, || interrupt.interrupt(), gateway, observer);
+}
+
+/// What a phone says, as long as it may say anything: after its removal it has
+/// ended, also where more had already arrived.
+struct WhileAsked<R> {
+    reader: R,
+    asked: StillAsked,
+}
+
+impl<R: Read> Read for WhileAsked<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.reader.read(buffer)?;
+        Ok(if self.asked.says_so() { read } else { 0 })
+    }
 }
 
 /// Copy frames between whoever attached and a remote box's gateway until
@@ -116,32 +142,23 @@ fn serve_gateway(
     gateway: &GatewayProcess,
     writable: bool,
     observer: Option<Arc<ConnectionObserver>>,
+    asked: StillAsked,
 ) {
     if let Some(Err(detail)) = gateway.verify.as_ref().map(|check| check()) {
         eprintln!("[hub] Did not start hmux mobile-gateway: {detail}");
         return;
     }
-    let Ok((mut reader, mut writer, interrupt)) = dure_hub_protocol::tls::split(tls) else {
+    let mut command = match gateway_command(gateway, writable) {
+        Ok(command) => command,
+        Err(detail) => {
+            eprintln!("[hub] Did not start hmux mobile-gateway: {detail}");
+            return;
+        }
+    };
+    let Ok((reader, mut writer, interrupt)) = dure_hub_protocol::tls::split(tls) else {
         return;
     };
-    // The discovery root is the explicit flag. No inherited override names
-    // another root or binary: the gateway serves the box the host chose.
-    let mut command = std::process::Command::new(&gateway.binary);
-    command
-        .env_remove("DURE_HMUX_BIN")
-        .env_remove("HMUX_DISCOVERY_ROOT")
-        .env_remove("HMUX_CLI")
-        .arg("--discovery-root")
-        .arg(&gateway.discovery_root)
-        .arg("mobile-gateway")
-        .arg("--role")
-        .arg(if writable { "controller" } else { "observer" })
-        .env("SSH_ORIGINAL_COMMAND", "dure-hub")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit());
-    // The phone starts terminals and changes files through the gateway.
-    person_launch::restore(&mut command);
+    let mut reader = WhileAsked { reader, asked };
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
@@ -178,9 +195,93 @@ fn serve_gateway(
     let _ = child.wait();
 }
 
+/// How long the hub waits for its Hmux to say what it knows.
+const CAPABILITIES_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The most of `hmux capabilities` the hub reads.
+const CAPABILITIES_LIMIT: usize = 64 * 1024;
+
+/// The gateway process for a phone, watching or, if `writable`, typing.
+///
+/// The phone starts, ends and types into no session by request. A gateway
+/// that knows `--login` hears that on its command line, as `--login phone`.
+/// One older than that refuses the same requests by `SSH_ORIGINAL_COMMAND`,
+/// set here for it, as a current one also refuses by it a line that says
+/// nothing of who opened it. Which one it is
+/// the binary says itself, asked before each spawn because the host's Hmux
+/// can change while the hub runs; an answer that can't be read opens nothing.
+fn gateway_command(
+    gateway: &GatewayProcess,
+    writable: bool,
+) -> Result<std::process::Command, String> {
+    let knows_login = knows_login(&gateway.binary)?;
+    // The discovery root is the explicit flag. No inherited override names
+    // another root or binary: the gateway serves the box the host chose.
+    let mut command = std::process::Command::new(&gateway.binary);
+    command
+        .env_remove("DURE_HMUX_BIN")
+        .env_remove("HMUX_DISCOVERY_ROOT")
+        .env_remove("HMUX_CLI")
+        .arg("--discovery-root")
+        .arg(&gateway.discovery_root)
+        .arg("mobile-gateway")
+        .arg("--role")
+        .arg(if writable { "controller" } else { "observer" })
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit());
+    if knows_login {
+        command
+            .arg(gateway_invocation::LOGIN_OPTION)
+            .arg(gateway_invocation::PHONE_LOGIN);
+    } else {
+        command.env("SSH_ORIGINAL_COMMAND", "dure-hub");
+    }
+    // The phone starts terminals and changes files through the gateway.
+    person_launch::restore(&mut command);
+    Ok(command)
+}
+
+/// Whether `binary`'s gateway knows `--login`, as its `hmux capabilities`
+/// lists it.
+fn knows_login(binary: &std::path::Path) -> Result<bool, String> {
+    let mut command = CommandSpec::new(binary);
+    command.arg("capabilities");
+    let output = hebbian_bounded_process::run(&command, CAPABILITIES_TIMEOUT, CAPABILITIES_LIMIT)
+        .map_err(|failure| format!("hmux capabilities could not run: {failure:?}"))?;
+    if !output.status.success() || output.exceeded_limit {
+        return Err("hmux capabilities gave no answer".into());
+    }
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .any(|line| line.trim() == gateway_invocation::LOGIN_CAPABILITY))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Frames that had already arrived when the phone was removed are not passed on.
+    #[test]
+    fn what_a_removed_phone_typed_is_not_passed_on() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let framed = |payload: &[u8]| {
+            let mut frame = (payload.len() as u32).to_be_bytes().to_vec();
+            frame.extend_from_slice(payload);
+            frame
+        };
+        let (before, after) = (framed(b"before"), framed(b"after"));
+        let there = Arc::new(AtomicBool::new(true));
+        let paired = Arc::clone(&there);
+        let mut phone = WhileAsked {
+            reader: std::io::Cursor::new([before.clone(), after].concat()),
+            asked: StillAsked::new(move || paired.load(Ordering::SeqCst)),
+        };
+        let mut read = || read_hmux_frame(&mut phone, DEFAULT_MAX_FRAME_BYTES);
+        assert_eq!(read().unwrap().unwrap(), before);
+        there.store(false, Ordering::SeqCst);
+        assert!(read().unwrap().is_none());
+    }
 
     #[test]
     fn remote_gateway_frame_boundary_is_preserved_and_bounded() {
@@ -194,5 +295,99 @@ mod tests {
         let error = read_hmux_frame(&mut 4_u32.to_be_bytes().as_slice(), 3).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
         assert_eq!(read_hmux_frame(&mut [].as_slice(), 3).unwrap(), None);
+    }
+
+    /// A gateway process whose binary is a stand-in that answers
+    /// `capabilities` with `capabilities`, or fails it with `None`.
+    #[cfg(unix)]
+    fn gateway_answering(folder: &std::path::Path, capabilities: Option<&str>) -> GatewayProcess {
+        let binary = folder.join("hmux");
+        let answer = match capabilities {
+            Some(listed) => format!("printf '%s\\n' '{listed}'"),
+            None => "exit 2".to_string(),
+        };
+        // Another process writes the stand-in: a write handle open here could
+        // leak into a sibling test's child and make running it fail with
+        // ETXTBSY on Linux.
+        let written = std::process::Command::new("/bin/sh")
+            .args(["-c", r#"printf '%s' "$1" > "$2" && chmod 700 "$2""#, "sh"])
+            .arg(format!(
+                "#!/bin/sh\n[ \"$1\" = capabilities ] && {{ {answer}; }}\nexit 0\n"
+            ))
+            .arg(&binary)
+            .status()
+            .unwrap();
+        assert!(written.success());
+        GatewayProcess::new("box".into(), binary, folder.join("discovery"))
+    }
+
+    #[cfg(unix)]
+    fn arguments(command: &std::process::Command) -> Vec<String> {
+        command
+            .get_args()
+            .map(|argument| argument.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[cfg(unix)]
+    fn variable<'a>(command: &'a std::process::Command, name: &str) -> Option<&'a std::ffi::OsStr> {
+        command
+            .get_envs()
+            .find(|(key, _)| *key == name)
+            .and_then(|(_, value)| value)
+    }
+
+    /// A gateway that knows `--login` is opened for a phone on its command
+    /// line, and nothing else says so.
+    #[cfg(unix)]
+    #[test]
+    fn the_hubs_gateway_says_it_is_for_a_phone_to_an_hmux_that_knows_how() {
+        let folder = tempfile::tempdir().unwrap();
+        let gateway = gateway_answering(
+            folder.path(),
+            Some(&format!(
+                "pairing_v1\n{}",
+                hmux_client::gateway_invocation::LOGIN_CAPABILITY
+            )),
+        );
+        for (writable, role) in [(false, "observer"), (true, "controller")] {
+            let command = gateway_command(&gateway, writable).unwrap();
+            assert_eq!(
+                arguments(&command),
+                [
+                    "--discovery-root",
+                    &folder.path().join("discovery").to_string_lossy(),
+                    "mobile-gateway",
+                    "--role",
+                    role,
+                    "--login",
+                    "phone",
+                ]
+            );
+            assert_eq!(variable(&command, "SSH_ORIGINAL_COMMAND"), None);
+        }
+    }
+
+    /// An Hmux older than `--login` refuses a phone's requests by the
+    /// variable it always went by, and is never sent an option it doesn't
+    /// know. One whose answer can't be read opens no gateway.
+    #[cfg(unix)]
+    #[test]
+    fn an_older_hmux_gets_the_line_it_knows_and_an_unreadable_one_none() {
+        let folder = tempfile::tempdir().unwrap();
+        let older = gateway_answering(folder.path(), Some("pairing_v1\nsession_liveness_v1"));
+        let command = gateway_command(&older, true).unwrap();
+        assert!(
+            !arguments(&command)
+                .iter()
+                .any(|argument| argument == "--login")
+        );
+        assert_eq!(
+            variable(&command, "SSH_ORIGINAL_COMMAND"),
+            Some(std::ffi::OsStr::new("dure-hub"))
+        );
+
+        let failing = gateway_answering(folder.path(), None);
+        assert!(gateway_command(&failing, true).is_err());
     }
 }

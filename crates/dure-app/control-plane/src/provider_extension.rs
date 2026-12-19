@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fs,
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
@@ -56,6 +56,19 @@ pub(crate) trait ProviderRuntimeIntegrationSource: Send + Sync {
     /// `provider_runtime_integration_unavailable`.
     fn refusal(&self, _provider_id: &ProviderIdV1) -> Option<ProviderRuntimeIntegrationRefusal> {
         None
+    }
+}
+
+/// Which providers can start a Chat on this host. A launch plan asks when it
+/// is made, so a provider installed while the backend runs needs no restart.
+pub(crate) trait StructuredSessionSource: Send + Sync {
+    fn supports_new_sessions(&self, provider_id: &ProviderIdV1) -> bool;
+}
+
+#[cfg(test)]
+impl StructuredSessionSource for std::collections::BTreeSet<ProviderIdV1> {
+    fn supports_new_sessions(&self, provider_id: &ProviderIdV1) -> bool {
+        self.contains(provider_id)
     }
 }
 
@@ -307,11 +320,24 @@ fn integration_unavailable() -> ExtensionFailureCodeV1 {
         .expect("static failure code is valid")
 }
 
+/// The plans every bundled provider answers for. Whether a Chat can start
+/// now is the structured session plan's own answer.
+fn agent_provider_capabilities() -> Vec<CapabilityIdV1> {
+    [
+        "agent.preflight-plan",
+        "agent.launch-plan",
+        "agent.prompt-delivery-plan",
+        "agent.structured-session-plan",
+    ]
+    .map(|capability| CapabilityIdV1::new(capability).expect("static capability ID is valid"))
+    .into()
+}
+
 struct BundledAgentProvider {
     descriptor: ExtensionDescriptorV1,
     plans: BTreeMap<ProviderIdV1, AgentProviderPreflightPlanV1>,
     integrations: Arc<dyn ProviderRuntimeIntegrationSource>,
-    structured_session_available: bool,
+    structured_sessions: Arc<dyn StructuredSessionSource>,
 }
 
 impl BundledAgentProvider {
@@ -321,21 +347,9 @@ impl BundledAgentProvider {
         provider_id: &str,
         executable: &str,
         integrations: Arc<dyn ProviderRuntimeIntegrationSource>,
-        structured_session_available: bool,
+        structured_sessions: Arc<dyn StructuredSessionSource>,
     ) -> Self {
         let provider_id = ProviderIdV1::new(provider_id).expect("static provider ID is valid");
-        let mut provided_capabilities = vec![
-            CapabilityIdV1::new("agent.preflight-plan").expect("static capability ID is valid"),
-            CapabilityIdV1::new("agent.launch-plan").expect("static capability ID is valid"),
-            CapabilityIdV1::new("agent.prompt-delivery-plan")
-                .expect("static capability ID is valid"),
-        ];
-        if structured_session_available {
-            provided_capabilities.push(
-                CapabilityIdV1::new("agent.structured-session-plan")
-                    .expect("static capability ID is valid"),
-            );
-        }
         Self {
             descriptor: ExtensionDescriptorV1 {
                 schema_version: EXTENSION_DESCRIPTOR_SCHEMA_VERSION,
@@ -343,7 +357,7 @@ impl BundledAgentProvider {
                 display_name: display_name.into(),
                 api: ApiVersionRangeV1::current_and_previous(),
                 capabilities: CapabilityDeclarationV1 {
-                    provided: provided_capabilities,
+                    provided: agent_provider_capabilities(),
                     required: Vec::new(),
                     optional: Vec::new(),
                 },
@@ -359,7 +373,7 @@ impl BundledAgentProvider {
                 },
             )]),
             integrations,
-            structured_session_available,
+            structured_sessions,
         }
     }
 }
@@ -375,14 +389,14 @@ impl ExtensionImplementation for BundledAgentProvider {
 }
 
 struct NativeAgentProviders {
-    structured_providers: BTreeSet<ProviderIdV1>,
+    structured_sessions: Arc<dyn StructuredSessionSource>,
     descriptor: ExtensionDescriptorV1,
     integrations: Arc<dyn ProviderRuntimeIntegrationSource>,
 }
 
 impl NativeAgentProviders {
     fn new(
-        structured_providers: BTreeSet<ProviderIdV1>,
+        structured_sessions: Arc<dyn StructuredSessionSource>,
         integrations: Arc<dyn ProviderRuntimeIntegrationSource>,
     ) -> Self {
         let provider_ids = reviewed_native_provider_ids()
@@ -390,7 +404,7 @@ impl NativeAgentProviders {
             .map(|provider_id| ProviderIdV1::new(provider_id).expect("static provider ID is valid"))
             .collect();
         Self {
-            structured_providers,
+            structured_sessions,
             integrations,
             descriptor: ExtensionDescriptorV1 {
                 schema_version: EXTENSION_DESCRIPTOR_SCHEMA_VERSION,
@@ -399,16 +413,7 @@ impl NativeAgentProviders {
                 display_name: "Dure bundled native providers".into(),
                 api: ApiVersionRangeV1::current_and_previous(),
                 capabilities: CapabilityDeclarationV1 {
-                    provided: vec![
-                        CapabilityIdV1::new("agent.preflight-plan")
-                            .expect("static capability ID is valid"),
-                        CapabilityIdV1::new("agent.launch-plan")
-                            .expect("static capability ID is valid"),
-                        CapabilityIdV1::new("agent.prompt-delivery-plan")
-                            .expect("static capability ID is valid"),
-                        CapabilityIdV1::new("agent.structured-session-plan")
-                            .expect("static capability ID is valid"),
-                    ],
+                    provided: agent_provider_capabilities(),
                     required: Vec::new(),
                     optional: Vec::new(),
                 },
@@ -449,7 +454,7 @@ where
 
 fn provider_registry(
     integrations: Arc<dyn ProviderRuntimeIntegrationSource>,
-    structured_providers: BTreeSet<ProviderIdV1>,
+    structured_sessions: Arc<dyn StructuredSessionSource>,
 ) -> AgentProviderRegistry {
     let mut registry = AgentProviderRegistry::default();
     register_provider(
@@ -460,7 +465,7 @@ fn provider_registry(
             "codex",
             "codex",
             Arc::clone(&integrations),
-            structured_providers.contains(&ProviderIdV1::new("codex").unwrap()),
+            Arc::clone(&structured_sessions),
         ),
     );
     register_provider(
@@ -471,23 +476,23 @@ fn provider_registry(
             "claude",
             "claude",
             Arc::clone(&integrations),
-            structured_providers.contains(&ProviderIdV1::new("claude").unwrap()),
+            Arc::clone(&structured_sessions),
         ),
     );
     register_provider(
         &mut registry,
-        NativeAgentProviders::new(structured_providers, integrations),
+        NativeAgentProviders::new(structured_sessions, integrations),
     );
     registry
 }
 
 pub(crate) fn local_agent_provider_registry(
     app_root: &Path,
-    structured_providers: BTreeSet<ProviderIdV1>,
+    structured_sessions: Arc<dyn StructuredSessionSource>,
 ) -> AgentProviderRegistry {
     provider_registry(
         local_provider_runtime_integrations(app_root),
-        structured_providers,
+        structured_sessions,
     )
 }
 
@@ -619,11 +624,24 @@ fn test_integration_source() -> Arc<dyn ProviderRuntimeIntegrationSource> {
     })
 }
 
+/// A host whose Chat runtimes serve exactly `providers`.
+#[cfg(test)]
+fn test_structured_sessions<'a>(
+    providers: impl IntoIterator<Item = &'a str>,
+) -> Arc<dyn StructuredSessionSource> {
+    Arc::new(
+        providers
+            .into_iter()
+            .map(|provider| ProviderIdV1::new(provider).unwrap())
+            .collect::<std::collections::BTreeSet<_>>(),
+    )
+}
+
 #[cfg(test)]
 pub(crate) fn test_local_agent_provider_registry() -> AgentProviderRegistry {
     provider_registry(
         test_integration_source(),
-        BTreeSet::from([ProviderIdV1::new("claude").unwrap()]),
+        test_structured_sessions(["claude"]),
     )
 }
 
@@ -652,7 +670,7 @@ pub(crate) fn test_unintegrated_provider_registry() -> AgentProviderRegistry {
         Arc::new(StaticProviderRuntimeIntegrationSource {
             integrations: BTreeMap::new(),
         }),
-        BTreeSet::from([ProviderIdV1::new("codex").unwrap()]),
+        test_structured_sessions(["codex"]),
     )
 }
 
@@ -660,7 +678,7 @@ pub(crate) fn test_unintegrated_provider_registry() -> AgentProviderRegistry {
 pub(crate) fn test_codex_structured_agent_provider_registry() -> AgentProviderRegistry {
     provider_registry(
         test_integration_source(),
-        BTreeSet::from([ProviderIdV1::new("codex").unwrap()]),
+        test_structured_sessions(["codex"]),
     )
 }
 
@@ -703,7 +721,7 @@ pub(crate) fn test_integrated_provider_registry(
             provider,
             executable,
             Arc::new(Installed(integration, channel)),
-            false,
+            test_structured_sessions([]),
         ),
     );
     registry
@@ -725,6 +743,7 @@ pub(crate) fn test_bundled_provider_registry(
     executable: &str,
     structured: bool,
 ) -> AgentProviderRegistry {
+    let structured_sessions = test_structured_sessions(structured.then_some(provider));
     let mut registry = AgentProviderRegistry::default();
     register_provider(
         &mut registry,
@@ -734,7 +753,7 @@ pub(crate) fn test_bundled_provider_registry(
             provider,
             executable,
             test_integration_source(),
-            structured,
+            structured_sessions,
         ),
     );
     registry
@@ -891,12 +910,46 @@ mod tests {
     }
 
     #[test]
-    fn pi_structured_plan_refuses_permission_modes_without_a_provider_contract() {
-        let provider = ProviderIdV1::new("pi").unwrap();
+    fn a_provider_installed_while_the_backend_runs_gets_a_structured_plan() {
+        struct Host(std::sync::atomic::AtomicBool);
+        impl StructuredSessionSource for Host {
+            fn supports_new_sessions(&self, _: &ProviderIdV1) -> bool {
+                self.0.load(std::sync::atomic::Ordering::SeqCst)
+            }
+        }
+        let host = Arc::new(Host(false.into()));
         let registry = provider_registry(
             test_integration_source(),
-            BTreeSet::from([provider.clone()]),
+            Arc::clone(&host) as Arc<dyn StructuredSessionSource>,
         );
+        // Codex and OpenCode come from the two kinds of bundled provider.
+        let planned = || {
+            ["codex", "opencode"].map(|provider| {
+                registry
+                    .structured_session_plan(AgentProviderStructuredSessionRequestV1 {
+                        provider_id: &ProviderIdV1::new(provider).unwrap(),
+                        execution_profile: &AgentExecutionProfileV1::ProviderDefault,
+                        permission_mode: &ProviderPermissionModeV1::Default,
+                        model: None,
+                        effort: None,
+                        has_setup_command: false,
+                        provider_conversation_ref: &Default::default(),
+                    })
+                    .unwrap()
+                    .is_some()
+            })
+        };
+
+        assert_eq!(planned(), [false, false]);
+        host.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(planned(), [true, true]);
+    }
+
+    #[test]
+    fn pi_structured_plan_refuses_permission_modes_without_a_provider_contract() {
+        let provider = ProviderIdV1::new("pi").unwrap();
+        let registry =
+            provider_registry(test_integration_source(), test_structured_sessions(["pi"]));
         for permission in [
             ProviderPermissionModeV1::AutoEdit,
             ProviderPermissionModeV1::SkipPermissions,
@@ -924,7 +977,7 @@ mod tests {
         let codex = ProviderIdV1::new("codex").unwrap();
         let registry = provider_registry(
             test_integration_source(),
-            BTreeSet::from([claude.clone(), codex.clone()]),
+            test_structured_sessions(["claude", "codex"]),
         );
         let plan = |provider_id: &ProviderIdV1| {
             registry.structured_session_plan(AgentProviderStructuredSessionRequestV1 {
@@ -951,11 +1004,7 @@ mod tests {
         for available in [false, true] {
             let registry = provider_registry(
                 test_integration_source(),
-                if available {
-                    BTreeSet::from([provider.clone()])
-                } else {
-                    BTreeSet::new()
-                },
+                test_structured_sessions(available.then_some("opencode")),
             );
             for setup in [false, true] {
                 let plan =
@@ -1109,47 +1158,7 @@ mod tests {
                 .windows(2)
                 .any(|pair| { pair == ["-c", "notify=[\"/fixture/managed-codex-notify.sh\"]"] })
         );
-        assert!(
-            plan.arguments
-                .iter()
-                .any(|value| value == "--dangerously-bypass-hook-trust")
-        );
-        assert!(
-            plan.arguments
-                .windows(2)
-                .any(|pair| pair == ["-c", "features.hooks=true"])
-        );
-        assert!(
-            plan.arguments
-                .iter()
-                .any(|value| value.starts_with("hooks.SessionStart=")
-                    && value.contains("startup|resume|clear"))
-        );
-        assert!(
-            plan.arguments
-                .iter()
-                .any(|value| value.starts_with("hooks.UserPromptSubmit=")
-                    && value.contains("managed-codex-notify.sh"))
-        );
-        assert!(
-            plan.arguments
-                .iter()
-                .any(|value| value.starts_with("hooks.Interrupt=")
-                    && value.contains("managed-codex-notify.sh"))
-        );
-        assert!(
-            !plan
-                .arguments
-                .iter()
-                .any(|value| value.starts_with("hooks.Stop=")
-                    && value.contains("managed-codex-notify.sh"))
-        );
-        assert!(
-            !plan
-                .arguments
-                .iter()
-                .any(|value| value.starts_with("hooks.state="))
-        );
+        assert!(!plan.arguments.iter().any(|value| value.contains("hook")));
         assert!(
             !plan
                 .arguments
@@ -1443,7 +1452,7 @@ mod tests {
                     provider,
                     fixture_executable.to_str().unwrap(),
                     Arc::clone(&integrations),
-                    false,
+                    test_structured_sessions([]),
                 ),
             );
         }

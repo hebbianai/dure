@@ -69,6 +69,7 @@ function remoteError(frame) {
 	}
 	const error = new Error(`dure_claude_sdk_host_remote_${reason}`);
 	error.code = "DURE_CLAUDE_SDK_HOST_REMOTE";
+	if (typeof frame.error.detail === "string") error.detail = frame.error.detail;
 	return error;
 }
 

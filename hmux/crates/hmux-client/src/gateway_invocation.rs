@@ -41,6 +41,76 @@ pub const GATEWAY_INVOCATION: &str = "\"$HOME/.local/bin/hmux\" mobile-gateway";
 pub const CONTROLLER_GATEWAY_INVOCATION: &str =
     "\"$HOME/.local/bin/hmux\" mobile-gateway --role controller";
 
+/// The gateway option by which our own programs say who opened it. The
+/// gateway's command line is the one thing a phone's key fixes and its phone
+/// can't change, so this is where that is said.
+pub const LOGIN_OPTION: &str = "--login";
+
+/// `--login person`: the person, as the desktop app and the CLI open the
+/// gateway over the person's own login for themselves.
+pub const PERSON_LOGIN: &str = "person";
+
+/// `--login phone`: a phone, as a computer's phone hub opens a gateway for
+/// one: its own gateway, or one on another Host over the person's own login.
+pub const PHONE_LOGIN: &str = "phone";
+
+/// What `hmux capabilities` lists when its gateway knows [`LOGIN_OPTION`].
+pub const LOGIN_CAPABILITY: &str = "mobile_gateway_login_v1";
+
+/// Who one of our own programs opens a gateway for, as [`LOGIN_OPTION`]
+/// says it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GatewayLogin {
+    /// The person: the desktop app or the CLI, for itself.
+    Person,
+    /// A phone that a computer's phone hub serves.
+    Phone,
+}
+
+impl GatewayLogin {
+    /// The value of [`LOGIN_OPTION`] that names this login.
+    #[must_use]
+    pub const fn spelling(self) -> &'static str {
+        match self {
+            Self::Person => PERSON_LOGIN,
+            Self::Phone => PHONE_LOGIN,
+        }
+    }
+}
+
+/// The exec command one of our own programs sends over the person's own
+/// login to run the gateway for `login`.
+///
+/// A server's Hmux can be older than the program asking: nothing installs it
+/// before a connection, and an older gateway refuses an option it doesn't
+/// know. So the command asks the Hmux it is about to run, on the server and in
+/// the same exec, and says who the gateway is for only to one that lists
+/// [`LOGIN_CAPABILITY`]. To any other it is the plain invocation, which an
+/// older gateway serves as before.
+///
+/// The script is handed to `sh` in single quotes holding no quote, backslash
+/// or `!`, so a login shell that isn't POSIX passes it on unchanged. Only
+/// `hmux capabilities` runs before the gateway, and it reads no input: the
+/// client's first document still reaches the gateway.
+#[must_use]
+pub fn gateway_invocation_for(login: GatewayLogin, writable: bool) -> String {
+    let plain = if writable {
+        CONTROLLER_GATEWAY_INVOCATION
+    } else {
+        GATEWAY_INVOCATION
+    };
+    format!(
+        "sh -c 'if {CAPABILITIES} 2>/dev/null | grep -qx {LOGIN_CAPABILITY}; \
+         then exec {plain} {LOGIN_OPTION} {spelling}; fi; exec {plain}'",
+        CAPABILITIES = PLAIN_CAPABILITIES_INVOCATION,
+        spelling = login.spelling(),
+    )
+}
+
+/// `hmux capabilities` without `--json`: one capability a line, what `grep -x`
+/// reads.
+const PLAIN_CAPABILITIES_INVOCATION: &str = "\"$HOME/.local/bin/hmux\" capabilities";
+
 /// The forced command for one pairing's two choices.
 ///
 /// Composed here rather than spelled at each call site for the reason this
@@ -145,6 +215,126 @@ mod tests {
             "the subcommand and nothing else: every other argument would be one \
              a forced-command client cannot append"
         );
+    }
+
+    /// Runs `invocation` as a login shell would, in a home whose
+    /// `.local/bin/hmux` is `stand_in`, with `input` on stdin. Returns the
+    /// arguments the stand-in was run with as the gateway, and what it read.
+    #[cfg(unix)]
+    fn run_invocation(invocation: &str, stand_in: &str, input: &str) -> (String, String) {
+        use std::io::Write as _;
+        let home = tempfile::tempdir().unwrap();
+        let bin = home.path().join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        write_executable(&bin.join("hmux"), stand_in);
+        let mut shell = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(invocation)
+            .env_clear()
+            .env("HOME", home.path())
+            .env("PATH", "/usr/bin:/bin")
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        shell
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        assert!(shell.wait().unwrap().success(), "{invocation}");
+        let read = |name: &str| std::fs::read_to_string(home.path().join(name)).unwrap_or_default();
+        (read("argv").trim().to_string(), read("stdin"))
+    }
+
+    /// Writes `script` to `path` as an owner-only executable. Another process
+    /// writes it: a write handle open here could leak into a sibling test's
+    /// child and make running it fail with ETXTBSY on Linux.
+    #[cfg(unix)]
+    fn write_executable(path: &std::path::Path, script: &str) {
+        let written = std::process::Command::new("/bin/sh")
+            .args(["-c", r#"printf '%s' "$1" > "$2" && chmod 700 "$2""#, "sh"])
+            .arg(script)
+            .arg(path)
+            .status()
+            .unwrap();
+        assert!(written.success());
+    }
+
+    /// A stand-in Hmux: `capabilities` lists `capabilities`, and the gateway
+    /// records its arguments and its input, refusing `--login` as an older
+    /// gateway does unless it lists the capability.
+    #[cfg(unix)]
+    fn stand_in(capabilities: &str) -> String {
+        let knows = capabilities.lines().any(|line| line == LOGIN_CAPABILITY);
+        format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = capabilities ]; then printf '%s\\n' '{capabilities}'; exit 0; fi\n\
+             case \" $* \" in *' --login '*) [ {knows} = true ] || exit 2 ;; esac\n\
+             printf '%s ' \"$@\" > \"$HOME/argv\"\n\
+             cat > \"$HOME/stdin\"\n"
+        )
+    }
+
+    /// Our own programs say who they open the gateway for to a gateway that
+    /// knows how, and to an older one run the plain invocation they always
+    /// ran — for the person and for a phone, for watching and for typing, and
+    /// with the client's input reaching the gateway whole.
+    #[cfg(unix)]
+    #[test]
+    fn a_gateway_hears_who_it_is_opened_for_only_from_an_hmux_that_knows_it() {
+        let current = stand_in(&format!("pairing_v1\n{LOGIN_CAPABILITY}"));
+        let older = stand_in("pairing_v1\nsession_liveness_v1");
+        // Older still: no `capabilities` at all, which fails and is not an
+        // answer.
+        let oldest = "#!/bin/sh\n\
+                      [ \"$1\" = capabilities ] && exit 2\n\
+                      printf '%s ' \"$@\" > \"$HOME/argv\"\n\
+                      cat > \"$HOME/stdin\"\n";
+        for (login, spelling) in [
+            (GatewayLogin::Person, "person"),
+            (GatewayLogin::Phone, "phone"),
+        ] {
+            for (writable, role) in [(false, ""), (true, " --role controller")] {
+                let invocation = gateway_invocation_for(login, writable);
+                assert_eq!(
+                    run_invocation(&invocation, &current, "first document"),
+                    (
+                        format!("mobile-gateway{role} --login {spelling}"),
+                        "first document".to_string()
+                    ),
+                    "{invocation}"
+                );
+                for stand_in in [older.as_str(), oldest] {
+                    assert_eq!(
+                        run_invocation(&invocation, stand_in, "first document"),
+                        (
+                            format!("mobile-gateway{role}"),
+                            "first document".to_string()
+                        ),
+                        "{invocation}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// What reaches the login shell holds nothing a shell other than `sh`
+    /// would read differently inside single quotes.
+    #[test]
+    fn the_login_script_survives_any_login_shell() {
+        for login in [GatewayLogin::Person, GatewayLogin::Phone] {
+            for writable in [false, true] {
+                let invocation = gateway_invocation_for(login, writable);
+                let script = invocation
+                    .strip_prefix("sh -c '")
+                    .and_then(|rest| rest.strip_suffix('\''))
+                    .expect("one single-quoted script for sh");
+                for special in ['\'', '\\', '!', '\n'] {
+                    assert!(!script.contains(special), "{special:?} in {script}");
+                }
+            }
+        }
     }
 
     #[test]

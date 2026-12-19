@@ -2,20 +2,21 @@
 //!
 //! Every event is in the catalogue at the end of this file. Its name and the
 //! names of its fields are written there, and a field's type is one of the
-//! [`LogField`]s below. No text is among them: not a `String`, a `&str`, a
-//! path or an error. So a call that passes text from anywhere does not
-//! compile, and no prompt, answer, token, path, host or account name reaches
-//! the log. The trait is sealed, so whoever wants another type has to change
-//! this file, and a review of this file decides what the log can hold.
+//! [`LogField`]s below. No text from run time is among them: not a `String`, a
+//! `&str`, a path or an error. So a call that passes text from anywhere does
+//! not compile, and no prompt, answer, token, path, host or account name
+//! reaches the log. The trait is sealed, so whoever wants another type has to
+//! change this file, and a review of this file decides what the log can hold.
 //!
 //! To add an event, add it to the catalogue. To add a set of codes, name each
 //! one in `log_codes!`. One of Dure's own IDs needs a type of its own that
 //! only takes the shape Dure gives that ID.
 
-use std::panic::Location;
-use std::path::{Component, Path};
+use std::panic::{Location, PanicHookInfo};
 use std::time::Duration;
 
+use dure_provider_profile::WriteStep;
+use hmux_local_platform::panic_evidence;
 use serde_json::Value;
 
 /// A value an event may hold. Sealed: this file alone says what counts.
@@ -78,65 +79,47 @@ impl<T: LogField> LogField for Option<T> {
 
 /// A place in the source, as the compiler wrote it into the program.
 #[derive(Clone, Debug)]
-pub struct CodePlace {
-    file: String,
-    line: u32,
-}
+pub struct CodePlace(String);
 
 /// The only way to a place. A [`Location`] comes from the compiler alone.
 impl From<&Location<'_>> for CodePlace {
     fn from(location: &Location<'_>) -> Self {
-        Self {
-            file: source_file(location.file()),
-            line: location.line(),
-        }
+        Self(panic_evidence::place(location))
     }
 }
 
-/// A source file by its place in this repository, in a dependency or in the
-/// standard library. The compiler knows many by their whole path, and the
-/// folder a program was built in can name a person. A file from anywhere else
-/// keeps its name alone.
-fn source_file(path: &str) -> String {
-    /// `crates/dure-app/control-plane` is three folders deep in it.
-    const THIS_CRATE: &str = env!("CARGO_MANIFEST_DIR");
-    let path = Path::new(path);
-    let repository = Path::new(THIS_CRATE).ancestors().nth(3);
-    let within = match repository.and_then(|repository| path.strip_prefix(repository).ok()) {
-        Some(within) => within,
-        None => path,
-    };
-    let names: Vec<_> = within
-        .components()
-        .filter_map(|component| match component {
-            Component::Normal(name) => name.to_str(),
-            _ => None,
-        })
-        .collect();
-    let after = |folders: &[&str], then: usize| {
-        // The last one: a person's own folders can have the same names.
-        let at = names.windows(folders.len()).rposition(|at| at == folders)?;
-        names
-            .get(at + folders.len() + then..)
-            .filter(|rest| !rest.is_empty())
-    };
-    let known = if within.is_relative() {
-        Some(&names[..])
-    } else if path.starts_with("/rustc") {
-        names.get(2..)
-    } else {
-        // `registry/src/<index>/<crate>` and `git/checkouts/<name>/<commit>`.
-        after(&["registry", "src"], 1).or_else(|| after(&["git", "checkouts"], 2))
-    };
-    known
-        .unwrap_or_else(|| &names[names.len().saturating_sub(1)..])
-        .join("/")
+impl CodePlace {
+    pub(crate) fn text(&self) -> &str {
+        &self.0
+    }
 }
 
 impl sealed::Sealed for CodePlace {}
 impl LogField for CodePlace {
     fn value(&self) -> Value {
-        format!("{}:{}", self.file, self.line).into()
+        self.0.as_str().into()
+    }
+}
+
+/// What a panic said, when that is a text written in the program's source.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FixedMessage(&'static str);
+
+impl FixedMessage {
+    /// The only way to one.
+    pub fn of(panic: &PanicHookInfo<'_>) -> Option<Self> {
+        panic_evidence::fixed_message(panic).map(Self)
+    }
+
+    pub(crate) fn text(self) -> &'static str {
+        self.0
+    }
+}
+
+impl sealed::Sealed for FixedMessage {}
+impl LogField for FixedMessage {
+    fn value(&self) -> Value {
+        self.0.into()
     }
 }
 
@@ -259,9 +242,50 @@ log_codes! {
     }
 }
 
+log_codes! {
+    /// Whose account it is.
+    AccountProvider {
+        Codex => "codex",
+        Claude => "claude",
+    }
+
+    /// The step of writing an account's settings files that the disk or the
+    /// folder refused.
+    SettingsStep {
+        Stage => "write_new",
+        Backup => "back_up_old",
+        Keep => "keep_old",
+        Publish => "replace_old",
+        Sync => "sync_folder",
+    }
+}
+
+impl AccountProvider {
+    pub(crate) fn of(provider_id: &str) -> Option<Self> {
+        match provider_id {
+            "codex" => Some(Self::Codex),
+            "claude" => Some(Self::Claude),
+            _ => None,
+        }
+    }
+}
+
+impl From<WriteStep> for SettingsStep {
+    fn from(step: WriteStep) -> Self {
+        match step {
+            WriteStep::Stage => Self::Stage,
+            WriteStep::Backup => Self::Backup,
+            WriteStep::Keep => Self::Keep,
+            WriteStep::Publish => Self::Publish,
+            WriteStep::Sync => Self::Sync,
+        }
+    }
+}
+
 log_events! {
-    /// This backend panicked at a place in its code.
-    backend_panicked(place: Option<CodePlace>);
+    /// This backend panicked at a place in its code. `message` is there only
+    /// when it is a text of the program's own.
+    backend_panicked(place: Option<CodePlace>, message: Option<FixedMessage>);
 
     /// An earlier backend ended without a word, as after a kill, a crash
     /// below its own code or a power loss. `ran_for` is up to its last sign.
@@ -269,6 +293,17 @@ log_events! {
 
     /// A Claude Chat helper is gone that should still run.
     chat_helper_gone(stage: HelperStage, end: HelperEnd, code: Option<SystemCode>);
+
+    /// An account's settings files could not be written again from the
+    /// provider's home, or an old one could not be kept. The agent started
+    /// with the files the account had, as the home's had not changed since
+    /// they were written. With a changed home it is refused, and the person
+    /// told, without a line here.
+    account_settings_not_written(
+        provider: Option<AccountProvider>,
+        step: SettingsStep,
+        code: Option<SystemCode>,
+    );
 
     /// This many events were not written: too many at once, or the disk
     /// refused them.
@@ -312,41 +347,6 @@ mod tests {
             std::panic::Location<'static>,
             crate::ControlPlaneError,
         );
-    }
-
-    #[test]
-    fn a_place_leaves_out_the_folder_the_program_was_built_in() {
-        let repository = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(3);
-        let here = |file: &str| repository.unwrap().join(file).display().to_string();
-        for (path, kept) in [
-            // A crate of this workspace, as Cargo names it to the compiler.
-            ("control-plane/src/lib.rs", "control-plane/src/lib.rs"),
-            // One outside it, and code generated into this repository.
-            (&here("hmux/crates/a/src/b.rs"), "hmux/crates/a/src/b.rs"),
-            (&here("target/out/gen.rs"), "target/out/gen.rs"),
-            (
-                "/home/jane/.cargo/registry/src/index-1/tokio-1.2.3/src/task.rs",
-                "tokio-1.2.3/src/task.rs",
-            ),
-            (
-                "/home/jane/.cargo/git/checkouts/fork-1/abc/src/lib.rs",
-                "src/lib.rs",
-            ),
-            (
-                "/rustc/abc/library/core/src/option.rs",
-                "library/core/src/option.rs",
-            ),
-            (
-                "/srv/registry/src/acme/jane/.cargo/registry/src/index-1/a-1.0.0/src/b.rs",
-                "a-1.0.0/src/b.rs",
-            ),
-            // Anywhere else, such as a build folder of its own.
-            ("/home/jane/src/dure-2/target/out/gen.rs", "gen.rs"),
-            ("/home/jane/src/secret-project/src/lib.rs", "lib.rs"),
-            ("/", ""),
-        ] {
-            assert_eq!(source_file(path), kept, "{path}");
-        }
     }
 
     #[test]

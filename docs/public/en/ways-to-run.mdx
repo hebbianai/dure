@@ -14,7 +14,7 @@ Dure starts agents on this computer unless you choose another machine. It can ru
 | Installed there | Dure and the agent's CLI, signed in | Hmux, which the app installs in your home; the agent's CLI, signed in | A Dure backend and the agent's CLI, signed in | Hmux and the agent's CLI, as on an SSH host. The recipe's own tools run on this computer |
 | You start agents from | The app, the `dure` CLI, and the phone while Dure is open | The app, and the phone while Dure is open | The app, in the projects of the backend's SSH host, and the `dure` CLI with `--backend <ID>` | The app's **Add agent → Use a VM · Beta** |
 | While this computer sleeps | Nothing runs | Agents keep running on the host; what the app does for them waits for it | The backend goes on: agents, schedules, pull-request watch and messages for your agents | A VM on this computer sleeps with it; one elsewhere carries on like an SSH host |
-| What the phone reaches | Its agents, also with Dure closed | Through this computer while Dure is open; over its own SSH connection, also with this computer off | Through this computer while Dure is open | Through this computer while Dure is open; directly only if it existed when you paired and the phone can reach its address |
+| What the phone reaches | Its agents, also with Dure closed | Through this computer, with Dure closed only their terminals; over its own SSH connection, also with this computer off | Through this computer while Dure is open | Through this computer while Dure is open; directly only if it existed when you paired and the phone can reach its address |
 
 ## How to choose
 
@@ -34,7 +34,7 @@ A VM environment you continue in is an SSH host to the app: Dure registers the S
 
 Pair the phone under **Settings → Mobile**. With Dure closed, it still reaches this computer's agents; [Use Dure from your phone](/en/settings#use-dure-from-your-phone) lists what needs Dure open.
 
-- **SSH hosts:** while Dure is open, the phone reaches SSH hosts with an agent or terminal in your sidebar through your computer. It opens their terminals and changes, and starts agents in their projects. Pairing also gives the phone its own SSH connection to the hosts the app knew then, which works with your computer off; [Use Dure from your phone](/en/settings#use-dure-from-your-phone) says which hosts get it and what it does.
+- **SSH hosts:** while Dure is open, the phone reaches SSH hosts with an agent or terminal in your sidebar through your computer. It opens their terminals and changes, and starts agents in their projects. With Dure closed it still opens their terminals, unless the host signs in with a password or needs an RSA key. Pairing also gives the phone its own SSH connection to the hosts the app knew then, which works with your computer off; [Use Dure from your phone](/en/settings#use-dure-from-your-phone) says which hosts get it and what it does.
 - **Remote backends:** a phone doesn't pair with one. While Dure is open, your computer brings the phone the backend's Chat agents in your sidebar and the messages its agents send you.
 - **VM environments:** an environment you continue in is an SSH host to the phone as well, but it has the phone's own SSH connection only if it existed when you paired. A VM whose SSH address is on this computer, such as the Lima example's, is reached only through your computer.
 

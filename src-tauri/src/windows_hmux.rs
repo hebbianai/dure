@@ -806,6 +806,7 @@ impl WindowsHmuxState {
             initial_delivery_record_count,
             selected_capabilities,
             backend_command_us: None,
+            max_cells: None,
             session: Some(project_session(&WindowsRuntime, descriptor)),
         })
     }

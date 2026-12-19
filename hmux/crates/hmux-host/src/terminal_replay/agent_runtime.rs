@@ -150,6 +150,13 @@ impl AgentStateReportObservation {
         }
     }
 
+    /// The report only names the turn that the conversation this session
+    /// resumed had ended with (`program_status::open_review`): no turn ended
+    /// here.
+    pub(super) fn names_resumed_turn(&self) -> bool {
+        self.turn_completion_id.is_some() && !self.turn_completed
+    }
+
     /// The report ends the foreground's turn, whether or not background work
     /// it started runs on (`work_left_by_turn`).
     pub(super) fn ends_foreground_turn(&self) -> bool {
@@ -611,6 +618,7 @@ impl TerminalReplay {
         } else {
             self.input_before_provider_report = true;
         }
+        self.program_status.key_reached_program();
     }
 
     /// A fresh brief's one attempt is used up, whatever the provider has
@@ -646,6 +654,7 @@ impl TerminalReplay {
         edit: ControllerDraftEdit,
         read: ProgramStatusRead,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
+        self.program_status.key_reached_program();
         match self.key_the_dialog_takes(&edit, read) {
             Some(DialogKey::MayAnswer) => {
                 self.line_view.submitted_nothing(None);
@@ -1188,6 +1197,7 @@ impl TerminalReplay {
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         let now = Instant::now();
         self.person_answered_dialog(now);
+        self.program_status.forget_turn();
         let provider_reports_turns = self.pending_turn_completion.is_some()
             || self.agent_runtime_state.as_ref().is_some_and(|state| {
                 matches!(

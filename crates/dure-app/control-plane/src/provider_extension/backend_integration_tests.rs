@@ -252,6 +252,49 @@ fn an_apps_publication_is_left_as_it_is() {
     }
 }
 
+/// On an app's first start its backend runs before the app publishes. What
+/// the backend wrote then must follow later updates: an agent may run it, and
+/// a file that names a release keeps that release installed.
+#[test]
+fn what_a_backend_wrote_before_the_app_published_names_the_backend_that_runs_now() {
+    let root = tempfile::tempdir().unwrap();
+    let home = owner_directory(&root.path().join("home"));
+    let source = ChannelProviderRuntimeIntegrationSource::at("stable", home.clone());
+    let (control_plane, hmux_runtime) = installation(root.path(), "1.0.0");
+    assert_eq!(
+        publish(&source, &control_plane, &hmux_runtime).unwrap(),
+        Published
+    );
+    let published = app_publication(&home, &["claude", "codex"]);
+
+    let (control_plane, hmux_runtime) = installation(root.path(), "1.1.0");
+    assert_eq!(
+        publish(&source, &control_plane, &hmux_runtime).unwrap(),
+        AppPublished
+    );
+
+    assert_eq!(
+        fs::read(home.join(PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1)).unwrap(),
+        published
+    );
+    assert_eq!(
+        run_hook(&home),
+        format!("managed-claude-hook {}", hmux_runtime.display())
+    );
+    let mut folders = vec![home];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                let text = fs::read_to_string(&path).unwrap();
+                assert!(!text.contains("versions/1.0.0/"), "{}", path.display());
+            }
+        }
+    }
+}
+
 #[test]
 fn codex_keeps_running_the_persons_own_notify_chain() {
     let root = tempfile::tempdir().unwrap();

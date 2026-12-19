@@ -81,6 +81,9 @@ export function installRemoteBackendFixture(
     // operation -> { code, message }: the backend refuses that operation.
     errors = {},
     unreachableHosts = [],
+    // host -> the generation its backend answers as; every other host's is
+    // `sshBackendProfile`'s own.
+    generations = {},
   } = {},
 ) {
   const bin = join(root, "bin");
@@ -95,6 +98,8 @@ export function installRemoteBackendFixture(
 const { appendFileSync, readFileSync } = require("node:fs");
 const unreachableHosts = ${JSON.stringify(unreachableHosts)};
 if (process.argv.some((argument) => unreachableHosts.includes(argument))) process.exit(41);
+const generations = ${JSON.stringify(generations)};
+const generation = generations[process.argv.find((argument) => Object.hasOwn(generations, argument))];
 const request = JSON.parse(readFileSync(0, "utf8"));
 if (process.env.DURE_SESSION_REQUEST_LOG) {
   appendFileSync(process.env.DURE_SESSION_REQUEST_LOG, JSON.stringify(request) + "\\n");
@@ -120,7 +125,7 @@ process.stdout.write(JSON.stringify({
   requestId: request.requestId,
   backend: {
     id: "remote-backend",
-    generation: "remote-generation-1",
+    generation: generation ?? "remote-generation-1",
     protocol: { major: 1, minor: 0 },
     capabilities: ${JSON.stringify(capabilities)},
     observedAtMs: Date.now(),

@@ -276,12 +276,7 @@ fn approval_detail(
 /// transcript's `final_response`, asked with `limit: 0` so the computer
 /// sends no messages.
 fn final_response(entry: &hub_store::HubEntry, row: &HubProbeSession) -> Option<String> {
-    let relay = entry
-        .relay_endpoint
-        .as_deref()
-        .zip(entry.server_id.as_deref());
-    let mut stream =
-        crate::hub_client::dial_tls(&entry.endpoint, relay, &entry.fingerprint).ok()?;
+    let mut stream = crate::hub_client::dial(entry).ok()?;
     let request = HubRequest::ConversationTranscriptV1 {
         box_id: row.box_id.clone(),
         workspace_id: row.session.workspace_id.clone(),

@@ -17,6 +17,8 @@ const ipc = vi.hoisted(() => ({
 	hubHostState: vi.fn(),
 	hubPairingOffer: vi.fn(),
 	hubPushService: vi.fn(),
+	hubRemovals: vi.fn(),
+	onHubRemovals: vi.fn(),
 	mobilePairingNetworks: vi.fn(),
 	mobilePairingQr: vi.fn(),
 	onHubHostState: vi.fn(),
@@ -35,12 +37,8 @@ vi.mock("@/lib/ipc/dureBackendProfiles", async (original) => ({
 	listDureBackendProfilesIfAny: profiles.list,
 }));
 vi.mock("@/lib/platform/backendHostRows", () => ({ hostsCanHaveBackends: () => true }));
-vi.mock("@/lib/hub/hostAlertChoices", () => ({
-	hostAlertChoices: (profileId: string) => ({
-		managedAgentDone: true,
-		agentMessages: true,
-		muted: [`muted-on-${profileId}`],
-	}),
+vi.mock("@/lib/hub/alertRules", () => ({
+	currentHubAlertRules: () => ({ managedAgentDone: true, agentMessages: true }),
 }));
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({ writeText: vi.fn() }));
 vi.mock("@/lib/settings/serverPhones", async (original) => ({
@@ -184,6 +182,8 @@ beforeEach(() => {
 	ipc.hubDevices.mockResolvedValue([]);
 	ipc.hubHostState.mockResolvedValue({ route: "backend", notice: null });
 	ipc.onHubHostState.mockResolvedValue(() => {});
+	ipc.hubRemovals.mockResolvedValue([]);
+	ipc.onHubRemovals.mockResolvedValue(() => {});
 	ipc.hubPushService.mockResolvedValue(null);
 	ipc.hubConnectionOn.mockResolvedValue(true);
 	ipc.homeDir.mockResolvedValue("/home/me");
@@ -324,17 +324,34 @@ describe("removing a phone", () => {
 			servers.box.phones = [{ ...phone("there-1", "Pixel"), known_as }];
 			ipc.hubDevices.mockResolvedValue([phone("here-1", "My Pixel")]);
 			ipc.hubDeviceRevoke.mockImplementation(async () => {
-				servers.box.phones = [];
 				ipc.hubDevices.mockResolvedValue([]);
-				return { revoked: true, failures: [] };
+				return true;
 			});
 		});
 
 		it("asks the servers that may hold it with the same button", async () => {
+			let changed = () => {};
+			ipc.onHubRemovals.mockImplementation(async (told: () => void) => {
+				changed = told;
+				return () => {};
+			});
+			const removal = { deviceId: "here-1", label: "My Pixel", cut: true, left: [], unsure: null, saved: true };
+			ipc.hubRemovals.mockResolvedValue([removal]);
 			await open();
 			await press(remove());
-			expect(ipc.hubDeviceRevoke.mock.calls).toEqual([["here-1", false, [box(true)]]]);
-			// The server's own row follows.
+			expect(ipc.hubDeviceRevoke.mock.calls).toEqual([["here-1", "My Pixel", [box(true)]]]);
+			expect(row("My Pixel").getByText(t("settings.mobile.removals.phone.asking"))).toBeTruthy();
+			expect(row("box").getByText("Pixel")).toBeTruthy();
+
+			// The server's own row follows once it was asked.
+			servers.box.phones = [];
+			ipc.hubRemovals.mockResolvedValue([]);
+			ipc.hubDevices.mockClear();
+			changed();
+			await wait(0);
+			// A phone another window removed is off the list here too.
+			expect(ipc.hubDevices).toHaveBeenCalled();
+			expect(screen.queryByText("My Pixel")).toBeNull();
 			expect(row("box").getByText(t("settings.mobile.servers.noPhones"))).toBeTruthy();
 			expect(row("other").getByText("Pixel")).toBeTruthy();
 		});
@@ -343,30 +360,13 @@ describe("removing a phone", () => {
 			servers.box.answerMs = 5_000;
 			await open();
 			await press(remove());
-			expect(ipc.hubDeviceRevoke.mock.calls).toEqual([["here-1", false, [box(false)]]]);
-		});
-
-		it("asks them again on Retry, and tells them on Remove anyway", async () => {
-			const failures = [{ name: "box", failure: "No route" }];
-			ipc.hubDeviceRevoke.mockImplementation(async (_id: string, forget: boolean) => ({
-				revoked: forget,
-				failures,
-			}));
-			await open();
-			await press(remove());
-			expect(alerts().join()).toContain("No route");
-			await press(screen.getByText(t("common.retry")));
-			await press(screen.getByText(t("settings.mobile.devices.forget")));
-			await press(screen.getByText(t("settings.mobile.devices.forgetConfirm")));
-			expect(ipc.hubDeviceRevoke.mock.calls).toEqual(
-				[false, false, true].map((forget) => ["here-1", forget, [box(true)]]),
-			);
+			expect(ipc.hubDeviceRevoke.mock.calls).toEqual([["here-1", "My Pixel", [box(false)]]]);
 		});
 
 		it("lets go of the page although the server is still not answering", async () => {
 			await open();
 			servers.box.answerMs = 60_000;
-			ipc.hubDeviceRevoke.mockResolvedValue({ revoked: true, failures: [] });
+			ipc.hubDeviceRevoke.mockResolvedValue(true);
 			await press(remove());
 			expect(screen.queryByText(t("settings.mobile.devices.revoking"))).toBeNull();
 		});
@@ -430,7 +430,7 @@ describe("a server's code", () => {
 			"box",
 			t("settings.hubRelay.defaultDeviceName"),
 			"box",
-			{ managedAgentDone: true, agentMessages: true, muted: ["muted-on-box"] },
+			{ managedAgentDone: true, agentMessages: true },
 		]);
 		expect(ipc.hubPairingOffer).not.toHaveBeenCalled();
 		expect(servers.box.openCodes).toBe(1);

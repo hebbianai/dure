@@ -156,7 +156,7 @@ fn retained_prefix_is_encoded_as_opaque_native_page_records() {
         .row
         .cells
         .iter()
-        .map(|cell| cell.text.as_str())
+        .map(|cell| projected.tables.text(cell))
         .collect::<String>();
     assert!(first_text.starts_with("H000000"), "{first_text:?}");
     assert!(projected.work.index_nodes_visited <= 128, "{projected:?}");

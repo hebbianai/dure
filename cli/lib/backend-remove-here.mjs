@@ -37,8 +37,7 @@ import {
   releasesRun,
   removeReleasesWithBackend,
 } from "./installed-releases.mjs";
-import { prepareIntegrationUninstall } from "./orchestration-integration.mjs";
-import { prepareCheckpointHookRemoval } from "./orchestration-integration-removal.mjs";
+import { prepareCheckpointHookRemoval, prepareIntegrationUninstall } from "./orchestration-integration-removal.mjs";
 import { spawnSync } from "./program-launch.mjs";
 import { LIFECYCLE_EXTENSION_LOCATIONS } from "./provider-lifecycle-extensions.mjs";
 import { PUBLISHED_FILES } from "./release-uses.mjs";
@@ -386,7 +385,9 @@ export async function removeBackendHere({
   releases = {},
   systemd = askSystemd,
   startGateMs = START_GATE_MS,
+  platform = process.platform,
 }) {
+  if (platform !== "linux") refuse("backend_remove_host_unsupported", "only a Linux server's backend can be removed this way");
   const home = resolve(store.homeDirectory);
   const [dureHome] = store.dureHomes;
   const here = { controlPlane: store.controlPlane, dureHome, generation, environment };

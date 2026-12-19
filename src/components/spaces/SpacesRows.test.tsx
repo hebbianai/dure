@@ -1172,7 +1172,7 @@ describe("UnopenedAgentRow diff badge", () => {
       fireEvent.click(
         await screen.findByRole("menuitem", { name: t("agents.notifications.unmute") }),
       );
-      expect(useStore.getState().agents[0]).toEqual(agent);
+      expect(useStore.getState().agents[0]).toEqual({ ...agent, muteHeld: false });
     } finally {
       useStore.setState({ agents: prevAgents });
     }

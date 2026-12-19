@@ -186,6 +186,29 @@ impl From<Vec<HubCatalogEntry>> for ListedBox {
     }
 }
 
+/// Whether whoever asked for something still may have it. A phone that was removed
+/// while its terminal was being opened gets none.
+#[derive(Clone)]
+pub struct StillAsked(Arc<dyn Fn() -> bool + Send + Sync>);
+
+impl StillAsked {
+    #[must_use]
+    pub fn new(still: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        Self(Arc::new(still))
+    }
+
+    /// For one that nobody can be removed from.
+    #[must_use]
+    pub fn always() -> Self {
+        Self::new(|| true)
+    }
+
+    #[must_use]
+    pub fn says_so(&self) -> bool {
+        (self.0)()
+    }
+}
+
 /// The remote boxes this hub's host reaches, with the credentials they were
 /// added with. The hub never sees those: it is given rows and open streams.
 pub trait RemoteBoxes: Send + Sync {
@@ -193,8 +216,14 @@ pub trait RemoteBoxes: Send + Sync {
     /// with the account they were read as. The layout places them afterwards.
     fn catalog(&self, host: &RemoteHost, within: Duration) -> Result<ListedBox, String>;
 
-    /// Open one remote box's `hmux mobile-gateway`.
-    fn gateway(&self, host: &RemoteHost, writable: bool) -> Result<RemoteGateway, String>;
+    /// Open one remote box's `hmux mobile-gateway`, while `asked` says that
+    /// somebody still may have it.
+    fn gateway(
+        &self,
+        host: &RemoteHost,
+        writable: bool,
+        asked: &StillAsked,
+    ) -> Result<RemoteGateway, String>;
 
     /// Whether [`Self::paste`] saves a picture pasted into a session's
     /// terminal on these boxes. The hub's catalog offers it on their rows

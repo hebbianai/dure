@@ -105,7 +105,9 @@ export function useAddAgentForm(
     setAccountId(id);
     setAccountChosen(true);
   }, []);
-  const [advancedOpen, setAdvancedOpen] = useState(false);
+  // Until the person opens or closes Advanced, it is open only when the
+  // account the dialog would use was skipped as signed out (below).
+  const [advancedChoice, setAdvancedOpen] = useState<boolean | null>(null);
   const [worktreeRoot, setWorktreeRoot] = useState<WorktreeRoot>(DEFAULT_WORKTREE_ROOT);
   const [permission, setPermission] = useState<AgentPermission>("inherit");
   const choosePermission = useCallback((next: AgentPermission) => {
@@ -177,12 +179,13 @@ export function useAddAgentForm(
   );
   // On an SSH Host's backend a new agent starts on that backend's own
   // logins (#1432), observed while the dialog is open; elsewhere on this
-  // computer's accounts, which a Host without a backend is given a copy of.
-  // Until a Host has said which it is, nothing is offered.
+  // computer's accounts, which a Host without a backend is given a copy of,
+  // with what this computer's backend observed of each (#2658). Until a Host
+  // has said which it is, nothing is offered.
   const onHostBackend =
     hostId !== null && (!hostBackend.known || hostRunsBackend);
-  const hostLogins = useBackendLogins(
-    hostId === null ? undefined : hostBackend.profileId,
+  const logins = useBackendLogins(
+    onHostBackend ? hostBackend.profileId : "local",
     provider,
     { open: true, observe: true },
   );
@@ -191,11 +194,11 @@ export function useAddAgentForm(
       !providerSupportsAccountProfiles(provider)
         ? undefined
         : !onHostBackend
-          ? appAccountChoices(provider, accounts).choices
-          : hostLogins.registry
-            ? registryLoginChoices(provider, hostLogins.registry).choices
+          ? appAccountChoices(provider, accounts, logins.registry).choices
+          : logins.registry
+            ? registryLoginChoices(provider, logins.registry).choices
             : [],
-    [accounts, provider, onHostBackend, hostLogins.registry],
+    [accounts, provider, onHostBackend, logins.registry],
   );
   // A deleted or provider-mismatched profile immediately falls back to the
   // explicit default. The store repeats authoritative validation at launch.
@@ -209,6 +212,9 @@ export function useAddAgentForm(
     (accountChosen || offeredAccount.reading?.signedIn !== false)
       ? offeredAccount.id
       : null;
+  // The skipped account and the login used instead are shown in every mode.
+  const accountSkipped = !!offeredAccount && accountId === null;
+  const advancedOpen = advancedChoice ?? accountSkipped;
   const credentialOptions = useMemo(
     () =>
       credentialAccounts?.map((account) => ({
@@ -232,9 +238,9 @@ export function useAddAgentForm(
     onHostBackend && hostBackend.profileId && backendHostName
       ? {
           host: backendHostName,
-          failed: hostLogins.failed,
-          retry: hostLogins.retry,
-          empty: !!hostLogins.registry && credentialAccounts?.length === 0,
+          failed: logins.failed,
+          retry: logins.retry,
+          empty: !!logins.registry && credentialAccounts?.length === 0,
           addLogin: backendAddLoginCommand(provider, hostBackend.profileId),
         }
       : undefined;
@@ -370,6 +376,8 @@ export function useAddAgentForm(
     credentialOptions,
     selectedAccount,
     hostLoginsNote,
+    /** The account the dialog would use was skipped as signed out. */
+    accountSkipped,
     advancedOpen,
     setAdvancedOpen,
     worktreeRoot,

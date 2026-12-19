@@ -2,6 +2,7 @@
 // in the command-help.mjs shape.
 
 import { APP_SSH_HOST_ID_SOURCE, providerSignInNext } from "./app-ssh-hosts.mjs";
+import { BACKEND_REPLACEMENT_EFFECT } from "./backend-release-record.mjs";
 
 /** The `dure backend` subcommands; `dure server` is the same group. */
 export const BACKEND_COMMANDS = Object.freeze({
@@ -74,14 +75,17 @@ export const BACKEND_COMMANDS = Object.freeze({
     },
     {
       name: "prepare",
-      usage: ["dure backend prepare [--json]"],
-      summary: ["Download the Claude chat runtime this host's agents need now"],
+      usage: ["dure backend prepare [--if-present] [--json]"],
+      summary: [
+        "Download the Claude chat runtime now, before a Claude chat needs it;",
+        "with --if-present, only if this host already has an earlier one",
+      ],
     },
     {
       name: "releases",
       usage: ["dure backend releases [prune [--yes]] [--json]"],
       summary: [
-        "List the Dure releases installed on this Linux computer and why each",
+        "List the Dure releases installed on this computer and why each",
         "stays; prune --yes moves approved integrations to this release, then",
         "removes the unused ones",
       ],
@@ -110,6 +114,10 @@ export const BACKEND_COMMANDS = Object.freeze({
     },
   ],
   notes: [
+    {
+      about: ["activate", "install", "update"],
+      text: `When activate, install or update replaces a running backend, ${BACKEND_REPLACEMENT_EFFECT}.`,
+    },
     { about: ["install"], text: APP_SSH_HOST_ID_SOURCE },
     { about: ["install"], text: providerSignInNext() },
   ],

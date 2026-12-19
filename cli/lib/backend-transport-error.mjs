@@ -57,6 +57,31 @@ const MESSAGES = Object.freeze({
   backend_transport_unavailable: "the backend endpoint is unavailable",
 });
 
+const RELEASE = /^\d{1,9}\.\d{1,9}\.\d{1,9}$/;
+
+/** A backend's wait for the older one it replaced: its length `waitedMs`, that
+ * one's `release` when it is known, and the code of its `refusal` when it
+ * refused to stop; null for anything else. */
+export function parseWaitsForPrevious(value) {
+  if (!Number.isSafeInteger(value?.waitedMs) || value.waitedMs < 0) return null;
+  return {
+    waitedMs: value.waitedMs,
+    ...(RELEASE.test(value.release ?? "") ? { release: value.release } : {}),
+    ...(validTransportToken(value.refusal) ? { refusal: value.refusal } : {}),
+  };
+}
+
+/** Why the backend behind `profile` can't change anything, and what shows it. */
+export function waitsForPreviousSentence({ transport }, { waitedMs, release }) {
+  const server = transport?.kind === "ssh" ? transport.alias ?? transport.host : null;
+  const minutes = Math.floor(waitedMs / 60_000);
+  const waited = minutes < 120 ? `${minutes} min` : `${Math.floor(minutes / 60)} h`;
+  return `The new Dure backend${server === null ? "" : ` on ${server}`} has been waiting ${waited} ` +
+    `for the older one${release ? ` (Dure ${release})` : ""} to end. ` +
+    "Until then it can't change anything, such as start an agent. " +
+    `To see why, run${server === null ? "" : ` this on ${server}`}: dure backend previous`;
+}
+
 export class BackendTransportError extends Error {
   constructor(code, options = {}) {
     super(transportErrorMessage(code, options.details), options);

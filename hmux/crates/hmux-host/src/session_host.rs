@@ -385,6 +385,23 @@ impl SessionHost {
         Ok(())
     }
 
+    /// How to tell a review a program left open at its own prompt; see
+    /// `TerminalReplay::recognize_open_reviews`.
+    pub fn recognize_open_reviews(
+        &mut self,
+        expected_fence: &SessionFence,
+        is_one: crate::terminal_replay::OpenReviewCheck,
+    ) -> Result<(), SessionHostError> {
+        let ProviderEpoch::Running { replay, .. } = &mut self.current else {
+            return Err(SessionHostError::SessionExited);
+        };
+        expected_fence
+            .ensure_matches(replay.fence())
+            .map_err(|_| SessionHostError::FenceMismatch)?;
+        replay.recognize_open_reviews(is_one);
+        Ok(())
+    }
+
     /// The provider's own state says its launch's first-run question is
     /// still unanswered, and what `ends` it in this terminal; see
     /// `TerminalReplay::expect_first_run_prompt`.

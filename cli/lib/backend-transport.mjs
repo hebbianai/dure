@@ -10,7 +10,9 @@ import { MAX_ACCEPTED_BACKEND_CAPABILITIES_V1 } from "./backend-capabilities.mjs
 import { normalizeBackgroundWork } from "./background-work-summary.mjs";
 import {
   BackendTransportError,
+  parseWaitsForPrevious,
   validTransportToken as validToken,
+  waitsForPreviousSentence,
 } from "./backend-transport-error.mjs";
 import { record } from "./contracts/wire-validation.mjs";
 import { randomUUID } from "node:crypto";
@@ -440,14 +442,20 @@ export function parseBackendTransportResponse(
     const backgroundWork = normalizeBackgroundWork(
       response.error.details?.backgroundWork,
     );
+    const waits = parseWaitsForPrevious(response.error.details?.waitsForPrevious);
     const details = {
       code: response.error.code,
+      ...(waits ? { waitsForPrevious: waits, nextStep: waitsForPreviousSentence(profile, waits) } : {}),
       ...(disposition ? { disposition } : {}),
       ...(validToken(response.error.details?.reasonCode)
         ? { reasonCode: response.error.details.reasonCode }
         : {}),
       ...integrationRefusalDetails(response.error.details),
       ...(backgroundWork ? { backgroundWork } : {}),
+      // The profile a consent refused for another of its backend's is on through.
+      ...(validToken(response.error.details?.throughProfileId)
+        ? { throughProfileId: response.error.details.throughProfileId }
+        : {}),
     };
     if (details.code === "backend_operation_unsupported") {
       failBackendLacks(profile, "backend_transport_remote_error", details);

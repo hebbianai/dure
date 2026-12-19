@@ -127,13 +127,12 @@ pub(super) fn prepare_managed_structured_runtime(
         conversation_service,
         runtime_registry,
     } = preparation;
-    let executable = resolve_provider_executable(provider.id()).ok();
     let directory = format!("{}-structured", provider.id());
     let state_root = ensure_owner_subdirectory(backend_root.durable(), &directory)?;
     let address_root = backend_root.address_for(&backend_root.durable().join(&directory))?;
     let configuration = managed_structured_runtime::ManagedStructuredRuntimeConfiguration::new(
         &descriptor.generation,
-        ManagedProviderExecutable::new(provider, executable),
+        ManagedProviderExecutable::new(provider, provider.id()),
         provider_launcher_executable,
         &hmux_identity.runtime_executable_path,
         &hmux_identity.discovery_root,

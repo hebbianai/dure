@@ -144,6 +144,8 @@ export const ssh: Record<string, string> = {
 	"ssh.removeHost.keepsRemoteData": "Las carpetas remotas y los worktrees no se eliminan.",
 	"ssh.removeHost.keepsBackend": "Su backend se queda allí.",
 	"ssh.removeHost.backendFirst": "Quitar antes su backend…",
+	"ssh.removeHost.messagesStop": "Los mensajes de sus agentes a los tuyos se detienen.",
+	"ssh.removeHost.messagesStopAlso": "Los mensajes de sus agentes a los tuyos se detienen, también para {hosts}.",
 	"ssh.removeHost.profileLeft": "Se quitó el host, pero este equipo aún tiene su perfil de backend ({error}). Quítelo con dure profiles remove.",
 	"ssh.ports.menu": "Puertos…",
 	"ssh.ports.title": "Puertos en {name}",

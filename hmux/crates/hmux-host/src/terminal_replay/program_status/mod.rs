@@ -47,9 +47,14 @@
 //!   its attention. The end of a turn ends it too, unless the program still
 //!   reports a dialog open (see `provider_prompt`).
 //!
+//! A `blocked` can also be a review left open at the program's own prompt.
+//! Once the provider's report says that the turn asks for nothing, the record
+//! says `done`, so every place above reads the same (see `open_review`).
+//!
 //! When the Host sees an agent start, it keeps only the records that agent
 //! can call its own (see `attribution`).
 mod attribution;
+mod open_review;
 mod records;
 mod report;
 
@@ -60,8 +65,10 @@ use crate::local_protocol::{
     AgentRuntimeLifecycle, AgentRuntimeStateProjection, ProgramStatusBlockedKind,
     ProgramStatusProjection, ProgramStatusState,
 };
+pub use open_review::OpenReviewCheck;
+use open_review::OpenReviews;
 use records::ProgramStatusRecords;
-use report::ProgramStatusCommand;
+use report::{ProgramStatusCommand, RecordId};
 use std::time::Instant;
 
 const PROGRAM_STATUS: usize = 0;
@@ -85,6 +92,7 @@ const FILTERS: &[OscFilter] = &[
 
 pub(super) struct ProgramStatus {
     scanner: OscScanner,
+    open_reviews: OpenReviews,
     records: ProgramStatusRecords,
     /// The dialog the root record reports open, while it does.
     open_dialog: Option<OpenDialog>,
@@ -120,6 +128,7 @@ impl Default for ProgramStatus {
     fn default() -> Self {
         Self {
             scanner: OscScanner::new(FILTERS),
+            open_reviews: OpenReviews::default(),
             records: ProgramStatusRecords::default(),
             open_dialog: None,
             busy_reports: 0,
@@ -142,6 +151,7 @@ impl ProgramStatus {
     pub(super) fn ingest(&mut self, bytes: &[u8], now: Instant) -> ProgramStatusIngest {
         let Self {
             scanner,
+            open_reviews,
             records,
             open_dialog,
             busy_reports,
@@ -181,6 +191,12 @@ impl ProgramStatus {
                     }
                     Some(ProgramStatusCommand::Query) | None => {}
                     Some(ProgramStatusCommand::Report { id, record }) => {
+                        // Only the root record speaks of the agent's turn.
+                        let record = if id == RecordId::root() {
+                            open_reviews.reported(record)
+                        } else {
+                            record
+                        };
                         let report = records.report(id, record);
                         changed(records, report);
                     }
@@ -305,6 +321,7 @@ impl ProgramStatus {
     /// The agent exited and took its status along. Returns whether any
     /// record was removed.
     pub(super) fn clear(&mut self) -> bool {
+        self.forget_turn();
         self.open_dialog = None;
         self.records.clear_all()
     }

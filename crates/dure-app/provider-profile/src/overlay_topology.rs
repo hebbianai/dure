@@ -21,10 +21,8 @@ pub(super) fn reserve_reviewed_sources(
 
 /// What the overlay found at one reviewed shared entry of a profile.
 pub(super) enum SharedEntry {
-    /// The overlay published the shared link now.
-    Linked,
-    /// The shared link was already in place.
-    Unchanged,
+    /// The shared link is in place, published now or before.
+    Shared,
     /// The profile's own entry, or a link elsewhere, holds the place, as after
     /// the provider ran with the profile as its home. The overlay never
     /// merges, replaces or removes it. Carries the refusal code.
@@ -35,12 +33,10 @@ pub(super) enum SharedEntry {
 /// it stays a short line within the backend's public check of 240 bytes.
 const LISTED_NAME_BYTES: usize = 80;
 
-/// The shared entries one preparation linked, and those it found blocked.
-/// Every entry is inspected before refusing, so one refusal names each folder
+/// The shared entries one preparation found blocked. Every entry is inspected before refusing, so one refusal names each folder
 /// or file to move, not only the first.
 #[derive(Default)]
 pub(super) struct SharedEntries {
-    linked: Vec<String>,
     blocked: Vec<&'static str>,
     blocked_code: Option<&'static str>,
 }
@@ -48,8 +44,7 @@ pub(super) struct SharedEntries {
 impl SharedEntries {
     pub(super) fn record(&mut self, name: &'static str, entry: SharedEntry) {
         match entry {
-            SharedEntry::Linked => self.linked.push(name.to_string()),
-            SharedEntry::Unchanged => {}
+            SharedEntry::Shared => {}
             SharedEntry::Blocked(code) => {
                 self.blocked_code.get_or_insert(code);
                 // A nested path is named by its top folder: moving that out
@@ -62,11 +57,11 @@ impl SharedEntries {
         }
     }
 
-    /// The linked entries, or one refusal naming every blocked entry under
-    /// the first one's code, which the app's account recovery reads.
-    pub(super) fn into_linked(self) -> Result<Vec<String>, String> {
+    /// One refusal naming every blocked entry under the first one's code,
+    /// which the app's account recovery reads, when there is any.
+    pub(super) fn refuse_blocked(self) -> Result<(), String> {
         let Some(code) = self.blocked_code else {
-            return Ok(self.linked);
+            return Ok(());
         };
         Err(typed_error(
             code,
