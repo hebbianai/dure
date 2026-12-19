@@ -45,7 +45,7 @@ vi.mock("@/lib/hub/hostAlertChoices", () => ({
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({ writeText: vi.fn() }));
 vi.mock("@/lib/settings/serverPhones", async (original) => ({
 	...(await original<typeof import("@/lib/settings/serverPhones")>()),
-	SERVER_PHONES_SINCE: "0.1.13",
+	SERVER_PHONES_SINCE: "0.1.14",
 }));
 vi.mock("@/lib/scheduling/maintenanceLaneInterval", () => ({
 	setMaintenanceLaneInterval: (callback: () => void, delay: number) =>
@@ -55,6 +55,7 @@ vi.mock("@/lib/scheduling/maintenanceLaneInterval", () => ({
 }));
 
 import { t } from "@/lib/i18n";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { MobileConnectivityPage } from "./MobileConnectivityPage";
 
 const LIFETIME_MS = 300_000;
@@ -201,6 +202,7 @@ afterEach(() => {
 	cleanup();
 	vi.useRealTimers();
 	vi.clearAllMocks();
+	useBackendCompatibilityStore.setState({ backends: [] });
 });
 
 describe("the list", () => {
@@ -260,6 +262,29 @@ describe("the list", () => {
 		await open();
 		await press(row("box").getByText(t("settings.mobile.servers.showInBackends")));
 		expect(onShowBackend.mock.calls).toEqual([["box"]]);
+	});
+
+	it("says of a server without Dure what Settings → Backends says, and leads there", async () => {
+		servers.box.online = false;
+		useBackendCompatibilityStore.setState({
+			backends: [{ profileId: "box", remote: ssh("box").target.remote, kind: "gone" }],
+		});
+		await open();
+		expect(row("box").getByText(t("settings.backends.host.gone"))).toBeTruthy();
+		expect(row("box").queryByText(t("common.retry"))).toBeNull();
+		await press(row("box").getByText(t("settings.mobile.servers.showInBackends")));
+		expect(onShowBackend.mock.calls).toEqual([["box"]]);
+		// Set up again, it is asked anew by itself.
+		servers.box.online = true;
+		act(() =>
+			useBackendCompatibilityStore.setState({
+				backends: [
+					{ profileId: "box", remote: ssh("box").target.remote, kind: "current", version: "0.2.147" },
+				],
+			}),
+		);
+		await settle();
+		expect(row("box").getByText(t("settings.mobile.servers.noPhones"))).toBeTruthy();
 	});
 
 	it("names each button by its server, and Remove by the phone too", async () => {

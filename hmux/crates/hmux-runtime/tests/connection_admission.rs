@@ -23,6 +23,10 @@ const MAX_HOST_QUEUED_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_BURST_WORKERS: usize = 32;
 const MAX_BURST_HOST_CPU_MILLIS: u64 = 1_000;
 const RESOURCE_SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(10);
+/// The fixture provider answers this line with more output than a socket holds.
+const FLOOD_REQUEST: &[u8] = b"flood\n";
+const FLOOD_END: &[u8] = b"end of output";
+
 #[test]
 #[ignore = "launched as the deterministic provider process by the admission tests"]
 fn connection_admission_fixture_provider() {
@@ -40,7 +44,14 @@ fn connection_admission_fixture_provider() {
         if read == 0 {
             break;
         }
-        output.write_all(&buffer[..read]).unwrap();
+        if &buffer[..read] == FLOOD_REQUEST {
+            for _ in 0..400 {
+                output.write_all(&[b'x'; 1_024]).unwrap();
+            }
+            output.write_all(FLOOD_END).unwrap();
+        } else {
+            output.write_all(&buffer[..read]).unwrap();
+        }
         output.flush().unwrap();
     }
 }
@@ -199,6 +210,7 @@ fn active_observers_cannot_consume_the_priority_reserve() {
     let state = tempfile::tempdir().unwrap();
     let (fixture, mut created) = RuntimeFixture::create(state.path(), "active-admission");
     let controller = created.connect_controller().unwrap();
+    wait_for_creator_to_leave(&fixture);
     let ordinary = (0..56)
         .map(|_| {
             fixture
@@ -208,6 +220,8 @@ fn active_observers_cannot_consume_the_priority_reserve() {
         })
         .collect::<Vec<_>>();
     assert_resource_limit(fixture.session.connect(LocalAttachRole::Observer, None));
+    let rejected = closing_record(&fixture, "connection_rejected", 57);
+    assert_eq!(rejected["failureCode"], "active_connection_limit");
 
     let priority = (0..7)
         .map(|_| {
@@ -231,6 +245,82 @@ fn active_observers_cannot_consume_the_priority_reserve() {
     drop(priority);
     drop(ordinary);
     drop(controller);
+}
+
+/// Nothing is recorded for a connection after its closing record, so that
+/// record must not count anything the connection held.
+#[test]
+fn the_closing_record_counts_only_the_connections_still_there() {
+    let state = tempfile::tempdir().unwrap();
+    let (fixture, mut created) = RuntimeFixture::create(state.path(), "active-admission");
+    let controller = created.connect_controller().unwrap();
+    wait_for_creator_to_leave(&fixture);
+
+    assert!(matches!(
+        fixture.session.connect(LocalAttachRole::Controller, None),
+        Err(ClientError::HostRefused {
+            code: HostErrorCode::ControllerConflict,
+            ..
+        })
+    ));
+    let refused = closing_record(&fixture, "attach_failed", 1);
+    assert_eq!(refused["failureCode"], "controller_conflict");
+
+    let unread = fixture
+        .session
+        .connect(LocalAttachRole::Observer, None)
+        .unwrap();
+    let _controller = flood_attached_clients(controller);
+    drop(unread);
+    closing_record(&fixture, "attach_detached", 1);
+}
+
+/// The client that created the session can still be leaving when the controller
+/// attaches, and is counted until then.
+fn wait_for_creator_to_leave(fixture: &RuntimeFixture) {
+    wait_for_resource_snapshot(fixture, |snapshot| {
+        snapshot["activeConnections"].as_u64() == Some(1)
+            && snapshot["connectionWorkers"].as_u64() == Some(1)
+    });
+}
+
+/// Waits for the newest reading to be a closing record, which must count the
+/// `connections` still attached and nothing else.
+fn closing_record(fixture: &RuntimeFixture, event: &str, connections: u64) -> Value {
+    let record = wait_for_resource_snapshot(fixture, |record| record["event"] == event);
+    for (count, expected) in [
+        ("pendingConnections", 0),
+        ("activeConnections", connections),
+        ("connectionWorkers", connections),
+        ("queuedBytes", 0),
+    ] {
+        assert_eq!(record[count].as_u64(), Some(expected), "{count}: {record}");
+    }
+    record
+}
+
+/// Returns once the controller has read all of it, so only clients that do not
+/// read still have output waiting.
+fn flood_attached_clients(mut controller: LocalSessionController) -> LocalSessionController {
+    controller
+        .mutation_handle()
+        .send_input(FLOOD_REQUEST.to_vec())
+        .unwrap();
+    let mut unmatched = Vec::new();
+    loop {
+        match controller.read_event().unwrap() {
+            Some(ControllerEvent::Output(delta)) => {
+                unmatched.extend(delta.bytes);
+                if unmatched.ends_with(FLOOD_END) {
+                    return controller;
+                }
+                let kept = unmatched.len().saturating_sub(FLOOD_END.len());
+                unmatched.drain(..kept);
+            }
+            Some(_) => {}
+            None => panic!("the controller was disconnected"),
+        }
+    }
 }
 
 fn assert_resource_limit<T>(result: Result<T, ClientError>) {
