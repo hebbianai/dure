@@ -236,7 +236,7 @@ fn gemini_and_qwen_fresh_and_exact_resume_share_the_published_native_hook() {
             );
         }
         let missing = NativeAgentProviders::new(
-            BTreeSet::new(),
+            test_structured_sessions([]),
             Arc::new(StaticProviderRuntimeIntegrationSource {
                 integrations: BTreeMap::new(),
             }),
@@ -300,7 +300,7 @@ fn openclaude_launches_carry_its_activity_reporter_when_published() {
     }
     // Activity reporting is optional: without it the provider still starts.
     let unpublished = NativeAgentProviders::new(
-        BTreeSet::new(),
+        test_structured_sessions([]),
         Arc::new(StaticProviderRuntimeIntegrationSource {
             integrations: BTreeMap::new(),
         }),
@@ -330,7 +330,7 @@ fn opencode_family_terminal_launches_carry_their_activity_reporter_when_publishe
     ] {
         let provider = ProviderIdV1::new(provider).unwrap();
         let published = NativeAgentProviders::new(
-            BTreeSet::new(),
+            test_structured_sessions([]),
             Arc::new(StaticProviderRuntimeIntegrationSource {
                 integrations: BTreeMap::from([(
                     provider.clone(),
@@ -358,7 +358,7 @@ fn opencode_family_terminal_launches_carry_their_activity_reporter_when_publishe
         );
         // Activity reporting is optional: without it the provider still starts.
         let unpublished = NativeAgentProviders::new(
-            BTreeSet::new(),
+            test_structured_sessions([]),
             Arc::new(StaticProviderRuntimeIntegrationSource {
                 integrations: BTreeMap::new(),
             }),
@@ -519,7 +519,8 @@ fn launch_only_provider_does_not_inherit_a_recipe_from_its_id() {
     register_provider(
         &mut registry,
         LaunchOnlyProvider(
-            NativeAgentProviders::new(BTreeSet::new(), test_integration_source()).descriptor,
+            NativeAgentProviders::new(test_structured_sessions([]), test_integration_source())
+                .descriptor,
         ),
     );
     let plan = registry
