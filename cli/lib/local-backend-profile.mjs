@@ -50,17 +50,23 @@ export function recordsProfile(recorded, current) {
 }
 
 // What another command that switches the backend changes under a read.
-const CHANGED_WHILE_READ = new Set(["local_backend_catalog_changed", "local_backend_descriptor_changed"]);
+const CHANGED_WHILE_READ = new Set([
+  "backend_profiles_config_changed",
+  "local_backend_catalog_changed",
+  "local_backend_descriptor_changed",
+]);
 const MAX_READS = 3;
 
-/** The result of `read()`, which finds the local backend and its profile, read
- * again when another command switched the backend meanwhile. */
-export async function readPastSwitch(read) {
+/** The result of `read(options)`, which finds the local backend and its
+ * profile, read again when another command switched the backend meanwhile. An
+ * activation acts only on the service it found, so it reads once. */
+export async function readPastSwitch(read, options = {}) {
+  const most = options.activation ? 1 : MAX_READS;
   for (let reads = 1; ; reads += 1) {
     try {
-      return await read();
+      return await read(options);
     } catch (error) {
-      if (reads === MAX_READS || !CHANGED_WHILE_READ.has(error?.code)) throw error;
+      if (reads === most || !CHANGED_WHILE_READ.has(error?.code)) throw error;
     }
   }
 }

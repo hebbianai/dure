@@ -54,6 +54,10 @@ function versionBin(root, name, installed) {
   return join(version, "bin");
 }
 
+/** Where the backend in folder `backend` serves `generation`. */
+const socketPathOf = (backend, generation) =>
+  join(backend, `cp.${createHash("sha256").update(generation).digest("hex").slice(0, 32)}.sock`);
+
 async function fixture({
   capabilities = [...CONTROL_PLANE_CAPABILITIES, "future.operation"],
   protocol = { major: 1, minor: 0 },
@@ -138,10 +142,7 @@ if (process.argv[2] === 'serve' && serveMs) {
     ).filter(([key]) => key.startsWith("executable")),
   );
   const generation = "local-v1-11111111111111111111111111111111";
-  const socketPath = join(
-    backend,
-    `cp.${createHash("sha256").update(generation).digest("hex").slice(0, 32)}.sock`,
-  );
+  const socketPath = socketPathOf(backend, generation);
   const descriptor = {
     schemaVersion: 4,
     backendId: "dure-local",
@@ -716,6 +717,20 @@ describe("compatible same-build backend reuse", () => {
     });
     expect((await state.select()).profile.expected.generation).toBe(state.descriptor.generation);
     expect(state.requests).toHaveLength(2);
+    expect(state.serveLaunches()).toEqual([]);
+  });
+
+  it("joins the backend that took the place of one that stopped before it was asked", async () => {
+    const state = await fixture({ sameBuild: true, capabilities: CONTROL_PLANE_CAPABILITIES });
+    const replaced = "local-v1-22222222222222222222222222222222";
+    writeFileSync(state.descriptorPath, JSON.stringify({
+      ...state.descriptor, generation: replaced, socketPath: socketPathOf(join(state.root, "backend"), replaced),
+    }), { mode: 0o600 });
+    // The selection reads that descriptor at once and asks its socket, which is
+    // gone; it hears so only after the switch is published here.
+    const selection = state.select();
+    state.writeDescriptor();
+    expect((await selection).profile.expected.generation).toBe(state.descriptor.generation);
     expect(state.serveLaunches()).toEqual([]);
   });
 

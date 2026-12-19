@@ -1202,6 +1202,10 @@ async function ensureService(options) {
       ) {
         throw error;
       }
+      // One that stopped because another took its place is not restarted.
+      if (!isDeepStrictEqual(readDescriptor(root), existingDescriptor)) {
+        fail("local_backend_descriptor_changed");
+      }
     }
   }
   let claudeRuntime;
@@ -1377,11 +1381,9 @@ export function recordedManagedLocalProfile(environment = process.env) {
 }
 
 /** This machine's backend profiles, the managed local one as its service is
- * now. An activation acts only on the service it found, so it is never read
- * again. */
-export function loadBackendProfilesWithDefault(options = {}) {
-  const read = () => readBackendProfilesWithDefault(options);
-  return options.activation ? read() : readPastSwitch(read);
+ * now. */
+export function loadBackendProfilesWithDefault(options) {
+  return readPastSwitch(readBackendProfilesWithDefault, options);
 }
 
 async function readBackendProfilesWithDefault({
@@ -1429,12 +1431,17 @@ async function readBackendProfilesWithDefault({
   return loadBackendProfiles({ environment });
 }
 
-export async function selectBackendProfileForRequest({
+/** The profile a request goes to, and whether it is the managed local one. */
+export function selectBackendProfileForRequest(options) {
+  return readPastSwitch(selectProfile, options);
+}
+
+async function selectProfile({
   cliScriptPath,
   environment = process.env,
   explicitId,
   activation = null,
-} = {}) {
+}) {
   const requestedId = explicitId ?? environment.DURE_BACKEND_PROFILE?.trim();
   if (requestedId || activation) {
     let existingCatalog;
@@ -1456,7 +1463,7 @@ export async function selectBackendProfileForRequest({
       }
     }
   }
-  const catalog = await loadBackendProfilesWithDefault({
+  const catalog = await readBackendProfilesWithDefault({
     bootstrapMissing: explicitId === undefined && !environment.DURE_BACKEND_PROFILE,
     cliScriptPath,
     environment,
