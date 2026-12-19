@@ -12,6 +12,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import type { AgentLaunchSelectionPresentationV1 } from "@/lib/agents/agentLaunchSelectionSurface";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import type { AgentPendingRequestV1 } from "@/lib/agents/chat/agentConversationContract";
 import { t } from "@/lib/i18n";
@@ -21,6 +22,7 @@ import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { WORK_VIEW_DEFAULT } from "@/lib/work/workViewState";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
+import { publishAgentSessionLaunchSelection } from "@/lib/workspace/window/agentSessionWindowLaunchSelection";
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
 import { useStore } from "@/store";
 import {
@@ -31,6 +33,7 @@ import {
 	stopFenceFixture,
 } from "@/test/agentFixtures";
 import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
+import { chooseSelectValue } from "@/test/select";
 import type { Agent, Project, Space } from "@/types";
 
 const mocks = vi.hoisted(() => ({
@@ -806,6 +809,85 @@ describe("Work detail", () => {
 		// Selecting the agent shows its composer but never focuses it.
 		expect(document.activeElement).not.toBe(composerOf(conversation));
 		expect(mocks.terminal).not.toHaveBeenCalled();
+	});
+
+	it("offers its pane's model, effort and permissions in a terminal agent's composer, run on the pane (#2718)", async () => {
+		const pane = {
+			presentation: {
+				loaded: true,
+				hydrationError: false,
+				model: "gpt-5.5",
+				effort: "high",
+				permissionMode: "default",
+				switching: false,
+				error: null,
+				observedModel: null,
+				catalog: { offered: true, status: "idle" },
+				modelOptions: [
+					{ value: "gpt-5.5", label: "GPT-5.5" },
+					{ value: "gpt-5.5-mini", label: "GPT-5.5 mini" },
+				],
+				effortOptions: [{ value: "high", label: "High" }],
+				permissionOptions: [{ value: "default", label: "Default" }],
+			} satisfies AgentLaunchSelectionPresentationV1,
+			run: vi.fn(async () => {}),
+		};
+		// Its pane sits in a Space of this window and publishes its pills.
+		useStore.setState({
+			layouts: {
+				"space-a": {
+					panels: {
+						"pane-d": {
+							contentComponent: "agent",
+							params: { agentRef: { agentId: "d" } },
+						},
+					},
+				},
+			},
+		});
+		const publication = publishAgentSessionLaunchSelection("pane-d", pane);
+		let disposed = false;
+		try {
+			useWorkViewStore.getState().select("d");
+			render(<WorkMain />);
+			const conversation = screen.getByRole("region", {
+				name: t("work.conversation.label"),
+			});
+			await within(conversation).findByText("Fix the flaky test");
+			const model = () =>
+				within(conversation).queryByRole("combobox", {
+					name: t("agents.chat.modelLabel"),
+				}) as HTMLButtonElement | null;
+			expect(model()?.closest("form")).toBe(
+				composerOf(conversation).closest("form"),
+			);
+			expect(model()?.textContent).toContain("GPT-5.5");
+
+			chooseSelectValue(model() as HTMLElement, "gpt-5.5-mini");
+			expect(pane.run).toHaveBeenCalledWith({
+				kind: "select",
+				field: "model",
+				value: "gpt-5.5-mini",
+			});
+
+			// A launch switch the pane runs locks them here too.
+			act(() =>
+				publication.update({
+					...pane,
+					presentation: { ...pane.presentation, switching: true },
+				}),
+			);
+			expect(model()?.disabled).toBe(true);
+
+			// Without its pane in this window, the agent has none here.
+			act(() => {
+				disposed = true;
+				publication.dispose();
+			});
+			expect(model()).toBeNull();
+		} finally {
+			if (!disposed) publication.dispose();
+		}
 	});
 
 	it("sends to a terminal agent at its idle prompt through the Host", async () => {

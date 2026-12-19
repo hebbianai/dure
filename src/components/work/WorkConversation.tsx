@@ -10,6 +10,7 @@ import { useAgentChatSession } from "@/components/agents/chat/useAgentChatSessio
 import { useChatAttachmentTarget } from "@/components/agents/chat/useChatAttachmentTarget";
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
 import { useAgentRuntimeRepair } from "@/components/agents/chat/useAgentRuntimeRepair";
+import type { AgentLaunchSelectionSurface } from "@/lib/agents/agentLaunchSelectionSurface";
 import type { AgentRuntimeRepairStep } from "@/lib/agents/agentRuntimeRepair";
 import { NativeAgentChatComposer } from "@/components/agents/NativeAgentChatComposer";
 import { useNativeAgentResponseState } from "@/components/agents/useAgentDisplayState";
@@ -24,6 +25,7 @@ import { useContinuedConversationNote } from "@/components/sessions/useContinued
 import { StructuredTerminalRecoveryStatus } from "@/components/terminal/structured/StructuredTerminalRecoveryStatus";
 import { Button } from "@/components/ui/button";
 import { useWorkEndedRecovery } from "@/components/work/useWorkEndedRecovery";
+import { useAgentPaneLaunchSelection } from "@/components/workspace/useAgentSessionWindowLaunchSelection";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
 import { nativeAgentChatOwnerKey } from "@/lib/agents/chat/nativeAgentChat";
@@ -148,6 +150,9 @@ function WorkNativeConversation({
 		nativeAgentChatRest({ runtime, state }),
 	);
 	const record = nativeConversationRecord(agent, runtime, state);
+	// The model, effort and permissions of the pane that owns the agent's
+	// runtime, while that pane is in this window: every pick runs there.
+	const launchSelection = useAgentPaneLaunchSelection(paneId);
 	// A signed-out provider takes no prompt: the composer's place says what
 	// holds it, in the words its phone card uses.
 	const held =
@@ -165,6 +170,7 @@ function WorkNativeConversation({
 			chat={chat}
 			held={held}
 			paneId={paneId}
+			launchSelection={launchSelection}
 			onOpenLargeWindow={onOpenLargeWindow}
 		/>
 	) : (
@@ -183,6 +189,7 @@ function WorkNativeTranscript({
 	chat,
 	held,
 	paneId,
+	launchSelection,
 	onOpenLargeWindow,
 }: {
 	agent: Agent;
@@ -192,6 +199,8 @@ function WorkNativeTranscript({
 	/** In the composer's place while the provider takes no prompt. */
 	held?: ReactNode;
 	paneId?: string;
+	/** The launch pills of the agent's pane, which runs every pick. */
+	launchSelection?: AgentLaunchSelectionSurface;
 	onOpenLargeWindow?: () => void;
 }) {
 	const { ownerKey, snapshot, readFailure, livePending } = chat;
@@ -256,6 +265,7 @@ function WorkNativeTranscript({
 					state={state}
 					chat={chat}
 					paneId={paneId}
+					launchSelection={launchSelection}
 					onContinueInTerminal={onOpenLargeWindow}
 				/>
 			) : (

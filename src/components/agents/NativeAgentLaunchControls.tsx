@@ -4,11 +4,12 @@ import type { AgentLaunchSelectionSurface } from "@/lib/agents/agentLaunchSelect
 import type { Agent } from "@/types";
 
 /** A terminal Agent's launch pills (model, effort, permissions), from the
- * surface that owns its launch selection: the pane's own, or its source
- * pane's in a large window. The toolbar shows them over the terminal; under
- * the Conversation the composer shows them in its place, as a Chat Agent's
- * composer does (#2718). A runtime transition the surface runs, or the
- * Agent's own pending account switch, locks them. */
+ * surface that owns its launch selection: the pane's own, or that pane's as
+ * a large window or the Work view sees it. The toolbar shows them over the
+ * terminal; under the Conversation the composer shows them in its place, as a
+ * Chat Agent's composer does (#2718). A runtime transition this surface runs,
+ * a launch switch the owning pane runs, or the Agent's own pending account
+ * switch locks them. */
 export function NativeAgentLaunchControls({
 	agent,
 	surface,
@@ -22,7 +23,11 @@ export function NativeAgentLaunchControls({
 	return (
 		<AgentLaunchSelectionSurfaceControls
 			surface={surface}
-			busy={transitioning || !!agent.pendingCredentialSwitch}
+			busy={
+				transitioning ||
+				surface.presentation.switching ||
+				!!agent.pendingCredentialSwitch
+			}
 			presentation={presentation}
 		/>
 	);
