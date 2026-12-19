@@ -2207,7 +2207,8 @@ mod tests {
                 sequence,
             },
             item: AgentTimelineItemDraftV1 {
-                item_id: dure_app::AgentTimelineItemIdV1::new(format!("started-{sequence}")).unwrap(),
+                item_id: dure_app::AgentTimelineItemIdV1::new(format!("started-{sequence}"))
+                    .unwrap(),
                 turn_id: Some(AgentTurnIdV1::new(turn).unwrap()),
                 client_message_id: Some(AgentClientMessageIdV1::new(client).unwrap()),
                 provider_message_id: Some(AgentProviderMessageIdV1::new(provider).unwrap()),
