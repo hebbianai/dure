@@ -61,12 +61,10 @@ export function useSessionDockTaken(): boolean {
 	return useContext(SessionDockContext)?.taken ?? false;
 }
 
-/** A message about the region's session, on the terminal's own surface with a
- * hairline above it. It takes at most half of the region and scrolls. */
-export function DockedSessionMessage({ children }: { children: ReactNode }) {
+/** On the terminal's own surface with a hairline above it. It takes at most half
+ * of the region and scrolls. */
+function Docked({ children }: { children: ReactNode }) {
 	const dock = useContext(SessionDockContext);
-	const occupy = dock?.occupy;
-	useLayoutEffect(() => occupy?.(), [occupy]);
 	const message = (
 		<div
 			data-slot="session-message"
@@ -77,4 +75,18 @@ export function DockedSessionMessage({ children }: { children: ReactNode }) {
 	);
 	if (!dock) return message;
 	return dock.element && createPortal(message, dock.element);
+}
+
+/** A message about the region's session. */
+export function DockedSessionMessage({ children }: { children: ReactNode }) {
+	const occupy = useContext(SessionDockContext)?.occupy;
+	useLayoutEffect(() => occupy?.(), [occupy]);
+	return <Docked>{children}</Docked>;
+}
+
+/** A line about how a running terminal is shown, in the same place. It doesn't
+ * take the dock: whoever shows it leaves the place to a message about the
+ * session itself. */
+export function DockedTerminalNote({ children }: { children: ReactNode }) {
+	return <Docked>{children}</Docked>;
 }

@@ -702,6 +702,7 @@ impl DegradedViewportFrame {
             rows_from_tail: self.rows_from_tail,
             input_output_timing: None,
             find: None,
+            content_reduced: false,
         };
         let tail = ViewportFrame {
             title: String::new(),
@@ -1372,6 +1373,7 @@ fn build_viewport_frame(
         active_buffer: source.snapshot.active_buffer,
         rows: viewport.rows,
         tables: Some(viewport.tables),
+        content_reduced: viewport.content_reduced,
         cursor,
         input_modes: source.snapshot.input_modes,
         color_overrides: Some(viewport.color_overrides),

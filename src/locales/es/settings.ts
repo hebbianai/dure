@@ -8,7 +8,7 @@ export const settings: Record<string, string> = {
 	"settings.recovery.continueAfterResetDescription": "Si no hay ninguna cuenta permitida disponible y el proveedor indicó cuándo se restablece su límite, el servidor continúa la misma solicitud una vez, unos minutos después del restablecimiento, incluso con Dure cerrado. Si el límite sigue vigente, la conversación te espera.",
 	"settings.recovery.server": "Servidor",
 	"settings.recovery.provider": "Proveedor",
-	"settings.recovery.accounts": "Permitir estas cuentas para la recuperación automática en este servidor.",
+	"settings.recovery.accounts": "Permitir estas cuentas para la recuperación automática en este servidor. Un agente en una cuenta que no marques sigue en esa cuenta.",
 	"settings.recovery.empty": "Añade una cuenta en este servidor para que aparezca aquí.",
 	"agents.recovery.exhausted": "No hay cuentas permitidas disponibles. Elige una cuenta para continuar.",
 	"agents.recovery.heldOtherOrganization": "Las otras cuentas permitidas pertenecen a otra organización, así que esta conversación sigue en {account}. Elige una cuenta para continuar.",

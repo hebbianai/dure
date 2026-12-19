@@ -15,6 +15,7 @@
 use std::panic::{Location, PanicHookInfo};
 use std::time::Duration;
 
+use dure_provider_profile::WriteStep;
 use hmux_local_platform::panic_evidence;
 use serde_json::Value;
 
@@ -241,6 +242,46 @@ log_codes! {
     }
 }
 
+log_codes! {
+    /// Whose account it is.
+    AccountProvider {
+        Codex => "codex",
+        Claude => "claude",
+    }
+
+    /// The step of writing an account's settings files that the disk or the
+    /// folder refused.
+    SettingsStep {
+        Stage => "write_new",
+        Backup => "back_up_old",
+        Keep => "keep_old",
+        Publish => "replace_old",
+        Sync => "sync_folder",
+    }
+}
+
+impl AccountProvider {
+    pub(crate) fn of(provider_id: &str) -> Option<Self> {
+        match provider_id {
+            "codex" => Some(Self::Codex),
+            "claude" => Some(Self::Claude),
+            _ => None,
+        }
+    }
+}
+
+impl From<WriteStep> for SettingsStep {
+    fn from(step: WriteStep) -> Self {
+        match step {
+            WriteStep::Stage => Self::Stage,
+            WriteStep::Backup => Self::Backup,
+            WriteStep::Keep => Self::Keep,
+            WriteStep::Publish => Self::Publish,
+            WriteStep::Sync => Self::Sync,
+        }
+    }
+}
+
 log_events! {
     /// This backend panicked at a place in its code. `message` is there only
     /// when it is a text of the program's own.
@@ -252,6 +293,17 @@ log_events! {
 
     /// A Claude Chat helper is gone that should still run.
     chat_helper_gone(stage: HelperStage, end: HelperEnd, code: Option<SystemCode>);
+
+    /// An account's settings files could not be written again from the
+    /// provider's home, or an old one could not be kept. The agent started
+    /// with the files the account had, as the home's had not changed since
+    /// they were written. With a changed home it is refused, and the person
+    /// told, without a line here.
+    account_settings_not_written(
+        provider: Option<AccountProvider>,
+        step: SettingsStep,
+        code: Option<SystemCode>,
+    );
 
     /// This many events were not written: too many at once, or the disk
     /// refused them.

@@ -11,6 +11,7 @@ import {
 } from "@/lib/agents/registeredLoginAccounts";
 import { t } from "@/lib/i18n";
 import type { BackendLoginRegistry } from "@/lib/agents/backendLoginRegistry";
+import type { RegisteredLoginReading } from "@/lib/usage/registeredLoginUsage";
 import type { AccountProfile, Agent, Provider } from "@/types";
 
 // Which accounts an Agent's account control offers: this computer's, or the
@@ -73,15 +74,43 @@ export function backendAddLoginCommand(
 		: undefined;
 }
 
-/** This computer's accounts of the provider, each under its own ID. */
+/** This computer's accounts of the provider, each under its own ID, with
+ * what this computer's backend observed of its login when its `registry` is
+ * given (`appAccountReadings`). */
 export function appAccountChoices(
 	provider: Provider,
 	accounts: readonly AccountProfile[],
+	registry?: BackendLoginRegistry,
 ): AccountChoices {
-	const choices = supportsAccounts(provider)
+	const own = supportsAccounts(provider)
 		? accounts.filter((account) => account.provider === provider)
 		: [];
+	const readings = registry && appAccountReadings(provider, registry, own);
+	const choices: AccountChoice[] = own.map((account) => {
+		const reading = readings?.get(account.id);
+		return reading ? { ...account, reading } : account;
+	});
 	return { choices, choiceOf: (id) => id };
+}
+
+/** What this computer's backend observed of each of this computer's
+ * accounts of the provider, by account ID: the reading of the login its
+ * `registry` merges the account into. An account the backend has not
+ * registered, or a registry read without observing, gives none. */
+export function appAccountReadings(
+	provider: Provider,
+	registry: BackendLoginRegistry,
+	accounts: readonly AccountProfile[],
+): ReadonlyMap<string, RegisteredLoginReading> {
+	const readings = new Map<string, RegisteredLoginReading>();
+	if (!registry.logins) return readings;
+	const own = accounts.filter((account) => account.provider === provider);
+	const { choices, choiceOf } = registryLoginChoices(provider, registry, own);
+	for (const { id } of own) {
+		const reading = choices.find((choice) => choice.id === choiceOf(id))?.reading;
+		if (reading) readings.set(id, reading);
+	}
+	return readings;
 }
 
 /** A backend's registered logins from its registry snapshot, with what it

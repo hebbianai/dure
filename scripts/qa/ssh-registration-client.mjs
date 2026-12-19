@@ -483,7 +483,7 @@ try {
 				header.writeUInt32BE(payload.length);
 				execFileSync(process.env.DURE_QA_HMUX_CLI, [
 					"--discovery-root", path.join(root, "remote-discovery"),
-					"mobile-gateway", "--allow-create",
+					"mobile-gateway", "--login", "person",
 				], {
 					input: Buffer.concat([header, payload]), timeout: 10_000, maxBuffer: 64 * 1024,
 					env: {

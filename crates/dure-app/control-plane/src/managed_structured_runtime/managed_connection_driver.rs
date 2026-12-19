@@ -505,9 +505,33 @@ pub(super) fn exact_owner_directory(path: &Path) -> Result<PathBuf, Error> {
 }
 
 pub(super) fn exact_directory(path: &Path) -> Result<PathBuf, Error> {
-    let canonical = path.canonicalize().map_err(|_| invalid())?;
+    let canonical = path.canonicalize().map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            // The Chat's folder is gone, so nothing can start there (#2639).
+            super::error(
+                ErrorKind::RequestInvalid,
+                "agent_runtime_workspace_unavailable",
+            )
+        } else {
+            invalid()
+        }
+    })?;
     if !path.is_absolute() || !canonical.is_dir() {
         return Err(invalid());
     }
     Ok(canonical)
+}
+
+#[cfg(test)]
+mod workspace_folder_tests {
+    use super::*;
+
+    /// A Codex launch into a folder that is gone says so (#2639).
+    #[test]
+    fn a_missing_folder_is_a_workspace_unavailable() {
+        let root = tempfile::tempdir().unwrap();
+        let error = exact_directory(&root.path().join("worktree-removed")).unwrap_err();
+        assert_eq!(error.code, "agent_runtime_workspace_unavailable");
+        assert!(exact_directory(root.path()).is_ok());
+    }
 }

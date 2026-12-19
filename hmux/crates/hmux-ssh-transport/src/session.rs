@@ -17,6 +17,7 @@ use crate::error::SshTransportError;
 use crate::route::{
     Destination, HostKey, OpenSsh, ProxyStream, RejectedKey, SavedHost, ShownKey, SshRoute, name_of,
 };
+pub use hmux_client::gateway_invocation::GatewayLogin;
 use russh::client::{Handle, Msg};
 use russh::keys::{
     Algorithm, HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate,
@@ -47,12 +48,15 @@ const HOST_KEY_ALGORITHMS: &[Algorithm] = &[
     Algorithm::Ecdsa {
         curve: russh::keys::ssh_key::EcdsaCurve::NistP521,
     },
+    #[cfg(feature = "rsa")]
     Algorithm::Rsa {
         hash: Some(HashAlg::Sha512),
     },
+    #[cfg(feature = "rsa")]
     Algorithm::Rsa {
         hash: Some(HashAlg::Sha256),
     },
+    #[cfg(feature = "rsa")]
     Algorithm::Rsa { hash: None },
 ];
 
@@ -165,6 +169,49 @@ pub(crate) enum CredentialIdentity {
 }
 
 impl SshAuthentication {
+    /// Whether it is a private key that a passphrase locks, and none is given.
+    #[must_use]
+    pub fn needs_passphrase(&self) -> bool {
+        let Self::PrivateKey {
+            openssh_pem,
+            passphrase: None,
+        } = self
+        else {
+            return false;
+        };
+        // How PEM says it, in the two forms that are not OpenSSH's own.
+        openssh_pem.contains("-----BEGIN ENCRYPTED PRIVATE KEY-----")
+            || openssh_pem.contains("Proc-Type: 4,ENCRYPTED")
+            || PrivateKey::from_openssh(openssh_pem).is_ok_and(|key| key.is_encrypted())
+    }
+
+    /// The type of the key it signs with, as known_hosts writes one, such as
+    /// `ssh-ed25519`. `None` for another method, and for a key this client can't
+    /// read. One without RSA still names an RSA key.
+    #[must_use]
+    pub fn key_type(&self) -> Option<String> {
+        let Self::PrivateKey {
+            openssh_pem,
+            passphrase,
+        } = self
+        else {
+            return None;
+        };
+        if openssh_pem
+            .trim_start()
+            .starts_with("-----BEGIN RSA PRIVATE KEY-----")
+        {
+            return Some("ssh-rsa".to_string());
+        }
+        PrivateKey::from_openssh(openssh_pem)
+            .map(|key| key.algorithm())
+            .or_else(|_| {
+                decode_secret_key(openssh_pem, passphrase.as_deref()).map(|key| key.algorithm())
+            })
+            .ok()
+            .map(|algorithm| key_type_of(algorithm.as_str()).to_string())
+    }
+
     /// Which credential this is. An OpenSSH key keeps its public half in the
     /// clear, so even an encrypted one is read without its passphrase; a key
     /// in another format is decoded for it.
@@ -289,10 +336,16 @@ impl HostKeyPolicy {
     }
 
     /// Asks the host for its keys of these types first
-    /// ([`ask_for_known_types_first`]).
+    /// ([`ask_for_known_types_first`]). Each type counts once, however many keys
+    /// it has ([`Self::tells_saved_machine`]).
     #[must_use]
     pub fn of_types(mut self, known_types: impl IntoIterator<Item = String>) -> Self {
-        self.known_types = known_types.into_iter().collect();
+        self.known_types.clear();
+        for known_type in known_types {
+            if !self.known_types.contains(&known_type) {
+                self.known_types.push(known_type);
+            }
+        }
         self
     }
 
@@ -416,6 +469,64 @@ fn same_known_hosts_file(left: &std::fs::Metadata, right: &std::fs::Metadata) ->
         && left.created().ok() == right.created().ok()
 }
 
+/// How often it is asked whether a connection that is being made is still wanted.
+const STILL_WANTED_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Whether a connection is still wanted. It is asked before anything signs in, the
+/// hosts on the way included, again and again while the connection is made or waited
+/// for, and right before a command starts. What was asked for and given up meanwhile goes no further.
+///
+/// It is asked on the thread that serves the connection, so whoever answers must not
+/// wait for that thread.
+#[derive(Clone, Default)]
+pub struct StillWanted(Option<Arc<dyn Fn() -> bool + Send + Sync>>);
+
+impl StillWanted {
+    #[must_use]
+    pub fn new(wanted: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        Self(Some(Arc::new(wanted)))
+    }
+
+    #[must_use]
+    pub fn says_so(&self) -> bool {
+        self.0.as_ref().is_none_or(|wanted| wanted())
+    }
+
+    pub(crate) fn or_refuse(&self) -> Result<(), SshTransportError> {
+        if self.says_so() {
+            Ok(())
+        } else {
+            Err(SshTransportError::NotWanted)
+        }
+    }
+
+    /// How long to wait, of `left`, before asking again. All of it for one that always
+    /// is wanted.
+    pub(crate) fn step(&self, left: Duration) -> Duration {
+        match self.0 {
+            Some(_) => left.min(STILL_WANTED_INTERVAL),
+            None => left,
+        }
+    }
+
+    /// Answers once the connection is not wanted any more: never for one that always
+    /// is.
+    async fn given_up(&self) {
+        if self.0.is_none() {
+            std::future::pending::<()>().await;
+        }
+        while self.says_so() {
+            tokio::time::sleep(STILL_WANTED_INTERVAL).await;
+        }
+    }
+}
+
+impl fmt::Debug for StillWanted {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("StillWanted(..)")
+    }
+}
+
 /// Everything needed to reach a gateway.
 #[derive(Clone, Debug)]
 pub struct SshExecConfig {
@@ -434,6 +545,30 @@ pub struct SshExecConfig {
     /// `SO_SNDTIMEO` is not: the wait happens before a frame is admitted, so
     /// expiry cannot leave a partial frame on the wire.
     pub write_admission_timeout: Option<Duration>,
+    /// Always, unless whoever asks for the connection may give it up.
+    pub still_wanted: StillWanted,
+    /// Which gateway invocation [`Self::command`] was composed as, so the two
+    /// builders below can each change one half of it.
+    gateway: GatewayRequest,
+}
+
+/// The two halves of a gateway exec command a client chooses.
+#[derive(Clone, Copy, Debug, Default)]
+struct GatewayRequest {
+    controller: bool,
+    opened_for: Option<GatewayLogin>,
+}
+
+impl GatewayRequest {
+    fn command(self) -> String {
+        if let Some(login) = self.opened_for {
+            hmux_client::gateway_invocation::gateway_invocation_for(login, self.controller)
+        } else if self.controller {
+            CONTROLLER_GATEWAY_COMMAND.to_string()
+        } else {
+            DEFAULT_GATEWAY_COMMAND.to_string()
+        }
+    }
 }
 
 /// The gateway command: a first-class Hmux client on the session's machine,
@@ -466,6 +601,8 @@ impl SshExecConfig {
             command: DEFAULT_GATEWAY_COMMAND.to_string(),
             connect_timeout: Duration::from_secs(20),
             write_admission_timeout: None,
+            still_wanted: StillWanted::default(),
+            gateway: GatewayRequest::default(),
         }
     }
 
@@ -475,7 +612,22 @@ impl SshExecConfig {
     /// observer-only; the gateway then returns a typed authorization refusal.
     #[must_use]
     pub fn with_controller_gateway(mut self) -> Self {
-        self.command = CONTROLLER_GATEWAY_COMMAND.to_string();
+        self.gateway.controller = true;
+        self.command = self.gateway.command();
+        self
+    }
+
+    /// Say on the gateway's command line who it is opened for, to a gateway
+    /// that knows how
+    /// ([`hmux_client::gateway_invocation::gateway_invocation_for`]).
+    ///
+    /// For our own programs, which log in as the person: the desktop app and
+    /// the CLI open it for the person, a phone hub for the phone it serves.
+    /// Never for a phone's own key: its key's line says what it may do.
+    #[must_use]
+    pub fn opened_for(mut self, login: GatewayLogin) -> Self {
+        self.gateway.opened_for = Some(login);
+        self.command = self.gateway.command();
         self
     }
 }
@@ -573,7 +725,20 @@ pub(crate) type AuthenticatedSession = Handle<ClientHandler>;
 /// longer than the deadline itself.
 const STOPPED_ROUTE_REPORT: Duration = Duration::from_millis(250);
 
+/// A connection that has signed in, unless it is given up before that. What was begun
+/// for it then ends with it: the `ssh` of a jump host too.
 pub(crate) async fn connect_authenticated(
+    config: &SshExecConfig,
+    deadline: Instant,
+) -> Result<Handle<ClientHandler>, SshTransportError> {
+    tokio::select! {
+        biased;
+        () = config.still_wanted.given_up() => Err(SshTransportError::NotWanted),
+        connected = connect_wanted(config, deadline) => connected,
+    }
+}
+
+async fn connect_wanted(
     config: &SshExecConfig,
     deadline: Instant,
 ) -> Result<Handle<ClientHandler>, SshTransportError> {
@@ -646,6 +811,7 @@ pub(crate) async fn connect_authenticated(
         }
     };
 
+    config.still_wanted.or_refuse()?;
     authenticate(&mut session, config, &destination.user, &target).await?;
     Ok(session)
 }
@@ -776,8 +942,12 @@ async fn open_route(
     let route = config.route.clone();
     let saved = Saved::of(config);
     let limit = deadline.saturating_duration_since(Instant::now());
+    let still_wanted = config.still_wanted.clone();
     tokio::task::spawn_blocking(move || {
         let mut destination = route.resolve(saved.host(), limit)?;
+        // This goes on by itself where the caller gave up, and the way there may sign
+        // in to a jump host.
+        still_wanted.or_refuse()?;
         let proxy = destination.open()?;
         Ok((destination, proxy))
     })
@@ -927,6 +1097,10 @@ async fn start_exec(
     mut channel: russh::Channel<Msg>,
     config: &SshExecConfig,
 ) -> Result<(russh::Channel<Msg>, Vec<ChannelEvent>), SshTransportError> {
+    if let Err(given_up) = config.still_wanted.or_refuse() {
+        let _ = channel.close().await;
+        return Err(given_up);
+    }
     channel
         .exec(true, config.command.as_bytes())
         .await
@@ -1244,17 +1418,53 @@ mod tests {
         );
     }
 
+    /// Who a gateway is opened for is kept whichever ceiling is asked for
+    /// after it, as the attach functions ask for one on a config they were
+    /// given, and the last one said is the one sent.
+    #[test]
+    fn who_a_gateway_is_opened_for_survives_the_controller_ceiling_in_either_order() {
+        use hmux_client::gateway_invocation::gateway_invocation_for;
+        for login in [GatewayLogin::Person, GatewayLogin::Phone] {
+            assert_eq!(
+                config().opened_for(login).command,
+                gateway_invocation_for(login, false)
+            );
+            for composed in [
+                config().opened_for(login).with_controller_gateway(),
+                config().with_controller_gateway().opened_for(login),
+            ] {
+                assert_eq!(composed.command, gateway_invocation_for(login, true));
+            }
+        }
+        assert_eq!(
+            config()
+                .opened_for(GatewayLogin::Person)
+                .opened_for(GatewayLogin::Phone)
+                .command,
+            gateway_invocation_for(GatewayLogin::Phone, false)
+        );
+    }
+
     #[test]
     fn russh_and_openssh_share_one_host_key_preference() {
         let config = client_config(&[]);
         assert_eq!(config.preferred.key.as_ref(), HOST_KEY_ALGORITHMS);
+        let rsa = if cfg!(feature = "rsa") {
+            ",rsa-sha2-512,rsa-sha2-256,ssh-rsa"
+        } else {
+            ""
+        };
         assert_eq!(
             openssh_host_key_algorithms(),
-            "ssh-ed25519,ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,\
-             ecdsa-sha2-nistp521,rsa-sha2-512,rsa-sha2-256,ssh-rsa"
+            format!("ssh-ed25519,ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,ecdsa-sha2-nistp521{rsa}")
+        );
+        assert_eq!(
+            host_key_algorithms_for("ssh-rsa").is_empty(),
+            rsa.is_empty()
         );
     }
 
+    #[cfg(feature = "rsa")]
     #[test]
     fn a_host_is_asked_first_for_the_key_types_it_is_known_by() {
         let asked = |known: &[&str]| {
@@ -1279,6 +1489,20 @@ mod tests {
         );
         // An unfamiliar type changes nothing.
         assert_eq!(asked(&["ssh-future"]), openssh_host_key_algorithms());
+    }
+
+    /// Two keys of one type are a pool of machines, also for a caller that names a
+    /// type for each key: nothing tells which of them a Host was saved with.
+    #[test]
+    fn two_keys_of_one_type_never_tell_the_saved_machine() {
+        let pinned = |pins: [&str; 2], types: [&str; 2]| {
+            HostKeyPolicy::pinned(pins.map(str::to_string)).of_types(types.map(str::to_string))
+        };
+        let pool = pinned(["one", "two"], ["ssh-ed25519", "ssh-ed25519"]);
+        assert!(!pool.tells_saved_machine(None, "two", true));
+        assert!(pool.tells_saved_machine(Some("two"), "two", true));
+        let machine = pinned(["one", "two"], ["ssh-ed25519", "ecdsa-sha2-nistp256"]);
+        assert!(machine.tells_saved_machine(None, "two", true));
     }
 
     #[test]

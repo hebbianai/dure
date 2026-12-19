@@ -48,7 +48,7 @@
 
 use super::catalog::HubCatalogEntry;
 use super::conversation::{BoxRoute, bounded_identifier};
-use super::host::LocalBox;
+use super::host::{LocalBox, StillAsked};
 use super::layout::RemoteHost;
 use super::notice::{Pace, SenderBudgets};
 use super::roundtrip::ROUND_TRIP_DEADLINE;
@@ -125,9 +125,15 @@ pub(crate) struct Pasting {
 pub trait SessionPastes: Send + Sync {
     /// Save `bytes`, a picture of type `kind` already checked, and give it to
     /// the session `target` names: the path the session's program reads it
-    /// by, or why not. A refusal leaves nothing behind.
-    fn paste(&self, target: &PasteTarget, kind: PromptImageType, bytes: &[u8])
-    -> SessionFileResult;
+    /// by, or why not. A refusal leaves nothing behind. `asked` is asked right before
+    /// each of the two.
+    fn paste(
+        &self,
+        target: &PasteTarget,
+        kind: PromptImageType,
+        bytes: &[u8],
+        asked: &StillAsked,
+    ) -> SessionFileResult;
 }
 
 /// This box's sessions, found by their Host.
@@ -148,6 +154,7 @@ impl SessionPastes for LocalPastes {
         target: &PasteTarget,
         kind: PromptImageType,
         bytes: &[u8],
+        asked: &StillAsked,
     ) -> SessionFileResult {
         let catalog = match self.local.catalog() {
             Ok(catalog) => catalog,
@@ -158,7 +165,11 @@ impl SessionPastes for LocalPastes {
                 ));
             }
         };
+        if let Err(gone) = still_pastes(asked) {
+            return route_refusal(&gone);
+        }
         paste::save_and_route(kind, bytes, |paths| {
+            still_pastes(asked)?;
             route(
                 &catalog,
                 &target.workspace_id,
@@ -227,6 +238,16 @@ pub(super) fn receive_file(
     .for_v1()
 }
 
+/// Refuses the paste of a phone that was removed meanwhile, with a route's error. The
+/// answer goes nowhere, and what was saved goes with it.
+fn still_pastes(asked: &StillAsked) -> Result<(), String> {
+    if asked.says_so() {
+        Ok(())
+    } else {
+        Err("session_file_phone_removed".into())
+    }
+}
+
 /// Save an admitted picture for the session `target` names, answered by
 /// `until`.
 fn save(
@@ -237,10 +258,16 @@ fn save(
     bytes: &[u8],
     until: Instant,
 ) -> SessionFileResult {
+    let asked = hub.still_asked();
+    if let Err(gone) = still_pastes(&asked) {
+        return route_refusal(&gone);
+    }
     match destination {
-        Destination::Here(pastes) => pastes.paste(target, kind, bytes),
+        Destination::Here(pastes) => pastes.paste(target, kind, bytes, &asked),
         // A session here reads this computer's path as it is.
-        Destination::HereUnrouted => paste::save_and_route(kind, bytes, Ok),
+        Destination::HereUnrouted => {
+            paste::save_and_route(kind, bytes, |paths| still_pastes(&asked).map(|()| paths))
+        }
         // The box checks and saves it itself (`RemoteBoxes::paste`).
         Destination::Remote(host) => {
             let image = PromptImageHeader {

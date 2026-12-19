@@ -1,5 +1,6 @@
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useMemo } from "react";
 import { create } from "zustand";
+import { useShallow } from "zustand/react/shallow";
 import {
 	createAccountRecoveryClient,
 	type RecoverySettingsSnapshot,
@@ -52,6 +53,13 @@ function entryKey({ profileId, provider, routeAuthority }: Place): string {
 }
 
 const EMPTY: Entry = { loading: false, failed: false, observing: false };
+
+/** Forgets every read, so a test starts with none. */
+export function resetBackendLoginsForTest(): void {
+	useEntries.setState({}, true);
+	latest.clear();
+	inFlight.clear();
+}
 
 function patch(key: string, next: Partial<Entry>) {
 	useEntries.setState((entries) => ({
@@ -145,4 +153,41 @@ export function useBackendLogins(
 		observing: known && (entry?.observing ?? false),
 		retry,
 	};
+}
+
+/**
+ * The registries of several providers on the backend `profileId`, as a page
+ * that lists all of them reads them, by provider: the same entries
+ * `useBackendLogins` reads, each read again when `open` turns on. A provider
+ * is absent until its first read answers.
+ */
+export function useBackendLoginRegistries(
+	profileId: string,
+	providers: readonly Provider[],
+	{ open, observe }: { open: boolean; observe: boolean },
+): ReadonlyMap<Provider, BackendLoginRegistry> {
+	const keys = providers.map((provider) => entryKey({ profileId, provider }));
+	const named = keys.join("\u0001");
+	const registries = useEntries(
+		useShallow((entries) => keys.map((key) => entries[key]?.registry)),
+	);
+	useEffect(() => {
+		for (const provider of providers) {
+			const place = { profileId, provider };
+			if (open || !useEntries.getState()[entryKey(place)]?.registry)
+				void readBackendLogins(place, open && observe);
+		}
+		// The providers are in `named`.
+	}, [named, open, observe]);
+	return useMemo(
+		() =>
+			new Map(
+				providers.flatMap((provider, index) => {
+					const registry = registries[index];
+					return registry ? [[provider, registry] as const] : [];
+				}),
+			),
+		// The providers are in `named`.
+		[named, registries],
+	);
 }

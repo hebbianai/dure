@@ -40,9 +40,11 @@ import { Titled } from "@/components/ui/tooltip";
 import { useOnShown } from "@/components/usage/useOnShown";
 import { useRecentUsage } from "@/components/usage/useRecentUsage";
 import { accountsWithoutAgentRuns } from "@/lib/agents/accountAgentRuns";
+import { appAccountReadings } from "@/lib/agents/agentAccountChoices";
 import { preflightAccountProfileCreation } from "@/lib/agents/accountProfilePreflight";
 import { accountNameTaken, renameAccount } from "@/lib/agents/accountRename";
 import { useAvailableProviders } from "@/lib/agents/agentInstalls";
+import { useBackendLoginRegistries } from "@/lib/agents/backendLoginRegistry";
 import type { CredentialProfileRecovery } from "@/lib/agents/credentialSwitchRecovery";
 import { useLoginIdentity } from "@/lib/agents/loginIdentity";
 import {
@@ -187,13 +189,17 @@ interface AccountLogin {
 	usage: ReactNode;
 	/** Why the usage shown is not current, and what renews it. */
 	usageNote?: { label: string; hint: string };
+	/** Whether a launch on this computer finds the login signed in, as its
+	 * backend observed it; null or absent when that is not known. */
+	signedIn?: boolean | null;
 	onSignIn: () => void;
 }
 
 /** A row's identity line and trailing slot: who its login is signed in as
- *  and the login's usage, or, once the provider holds no login there,
- *  "Signed out" and a sign-in in place of the stale usage and its note. The
- *  active login says what that costs, since new agents start on it. */
+ *  and the login's usage, or, once the provider holds no login there or the
+ *  backend found the one it holds refused, "Signed out" and a sign-in in
+ *  place of the stale usage and its note. The active login says what that
+ *  costs, since new agents start on it. */
 function useAccountLoginParts(
 	{
 		provider,
@@ -202,6 +208,7 @@ function useAccountLoginParts(
 		fallback,
 		usage,
 		usageNote,
+		signedIn,
 		onSignIn,
 	}: AccountLogin,
 	active: boolean,
@@ -213,7 +220,7 @@ function useAccountLoginParts(
 	const identity = useLoginIdentity(provider, account?.dir);
 	const detail =
 		[identity?.email, identity?.plan].filter(Boolean).join(" · ") || fallback;
-	if (identity?.status !== "unauthenticated")
+	if (identity?.status !== "unauthenticated" && signedIn !== false)
 		// Hold the line while the identity loads, so the row does not grow.
 		return {
 			desc: identity ? detail : "\u00a0",
@@ -440,6 +447,22 @@ export function AccountsPage({
 		() => accountsWithoutAgentRuns(registry ?? [], accounts),
 		[registry, accounts],
 	);
+	// What this computer's backend observed of each login when the page
+	// opened, as `dure accounts list` and the Add agent dialog read it.
+	const loginProviders = useMemo(accountProviders, []);
+	const observed = useBackendLoginRegistries("local", loginProviders, {
+		open: true,
+		observe: true,
+	});
+	const readings = useMemo(
+		() =>
+			new Map(
+				[...observed].flatMap(([provider, logins]) => [
+					...appAccountReadings(provider, logins, accounts),
+				]),
+			),
+		[observed, accounts],
+	);
 	// 계정 분리를 지원하는 셋만 보여주면 설치해 둔 나머지 제공업체는 이 화면에
 	// 아예 없는 것처럼 보인다 — 어떤 로그인으로 도는지 여기서 확인할 수 없으니
 	// "인식이 안 된다"로 읽힌다. useAvailableProviders는 core 셋을 항상 포함하고
@@ -521,6 +544,7 @@ export function AccountsPage({
 		name,
 		fallback,
 		...accountUsage(provider, account?.id, account?.dir),
+		signedIn: account && readings.get(account.id)?.signedIn,
 		onSignIn: () => signIn(provider, name, account),
 	});
 

@@ -142,6 +142,7 @@ fn complete_frame() -> ViewportFrame {
         rows_from_tail: Some(0),
         input_output_timing: None,
         find: None,
+        content_reduced: false,
     }
 }
 

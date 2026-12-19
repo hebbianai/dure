@@ -392,6 +392,12 @@ pub use conversation_summary::{
     AgentConversationSummaryV1,
 };
 
+mod skipped_hooks;
+pub use skipped_hooks::{
+    AGENT_HOOKS_SKIPPED_EVIDENCE_KIND_V1, AgentHookSourceV1, AgentSkippedHookReasonV1,
+    AgentSkippedHookV1, AgentSkippedHooksV1,
+};
+
 mod turn_failure_cause;
 pub use turn_failure_cause::{
     AGENT_PROVIDER_ERROR_CODE_V1, AGENT_TURN_FAILURE_CAUSE_EVIDENCE_KIND_V1,
@@ -938,6 +944,14 @@ pub enum AgentTimelineMutationV1 {
     StartSession {
         item: AgentTimelineItemDraftV1,
     },
+    /// Something that stays true until the provider says otherwise. The store
+    /// appends `item`, provider evidence, unless the newest evidence of its
+    /// namespace and kind on the timeline says the same; a timeline without
+    /// any reads as `unsaid`.
+    RecordChange {
+        item: AgentTimelineItemDraftV1,
+        unsaid: Value,
+    },
     AppendText {
         fragment: AgentTimelineTextFragmentV1,
     },
@@ -988,6 +1002,13 @@ impl AgentTimelineMutationV1 {
                         ..
                     } => Ok(()),
                     _ => invalid("startSession.item", "must be a session_ready lifecycle row"),
+                }
+            }
+            Self::RecordChange { item, .. } => {
+                item.validate()?;
+                match item.body {
+                    AgentTimelineItemBodyV1::ProviderEvidence { .. } => Ok(()),
+                    _ => invalid("recordChange.item", "must be provider evidence"),
                 }
             }
             Self::AppendText { fragment } => fragment.validate(),

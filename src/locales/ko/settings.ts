@@ -8,7 +8,7 @@ export const settings: Record<string, string> = {
 	"settings.recovery.continueAfterResetDescription": "허용된 계정이 없고 제공자가 한도 초기화 시각을 알려 준 경우, 서버가 초기화 몇 분 뒤에 같은 요청을 한 번 이어갑니다. Dure 앱을 닫아도 계속됩니다. 그때도 한도가 남아 있으면 대화는 사용자를 기다립니다.",
 	"settings.recovery.server": "서버",
 	"settings.recovery.provider": "제공업체",
-	"settings.recovery.accounts": "이 서버에서 자동 복구에 사용할 계정을 선택하세요.",
+	"settings.recovery.accounts": "이 서버에서 자동 복구에 사용할 계정을 선택하세요. 선택하지 않은 계정의 에이전트는 그 계정에 그대로 남습니다.",
 	"settings.recovery.empty": "이 서버에 계정을 추가하면 여기에 표시됩니다.",
 	"agents.recovery.exhausted": "사용 가능한 허용 계정이 없습니다. 계정을 선택해 계속하세요.",
 	"agents.recovery.heldOtherOrganization": "허용된 다른 계정은 다른 조직 소속이라 이 대화는 {account}에 남아 있습니다. 계속하려면 계정을 선택하세요.",

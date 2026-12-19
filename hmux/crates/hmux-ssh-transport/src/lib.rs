@@ -83,7 +83,7 @@ pub use catalog::{
 };
 pub use catalog::{conversation, session_paste, session_resolution};
 pub use channel::{ChannelEvent, ExecChannelReader, ExecChannelWriter};
-pub use dialer::{SSH_HANDSHAKE, SshExecDialer, SshTransportHalves};
+pub use dialer::{SSH_HANDSHAKE, SshExecDialer, SshTransportHalves, end_connections};
 pub use error::{FailedJumpHost, ForwardRefusal, JumpHostFailure, SshTransportError};
 pub use exec::{SshExecOutput, execute_bounded_over_ssh, execute_bounded_with_input_over_ssh};
 pub use forward::{ForwardDial, ForwardFailure, ForwardTarget, LocalForward};
@@ -95,19 +95,19 @@ pub use managed_broker::{
     reconcile_managed_stop_over_ssh, rehost_managed_over_ssh, stop_managed_over_ssh,
 };
 pub use route::{
-    ConnectCommand, Destination, HostKey, JumpHost, KnownHost, LearnedRoute, Located, NotLocated,
-    OnFile, OpenSsh, OtherHostKey, Place, Presentation, PrintedConfig, ProxyRoute, ProxyStream,
-    RejectedKey, RejectedKeyReport, RouteChange, RouteDigest, RouteProcess, SavedAlias, SavedHost,
-    ShownKey, SshRoute, Untrusted, UntrustedJumpHost, filed_in, forget_known_host_lookups,
-    report_rejected_keys_to, superseded_in_dure, tell_learned_routes_to, trusted_fingerprints,
-    trusted_keys, types_of,
+    AcceptedKeys, AcceptedKeysLock, ConnectCommand, Destination, HostKey, JumpHost, KnownHost,
+    LearnedRoute, Located, NotLocated, OnFile, OpenSsh, OtherHostKey, Place, Presentation,
+    PrintedConfig, ProxyRoute, ProxyStream, RejectedKey, RejectedKeyReport, RouteChange,
+    RouteDigest, RouteProcess, SavedAlias, SavedHost, ShownKey, SshRoute, Untrusted,
+    UntrustedJumpHost, filed_in, forget_known_host_lookups, report_rejected_keys_to,
+    tell_learned_routes_to, trusted_fingerprints, trusted_keys, types_of,
 };
 #[cfg(unix)]
 pub use route::{Joined, Joint, RouteFolders, Stopper, end_routes};
 pub use session::{
-    AcceptedKey, DEFAULT_GATEWAY_COMMAND, HostKeyPolicy, SshAuthentication, SshEndpoint,
-    SshExecConfig, ask_for_known_types_first, host_key_algorithms_for, host_key_type_rank,
-    openssh_host_key_algorithms,
+    AcceptedKey, DEFAULT_GATEWAY_COMMAND, GatewayLogin, HostKeyPolicy, SshAuthentication,
+    SshEndpoint, SshExecConfig, StillWanted, ask_for_known_types_first, host_key_algorithms_for,
+    host_key_type_rank, openssh_host_key_algorithms,
 };
 pub use standalone_create::{RetainedRemoteStandaloneCreation, create_standalone_durably_over_ssh};
 pub use transport::{SshFrameReader, SshFrameWriter, SshInterrupt};

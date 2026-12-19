@@ -11,7 +11,7 @@ use dure_app::{
     AgentInterruptTurnRequestV1, AgentPendingAnswerIntentV1, AgentPendingRequestDraftV1,
     AgentPendingRequestKindV1, AgentPendingRequestV1, AgentPendingSnapshotV1,
     AgentProviderEventCommitV1, AgentProviderEventIdentityV1, AgentProviderMessageIdV1,
-    AgentStartTurnIntentV1, AgentTimelineItemBodyV1, AgentTimelineItemDraftV1,
+    AgentSkippedHooksV1, AgentStartTurnIntentV1, AgentTimelineItemBodyV1, AgentTimelineItemDraftV1,
     AgentTimelineLifecycleStateV1, AgentTimelineLiveTextV1, AgentTimelineMessageRoleV1,
     AgentTimelineMutationV1, AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1,
     AgentTimelineReadV1, AgentTimelineRowV1, AgentTimelineStore, AgentTimelineTextFragmentV1,
@@ -26,7 +26,7 @@ use crate::agent_conversation::{
     AgentConversationService, AgentProviderCommandErrorV1, AgentProviderCommandFuture,
     AgentProviderCommands,
 };
-use crate::codex_app_server_protocol::provider_catalog_from_model_list;
+use crate::codex_app_server_protocol::{provider_catalog_from_model_list, skipped_hooks};
 use crate::json_rpc_socket_client::{
     ConnectionEnd, HandedOverIncoming, JsonRpcSocketClient, JsonRpcSocketClientError,
     JsonRpcSocketIncomingV1,
@@ -50,6 +50,9 @@ use pending::*;
 use projection::*;
 
 const PENDING_RESOLUTION_TIMEOUT: Duration = Duration::from_secs(4);
+/// Codex lists its hooks from its own files. 0.142.5 first asks the account's
+/// server for the settings of a workspace, for up to 10 s.
+const HOOKS_LIST_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone)]
 struct ActiveTurn {
@@ -241,6 +244,8 @@ where
         self.client.detach();
         let mut finished = self.finished.subscribe();
         let _ = finished.wait_for(|finished| *finished).await;
+        // `record_skipped_hooks` writes beside the handler.
+        drop(self.sequence.lock().await);
     }
 
     /// Whether the connection ended because this backend let go of it.
@@ -344,6 +349,59 @@ where
         Ok(())
     }
 
+    /// Records which hooks Codex skips in this conversation because nobody has
+    /// approved them, when that changed. Codex says nothing about them itself
+    /// (observed on 0.142.5 and 0.179.0). One that can't list its hooks, knows
+    /// no approval or doesn't answer leaves the timeline as it is.
+    ///
+    /// Codex decides it as the conversation starts and lists what its settings
+    /// say by now, so only a Codex that just started answers for this
+    /// conversation. Nothing waits for that: the answer may come during the
+    /// first turn.
+    pub(crate) async fn record_skipped_hooks(&self) {
+        let Some(hooks) = self
+            .client
+            .request_if_answered(
+                "hooks/list",
+                json!({ "cwds": [self.workspace] }),
+                HOOKS_LIST_TIMEOUT,
+            )
+            .await
+            .and_then(|response| skipped_hooks(&response))
+        else {
+            return;
+        };
+        let Ok(observed_at_ms) = now_ms() else {
+            return;
+        };
+        let source = json!({ "hooks": hooks, "observedAtMs": observed_at_ms });
+        let item = self.item(
+            "hooks-skipped",
+            hooks.into_body("provider.codex"),
+            None,
+            None,
+            None,
+            observed_at_ms,
+        );
+        let Ok(item) = item else {
+            return;
+        };
+        let unsaid = json!(AgentSkippedHooksV1::default());
+        let mut sequence = self.sequence.lock().await;
+        // Once this backend let go of Codex, the next one writes the timeline.
+        if !self.is_connected() {
+            return;
+        }
+        let _ = self
+            .commit_after(
+                &mut sequence,
+                "hooks/list",
+                &source,
+                vec![AgentTimelineMutationV1::RecordChange { item, unsaid }],
+            )
+            .await;
+    }
+
     pub(crate) async fn establish_thread(
         &self,
         established_at_ms: i64,
@@ -372,6 +430,17 @@ where
         mutations: Vec<AgentTimelineMutationV1>,
     ) -> Result<(), AgentProviderCommandErrorV1> {
         let mut sequence = self.sequence.lock().await;
+        self.commit_after(&mut sequence, method, source, mutations)
+            .await
+    }
+
+    async fn commit_after(
+        &self,
+        sequence: &mut i64,
+        method: &str,
+        source: &Value,
+        mutations: Vec<AgentTimelineMutationV1>,
+    ) -> Result<(), AgentProviderCommandErrorV1> {
         let next_sequence = sequence.checked_add(1).ok_or_else(|| {
             AgentProviderCommandErrorV1::new("codex_timeline_store", "provider sequence overflow")
         })?;
@@ -690,6 +759,21 @@ mod tests {
         JsonRpcSocketIncoming,
         tokio::task::JoinHandle<()>,
     ) {
+        codex_listing_hooks(socket_path, service, binding, Vec::new()).await
+    }
+
+    /// As [`refusing_codex`], but each `hooks/list` gets the next of `lists`.
+    async fn codex_listing_hooks(
+        socket_path: &Path,
+        service: &Arc<AgentConversationService<crate::SqliteDomainStore>>,
+        binding: &AgentInteractionBindingV1,
+        lists: Vec<Value>,
+    ) -> (
+        CodexTimelineBridge<crate::SqliteDomainStore>,
+        JsonRpcSocketIncoming,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let mut lists = lists.into_iter();
         let listener = UnixListener::bind(socket_path).unwrap();
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
@@ -702,10 +786,16 @@ mod tests {
                 let Some(id) = request.get("id") else {
                     continue;
                 };
-                let reply = json!({
-                    "id": id,
-                    "error": { "code": -32601, "message": "method unavailable" },
-                });
+                let listed = (request["method"] == "hooks/list")
+                    .then(|| lists.next())
+                    .flatten();
+                let reply = match listed {
+                    Some(result) => json!({ "id": id, "result": result }),
+                    None => json!({
+                        "id": id,
+                        "error": { "code": -32601, "message": "method unavailable" },
+                    }),
+                };
                 socket
                     .send(Message::Text(reply.to_string().into()))
                     .await
@@ -771,6 +861,98 @@ mod tests {
             2,
             "the same runtime starts its session once"
         );
+    }
+
+    /// The Chat learns which hooks Codex skips each time Codex starts, and the
+    /// timeline keeps it only when it changed (#2614).
+    #[tokio::test]
+    async fn skipped_hooks_are_recorded_when_they_change_and_once_they_are_approved() {
+        let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
+        let hook = |event: &str, source: &str, trust: &str| {
+            json!({
+                "eventName": event, "source": source, "trustStatus": trust, "enabled": true,
+                "sourcePath": "/home/person/private/hooks.json", "command": "/secret/program",
+            })
+        };
+        let list = |hooks: Vec<Value>| json!({ "data": [{ "cwd": "/work", "hooks": hooks, "errors": [] }] });
+        let skipping = list(vec![
+            hook("stop", "project", "untrusted"),
+            hook("sessionStart", "user", "modified"),
+            hook("preToolUse", "user", "trusted"),
+        ]);
+        let approved = list(vec![hook("stop", "project", "trusted")]);
+        let recorded = |page: &dure_app::AgentTimelinePageV1| -> Vec<Value> {
+            page.rows
+                .iter()
+                .filter_map(|row| match &row.item.body {
+                    AgentTimelineItemBodyV1::ProviderEvidence { kind, value, .. }
+                        if kind == dure_app::AGENT_HOOKS_SKIPPED_EVIDENCE_KIND_V1 =>
+                    {
+                        Some(value.clone())
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let skipped = json!({ "count": 2, "hooks": [
+            { "event": "Stop", "source": "project", "reason": "new" },
+            { "event": "SessionStart", "source": "user", "reason": "changed" },
+        ]});
+        let none = json!({ "count": 0, "hooks": [] });
+
+        for (start, (listed, expected)) in [
+            // Nothing to say: no row for a conversation without such a hook.
+            (Some(approved.clone()), vec![]),
+            (Some(skipping.clone()), vec![skipped.clone()]),
+            (Some(skipping.clone()), vec![skipped.clone()]),
+            // A Codex that can't list them says nothing new.
+            (None, vec![skipped.clone()]),
+            (Some(approved), vec![skipped.clone(), none.clone()]),
+            (Some(skipping), vec![skipped.clone(), none, skipped]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (bridge, _incoming, _server) = codex_listing_hooks(
+                &temporary.path().join(format!("{start}.sock")),
+                &service,
+                &binding,
+                listed.into_iter().collect(),
+            )
+            .await;
+            // An attach asks nothing: Codex may run since an earlier backend.
+            let before = recorded(&newest_page(&service, &binding).await);
+            bridge.record_session_ready().await.unwrap();
+            assert_eq!(recorded(&newest_page(&service, &binding).await), before);
+            bridge.record_skipped_hooks().await;
+            assert_eq!(
+                recorded(&newest_page(&service, &binding).await),
+                expected,
+                "start {start}"
+            );
+            // Two rows of the same millisecond would be one to the store.
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    }
+
+    /// A backend that let go of Codex leaves the timeline to the next one,
+    /// also when the answer about the hooks comes late.
+    #[tokio::test]
+    async fn skipped_hooks_are_not_recorded_by_a_backend_that_let_go() {
+        let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
+        let skipping = json!({ "data": [{ "hooks": [
+            { "eventName": "stop", "source": "project", "trustStatus": "untrusted" },
+        ]}]});
+        let (bridge, _incoming, _server) = codex_listing_hooks(
+            &temporary.path().join("left.sock"),
+            &service,
+            &binding,
+            vec![skipping],
+        )
+        .await;
+        bridge.connected.store(false, Ordering::SeqCst);
+        bridge.record_skipped_hooks().await;
+        assert!(newest_page(&service, &binding).await.rows.is_empty());
     }
 
     #[tokio::test]

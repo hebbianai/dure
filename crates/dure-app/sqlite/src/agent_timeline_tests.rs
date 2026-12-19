@@ -670,6 +670,69 @@ async fn a_session_starts_once_while_the_timeline_reads_as_running() {
     ));
 }
 
+/// What stays true until the provider says otherwise is kept when it changed:
+/// beside the newest evidence of its own namespace and kind, whatever else the
+/// timeline holds since.
+#[tokio::test]
+async fn a_change_is_recorded_only_beside_the_newest_evidence_of_its_kind() {
+    let temp_dir = TempDir::new().unwrap();
+    let store = provision(&temp_dir.path().join("domain.sqlite")).await;
+    let change = |sequence, namespace: &str, kind: &str, value: serde_json::Value| {
+        provider_event(
+            sequence,
+            vec![AgentTimelineMutationV1::RecordChange {
+                item: AgentTimelineItemDraftV1 {
+                    item_id: AgentTimelineItemIdV1::new(format!("change-{sequence}")).unwrap(),
+                    turn_id: None,
+                    client_message_id: None,
+                    provider_message_id: None,
+                    body: AgentTimelineItemBodyV1::ProviderEvidence {
+                        namespace: namespace.into(),
+                        kind: kind.into(),
+                        value,
+                    },
+                    created_at_ms: 120 + sequence,
+                },
+                unsaid: serde_json::json!({"count": 0}),
+            }],
+        )
+    };
+    for (sequence, namespace, kind, count, recorded) in [
+        (1, "provider.codex", "hooks_skipped", 0, false),
+        (2, "provider.codex", "hooks_skipped", 2, true),
+        (3, "provider.codex", "other_kind", 1, true),
+        (4, "provider.other", "hooks_skipped", 1, true),
+        (5, "provider.codex", "hooks_skipped", 2, false),
+        (6, "provider.codex", "hooks_skipped", 0, true),
+        (7, "provider.codex", "hooks_skipped", 0, false),
+        (8, "provider.codex", "hooks_skipped", 2, true),
+    ] {
+        let applied = store
+            .apply_agent_provider_event(&change(
+                sequence,
+                namespace,
+                kind,
+                serde_json::json!({"count": count}),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(applied.timeline_changed, recorded, "event {sequence}");
+    }
+
+    let mut not_evidence = change(9, "provider.codex", "hooks_skipped", serde_json::json!({}));
+    let AgentTimelineMutationV1::RecordChange { item, .. } = &mut not_evidence.mutations[0] else {
+        unreachable!()
+    };
+    item.body = AgentTimelineItemBodyV1::Lifecycle {
+        state: AgentTimelineLifecycleStateV1::SessionReady,
+        detail: None,
+    };
+    assert!(matches!(
+        store.apply_agent_provider_event(&not_evidence).await,
+        Err(DomainStoreErrorV1::InvalidRecord { .. })
+    ));
+}
+
 #[tokio::test]
 async fn history_reconciliation_atomically_extends_and_finishes_live_assistant_text() {
     let temp_dir = TempDir::new().unwrap();
