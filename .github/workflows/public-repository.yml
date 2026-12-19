@@ -1,7 +1,7 @@
 name: Public repository
 
-# A throwaway branch's only job (#2149): use a Host's Ports and its localhost
-# links in the published macOS app, on a disposable hosted Mac.
+# A throwaway branch's only job (#2149): boots the Linux Host of the macOS
+# check on a Linux runner, so a mistake in it costs no Mac time.
 on:
   workflow_dispatch:
 
@@ -9,47 +9,25 @@ permissions:
   contents: read
 
 jobs:
-  macos-turn:
-    name: Hosted macOS turn
-    permissions:
-      actions: read
-      contents: read
-      pull-requests: read
-    uses: ./.github/workflows/hosted-macos-turn.yml
-
-  host-ports:
-    name: Host Ports in the native app
-    needs: macos-turn
-    runs-on: macos-15
-    timeout-minutes: 45
+  linux-host:
+    name: Boot the Linux Host
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: |
-            probe-2149
-            .node-version
-          sparse-checkout-cone-mode: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: .node-version
-          package-manager-cache: false
-      - name: Get the app and the Linux Host
+          sparse-checkout: probe-2149
+      - name: Boot it and run the driver's server script on it
         shell: bash
-        timeout-minutes: 15
-        run: bash probe-2149/setup.sh v0.2.147 "$RUNNER_TEMP/qa"
-      - name: Use Ports, the links and the CLI
-        shell: bash
-        timeout-minutes: 25
-        run: node probe-2149/drive.mjs "$RUNNER_TEMP/qa" 2>&1 | tee "$RUNNER_TEMP/qa/drive.log"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: host-ports-evidence
-          path: |
-            ${{ runner.temp }}/qa/shots
-            ${{ runner.temp }}/qa/*.log
-            ${{ runner.temp }}/qa/*.json
-            ${{ runner.temp }}/qa/host/*.log
-          if-no-files-found: warn
-          retention-days: 7
+        run: |
+          work="$RUNNER_TEMP/qa"
+          bash probe-2149/setup.sh v0.2.147 "$work"
+          on_host() { ssh -F /dev/null -i "$work/host/identity" -o UserKnownHostsFile="$work/host/known_hosts" -o BatchMode=yes -p 2222 qa@127.0.0.1 "bash -s"; }
+          node - <<'JS' | on_host
+          const source = require("node:fs").readFileSync("probe-2149/drive.mjs", "utf8");
+          const body = source.match(/const serve = \(\.\.\.ports\) => onHost\(`([\s\S]*?)`\);/)[1];
+          process.stdout.write(body.replaceAll('${ports.join(" ")}', "3000 5173 8000"));
+          JS
+          echo 'for port in 3000 5173 8000; do (exec 3<>/dev/tcp/127.0.0.1/$port) && echo "$port answers"; done; sudo id -u; curl -s http://127.0.0.1:8000/; kill "$(cat ~/run/8000.pid)"; sleep 1; (exec 3<>/dev/tcp/127.0.0.1/8000) 2>/dev/null || echo "8000 stopped"' | on_host
+          ssh-keygen -lf "$work/host/host_key.pub" | cut -d' ' -f1,4

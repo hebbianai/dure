@@ -18,7 +18,13 @@ app() {
 }
 
 host() {
-  HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install --quiet qemu >"$work/brew.log" 2>&1
+  if [ "$(uname -s)" = Darwin ]; then
+    HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install --quiet qemu >"$work/brew.log" 2>&1
+    firmware="$(brew --prefix qemu)/share/qemu/edk2-aarch64-code.fd"
+  else
+    { sudo apt-get update -q && sudo apt-get install -qy qemu-system-arm qemu-efi-aarch64 genisoimage; } >"$work/apt.log" 2>&1
+    firmware=/usr/share/qemu-efi-aarch64/QEMU_EFI.fd
+  fi
   curl -fsSL --retry 3 -o "$work/host/disk.qcow2" \
     https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-arm64.qcow2
   for key in identity host_key; do
@@ -41,11 +47,15 @@ const config = {
 writeFileSync(`${root}/seed/user-data`, `#cloud-config\n${JSON.stringify(config, null, 1)}\n`);
 writeFileSync(`${root}/seed/meta-data`, "instance-id: qa-linux\nlocal-hostname: qa-linux\n");
 EOF
-  hdiutil makehybrid -quiet -iso -joliet -default-volume-name cidata \
-    -o "$work/host/seed.iso" "$work/host/seed"
+  if [ "$(uname -s)" = Darwin ]; then
+    hdiutil makehybrid -quiet -iso -joliet -default-volume-name cidata \
+      -o "$work/host/seed.iso" "$work/host/seed"
+  else
+    genisoimage -quiet -volid cidata -joliet -o "$work/host/seed.iso" "$work/host/seed/user-data" "$work/host/seed/meta-data"
+  fi
   # No hardware acceleration on these runners, so the machine is emulated.
   nohup qemu-system-aarch64 -M virt -accel tcg,thread=multi -cpu cortex-a72 -smp 2 -m 1536 \
-    -bios "$(brew --prefix qemu)/share/qemu/edk2-aarch64-code.fd" \
+    -bios "$firmware" \
     -drive "if=virtio,file=$work/host/disk.qcow2,format=qcow2" \
     -drive "if=virtio,file=$work/host/seed.iso,format=raw,readonly=on" \
     -netdev user,id=net,hostfwd=tcp:127.0.0.1:2222-:22 -device virtio-net-pci,netdev=net \
@@ -67,6 +77,10 @@ EOF
   echo "the Linux Host answered after $(($(date +%s) - started)) s"
 }
 
+if [ "$(uname -s)" != Darwin ]; then
+  host
+  exit
+fi
 swiftc -O -o "$work/gui" "$here/gui.swift" &
 helper=$!
 app >"$work/setup-app.log" 2>&1 &
