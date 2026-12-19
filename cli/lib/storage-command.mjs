@@ -317,8 +317,11 @@ function uncheckedRecord(result) {
   return unchecked.length > 0 ? { unchecked } : {};
 }
 
-function formatReclaimPlan(rows) {
+function formatReclaimPlan(rows, project, backendId) {
   if (rows.length === 0) return "Nothing to reclaim.";
+  const command = dureCommandLine([
+    "storage", "reclaim", ...(project ? ["--project", project] : []), "--backend", backendId, "--yes",
+  ]);
   const total = sum(rows.map((row) => row.checkout.reclaim.sizeBytes ?? 0));
   const width = Math.max(...rows.map((row) => row.label.length));
   return [
@@ -329,7 +332,7 @@ function formatReclaimPlan(rows) {
         (REASON_LABELS[row.checkout.reclaimReason] ?? "no session"),
     ),
     "",
-    "Remove them with dure storage reclaim --yes. Branches and commits are kept.",
+    `Remove them with ${command}. Branches and commits are kept.`,
   ].join("\n");
 }
 
@@ -525,7 +528,10 @@ export async function runStorageCommand(
               })),
               ...uncheckedRecord(inspected),
             })
-          : [formatReclaimPlan(rows), ...uncheckedLines(inspected, backend.profile.id)].join("\n"),
+          : [
+              formatReclaimPlan(rows, parsed.project, backend.profile.id),
+              ...uncheckedLines(inspected, backend.profile.id),
+            ].join("\n"),
       );
       return 0;
     }
