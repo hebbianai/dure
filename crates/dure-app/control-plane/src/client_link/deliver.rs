@@ -24,14 +24,16 @@ use std::time::Duration;
 
 use dure_app::{
     AgentIdV1, CLIENT_LINK_MAX_AGENTS_NAMED_V1, CLIENT_OUTBOX_ENTRY_TTL_MS_V1, ClientLinkConsentV1,
-    ClientLinkDeliveryOutcomeV1, ClientLinkDeliveryV1, ClientLinkScopeV1, ClientOutboxContentV1,
-    ClientOutboxEntryV1, ClientOutboxOutcomeV1, ClientOutboxRecipientV1, DomainStore,
+    ClientLinkDeliveryOutcomeV1, ClientLinkDeliveryV1, ClientLinkRunV1, ClientLinkScopeV1,
+    ClientOutboxContentV1, ClientOutboxEntryV1, ClientOutboxOutcomeV1, ClientOutboxRecipientV1,
+    DomainStore,
 };
 use tokio::time::Instant;
 
 use super::budget::Budgets;
 use super::link::Gate;
 use super::message::{EntryKey, Kind, frame, frame_child_result, remote_sender, waiting_patterns};
+use super::reach::{account_of, profile_ids};
 use crate::ServiceState;
 use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage};
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
@@ -102,14 +104,9 @@ impl Held {
             .map_or(Kind::Message, |entry| Kind::of(entry))
     }
 
-    /// Its key, read over `profile_id`. A relay's is the same over every
-    /// profile that reads its outbox, so it goes to the backend it names once.
+    /// Its key, read over `profile_id`.
     pub(crate) fn key(&self, profile_id: &str) -> EntryKey {
-        if self.relayed_to().is_some() {
-            EntryKey::of_relay(&self.epoch, &self.entry_id)
-        } else {
-            EntryKey::of(profile_id, &self.epoch, &self.entry_id)
-        }
+        EntryKey::of(profile_id, &self.epoch, &self.entry_id)
     }
 
     /// The profile of the backend a relay is for.
@@ -204,25 +201,13 @@ pub(crate) async fn decide(
         };
     }
     let key = held.key(&consent.profile_id);
-    // Read again, after a restart or a report that didn't arrive: what was
-    // decided stands.
-    match state.store.client_link_delivery(key.digest()).await {
-        Ok(Some(decided)) => return Decision::Settle(outcome(decided.outcome)),
-        Ok(None) => {}
-        Err(_) => return retry(None, RETRY),
-    }
-    // Delivered before what became of it was kept: whichever inbox it went
-    // to, it isn't given again.
-    match state
-        .store
-        .client_link_message_exists(&key.interaction_prefix(), &key.input_prefix())
-        .await
-    {
-        Ok(true) => {
-            return keep(state, consent, &key, ClientLinkDeliveryOutcomeV1::Delivered).await;
-        }
-        Ok(false) => {}
-        Err(_) => return retry(None, RETRY),
+    // Two profiles of one backend can each have a link for a moment, while
+    // one of them isn't pinned again yet after an update.
+    let Some(_alone) = state.client_links.decide_alone(key.digest()) else {
+        return retry(None, RETRY);
+    };
+    if let Some(before) = decided_before(state, consent, held, &key).await {
+        return before;
     }
     let Some(entry) = &held.entry else {
         return keep(
@@ -371,6 +356,50 @@ pub(crate) async fn decide(
     decided
 }
 
+/// What became of `held` where it was decided already, as after a restart, a
+/// report that didn't arrive, or a link that moved to another profile of the
+/// backend; or that it waits, where that can't be read now. What was kept
+/// stands. One that was given and whose outcome wasn't kept isn't given
+/// again, whichever inbox it went to: its messages carry the profile they
+/// came over, so each is looked for.
+async fn decided_before(
+    state: &ServiceState,
+    consent: &ClientLinkConsentV1,
+    held: &Held,
+    key: &EntryKey,
+) -> Option<Decision> {
+    let wait = Decision::Wait {
+        recipient: None,
+        until: Instant::now() + RETRY,
+    };
+    let Ok(profiles) = profile_ids(&state.home) else {
+        return Some(wait);
+    };
+    let older = |profile: &String| EntryKey::of_one_profile(profile, &held.epoch, &held.entry_id);
+    for key in std::iter::once(key.clone()).chain(profiles.iter().map(older)) {
+        match state.store.client_link_delivery(key.digest()).await {
+            Ok(Some(kept)) => return Some(Decision::Settle(outcome(kept.outcome))),
+            Ok(None) => {}
+            Err(_) => return Some(wait),
+        }
+    }
+    for given in profiles.iter().flat_map(|id| [held.key(id), older(id)]) {
+        match state
+            .store
+            .client_link_message_exists(&given.interaction_prefix(), &given.input_prefix())
+            .await
+        {
+            Ok(true) => {
+                let delivered = ClientLinkDeliveryOutcomeV1::Delivered;
+                return Some(keep(state, consent, key, delivered).await);
+            }
+            Ok(false) => {}
+            Err(_) => return Some(wait),
+        }
+    }
+    None
+}
+
 /// Reports `held` as not delivered without trying it: its lane already has
 /// as many held as one may, or a newer result of the same Run is held.
 pub(crate) async fn refuse(
@@ -379,6 +408,16 @@ pub(crate) async fn refuse(
     held: &Held,
 ) -> Decision {
     let key = held.key(&consent.profile_id);
+    // Another link may be giving it right now.
+    let Some(_alone) = state.client_links.decide_alone(key.digest()) else {
+        return Decision::Wait {
+            recipient: None,
+            until: Instant::now() + RETRY,
+        };
+    };
+    if let Some(before) = decided_before(state, consent, held, &key).await {
+        return before;
+    }
     keep(
         state,
         consent,
@@ -447,9 +486,9 @@ async fn find(
 }
 
 /// The agent here that started the Run a child's result is for, as this
-/// computer recorded it for this profile and the backend it expects: only
-/// when the result comes from that Run's child and names that agent by
-/// Agent ID, and while that agent runs or can resume. The parent is never
+/// computer recorded it for this profile, or for another of the account its
+/// server proved it is: only when the result comes from that Run's child and
+/// names that agent by Agent ID, and while that agent runs or can resume. The parent is never
 /// looked for by name, so a parent that ended or was replaced, by an agent
 /// of the same name or not, hears nothing.
 async fn recorded_parent(
@@ -458,24 +497,25 @@ async fn recorded_parent(
     entry: &ClientOutboxEntryV1,
     operation_id: &dure_app::OperationIdV1,
 ) -> Result<Recipient, ()> {
-    let Some(run) = state
-        .store
-        .client_link_run(
-            &consent.profile_id,
-            &consent.destination.backend_id,
-            operation_id,
-        )
-        .await
-        .map_err(|_| ())?
-    else {
-        return Ok(Recipient::NotHere);
-    };
-    let fits = entry.sender.agent_id == run.child_agent_id
-        && entry.recipient == ClientOutboxRecipientV1::AgentId(run.parent_agent_id.clone());
-    if !fits {
-        return Ok(Recipient::NotHere);
+    for profile in account_of(&state.home, consent)? {
+        let recorded = state
+            .store
+            .client_link_run(
+                &profile.profile_id,
+                &profile.destination.backend_id,
+                operation_id,
+            )
+            .await
+            .map_err(|_| ())?;
+        let fits = |run: &ClientLinkRunV1| {
+            entry.sender.agent_id == run.child_agent_id
+                && entry.recipient == ClientOutboxRecipientV1::AgentId(run.parent_agent_id.clone())
+        };
+        if let Some(run) = recorded.filter(fits) {
+            return reachable(state, run.parent_agent_id).await;
+        }
     }
-    reachable(state, run.parent_agent_id).await
+    Ok(Recipient::NotHere)
 }
 
 /// The agent the remote names, as this computer finds it: an exact Agent ID
@@ -521,28 +561,42 @@ async fn resolve(
     })
 }
 
-/// `agent_id`, while it runs or can resume and the consent opens it up.
+/// `agent_id`, while it runs or can resume and the consent opens it up: an
+/// agent introduced over any profile of the account its server proved it is.
 async fn reachable_in_scope(
     state: &ServiceState,
     consent: &ClientLinkConsentV1,
     agent_id: AgentIdV1,
 ) -> Result<Recipient, ()> {
-    let in_scope = match consent.scope {
+    if !match consent.scope {
         ClientLinkScopeV1::Any => true,
-        ClientLinkScopeV1::Introduced => state
-            .store
-            .client_link_introduced(
-                &consent.profile_id,
-                &consent.destination.backend_id,
-                &agent_id,
-            )
-            .await
-            .map_err(|_| ())?,
-    };
-    if !in_scope {
+        ClientLinkScopeV1::Introduced => introduced(state, consent, &agent_id).await?,
+    } {
         return Ok(Recipient::NotHere);
     }
     reachable(state, agent_id).await
+}
+
+async fn introduced(
+    state: &ServiceState,
+    consent: &ClientLinkConsentV1,
+    agent_id: &AgentIdV1,
+) -> Result<bool, ()> {
+    for profile in account_of(&state.home, consent)? {
+        if state
+            .store
+            .client_link_introduced(
+                &profile.profile_id,
+                &profile.destination.backend_id,
+                agent_id,
+            )
+            .await
+            .map_err(|_| ())?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// `agent_id`, while it runs or can resume.
