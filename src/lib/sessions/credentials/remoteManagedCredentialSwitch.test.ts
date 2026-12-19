@@ -602,7 +602,9 @@ describe("remote managed credential switch", () => {
 
 		expect(mocks.rehost).toHaveBeenCalledWith(
 			expect.objectContaining({
-				operationId: expect.stringMatching(/^remote_rehost_[0-9a-f]{16}$/),
+				// The seed keeps the empty slots a retired idle guard filled, so an
+				// operation a remote journal already holds keeps its ID.
+				operationId: "remote_rehost_3b398e5b15eb2497",
 				sourceSessionId: "session-source",
 				sourceFence,
 				targetCredentialId: "credential-source",
