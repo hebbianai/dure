@@ -1557,8 +1557,9 @@ impl PhoneHubService {
     /// first, which answers every phone that waits for it. The relay link then
     /// stops and is joined before the lock goes, so the next host's
     /// registration is the relay's route, the team organizations and the
-    /// personal workspace are closed, so the next host can open them, and the alert record and the kept
-    /// layout are written, so the next host reads them.
+    /// personal workspace are closed, so the next host can open them, and
+    /// the alert record and the kept layout are written, so the next host
+    /// reads them.
     pub(crate) async fn shutdown(&self) {
         let Some(mut hosting) = self.hosting.lock().await.take() else {
             return;

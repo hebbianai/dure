@@ -595,6 +595,11 @@ impl MemoryHost {
                         }
                         message.empty(deleted_at_ms, signed);
                     }
+                    for delivery in &mut self.deliveries {
+                        if delivery.conversation == conversation && delivery.seq == seq {
+                            delivery.body.clear();
+                        }
+                    }
                 }
                 Change::PutUpload(upload) => {
                     let key = (upload.conversation.clone(), upload.file.id.clone());

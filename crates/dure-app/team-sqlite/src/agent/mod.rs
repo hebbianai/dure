@@ -91,6 +91,17 @@ pub(crate) fn managers(connection: &Connection, agent: &PrincipalId) -> Found<Ve
     sql::MANAGERS.many(connection, [agent.as_str()], id)
 }
 
+/// Takes away the copies the deliveries of a message keep of its text, as
+/// the message's own goes. The deliveries stay as records.
+pub(crate) fn forget_text(
+    connection: &Connection,
+    conversation: &ResourceId,
+    seq: u64,
+) -> Result<(), StoreError> {
+    let values = params![conversation.as_str(), bound(seq)];
+    sql::FORGET_TEXT.write(connection, values).map(drop)
+}
+
 pub(crate) fn delivery(connection: &Connection, id: &DeliveryId) -> Found<Option<Delivery>> {
     sql::DELIVERY.one(connection, [id.as_str()], read_delivery)
 }

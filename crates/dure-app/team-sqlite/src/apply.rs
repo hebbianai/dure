@@ -274,7 +274,8 @@ impl Writer<'_> {
         }
         let signed = signed.map(row::json).transpose()?;
         let values = params![conversation.as_str(), bound(seq), deleted_at_ms, signed];
-        sql::DELETE_MESSAGE.write_one(self.connection, values)
+        sql::DELETE_MESSAGE.write_one(self.connection, values)?;
+        agent::forget_text(self.connection, conversation, seq)
     }
 
     /// Appends what happened, and drops what no watcher goes on from any more.

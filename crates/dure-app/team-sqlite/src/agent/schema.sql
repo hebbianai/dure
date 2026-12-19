@@ -39,3 +39,5 @@ CREATE TABLE delivery (
 -- What waits to be sent to a backend, oldest first, and to one agent.
 CREATE INDEX delivery_pending ON delivery (home, written) WHERE state = 'pending';
 CREATE INDEX delivery_queued ON delivery (principal) WHERE state = 'pending';
+-- The deliveries made of one message, whose copy of its text goes with it.
+CREATE INDEX delivery_of_message ON delivery (conversation, seq);

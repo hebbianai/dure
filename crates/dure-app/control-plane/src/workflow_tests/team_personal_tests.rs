@@ -145,10 +145,14 @@ async fn the_personal_workspace_is_off_until_its_person_turns_it_on() {
     let unhosted = request(&state, "team.status", json!({ "schemaVersion": 1 })).await;
     assert_eq!(refused(unhosted), "team_not_hosted");
     state.phone_hub.host(Weak::new()).await.unwrap();
-    assert_eq!(
-        status(&state).await,
-        json!({ "schemaVersion": 1, "personal": { "on": false }, "unsaved": false })
-    );
+    let off = status(&state).await;
+    assert_eq!(off["personal"]["on"], false, "{off}");
+    assert_eq!(off["personal"].get("organizationId"), None, "{off}");
+    assert_eq!(off["unsaved"], false);
+    // It says what it offers, on or off: its agents, and no join.
+    let features = off["personal"]["features"].as_array().unwrap();
+    assert!(features.contains(&json!("agents.v1")), "{off}");
+    assert!(!features.contains(&json!("join.v1")), "{off}");
     let read = Query::Conversations {
         after: None,
         limit: 10,
@@ -181,7 +185,9 @@ async fn the_personal_workspace_is_off_until_its_person_turns_it_on() {
         refused(command(&state, None, &post(&conversation, "hi", "c-1")).await),
         "team_personal_off"
     );
-    assert_eq!(status(&state).await["personal"], json!({ "on": false }));
+    let off = status(&state).await;
+    assert_eq!(off["personal"]["on"], false, "{off}");
+    assert_eq!(off["personal"].get("organizationId"), None, "{off}");
 
     let again = switch(&state, true).await;
     assert_eq!(again["personal"]["organizationId"], organization);

@@ -3,7 +3,7 @@
 
 use dure_team::conversation::{Delivery, Visibility};
 use dure_team::host::{Acting, Caller, Command, HostFacts, Reply, Settlement};
-use dure_team::id::{AgentRef, ClientId, HomeId, PrincipalId, ResourceId};
+use dure_team::id::{AgentRef, ClientId, DeliveryId, HomeId, PrincipalId, ResourceId};
 use dure_team::policy::{Attested, Context, PolicyFacts};
 
 use super::support::{Both, NOW, look};
@@ -160,5 +160,26 @@ async fn a_personal_workspace_keeps_its_agents_and_their_deliveries() {
     assert_eq!(agree(&both, &agents).await.len(), 1);
 
     both.reopen().await;
+    assert_eq!(agree(&both, &agents).await.len(), 1);
+
+    // Mina deletes her answer. Neither delivery made of it keeps its text,
+    // the one taken already too, and both stay as records.
+    let delete = Command::Delete {
+        conversation: notes,
+        seq: 2,
+        signed: None,
+    };
+    assert_eq!(both.run(&local(&mina), &delete).await, Ok(Reply::Done));
+    let ids: Vec<DeliveryId> = pending.iter().map(|it| it.id.clone()).collect();
+    let remembered: Vec<Option<String>> = ids
+        .iter()
+        .map(|id| HostFacts::delivery(&both.memory, id).map(|it| it.body))
+        .collect();
+    assert_eq!(remembered, [Some(String::new()), Some(String::new())]);
+    let stored = look(&both.store, move |facts| {
+        let bodies = ids.iter().map(|id| facts.delivery(id).map(|it| it.body));
+        bodies.collect::<Vec<_>>()
+    });
+    assert_eq!(stored.await.expect("looked"), remembered);
     assert_eq!(agree(&both, &agents).await.len(), 1);
 }

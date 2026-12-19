@@ -38,6 +38,8 @@ statements! {
     /// A delivery the rules settle is one they read; one that is not there
     /// is left so, as the in-memory host leaves it.
     SETTLE_DELIVERY = "UPDATE delivery SET state = ?2 WHERE id = ?1";
+    /// The copies of a deleted message's text.
+    FORGET_TEXT = "UPDATE delivery SET body = '' WHERE conversation = ?1 AND seq = ?2";
     DELIVERY = delivery_where!("id = ?1");
     PENDING_DELIVERIES =
         delivery_where!("home = ?1 AND state = 'pending' ORDER BY written LIMIT ?2");

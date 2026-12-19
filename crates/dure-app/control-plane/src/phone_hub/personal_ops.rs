@@ -1,8 +1,10 @@
 //! The local operations on this backend's personal workspace (#2651), the
 //! subsystem's one capability, `team.v1`:
 //!
-//! - `team.status`: whether the workspace is on, and which it is.
-//! - `team.personal_switch`: turns it on or off. Off is never refused.
+//! - `team.status`: whether the workspace is on, which it is, and the
+//!   features it offers by the core's names.
+//! - `team.personal_switch`: turns it on or off. Off is never refused
+//!   while this backend hosts.
 //! - `team.personal_query` and `team.personal_command`: one query or command
 //!   of the core's, as its person's or as one of this backend's agents'.
 //!
@@ -15,8 +17,9 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use dure_app::{AgentIdV1, DomainStore as _};
-use dure_team::host::{Command, Query};
+use dure_team::host::{Command, PERSONAL_FEATURES, Query};
 use dure_team::id::{AgentRef, HomeId};
+use dure_team_sqlite::StoreError;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -51,31 +54,37 @@ pub(crate) async fn dispatch(
         }
         QUERY => {
             let request: QueryRequest = parse(body)?;
-            let (opened, home) = opened(state).await?;
+            let (workspace, opened, home) = opened(state).await?;
             let who = match &request.agent {
                 Some(claim) => Who::Agent(this_backends(state, claim).await?),
                 None => Who::Person {
                     present: BTreeSet::new(),
                 },
             };
-            let asked = opened.ask(&home, who, request.query).await;
+            let asked = match opened.ask(&home, who, request.query).await {
+                Ok(asked) => asked,
+                Err(error) => return Err(failed(&workspace, error).await),
+            };
             Ok(decided(
-                asked.map_err(personal_error)?,
+                asked,
                 |answer| json!({ "schemaVersion": 1, "answer": answer }),
             ))
         }
         COMMAND => {
             let request: CommandRequest = parse(body)?;
-            let (opened, home) = opened(state).await?;
+            let (workspace, opened, home) = opened(state).await?;
             let who = match &request.agent {
                 Some(claim) => Who::Agent(this_backends(state, claim).await?),
                 None => Who::Person {
                     present: present(state, &opened, &home, &request.command).await?,
                 },
             };
-            let ran = opened.run(&home, who, request.command).await;
+            let ran = match opened.run(&home, who, request.command).await {
+                Ok(ran) => ran,
+                Err(error) => return Err(failed(&workspace, error).await),
+            };
             Ok(decided(
-                ran.map_err(personal_error)?,
+                ran,
                 |reply| json!({ "schemaVersion": 1, "reply": reply }),
             ))
         }
@@ -118,7 +127,8 @@ impl PhoneHubService {
 
 /// Whether the workspace is on, and, while it is, which organization it is
 /// and who its person is there. On, it is opened, and founded the first
-/// time.
+/// time. Its features are the core's names of what its host offers: a
+/// client asks for no more, with the workspace on or off.
 async fn status(workspace: &PersonalWorkspace, unsaved: bool) -> Value {
     let mut personal = json!({ "on": false });
     if workspace.on().await {
@@ -133,18 +143,30 @@ async fn status(workspace: &PersonalWorkspace, unsaved: bool) -> Value {
             Err(error) => json!({ "on": true, "unavailable": error.to_string() }),
         };
     }
+    personal["features"] = json!(PERSONAL_FEATURES);
     json!({ "schemaVersion": 1, "personal": personal, "unsaved": unsaved })
 }
 
 /// The workspace, open, and this backend as the home of its agents.
-async fn opened(state: &ServiceState) -> Result<(Opened, HomeId), BackendDispatchError> {
+async fn opened(
+    state: &ServiceState,
+) -> Result<(Arc<PersonalWorkspace>, Opened, HomeId), BackendDispatchError> {
     // The backend's own data scope names it as the home of its agents: it
     // is the one id this backend's data has wherever it runs.
     let home = HomeId::new(state.scope_id.as_str())
         .map_err(|_| BackendDispatchError::from("team_storage_failed: no home id"))?;
     let (workspace, _) = state.phone_hub.personal().await?;
     let opened = workspace.opened().await.map_err(personal_error)?;
-    Ok((opened, home))
+    Ok((workspace, opened, home))
+}
+
+/// What failed, as the caller is told. A store that closed under a request
+/// was closed by its switch, or as this backend stopped hosting.
+async fn failed(workspace: &PersonalWorkspace, error: PersonalError) -> BackendDispatchError {
+    if matches!(error, PersonalError::Store(StoreError::Closed)) && workspace.off().await {
+        return personal_error(PersonalError::Off);
+    }
+    personal_error(error)
 }
 
 /// The agent a request's process says it runs as, when this backend runs
@@ -222,9 +244,7 @@ fn personal_error(error: PersonalError) -> BackendDispatchError {
     match error {
         PersonalError::Off => BackendDispatchError::terminal("team_personal_off")
             .with_message("the personal workspace is off on this backend"),
-        PersonalError::Closed | PersonalError::Store(dure_team_sqlite::StoreError::Closed) => {
-            not_hosted()
-        }
+        PersonalError::Closed | PersonalError::Store(StoreError::Closed) => not_hosted(),
         PersonalError::Unavailable(why) => {
             BackendDispatchError::from(format!("team_personal_unavailable: {why}"))
         }

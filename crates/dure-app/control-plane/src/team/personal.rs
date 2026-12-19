@@ -26,6 +26,7 @@ use dure_team::host::{
 };
 use dure_team::id::{AgentRef, HomeId, OrgId, PrincipalId};
 use dure_team::policy::{Attested, Context};
+use dure_team::principal::OrganizationKind;
 use dure_team_sqlite::{Ports, StoreError, TeamStore};
 
 use super::cursor::{CursorKey, SealedCursors};
@@ -126,6 +127,12 @@ impl PersonalWorkspace {
     /// Whether its switch is on.
     pub(crate) async fn on(&self) -> bool {
         matches!(*self.state.lock().await, Kept::On(_))
+    }
+
+    /// Whether its switch is off, as against this backend no longer
+    /// hosting.
+    pub(crate) async fn off(&self) -> bool {
+        matches!(*self.state.lock().await, Kept::Off)
     }
 
     /// Turns it on or off. Off lets go of its file; what it holds stays.
@@ -288,7 +295,7 @@ impl PersonalWorkspace {
 }
 
 impl Opened {
-    /// Answers a query of `from`.
+    /// Answers a query of `who`.
     pub(crate) async fn ask(
         &self,
         home: &HomeId,
@@ -310,7 +317,7 @@ impl Opened {
         })
     }
 
-    /// Carries out a command of `from`: an agent's as it leaves this
+    /// Carries out a command of `who`: an agent's as it leaves this
     /// backend, the person's with what this backend knows of its agents
     /// filled in. A command only a backend sends on its own is never taken
     /// from either.
@@ -363,7 +370,7 @@ impl Opened {
         Ok(Decided::Done(reply))
     }
 
-    /// How a request of `from` reaches the rules: as the person, on this
+    /// How a request of `who` reaches the rules: as the person, on this
     /// backend; or as one of its agents, which says neither who it is there
     /// nor which request it works on.
     async fn caller(
@@ -525,11 +532,19 @@ impl HomeFacts for Home<'_> {
     }
 }
 
-/// Its one person, as its charter names them.
+/// Its one person, as its charter names them. A store kept in its place
+/// that is not of the personal kind, such as a team organization's moved
+/// there, is not served as it: a team organization lets in others.
 async fn person(store: &TeamStore) -> Result<PrincipalId, PersonalError> {
-    look(store, |facts| facts.charter().map(|charter| charter.root))
-        .await?
-        .ok_or_else(|| PersonalError::Unavailable("it holds no charter".to_string()))
+    match look(store, |facts| facts.charter()).await? {
+        Some(charter) if charter.kind == OrganizationKind::Personal => Ok(charter.root),
+        Some(_) => Err(PersonalError::Unavailable(
+            "the organization kept there is not a personal one".to_string(),
+        )),
+        None => Err(PersonalError::Unavailable(
+            "it holds no charter".to_string(),
+        )),
+    }
 }
 
 async fn look<T: Send + 'static>(
