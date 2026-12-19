@@ -331,15 +331,20 @@ fn a_hung_owner_is_ended_by_the_process_shown_while_activations_keep_retrying() 
         // here, because the activation holds it itself across the switch.
         let watched = scope.spawn(|| {
             let mut switched = false;
-            while !done.load(Ordering::Relaxed) {
+            loop {
+                // Once more after the end, or it could miss a switch that
+                // only the loop below saw.
+                let last = done.load(Ordering::SeqCst);
                 let current = read_descriptor(root).generation;
                 if current != owner.generation {
                     switched = true;
                     assert!(exited(owner.process_id), "the old backend still runs");
                 }
+                if last {
+                    break switched;
+                }
                 thread::sleep(Duration::from_millis(1));
             }
-            switched
         });
         // Asked for twice at the same moment, as by a second press or by the
         // app and a terminal: one acts, and the other says that it didn't.
@@ -361,7 +366,7 @@ fn a_hung_owner_is_ended_by_the_process_shown_while_activations_keep_retrying() 
         while read_descriptor(root).generation == owner.generation && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(50));
         }
-        done.store(true, Ordering::Relaxed);
+        done.store(true, Ordering::SeqCst);
         assert!(watched.join().unwrap(), "no retry finished the switch");
         ended
     });
