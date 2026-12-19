@@ -42,6 +42,16 @@ export interface PendingPermissionPresentation {
   allowScope?: "turn";
 }
 
+/** A connector to reconnect, and the page it is done on. */
+export interface PendingReconnectPresentation {
+  connector: string;
+  /** Where a browser goes, as the person is shown it. */
+  host: string;
+  url: string;
+  /** Why it is needed, in the provider's words. */
+  message?: string;
+}
+
 export type PendingQuestionSelections = Record<number, ReadonlySet<number>>;
 export type PendingQuestionOtherAnswers = Record<number, string>;
 
@@ -49,6 +59,7 @@ export function parsePendingPermissionPresentation(payload: unknown): PendingPer
 export function permissionFilesText(files: PendingPermissionFiles): string;
 export function isPendingPlanApproval(payload: unknown): boolean;
 export function parsePendingQuestions(payload: unknown): PendingQuestionPresentation[] | undefined;
+export function parsePendingReconnect(payload: unknown): PendingReconnectPresentation | undefined;
 export function buildPendingQuestionAnswers(
   questions: readonly PendingQuestionPresentation[],
   selections: PendingQuestionSelections,
@@ -58,6 +69,9 @@ export function buildPendingQuestionAnswers(
 export interface PendingAnswerPresentation {
   decision?: "allow" | "deny";
   permission?: PendingPermissionPresentation;
+  /** The connector it was about; allowing is the person's word that they
+   * reconnected it. */
+  reconnect?: string;
   questions: { question: string; answer: string | null }[];
 }
 export function presentPendingAnswer(request: { kind: "permission" | "question"; payload: unknown }, answer: unknown): PendingAnswerPresentation;

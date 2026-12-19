@@ -99,6 +99,18 @@ describe("agent transcript policy", () => {
     }
   });
 
+  it("exports which connector an answer was about", async () => {
+    const transcript = await collectAgentTranscript({ agentId: "agent-1", providerId: "codex",
+      interactionSessionId: "interaction-1", entryLimit: null,
+      readPage: async () => page([row(1, { type: "pending_answer", idempotency_key: "answer-1",
+        request: { request: { kind: "question", payload: {
+          reconnect: { connector: "GitHub", url: "https://chatgpt.com/apps/github/connector_1" },
+        } } }, answer: { decision: "allow" },
+      })]),
+    });
+    expect(transcript.entries[0].text).toBe("allow\n\nReconnect GitHub");
+  });
+
   it("resolves the same exact native conversation source for UI and CLI", () => {
     const agent = {
       id: "agent-native",

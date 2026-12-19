@@ -164,7 +164,7 @@ function transcriptEntry(row, epoch) {
       }
       const presentation = presentPendingAnswer(request, body.answer);
       const files = presentation.permission?.files;
-      const text = [presentation.decision, presentation.permission?.title, presentation.permission?.description,
+      const text = [presentation.decision, presentation.reconnect && `Reconnect ${presentation.reconnect}`, presentation.permission?.title, presentation.permission?.description,
         files && permissionFilesText(files),
         ...presentation.questions.map(({ question, answer }) => `${question}\n${answer ?? "[hidden]"}`),
       ].filter(Boolean).join("\n\n");

@@ -94,6 +94,27 @@ export function parsePendingQuestions(payload) {
   return questions;
 }
 
+/** A web page that may be opened for the person: one on `https`, without a
+ * name or password, which can make an address look like another host's. */
+function webPage(value) {
+  let page;
+  try { page = new URL(nonEmptyText(value) ?? ""); } catch { return undefined; }
+  return page.protocol === "https:" && !page.username && !page.password ? page : undefined;
+}
+
+/** A connector that the provider asks the person to reconnect on a page of
+ * its own. The address comes from outside Dure: show `host`, which is where a
+ * browser goes, and open `url` only when the person asks to. */
+export function parsePendingReconnect(payload) {
+  const request = record(payload);
+  const reconnect = record(request?.reconnect);
+  const connector = nonEmptyText(reconnect?.connector);
+  const page = webPage(reconnect?.url);
+  if (!connector || !page) return undefined;
+  const message = nonEmptyText(record(request.presentation)?.description);
+  return { connector, host: page.host, url: page.href, ...(message ? { message } : {}) };
+}
+
 export function buildPendingQuestionAnswers(questions, selections, otherAnswers) {
   const answers = [];
   for (const [index, question] of questions.entries()) {
@@ -114,8 +135,10 @@ export function presentPendingAnswer(request, answer) {
   const decision = ["allow", "deny"].includes(value?.decision) ? value.decision : undefined;
   const questions = request.kind === "question" ? parsePendingQuestions(request.payload) ?? [] : [];
   const answers = record(value?.answers);
+  const reconnect = request.kind === "question" ? parsePendingReconnect(request.payload)?.connector : undefined;
   return {
     ...(decision ? { decision } : {}),
+    ...(reconnect ? { reconnect } : {}),
     ...(request.kind === "permission" ? { permission: parsePendingPermissionPresentation(request.payload) } : {}),
     questions: questions.flatMap((question) => typeof answers?.[question.id] === "string" ? [{
       question: question.question,

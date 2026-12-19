@@ -1,4 +1,4 @@
-import { buildPendingQuestionAnswers, isPendingPlanApproval, parsePendingPermissionPresentation, parsePendingQuestions, permissionFilesText } from "../contracts/agent-pending-presentation.mjs";
+import { buildPendingQuestionAnswers, isPendingPlanApproval, parsePendingPermissionPresentation, parsePendingQuestions, parsePendingReconnect, permissionFilesText } from "../contracts/agent-pending-presentation.mjs";
 
 const plain = (text, limit) => ({ type: "plain_text", text: limit ? Array.from(text).slice(0, limit).join("") : text });
 const sections = (text, expand = false) => {
@@ -40,8 +40,15 @@ function allowLabel({ permission, plan }) {
   return permission.allowScope === "turn" ? "Allow for this turn" : "Allow once";
 }
 
+/** The page is opened from Dure: Slack itself fetches the addresses in a message. */
+const reconnectText = ({ connector, message }) =>
+  drawn([`Reconnect ${connector}`, message, "Open this conversation in Dure to reconnect it."].filter(Boolean).join("\n\n"));
+
 export function pendingPresentation(request) {
-  if (request.kind === "question") return { kind: request.kind, questions: parsePendingQuestions(request.payload) };
+  if (request.kind === "question") {
+    const reconnect = parsePendingReconnect(request.payload);
+    return { kind: request.kind, questions: parsePendingQuestions(request.payload), ...(reconnect ? { reconnect } : {}) };
+  }
   const { input, presentation } = request.payload ?? {};
   const permission = parsePendingPermissionPresentation(request.payload);
   // The input says it already.
@@ -58,12 +65,13 @@ export function canAnswerQuestions(presentation) {
 export function pendingMessage(entry, attempts) {
   const { presentation, key } = entry;
   const isPermission = presentation.kind === "permission";
-  const { permission, questions } = presentation;
+  const { permission, questions, reconnect } = presentation;
   let body;
   if (isPermission) {
     const characters = Array.from(permissionText(presentation));
     body = characters.length > MAX_REQUEST_CHARACTERS ? `${characters.slice(0, MAX_REQUEST_CHARACTERS).join("")}…` : characters.join("");
-  } else {
+  } else if (reconnect) body = reconnectText(reconnect);
+  else {
     body = questions?.map((question) => [question.question, ...question.options.map((option) =>
       `• ${option.label}${option.description ? ` — ${option.description}` : ""}`)].join("\n")).join("\n\n") ??
       "Dure could not display this question.";
@@ -74,7 +82,8 @@ export function pendingMessage(entry, attempts) {
   if (entry.completion) {
     const actor = delivered ? delivered.message.userName ?? delivered.message.userId : undefined;
     const answer = entry.completion.answer;
-    if (answer.decision) {
+    if (reconnect && answer.decision === "allow") status.push(drawn(`${reconnect.connector} was reconnected.`));
+    else if (answer.decision) {
       const decision = answer.decision === "allow" ? "allowed" : "declined";
       status.push(actor ? `${actor} ${decision} this request.` : `This request was ${decision}.`);
     }
