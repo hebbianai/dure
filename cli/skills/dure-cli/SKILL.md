@@ -226,7 +226,10 @@ commands. The apply/retry command pins the Agent, current mode, source revision,
 account generation and request key. After response loss, inspect status before
 retrying that command; do not repeat the name-based command with a new key.
 The backend protects busy turns and unsubmitted input. A switch does not resend
-failed work or enable automatic switching. A busy refusal is `refused`: nothing
+failed work or enable automatic switching. When the Agent's last turn failed, for
+example at a usage limit, the preview and the result say so
+(`accountSwitch.lastTurnFailure.reason`) and print the `dure send` that continues it;
+the Agent stays idle until you send it. A busy refusal is `refused`: nothing
 changed, and `error.reasonCode` says why (`agent_working`, `agent_background_work`,
 `agent_attention_required`, `controller_input_pending`). For Claude,
 `error.backgroundWork` lists the background shells, monitors, subagents and

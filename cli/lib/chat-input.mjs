@@ -59,6 +59,22 @@ function validBinding(binding, agentId) {
     isDureDomainIdV1(binding.runtime.runtimeGeneration) && isDureDomainIdV1(binding.runtime.providerEpoch);
 }
 
+/** `agentId`'s conversation binding, or undefined when its backend has none.
+ * `call` is a conversationRequest, as in readConversationTail. */
+export async function inspectConversation(call, agentId) {
+  const binding = (await call(INSPECT, { schemaVersion: 1, agentId }))?.binding;
+  return validBinding(binding, agentId) ? binding : undefined;
+}
+
+/** The newest page of a conversation, with its running turn and its latest
+ * failure, or undefined when the conversation was replaced as it was read. */
+export async function readConversationTail(call, interactionSessionId) {
+  const read = (await call(READ, {
+    schemaVersion: 1, interactionSessionId, direction: "tail", limit: 1,
+  }, READ_CAPABILITY))?.read;
+  return read?.type === "page" && record(read.page) ? read.page : undefined;
+}
+
 /** What the backend's receipt for one input says became of it: the
  * provider's reason when it refused the input, and the client message ID
  * the conversation keeps it under when it took it. */
@@ -106,8 +122,8 @@ export async function sendChatInput({
         "Nothing was sent.", { cause: error });
     }
   };
-  const binding = (await read(INSPECT, { schemaVersion: 1, agentId }))?.binding;
-  if (!validBinding(binding, agentId)) {
+  const binding = await inspectConversation(read, agentId);
+  if (!binding) {
     throw new SendFailure("chat_conversation_unavailable",
       `${agentId} has no chat conversation on this backend. Nothing was sent.`);
   }
@@ -175,15 +191,13 @@ export async function sendChatInput({
   };
   let outcome = await kept(ids.direct);
   if (!outcome) {
-    const tail = (await read(READ, {
-      schemaVersion: 1, interactionSessionId, direction: "tail", limit: 1,
-    }, READ_CAPABILITY))?.read;
-    if (tail?.type !== "page" || !record(tail.page)) {
+    const tail = await readConversationTail(read, interactionSessionId);
+    if (!tail) {
       throw new SendFailure("chat_conversation_unavailable",
         `The conversation of ${agentId} changed while it was read. Nothing was sent; send again.`);
     }
-    await beforeWrite({ interactionSessionId, cursor: tail.page.finalCursor, activeTurn: tail.page.activeTurn ?? null });
-    const activeTurnId = tail.page.activeTurn?.turnId;
+    await beforeWrite({ interactionSessionId, cursor: tail.finalCursor, activeTurn: tail.activeTurn ?? null });
+    const activeTurnId = tail.activeTurn?.turnId;
     outcome = isDureDomainIdV1(activeTurnId)
       ? await write(STEER_TURN, activeTurnId, ids.direct, "turn")
       : await write(START_TURN, ids.direct.turnId, ids.direct, "turn");
