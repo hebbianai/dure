@@ -216,6 +216,7 @@ export function BackendRemoveDialog({
 			{read ? (
 				<PlanAndConfirm
 					name={name}
+					isHost={hostId !== undefined}
 					plan={read.plan}
 					onClose={onClose}
 					onConfirm={() => {
@@ -303,11 +304,14 @@ function RemoveFrame({
 /** The plan in words, and its one confirmation. */
 function PlanAndConfirm({
 	name,
+	isHost,
 	plan,
 	onClose,
 	onConfirm,
 }: {
 	name: string;
+	/** Whether `name` is a Host registered here, which stays. */
+	isHost: boolean;
 	plan: BackendRemovalPlan;
 	onClose: () => void;
 	onConfirm: () => void;
@@ -355,11 +359,20 @@ function PlanAndConfirm({
 						<Part label={t("settings.backends.remove.keep.label")}>
 							<WorktreesKept worktrees={plan.keeps.worktrees} kept={kept} />
 							<p>
-								<KeepWhole
-									text={t("settings.backends.remove.keep.text", { host: name })}
-									name={name}
-									className={SERVER}
-								/>
+								{t("settings.backends.remove.keep.text")}
+								{/* Without a Host here, nothing of it stays in Dure. */}
+								{isHost && (
+									<>
+										{" "}
+										<KeepWhole
+											text={t("settings.backends.remove.keep.host", {
+												host: name,
+											})}
+											name={name}
+											className={SERVER}
+										/>
+									</>
+								)}
 							</p>
 							{(
 								[

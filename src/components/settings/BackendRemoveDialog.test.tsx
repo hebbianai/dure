@@ -209,8 +209,30 @@ describe("the dialog that removes a backend", () => {
 			`${t("settings.backends.remove.keep.unchecked")}~/work/docs`,
 		);
 		expect(rest.textContent).toBe(
-			t("settings.backends.remove.keep.text", { host: "build-box" }),
+			`${t("settings.backends.remove.keep.text")} ${t("settings.backends.remove.keep.host", { host: "build-box" })}`,
 		);
+	});
+
+	it("says that nothing stays in Dure where the server is no Host here", async () => {
+		open([read()]);
+		await waitFor(() => expect(button(CONFIRM).disabled).toBe(false));
+		expect(kept().textContent).toContain("build-box");
+		cleanup();
+		render(
+			<BackendRemoveDialog
+				name="build-box"
+				profileId="build"
+				hostId={undefined}
+				version={null}
+				removal={{ readPlan: async () => read(), remove: vi.fn(), forget: vi.fn() }}
+				agentName={() => undefined}
+				onUpdate={() => {}}
+				onForget={() => {}}
+				onClose={() => {}}
+			/>,
+		);
+		await waitFor(() => expect(button(CONFIRM).disabled).toBe(false));
+		expect(kept().textContent).toBe(t("settings.backends.remove.keep.text"));
 	});
 
 	it("says when it couldn't look for uncommitted work, and nothing when there is none", async () => {
@@ -220,7 +242,7 @@ describe("the dialog that removes a backend", () => {
 		open([read()]);
 		await waitFor(() => expect(button(CONFIRM).disabled).toBe(false));
 		expect(kept().textContent).toBe(
-			t("settings.backends.remove.keep.text", { host: "build-box" }),
+			`${t("settings.backends.remove.keep.text")} ${t("settings.backends.remove.keep.host", { host: "build-box" })}`,
 		);
 	});
 
