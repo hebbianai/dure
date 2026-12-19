@@ -51,6 +51,7 @@ import {
 	type RepoBranchState,
 } from "@/lib/agents/repoBranchLoad";
 import { t } from "@/lib/i18n";
+import { watchStartDownload } from "@/lib/agents/quickDispatch/startWait";
 import { probeSetupCommand, setupShellCommand } from "@/lib/agents/setupRun";
 import { listDir, listRemoteDir } from "@/lib/ipc";
 import { supportsDureProviderCredentialSpawn } from "@/lib/ipc/dureProviderCredentialProfile";
@@ -126,6 +127,7 @@ export interface QuickDispatchRunDependencies {
 	resolvePaneTarget: () => CanonicalRunPaneTarget | null;
 	/** Null when the app starts the agent itself, with `runRemote`. */
 	prepareCanonical: typeof prepareCanonicalAddAgentRun;
+	watchDownload: typeof watchStartDownload;
 	/** Returns who the first attempt found starts the agent. */
 	claimStart: (
 		intentId: string,
@@ -209,6 +211,7 @@ const defaultDependencies: QuickDispatchRunDependencies = {
 	},
 	resolvePaneTarget: resolveActiveSpacePaneTarget,
 	prepareCanonical: prepareCanonicalAddAgentRun,
+	watchDownload: watchStartDownload,
 	claimStart: claimQuickDispatchStart,
 	runPreparedCanonical: runPreparedCanonicalAddAgentPresenting,
 	runRemote: runRemoteQuickDispatch,
@@ -257,6 +260,7 @@ async function runIntent(
 	intent: QuickDispatchIntentV1,
 	deps: QuickDispatchRunDependencies,
 ): Promise<void> {
+	let unwatch: (() => void) | undefined;
 	try {
 		const state = deps.readState();
 		const project = state.projects.find(
@@ -419,6 +423,8 @@ async function runIntent(
 						await deps.runRemote(runPolicy, paneTarget, intent.remoteTarget!)
 					).id;
 				} else if (prepared) {
+					// One watch for all tries: they ask about the same start.
+					unwatch ??= deps.watchDownload(intent.intentId, prepared.routeAuthority);
 					spawnedAgentId = (
 						await deps.runPreparedCanonical(prepared, paneTarget)
 					).run?.agentId;
@@ -472,6 +478,8 @@ async function runIntent(
 				journalCause,
 			);
 		}
+	} finally {
+		unwatch?.();
 	}
 }
 

@@ -45,6 +45,7 @@ function makeDeps() {
 	return {
 		inTurn: (_intentId: string, work: () => Promise<void>) => work(),
 		pending: (one: QuickDispatchIntentV1): QuickDispatchIntentV1 | undefined => one,
+		watchDownload: vi.fn(() => vi.fn()),
 		// Typed so a test can reassign it with real accounts or uiPrefs.
 		readState: (): ReturnType<QuickDispatchRunDependencies["readState"]> => ({
 			projects: [project],
@@ -763,6 +764,28 @@ describe("runQuickDispatch", () => {
 				doNotReplay: true,
 			}),
 		);
+	});
+});
+
+describe("what a start downloads", () => {
+	it("is asked for by one watch over all tries, which ends with the start", async () => {
+		const deps = makeDeps();
+		const unwatch = vi.fn();
+		deps.watchDownload.mockReturnValue(unwatch);
+		deps.runCanonical.mockRejectedValueOnce(
+			Object.assign(new Error("backend request deadline exceeded"), { code: "backend_request_deadline_exceeded" }),
+		);
+		deps.runCanonical.mockImplementationOnce(async () => {
+			expect(unwatch).not.toHaveBeenCalled();
+			return {};
+		});
+
+		await runQuickDispatch(intent, deps as never);
+
+		expect(deps.runCanonical).toHaveBeenCalledTimes(2);
+		expect(deps.watchDownload).toHaveBeenCalledTimes(1);
+		expect(deps.watchDownload.mock.calls[0]).toContain(intent.intentId);
+		expect(unwatch).toHaveBeenCalledTimes(1);
 	});
 });
 

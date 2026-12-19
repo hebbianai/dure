@@ -16,6 +16,7 @@ use crate::claude_structured_runtime::{
 use crate::hmux_session_inspection::AgentActivityEvidence;
 use dure_app_sqlite::SqliteDomainStore;
 use hmux_client::{ProviderStateEnvironment, SessionDescriptor};
+use serde::Serialize;
 
 /// Names the Dure Agent a Chat agent's own tool processes run for, so a
 /// `dure run` started from one of its tool shells can record that Agent as
@@ -186,6 +187,23 @@ pub(crate) fn replacement_target_conversation_matches(
 
 /// Provider-private process ownership behind the provider-neutral spawn,
 /// inspect, and runtime-transition journals.
+/// What a Chat on this runtime waits for before its provider can run. The
+/// numbers are only for showing: nobody decides anything by them.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub(crate) enum StructuredProviderWaitV1 {
+    /// Claude's chat runtime is downloaded, once on each computer.
+    ClaudeChatRuntime {
+        received_bytes: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        total_bytes: Option<u64>,
+    },
+}
+
 pub(crate) trait StructuredProviderRuntime: Send + Sync {
     /// Marks the backend as ending: from then on a provider whose
     /// connection ends is left to the next backend rather than stopped
@@ -212,6 +230,12 @@ pub(crate) trait StructuredProviderRuntime: Send + Sync {
     /// backend pins it apart from the installed CLI that answers
     /// `provider_catalog.read`. `None` when it runs that CLI or cannot say.
     fn runtime_version(&self) -> Option<&str> {
+        None
+    }
+
+    /// What its Chats wait for now, all alike. `None` when it is nothing the
+    /// runtime can tell.
+    fn waiting_for(&self) -> Option<StructuredProviderWaitV1> {
         None
     }
 
@@ -397,6 +421,13 @@ impl StructuredProviderRuntimeRegistry {
             .new_session_availability()
     }
 
+    pub(crate) fn waiting_for(
+        &self,
+        provider_id: &ProviderIdV1,
+    ) -> Option<StructuredProviderWaitV1> {
+        self.runtimes.get(provider_id)?.waiting_for()
+    }
+
     /// The pinned program version of this provider's Chat runtime.
     pub(crate) fn runtime_version(&self, provider_id: &ProviderIdV1) -> Option<String> {
         self.runtimes
@@ -562,6 +593,10 @@ pub(crate) async fn retire_transition_replacement_source(
 impl StructuredProviderRuntime for ClaudeStructuredRuntimeManager<SqliteDomainStore> {
     fn runtime_version(&self) -> Option<&str> {
         self.claude_code_version()
+    }
+
+    fn waiting_for(&self) -> Option<StructuredProviderWaitV1> {
+        ClaudeStructuredRuntimeManager::waiting_for(self)
     }
 
     fn workspace_move_availability(&self) -> Result<(), StructuredProviderRuntimeErrorV1> {

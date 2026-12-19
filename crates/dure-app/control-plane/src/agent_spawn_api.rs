@@ -4,10 +4,10 @@ use dure_app::{
     AgentRuntimeSelectionV1, AgentSpawnAuthorityV1, AgentSpawnExistingWorkspaceAuthorityV1,
     AgentSpawnInteractionPreferenceV1, AgentSpawnJournalReceiptV1, AgentSpawnJournalStore,
     AgentSpawnLaunchPlanV1, AgentSpawnPlanIntentDraftV1, AgentSpawnPreviewIntentV1,
-    AgentSpawnRuntimePlanV1, AgentSpawnSourceRuntimeAuthorityV1,
-    AgentSpawnSourceSelectionAuthorityV1, CapabilityIdV1, DomainStoreErrorV1, OperationEventIdV1,
-    OperationIdV1, ProjectIdV1, RuntimeKindIdV1, WorkspaceIdV1, WorkspaceRecordV1,
-    validate_agent_spawn_plan_intent_v1,
+    AgentSpawnRecoveryDirectiveV1, AgentSpawnRuntimePlanV1, AgentSpawnSourceRuntimeAuthorityV1,
+    AgentSpawnSourceSelectionAuthorityV1, AgentSpawnStageInputsV1, CapabilityIdV1,
+    DomainStoreErrorV1, OperationEventIdV1, OperationIdV1, ProjectIdV1, RuntimeKindIdV1,
+    WorkspaceIdV1, WorkspaceRecordV1, validate_agent_spawn_plan_intent_v1,
 };
 use dure_app_sqlite::{AgentSpawnListing, SqliteDomainStore};
 use serde::Deserialize;
@@ -36,6 +36,10 @@ pub(crate) struct AgentSpawnStatusBody {
     /// watcher such as `dure wait` (`agent_spawn.conversation_observation.v1`).
     #[serde(default)]
     pub(crate) observe_conversation: bool,
+    /// Adds what a start that isn't done waits for, where the backend can tell
+    /// (`agent_spawn.wait_observation.v1`).
+    #[serde(default)]
+    pub(crate) observe_wait: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -426,6 +430,18 @@ pub(crate) async fn status(
         .agent_spawn_receipt_by_idempotency_key(&idempotency_key)
         .await
         .map_err(store_error)
+}
+
+/// Whether a start opens its chat now: that stage was begun and has no outcome
+/// yet. Only then can a wait of the chat runtime be this start's own.
+pub(crate) fn opens_chat(receipt: &AgentSpawnJournalReceiptV1) -> bool {
+    matches!(
+        &receipt.recovery,
+        AgentSpawnRecoveryDirectiveV1::InspectBeforeRetry {
+            inputs: AgentSpawnStageInputsV1::StructuredLaunch { .. },
+            ..
+        }
+    )
 }
 
 fn spawn_authority(
@@ -979,6 +995,7 @@ mod tests {
                 operation_id: None,
                 idempotency_key: Some("spawn-request-1".into()),
                 observe_conversation: false,
+                observe_wait: false,
             },
         )
         .await

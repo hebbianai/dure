@@ -2335,6 +2335,7 @@ async fn show_agent_spawn(
     body: agent_spawn_api::AgentSpawnStatusBody,
 ) -> Result<Value, String> {
     let observe_conversation = body.observe_conversation;
+    let observe_wait = body.observe_wait;
     let receipt = agent_spawn_api::status(&state.store, body).await?;
     let mut shown = json!({ "schemaVersion": 1, "receipt": receipt });
     // Only a client that asks gets the field, so older clients read the
@@ -2342,6 +2343,16 @@ async fn show_agent_spawn(
     if observe_conversation && let Some(receipt) = &receipt {
         shown["conversation"] =
             json!(agent_conversation_outcome::observe_agent(state, &receipt.plan.agent_id).await);
+    }
+    // Left out when the start waits for nothing the backend can tell.
+    if observe_wait
+        && let Some(receipt) = &receipt
+        && agent_spawn_api::opens_chat(receipt)
+        && let Some(waiting_for) = state
+            .structured_runtimes
+            .waiting_for(&receipt.plan.request.provider_id)
+    {
+        shown["waitingFor"] = json!(waiting_for);
     }
     Ok(shown)
 }

@@ -45,9 +45,9 @@ use crate::provider_credential_profile::{
     ProviderCredentialProfileErrorV1, ProviderCredentialProfileRegistry,
 };
 use crate::structured_provider_runtime::{
-    StructuredProviderTargetQuiescenceV1, replacement_provider_conversation_ref,
-    replacement_target_conversation_matches, runs_session_generation,
-    transition_owns_structured_source,
+    StructuredProviderTargetQuiescenceV1, StructuredProviderWaitV1,
+    replacement_provider_conversation_ref, replacement_target_conversation_matches,
+    runs_session_generation, transition_owns_structured_source,
 };
 
 #[cfg(test)]
@@ -438,6 +438,10 @@ where
     pub fn with_claude_code_version(mut self, version: Option<String>) -> Self {
         self.claude_code_version = version;
         self
+    }
+
+    pub(crate) fn waiting_for(&self) -> Option<StructuredProviderWaitV1> {
+        self.host.waiting_for()
     }
 
     pub(crate) fn claude_code_version(&self) -> Option<&str> {

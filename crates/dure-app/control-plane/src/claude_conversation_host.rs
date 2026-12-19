@@ -28,6 +28,7 @@ use crate::claude_sdk_host_supervisor::{
 use crate::claude_timeline_bridge::{ClaudeTimelineBridge, ClaudeTimelineBridgeError};
 use crate::hmux_session_inspection::AgentActivityEvidence;
 use crate::managed_conversation_identity::ProviderConversationObserver;
+use crate::structured_provider_runtime::StructuredProviderWaitV1;
 
 mod predecessor_hosts;
 use predecessor_hosts::{PredecessorHosts, QueryProvenance};
@@ -397,6 +398,12 @@ where
             .lock()
             .map_err(|_| ClaudeConversationHostErrorV1::new("supervisor_unavailable"))?
             .launch_count())
+    }
+
+    /// What this build's host downloads before its Queries can run. Never
+    /// waits for a host that starts or ends, and never launches one.
+    pub(crate) fn waiting_for(&self) -> Option<StructuredProviderWaitV1> {
+        self.supervisor.try_lock().ok()?.waiting_for()
     }
 
     pub fn client_attach_count(&self) -> u32 {

@@ -5,7 +5,7 @@ import {
 } from "./quickDispatchIntent";
 
 /** After this long a start says what can make it long. */
-const SLOW_START_MS = 10_000;
+export const SLOW_START_MS = 10_000;
 /** A failure from before this window opened, as after a reload, is still news
  *  for this long. Older ones wait in New agent. */
 const RECENT_FAILURE_MS = 10 * 60_000;

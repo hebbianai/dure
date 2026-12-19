@@ -40,6 +40,13 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         applies: |body| body.get("observeLogins").is_some(),
         capability: "account_recovery.login_observation.v1",
     },
+    // An older backend refuses the field; the line about the start then says
+    // only what may take long (#2617).
+    BodyCapability {
+        operations: &["agent_spawn.status"],
+        applies: |body| body.get("observeWait").is_some(),
+        capability: "agent_spawn.wait_observation.v1",
+    },
     // A backend that reads a gap's history also reads older history.
     BodyCapability {
         operations: &["agent_conversation.read_provider_history"],

@@ -10,6 +10,7 @@ use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+mod download;
 mod lease;
 use hebbian_bounded_process::person_launch;
 use hmux_client::{ProcessDescriptor, exact_local_process_generation};
@@ -22,6 +23,7 @@ use sha2::{Digest, Sha256};
 
 use crate::backend_log;
 use crate::backend_log::event::{HelperEnd, HelperStage, SystemCode, chat_helper_gone};
+use crate::structured_provider_runtime::StructuredProviderWaitV1;
 
 const HOST_READY_TIMEOUT: Duration = Duration::from_secs(5);
 const HOST_MARKER_MAX_BYTES: u64 = 64 * 1024;
@@ -149,11 +151,17 @@ impl ClaudeSdkHostSupervisorConfiguration {
     /// The Claude Code version this host provisions for every Chat turn: the
     /// pinned SDK's `claudeCodeVersion`. `None` when the manifest is unreadable.
     pub(crate) fn pinned_claude_code_version(&self) -> Option<String> {
-        let manifest = fs::File::open(self.entrypoint.parent()?.join(SDK_MANIFEST)).ok()?;
-        let manifest: serde_json::Value =
-            serde_json::from_reader(std::io::Read::take(manifest, SDK_MANIFEST_MAX_BYTES)).ok()?;
+        let manifest = read_json(
+            &self.entrypoint.parent()?.join(SDK_MANIFEST),
+            SDK_MANIFEST_MAX_BYTES,
+        )?;
         manifest["claudeCodeVersion"].as_str().map(str::to_owned)
     }
+}
+
+fn read_json(path: &Path, max_bytes: u64) -> Option<serde_json::Value> {
+    let file = fs::File::open(path).ok()?;
+    serde_json::from_reader(std::io::Read::take(file, max_bytes)).ok()
 }
 
 /// Which build a host runs: the interpreter, the entrypoint, the runtime root
@@ -513,6 +521,24 @@ impl ClaudeSdkHostSupervisor {
             SupervisorState::Failed { .. } => Ok(true),
             SupervisorState::Empty => Ok(false),
         }
+    }
+
+    /// What the running host downloads before its Queries can run. `None`
+    /// when it downloads nothing, and for a host that is gone or can't be
+    /// told to live: no number may stand still and look alive.
+    pub(crate) fn waiting_for(&self) -> Option<StructuredProviderWaitV1> {
+        let SupervisorState::Running { process, .. } = &self.state else {
+            return None;
+        };
+        let configuration = &self.configuration;
+        let received_bytes =
+            download::arrived_bytes(&configuration.runtime_root, process.process_id)?;
+        process_is_live(process).unwrap_or(false).then(|| {
+            StructuredProviderWaitV1::ClaudeChatRuntime {
+                received_bytes,
+                total_bytes: download::pinned_bytes(&configuration.entrypoint),
+            }
+        })
     }
 
     pub(crate) fn owns_live_process(
@@ -963,6 +989,79 @@ mod tests {
 
         fs::write(&manifest, json!({"version": "0.3.337"}).to_string()).unwrap();
         assert_eq!(configuration.pinned_claude_code_version(), None);
+    }
+
+    #[test]
+    fn says_what_the_running_host_downloads_and_nothing_of_another() {
+        let state_root = tempfile::tempdir().unwrap();
+        fs::set_permissions(state_root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let runtime_root = tempfile::tempdir().unwrap();
+        fs::set_permissions(runtime_root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let entrypoint = runtime_root.path().join("shared-sdk-host-entrypoint.mjs");
+        fs::write(&entrypoint, "").unwrap();
+        fs::set_permissions(&entrypoint, fs::Permissions::from_mode(0o600)).unwrap();
+        let mut host = Command::new("sleep").arg("60").spawn().unwrap();
+        let process = exact_local_process_generation(host.id()).unwrap();
+        let mut supervisor = ClaudeSdkHostSupervisor::new(
+            ClaudeSdkHostSupervisorConfiguration::new(
+                exact_shell(),
+                &entrypoint,
+                state_root.path(),
+                runtime_root.path(),
+                "host-download-1",
+                Vec::new(),
+            )
+            .unwrap(),
+        );
+        let folder = |owner: u32| {
+            runtime_root
+                .path()
+                .join(format!(".provision-{owner}-Ab12Cd"))
+        };
+        fs::create_dir(folder(host.id())).unwrap();
+        assert_eq!(supervisor.waiting_for(), None, "no host runs");
+
+        supervisor.state = SupervisorState::Running {
+            child: None,
+            lease: ClaudeSdkHostLease {
+                capability: "test".into(),
+                endpoint: state_root.path().join("host.sock"),
+                host_generation: "host-download-1".into(),
+                process_id: process.process_id,
+            },
+            process,
+            _owner_lifetime: None,
+            runtime_directory: state_root.path().into(),
+        };
+        let waiting = |received_bytes, total_bytes| {
+            Some(StructuredProviderWaitV1::ClaudeChatRuntime {
+                received_bytes,
+                total_bytes,
+            })
+        };
+        assert_eq!(supervisor.waiting_for(), waiting(0, None));
+
+        fs::write(folder(host.id()).join("claude-source"), vec![0; 4096]).unwrap();
+        let runtimes = entrypoint.with_file_name("node_modules/@anthropic-ai/claude-agent-sdk");
+        fs::create_dir_all(&runtimes).unwrap();
+        let sizes = json!({ "darwin-arm64": { "size": 9000 }, "darwin-x64": { "size": 9000 },
+            "linux-arm64": { "size": 9000 }, "linux-x64": { "size": 9000 } });
+        fs::write(
+            runtimes.join("manifest.json"),
+            json!({ "platforms": sizes }).to_string(),
+        )
+        .unwrap();
+        assert_eq!(supervisor.waiting_for(), waiting(4096, Some(9000)));
+
+        // Another process's download isn't what this host's chats wait for.
+        fs::rename(folder(host.id()), folder(1)).unwrap();
+        assert_eq!(supervisor.waiting_for(), None);
+        fs::rename(folder(1), folder(host.id())).unwrap();
+
+        host.kill().unwrap();
+        host.wait().unwrap();
+        assert_eq!(supervisor.waiting_for(), None, "its process is gone");
+        supervisor.state = SupervisorState::Empty;
     }
 
     #[test]

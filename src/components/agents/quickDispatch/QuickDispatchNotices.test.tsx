@@ -14,6 +14,11 @@ import { useStore } from "@/store";
 
 import { QuickDispatchNotices } from "./QuickDispatchNotices";
 
+const mocks = vi.hoisted(() => ({
+	downloads: new Map<string, { receivedBytes: number; totalBytes?: number }>(),
+}));
+vi.mock("@/lib/agents/quickDispatch/startWait", () => ({ useStartDownloads: () => mocks.downloads }));
+
 const HOST = "build-box-with-a-rather-long-name.example.internal";
 const request = (over: Partial<NewQuickDispatchIntent> = {}): NewQuickDispatchIntent => ({
 	promptText: "Say hello",
@@ -33,6 +38,7 @@ const line = () => screen.queryAllByRole("status").map((node) => node.textConten
 
 beforeEach(() => {
 	localStorage.clear();
+	mocks.downloads.clear();
 	useStore.setState({
 		sshHosts: [{ id: "h1", name: HOST, host: "10.0.0.1", port: 22, user: "dev", auth: "auto" }],
 	});
@@ -108,6 +114,24 @@ describe("QuickDispatchNotices", () => {
 		await failQuickDispatchIntent(id, { code: "agent_spawn_failed", message, atMs: Date.now() });
 		return id;
 	};
+
+	it("says what the start downloads, with numbers that only the eye follows", async () => {
+		const { intentId } = await beginQuickDispatchIntent(request({ remoteTarget }));
+		mocks.downloads.set(intentId, { receivedBytes: 120.4 * 1024 ** 2, totalBytes: 291.2 * 1024 ** 2 });
+		const { rerender } = render(<QuickDispatchNotices dialogOpen={false} />);
+		const says = `${t("agents.quickDispatch.progress.startingOn", { host: HOST })}${t("agents.quickDispatch.progress.downloadingClaudeThere")}`;
+		const numbers = t("agents.quickDispatch.progress.downloaded", { received: 120, total: 291 });
+		expect(line()).toEqual([says + numbers]);
+		expect(screen.getByText(numbers).closest("[aria-hidden]")).toBeTruthy();
+
+		mocks.downloads.set(intentId, { receivedBytes: 5 });
+		rerender(<QuickDispatchNotices dialogOpen={false} />);
+		expect(line()).toEqual([says]);
+
+		// Several starts are one line, without the details of any.
+		await act(() => beginQuickDispatchIntent(request()));
+		expect(line()).toEqual([t("agents.quickDispatch.progress.startingMany", { count: 2 })]);
+	});
 
 	it("shows a start that another window wrote, and takes no notice of other keys", async () => {
 		const KEY = "dure:quick-dispatch-intents:v1";
