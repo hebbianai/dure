@@ -14,7 +14,7 @@
 use super::{
     DiskFault, FaultInjection, OverlayTransaction, WriteFailure, WriteStep,
     atomic_replace_regular_file, is_managed_notify,
-    own_settings::{self, Merged, Rules, Text, digests},
+    own_settings::{self, Document, Merged, Rules, Text, digests},
     read_settings_file,
 };
 use chrono::{DateTime, NaiveDateTime, TimeDelta, Utc};
@@ -44,6 +44,10 @@ pub(super) struct SettingsFile {
     strip: fn(&mut Value),
     /// Whose value counts where the account's and the home's differ.
     rules: &'static Rules,
+    /// Whether the provider's limits are in it. Then an account waits while the
+    /// home's has a mistake in it: Codex refuses such a file, and Claude leaves
+    /// out every rule in it.
+    has_limits: bool,
 }
 
 enum Format {
@@ -57,11 +61,13 @@ pub(super) const CODEX_FILES: &[SettingsFile] = &[
         name: "config.toml",
         strip: strip_codex_config,
         rules: &own_settings::CODEX_CONFIG,
+        has_limits: true,
     },
     SettingsFile {
         name: "hooks.json",
         strip: |_| {},
         rules: &own_settings::CODEX_HOOKS,
+        has_limits: false,
     },
 ];
 pub(super) const CLAUDE_FILES: &[SettingsFile] = &[
@@ -69,16 +75,19 @@ pub(super) const CLAUDE_FILES: &[SettingsFile] = &[
         name: "CLAUDE.md",
         strip: |_| {},
         rules: &own_settings::CLAUDE_INSTRUCTIONS,
+        has_limits: false,
     },
     SettingsFile {
         name: "settings.json",
         strip: |_| {},
         rules: &own_settings::CLAUDE_SETTINGS,
+        has_limits: true,
     },
     SettingsFile {
         name: "settings.local.json",
         strip: |_| {},
         rules: &own_settings::CLAUDE_SETTINGS,
+        has_limits: true,
     },
 ];
 
@@ -138,8 +147,8 @@ impl SettingsFile {
             .map_or_else(|| unread(content), |document| digests(&document))
     }
 
-    /// What the account's file gets from the home's and its own.
-    fn merge(&self, home: &[u8], account: &[u8], last: Option<&Value>) -> Merged {
+    /// What the account's file gets from the home's and its own, if any.
+    fn merge(&self, home: &[u8], account: Option<&[u8]>, last: Option<&Value>) -> Merged {
         match self.format() {
             Format::Toml => self.rules.merge_content::<toml::Value>(home, account, last),
             Format::Json => self.rules.merge_content::<Value>(home, account, last),
@@ -169,7 +178,7 @@ impl SettingsFile {
         let content = std::str::from_utf8(content).ok()?;
         match self.format() {
             Format::Toml => toml::from_str(content).ok(),
-            Format::Json => serde_json::from_str(content).ok(),
+            Format::Json => Value::read(content),
             Format::Text => (!content.is_empty()).then(|| content.into()),
         }
     }
@@ -281,7 +290,7 @@ impl<'a> SettingsKeeper<'a> {
         &mut self,
         name: &str,
         home: &[u8],
-        account: &[u8],
+        account: Option<&[u8]>,
     ) -> Result<Vec<u8>, String> {
         let Some(file) = self.files.iter().find(|file| file.name == name) else {
             return Ok(home.to_vec());
@@ -289,7 +298,7 @@ impl<'a> SettingsKeeper<'a> {
         let last = self.recorded.settings.get(name);
         let (content, from) = match file.merge(home, account, last) {
             Merged::From(content, from) => (content, from),
-            Merged::Unreadable if matches!(file.format(), Format::Toml) => {
+            Merged::Unreadable if file.has_limits => {
                 return Err(super::typed_error(
                     "credential_overlay_home_unreadable",
                     format!(

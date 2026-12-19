@@ -23,6 +23,9 @@ use super::kept_settings::digest;
 
 /// A settings document: TOML or JSON.
 pub(super) trait Document: Clone + PartialEq + Serialize {
+    /// Whether an empty file says something.
+    const EMPTY_COUNTS: bool = false;
+
     fn read(content: &str) -> Option<Self>;
     fn write(&self) -> Option<String>;
     /// The entries of a table, none for any other value.
@@ -71,8 +74,12 @@ impl Document for toml::Value {
 }
 
 impl Document for Value {
+    /// Anything but an object is no settings file. An empty one has none.
     fn read(content: &str) -> Option<Self> {
-        serde_json::from_str(content).ok()
+        if content.trim().is_empty() {
+            return Some(Self::Object(serde_json::Map::new()));
+        }
+        serde_json::from_str(content).ok().filter(Self::is_object)
     }
 
     fn write(&self) -> Option<String> {
@@ -105,6 +112,8 @@ impl Document for Value {
 pub(super) struct Text(String);
 
 impl Document for Text {
+    const EMPTY_COUNTS: bool = true;
+
     fn read(content: &str) -> Option<Self> {
         Some(Self(content.into()))
     }
@@ -195,9 +204,9 @@ struct Reference {
 enum Limit {
     /// Not known. The home's value counts.
     Unordered,
-    /// The strictest first; those in one group are alike. Unset is none of
-    /// them, so only the strictest is stricter than that.
-    Ordered(&'static [&'static [&'static str]]),
+    /// The strictest first; those in one group are alike. A setting that isn't
+    /// there allows as much as the group of this number.
+    Ordered(&'static [&'static [&'static str]], usize),
     /// The switch is strict in this position.
     Switch(bool),
     /// A list of what is allowed: one that holds nothing beyond the other's.
@@ -222,14 +231,14 @@ impl Limit {
     /// isn't there.
     fn is_stricter(self, value: &Value, other: Option<&Value>) -> bool {
         match self {
-            Self::Ordered(groups) => {
+            Self::Ordered(groups, unset) => {
                 let rank = |value: &Value| {
                     let value = value.as_str()?;
                     groups.iter().position(|group| group.contains(&value))
                 };
                 match (rank(value), other) {
                     (Some(value), Some(other)) => rank(other).is_some_and(|other| value < other),
-                    (value, None) => value == Some(0),
+                    (value, None) => value.is_some_and(|value| value < unset),
                     (None, _) => false,
                 }
             }
@@ -248,9 +257,10 @@ impl Limit {
     /// Whether `value` allows more than a setting that isn't there.
     fn is_loose(self, value: &Value) -> bool {
         match self {
-            Self::Ordered(groups) => value
-                .as_str()
-                .is_some_and(|value| groups[1..].iter().any(|group| group.contains(&value))),
+            Self::Ordered(groups, unset) => value.as_str().is_some_and(|value| {
+                let looser = groups.iter().skip(unset + 1);
+                looser.flat_map(|group| group.iter()).any(|it| *it == value)
+            }),
             Self::Switch(strict) => value.as_bool() == Some(!strict),
             Self::Allowed => value.as_array().is_some_and(|list| !list.is_empty()),
             _ => false,
@@ -262,8 +272,8 @@ impl Limit {
     fn is_loosest(self, value: &Value) -> bool {
         match self {
             // Of several nobody can say it.
-            Self::Ordered(groups) => {
-                matches!(groups.last(), Some([loosest]) if value == loosest)
+            Self::Ordered(groups, _) => {
+                matches!(groups, [_, .., [loosest]] if value == loosest)
             }
             _ => self.is_loose(value),
         }
@@ -367,12 +377,15 @@ impl Rules {
     pub(super) fn merge_content<D: Document>(
         &self,
         home: &[u8],
-        account: &[u8],
+        account: Option<&[u8]>,
         last: Option<&Value>,
     ) -> Merged {
         let read = |content| D::read(std::str::from_utf8(content).ok()?);
         // An account without a file has removed nothing.
-        let Some(account_document) = read(account).filter(|_| !account.is_empty()) else {
+        let account = account.filter(|account| D::EMPTY_COUNTS || !account.is_empty());
+        let Some((account, account_document)) =
+            account.and_then(|account| Some((account, read(account)?)))
+        else {
             return Merged::Homes;
         };
         let Some(home_document) = read(home) else {
@@ -425,7 +438,9 @@ impl Rules {
         value: &D,
         limits: &mut BTreeMap<Vec<String>, Value>,
     ) {
-        if self.limit(Place::of(place)).is_some() {
+        let at = Place::of(place);
+        let is_no_table = value.entries().is_none() && self.is_table_of_limits(at);
+        if is_no_table || self.limit(at).is_some() {
             let value = serde_json::to_value(value).unwrap_or_default();
             limits.insert(place.clone(), value);
             return;
@@ -477,6 +492,11 @@ impl Rules {
         last: Last<'_>,
         side: Option<Side>,
     ) -> Option<D> {
+        // Anything else in the place of a table of limits would leave them out.
+        let mut both = home.into_iter().chain(account);
+        if self.is_table_of_limits(Place::of(place)) && both.any(|it| it.entries().is_none()) {
+            return home.cloned();
+        }
         let own = |place: &[String]| match self.own_side(place, home, account, last) {
             Side::Home => home,
             Side::Account => account,
@@ -625,6 +645,11 @@ impl Rules {
         self.whole.iter().any(|whole| Place::of(place).is(whole))
     }
 
+    fn is_table_of_limits(&self, place: Place) -> bool {
+        let mut at = self.limits_at.iter();
+        at.any(|(pattern, limit)| matches!(limit, Limit::Each) && place.is(pattern))
+    }
+
     fn limit(&self, place: Place) -> Option<Limit> {
         let mut at = self.limits_at.iter();
         if let Some((_, limit)) = at.find(|(pattern, _)| place.is(pattern)) {
@@ -722,7 +747,7 @@ fn trusting_no_more<D: Document>(merged: D, home: &D, table: &str) -> D {
     }
 }
 
-const APPROVAL_MODES: Limit = Limit::Ordered(&[&["prompt"], &["auto", "writes"], &["approve"]]);
+const APPROVAL_MODES: Limit = Limit::Ordered(&[&["prompt"], &["auto", "writes"], &["approve"]], 1);
 
 /// Codex's `config.toml`.
 pub(super) const CODEX_CONFIG: Rules = Rules {
@@ -786,11 +811,11 @@ pub(super) const CODEX_CONFIG: Rules = Rules {
         // whoever reviews, one by having none.
         (
             "approval_policy",
-            Limit::Ordered(&[&["untrusted"], &["on-request", "never"]]),
+            Limit::Ordered(&[&["untrusted"], &["on-request", "never"]], 1),
         ),
         (
             "approvals_reviewer",
-            Limit::Ordered(&[&["user"], &["auto_review", "guardian_subagent"]]),
+            Limit::Ordered(&[&["user"], &["auto_review", "guardian_subagent"]], 1),
         ),
         ("approval_mode", APPROVAL_MODES),
         ("default_tools_approval_mode", APPROVAL_MODES),
@@ -798,15 +823,18 @@ pub(super) const CODEX_CONFIG: Rules = Rules {
         ("open_world_enabled", Limit::Switch(false)),
         (
             "sandbox_mode",
-            Limit::Ordered(&[
-                &["read-only"],
-                &["workspace-write"],
-                &["danger-full-access"],
-            ]),
+            Limit::Ordered(
+                &[
+                    &["read-only"],
+                    &["workspace-write"],
+                    &["danger-full-access"],
+                ],
+                1,
+            ),
         ),
         (
             "web_search",
-            Limit::Ordered(&[&["disabled"], &["cached"], &["indexed"], &["live"]]),
+            Limit::Ordered(&[&["disabled"], &["cached"], &["indexed"], &["live"]], 1),
         ),
         ("allow_login_shell", Limit::Switch(false)),
         ("allow_symlinked_codex_home", Limit::Switch(false)),
@@ -905,6 +933,9 @@ pub(super) const CODEX_HOOKS: Rules = Rules {
     folders: None,
 };
 
+/// A switch that is only ever set to this.
+const DISABLED: Limit = Limit::Ordered(&[&["disable"]], 1);
+
 /// Claude's `settings.json` and `settings.local.json`.
 pub(super) const CLAUDE_SETTINGS: Rules = Rules {
     whole: &[
@@ -930,32 +961,32 @@ pub(super) const CLAUDE_SETTINGS: Rules = Rules {
         (&["permissions", "deny"], Limit::Refusals),
         (
             &["permissions", "defaultMode"],
-            Limit::Ordered(&[
-                &["plan", "dontAsk"],
-                &["default", "manual"],
-                &["acceptEdits"],
-                &["bypassPermissions"],
-            ]),
+            // Claude starts in auto mode where none is set.
+            Limit::Ordered(
+                &[
+                    &["plan", "dontAsk"],
+                    &["default", "manual"],
+                    &["auto", "acceptEdits"],
+                    &["bypassPermissions"],
+                ],
+                2,
+            ),
         ),
         (
             &["permissions", "blockWritesOutsideWorkingDirectories"],
             Limit::Switch(true),
         ),
-        (
-            &["permissions", "disableAutoMode"],
-            Limit::Ordered(&[&["disable"]]),
-        ),
-        (
-            &["permissions", "disableBypassPermissionsMode"],
-            Limit::Ordered(&[&["disable"]]),
-        ),
+        (&["permissions", "disableAutoMode"], DISABLED),
+        (&["permissions", "disableBypassPermissionsMode"], DISABLED),
         // One Dure doesn't know yet counts as a limit, here and below.
         (&["permissions", "*"], Limit::Unordered),
         (&["sandbox"], Limit::Each),
         (&["sandbox", "network"], Limit::Each),
         (&["sandbox", "filesystem"], Limit::Each),
         (&["sandbox", "credentials"], Limit::Each),
-        (&["sandbox", "enabled"], Limit::Switch(true)),
+        // Commands in the sandbox run without a question unless another
+        // setting says so, and without it they are not held back.
+        (&["sandbox", "enabled"], Limit::Unordered),
         (&["sandbox", "failIfUnavailable"], Limit::Switch(true)),
         (
             &["sandbox", "autoAllowBashIfSandboxed"],
@@ -965,7 +996,29 @@ pub(super) const CLAUDE_SETTINGS: Rules = Rules {
             &["sandbox", "allowUnsandboxedCommands"],
             Limit::Switch(false),
         ),
+        (&["sandbox", "allowAppleEvents"], Limit::Switch(false)),
+        (
+            &["sandbox", "enableWeakerNestedSandbox"],
+            Limit::Switch(false),
+        ),
+        (
+            &["sandbox", "enableWeakerNetworkIsolation"],
+            Limit::Switch(false),
+        ),
         (&["sandbox", "excludedCommands"], Limit::Grants),
+        (
+            &["sandbox", "network", "allowAllUnixSockets"],
+            Limit::Switch(false),
+        ),
+        (
+            &["sandbox", "network", "allowLocalBinding"],
+            Limit::Switch(false),
+        ),
+        (
+            &["sandbox", "network", "strictAllowlist"],
+            Limit::Switch(true),
+        ),
+        (&["sandbox", "filesystem", "disabled"], Limit::Switch(false)),
         (&["sandbox", "network", "allowedDomains"], Limit::Grants),
         (&["sandbox", "network", "allowUnixSockets"], Limit::Grants),
         (&["sandbox", "network", "deniedDomains"], Limit::Refusals),
@@ -977,6 +1030,7 @@ pub(super) const CLAUDE_SETTINGS: Rules = Rules {
         (&["sandbox", "credentials", "files"], Limit::Refusals),
         (&["sandbox", "*"], Limit::Unordered),
         (&["sandbox", "*", "*"], Limit::Unordered),
+        (&["disableAutoMode"], DISABLED),
         (&["autoMode"], Limit::Unordered),
         (&["useAutoModeDuringPlan"], Limit::Switch(false)),
         (&["enableAllProjectMcpServers"], Limit::Switch(false)),
@@ -987,12 +1041,20 @@ pub(super) const CLAUDE_SETTINGS: Rules = Rules {
         (&["skipWebFetchPreflight"], Limit::Switch(false)),
         (&["disableSkillShellExecution"], Limit::Switch(true)),
         (&["disableRemoteControl"], Limit::Switch(true)),
-        (&["remoteControlAtStartup"], Limit::Switch(false)),
         (&["disableArtifact"], Limit::Switch(true)),
-        (&["enableArtifact"], Limit::Switch(false)),
         (&["disableClaudeAiConnectors"], Limit::Switch(true)),
-        // It answers a question that nobody answered.
-        (&["askUserQuestionTimeout"], Limit::Unordered),
+        // It goes on when nobody answered a question.
+        (
+            &["askUserQuestionTimeout"],
+            Limit::Ordered(&[&["never"], &["10m"], &["5m"], &["60s"]], 0),
+        ),
+        // An agent has a permission mode and tools of its own.
+        (&["agent"], Limit::Unordered),
+        (&["env", "CLAUDE_CODE_DISABLE_ARTIFACT"], Limit::Unordered),
+        (
+            &["env", "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"],
+            Limit::Unordered,
+        ),
     ],
     // Such as `skipDangerousModePermissionPrompt`.
     limits_about: &[(&[], &["PermissionPrompt", "PermissionsPrompt"])],

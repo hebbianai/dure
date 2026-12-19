@@ -225,31 +225,58 @@ fn a_looser_limit_of_the_account_goes_and_is_kept() {
     }
 }
 
-/// With a mistake in the home's file nobody knows its limits, and Codex starts
-/// with none of them either. The account loses nothing by it.
+/// Codex refuses a file with a mistake in it, and Claude leaves out every rule
+/// in it. So the accounts wait, and lose nothing by it.
 #[test]
 fn an_account_waits_for_a_mistake_in_the_homes_file() {
-    let account = Account::new("codex");
-    let (shared, own) = (account.shared("config.toml"), account.own("config.toml"));
-    std::fs::write(&shared, "model = 'fixture'\n").unwrap();
-    account.launch();
-    save(&own, &server());
-    let before = account.files();
-    std::fs::write(&shared, format!("{}\nmodel = [broken", server())).unwrap();
-    let refusal = account
-        .launch_with(FaultInjection::default(), None)
-        .unwrap_err();
-    assert!(
-        refusal.starts_with("credential_overlay_home_unreadable: config.toml "),
-        "{refusal}"
-    );
-    assert!(!refusal.contains(TOKEN) && !refusal.contains("demo"));
-    assert_eq!(account.files(), before);
+    let token = format!("token = '{TOKEN}'\n");
+    for (provider, name, home, own, next) in [
+        (
+            "codex",
+            "config.toml",
+            "model = 'home'\n",
+            "model = 'home'\nreview_model = 'mine'\n",
+            "model = 'next'\n",
+        ),
+        (
+            "claude",
+            "settings.json",
+            r#"{"model":"home"}"#,
+            r#"{"model":"home","mine":1}"#,
+            r#"{"model":"next"}"#,
+        ),
+        (
+            "claude",
+            "settings.local.json",
+            r#"{"model":"home"}"#,
+            r#"{"model":"home","mine":1}"#,
+            r#"{"model":"next"}"#,
+        ),
+    ] {
+        let account = Account::new(provider);
+        let (shared, path) = (account.shared(name), account.own(name));
+        std::fs::write(&shared, home).unwrap();
+        account.launch_without_notify();
+        std::fs::write(&path, own).unwrap();
+        let before = account.files();
+        std::fs::write(&shared, format!("{token}[broken")).unwrap();
+        let refusal = account
+            .launch_with(FaultInjection::default(), None)
+            .unwrap_err();
+        let reason = format!("credential_overlay_home_unreadable: {name} ");
+        assert!(refusal.starts_with(&reason), "{refusal}");
+        assert!(!refusal.contains(TOKEN) && !refusal.contains("token"));
+        assert_eq!(account.files(), before);
 
-    std::fs::write(&shared, "model = 'next'\n").unwrap();
-    account.launch();
-    assert!(has(&own, "model = 'next'\n") && has(&own, &server()));
-    assert!(account.kept("config.toml").is_empty());
+        std::fs::write(&shared, next).unwrap();
+        account.launch_without_notify();
+        let launched = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            launched.contains("next") && launched.contains("mine"),
+            "{launched}"
+        );
+        assert!(account.kept(name).is_empty());
+    }
 }
 
 /// Codex starts without hooks it can't read, so the account gets that file as
@@ -375,6 +402,40 @@ fn what_was_changed_in_a_claude_account_stays() {
     home("dark", "Be thorough.\n");
     account.launch();
     assert_eq!(std::fs::read(&instructions).unwrap(), b"Be thorough.\n");
+}
+
+/// The instructions are one text, and an emptied one is a choice as well.
+#[test]
+fn a_claude_accounts_own_instructions_stay_even_when_they_are_empty() {
+    let account = Account::new("claude");
+    let (shared, own) = (account.shared("CLAUDE.md"), account.own("CLAUDE.md"));
+    std::fs::write(&shared, "Be brief.\n").unwrap();
+    account.launch();
+    std::fs::write(&own, "").unwrap();
+    std::fs::write(&shared, "Be thorough.\n").unwrap();
+    account.launch();
+    assert_eq!(std::fs::read(&own).unwrap(), b"");
+
+    // With nothing known of the last launch the home's counts.
+    std::fs::write(&own, "Mine.\n").unwrap();
+    std::fs::remove_file(account.own(kept_settings::RECORD_FILE)).unwrap();
+    account.launch();
+    assert_eq!(std::fs::read(&own).unwrap(), b"Be thorough.\n");
+    let kept = account.kept("CLAUDE.md");
+    assert_eq!(std::fs::read(&kept[0]).unwrap(), b"Mine.\n");
+}
+
+/// Claude takes an empty settings file for one without settings.
+#[test]
+fn an_empty_settings_file_of_the_home_has_no_settings() {
+    let account = Account::new("claude");
+    std::fs::write(account.shared("settings.json"), r#"{"a":1}"#).unwrap();
+    account.launch();
+    std::fs::write(account.own("settings.json"), r#"{"a":1,"mine":1}"#).unwrap();
+    std::fs::write(account.shared("settings.json"), "").unwrap();
+    account.launch();
+    let launched = json(&account.own("settings.json"));
+    assert_eq!(launched, serde_json::json!({"mine": 1}));
 }
 
 /// Hooks follow the home, and what was set in the account is kept. What Codex
@@ -994,7 +1055,14 @@ fn an_account_that_cannot_get_a_limit_of_the_home_does_not_start() {
                 ),
                 (read.clone(), None, remove, true),
                 (read.clone(), None, damage, true),
+                (
+                    claude(r#"{"allow":["Read"],"disableBypassPermissionsMode":"disable"}"#),
+                    None,
+                    nothing,
+                    false,
+                ),
                 // With an unchanged home, a limit loosened in the account.
+                (read.clone(), Some(r#"{"permissions":[]}"#), nothing, false),
                 (
                     read.clone(),
                     Some(r#"{"permissions":{"allow":["Read","Bash"]}}"#),
@@ -1064,6 +1132,51 @@ fn an_account_that_cannot_get_a_limit_of_the_home_does_not_start() {
                 _ => assert_eq!(launched, home),
             }
         }
+    }
+}
+
+/// What Dure can't read can allow anything, so an account with such a file waits
+/// until it can be replaced.
+#[test]
+fn an_account_with_a_file_dure_cannot_read_does_not_start_on_it() {
+    for (provider, name) in [("claude", "settings.json"), ("codex", "hooks.json")] {
+        let account = Account::new(provider);
+        std::fs::write(account.shared(name), r#"{"a":1}"#).unwrap();
+        account.launch();
+        let nothing = std::fs::Permissions::from_mode(0o000);
+        std::fs::set_permissions(account.own(name), nothing).unwrap();
+        let fault = FaultInjection {
+            disk: DiskFault(Some(WriteStep::Stage)),
+            ..FaultInjection::default()
+        };
+        assert!(account.launch_with(fault, None).is_err(), "{name}");
+        account.launch();
+        let launched = std::fs::read_to_string(account.own(name)).unwrap();
+        assert_eq!(launched, r#"{"a":1}"#);
+    }
+}
+
+/// The record goes with a file that is replaced without being merged, too.
+#[test]
+fn a_replaced_file_leaves_no_record_of_another_home() {
+    let account = Account::new("claude");
+    let (shared, own) = (account.shared(""), account.own(""));
+    std::fs::write(account.shared("settings.json"), r#"{"a":1}"#).unwrap();
+    account.launch();
+    let files = kept_settings::CLAUDE_FILES;
+    let mut keeper = SettingsKeeper::open(files, &own, &shared, DiskFault::default());
+    let next = account.home.path().join("next");
+    std::fs::write(&next, r#"{"a":2}"#).unwrap();
+    for (home, stays) in [(r#"{"a":1}"#, true), (r#"{"a":2}"#, false)] {
+        keeper
+            .merge("settings.json", home.as_bytes(), None)
+            .unwrap();
+        let replaced = account.own("settings.json");
+        keeper
+            .before_replacing("settings.json", &replaced, &next)
+            .map_err(String::from)
+            .unwrap();
+        assert_eq!(account.own(kept_settings::RECORD_FILE).exists(), stays);
     }
 }
 

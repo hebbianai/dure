@@ -1733,7 +1733,11 @@ fn refresh_spawn_files(
             if is_merged && read_settings_file(&own).is_err() {
                 // It is replaced below, as if the account had none.
                 let home = read_settings_file(&source)?;
-                keeper.merge(name, home.as_ref().map_or(&[], |(content, _)| content), &[])?;
+                keeper.merge(
+                    name,
+                    home.as_ref().map_or(&[], |(content, _)| content),
+                    None,
+                )?;
             } else if is_merged {
                 let paths = [source, own];
                 sync_merged_settings(name, paths, &mut transaction, &mut keeper, fault, |_, _| {
@@ -1895,7 +1899,10 @@ fn merge_settings(
         .as_ref()
         .map_or(&[][..], |(content, _)| content.as_slice());
     let source = match &canonical {
-        Some((content, _)) => keeper.merge(name, content, current)?,
+        Some((content, _)) => {
+            let account = previous.as_ref().map(|(content, _)| content.as_slice());
+            keeper.merge(name, content, account)?
+        }
         None => current.to_vec(),
     };
     let next = compose(&source, current).unwrap_or(source);

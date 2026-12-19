@@ -572,7 +572,14 @@ fn claudes_limits_follow_the_home_and_only_a_stricter_one_stays() {
             json!(true),
             json!(false),
         ),
-        ("sandbox.enabled", json!(true), json!(false)),
+        ("permissions.defaultMode", json!("default"), json!("auto")),
+        ("sandbox.failIfUnavailable", json!(true), json!(false)),
+        ("sandbox.network.strictAllowlist", json!(true), json!(false)),
+        (
+            "sandbox.network.allowLocalBinding",
+            json!(false),
+            json!(true),
+        ),
         (
             "sandbox.autoAllowBashIfSandboxed",
             json!(false),
@@ -587,7 +594,6 @@ fn claudes_limits_follow_the_home_and_only_a_stricter_one_stays() {
         ("skipWebFetchPreflight", json!(false), json!(true)),
         ("useAutoModeDuringPlan", json!(false), json!(true)),
         ("disableRemoteControl", json!(true), json!(false)),
-        ("enableArtifact", json!(false), json!(true)),
     ] {
         let [none, strict, loose] = [Value::Null, strict, loose].map(|value| at(place, value));
         for (case, last, home, account, wanted) in [
@@ -655,12 +661,19 @@ fn claudes_limits_follow_the_home_and_only_a_stricter_one_stays() {
 fn what_dure_cannot_rank_of_claude_is_the_homes() {
     for (place, one, other) in [
         ("permissions.later", json!(1), json!(2)),
-        ("permissions.defaultMode", json!("auto"), json!("default")),
+        (
+            "permissions.defaultMode",
+            json!("auto"),
+            json!("acceptEdits"),
+        ),
         ("sandbox.later", json!(1), json!(2)),
         ("sandbox.network.later", json!(1), json!(2)),
         ("autoMode.allow", json!(["a"]), json!(["b"])),
         ("allowedMcpServers", json!([1]), json!([2])),
-        ("askUserQuestionTimeout", json!("60s"), json!("never")),
+        ("permissions.defaultMode", json!("delegate"), json!("plan")),
+        ("sandbox.enabled", json!(true), json!(false)),
+        ("agent", json!("a"), json!("b")),
+        ("env.CLAUDE_CODE_DISABLE_ARTIFACT", json!("1"), json!("0")),
         (
             "skipDangerousModePermissionPrompt",
             json!(true),
@@ -720,6 +733,9 @@ fn claudes_rules_merge_one_by_one() {
             &list(&["a", "b"]),
             &["b", "c"],
         );
+        let both = list(&["a", "b", "new"]);
+        check("added in both", last, &both, &both, &["a", "b", "new"]);
+        check("emptied in the home", last, &list(&[]), &list(&["a"]), &[]);
         if adds {
             let added = list(&["a", "b", "mine"]);
             check(
@@ -792,5 +808,45 @@ fn a_claude_setting_that_is_no_limit_stays_in_the_account() {
         assert_eq!(claude(Some(&none), &none, &one), one, "{place}");
         assert_eq!(claude(Some(&one), &other, &one), other, "{place}");
         assert_eq!(claude(Some(&one), &one, &none), none, "{place}");
+    }
+}
+
+/// Switches that are only ever set to one value, or whose strictest is what
+/// Claude does without them.
+#[test]
+fn a_switch_without_a_loose_value_is_a_limit_too() {
+    for place in [
+        "disableAutoMode",
+        "permissions.disableAutoMode",
+        "permissions.disableBypassPermissionsMode",
+    ] {
+        let (none, set) = (json!({}), at(place, json!("disable")));
+        assert_eq!(claude(Some(&none), &set, &none), set, "{place} in the home");
+        assert_eq!(
+            claude(Some(&none), &none, &set),
+            set,
+            "{place} in the account"
+        );
+        assert_eq!(claude(Some(&set), &set, &none), set, "{place} taken out");
+        assert_eq!(claude(Some(&set), &none, &set), none, "{place} gone");
+    }
+    let [never, soon] = ["never", "60s"].map(|it| at("askUserQuestionTimeout", json!(it)));
+    assert_eq!(claude(Some(&soon), &soon, &never), never);
+    assert_eq!(claude(Some(&never), &never, &soon), never);
+    assert_eq!(claude(Some(&json!({})), &json!({}), &soon), json!({}));
+}
+
+/// Something else in the place of a table of limits would leave them all out.
+#[test]
+fn a_table_of_limits_is_one() {
+    let home = json!({"permissions": {"deny": ["Bash"]}, "sandbox": {"failIfUnavailable": true}});
+    for other in [json!(null), json!(false), json!([]), json!("off")] {
+        for table in ["permissions", "sandbox"] {
+            let mut account = home.clone();
+            account[table] = other.clone();
+            for last in [Some(&home), None] {
+                assert_eq!(claude(last, &home, &account), home, "{table}: {other}");
+            }
+        }
     }
 }
