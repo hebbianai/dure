@@ -812,16 +812,24 @@ fn an_enter_that_opened_nothing_never_says_that_messages_wait() {
 }
 
 #[test]
-fn a_turn_that_began_after_the_enter_holds_no_message_behind_it() {
-    let program = &PROGRAMS[0];
-    let mut replay = program.rests();
-    program.runs(&mut replay, "do it");
-    let start = Instant::now();
-    message_arrives(&mut replay, b"message 1", start);
-    draws(&mut replay, WORKING);
-    ticks_from(&mut replay, start + HELD_PROMPTS_GRACE, Duration::ZERO);
-    assert_eq!(published(&replay), NOTHING_HELD);
-    assert!(!replay.held_agent_prompts.holds_any());
+fn a_turn_that_began_after_the_enter_releases_the_messages_behind_it() {
+    for program in &PROGRAMS {
+        let name = program.name;
+        let mut replay = program.rests();
+        program.runs(&mut replay, "do it");
+        message_arrives(&mut replay, b"message 1", Instant::now());
+        // The program says so first, where it reports itself at all.
+        if program.at_rest.is_some() {
+            draws(&mut replay, WORKING);
+        } else {
+            reports(
+                &mut replay,
+                AgentRuntimeObservation::working(AgentRuntimeStateSource::ProviderEvent),
+            );
+        }
+        assert!(!replay.held_agent_prompts.holds_any(), "{name}");
+        assert_eq!(published(&replay), NOTHING_HELD, "{name}");
+    }
 }
 
 #[test]

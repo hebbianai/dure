@@ -212,8 +212,8 @@ impl TerminalReplay {
     }
 
     /// Releases the held prompts to their senders' retries once nothing of
-    /// the person's holds them. Every publication asks first, so the count
-    /// never outlives the hold.
+    /// the person's holds them. Asked at every report and republication, so the
+    /// count never outlives the hold.
     pub(super) fn release_unheld_prompts(&mut self) {
         if self.prompts_held_by().is_none() {
             self.held_agent_prompts.release();
