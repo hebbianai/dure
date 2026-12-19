@@ -481,6 +481,8 @@ describe("multi-window performance diagnostics", () => {
 			const report = await collectWindowTerminalInputDiagnostics(backend, 10);
 
 			expect(requestProjection).toBe("terminal-input");
+			expect(secondarySample.pageWork?.current).toHaveProperty("liveListeners");
+			expect(report.windows[1].pageWork).toEqual(secondarySample.pageWork);
 			expect(report).toMatchObject({
 				complete: true,
 				expectedWindowLabels: ["main", "agent-session-1"],

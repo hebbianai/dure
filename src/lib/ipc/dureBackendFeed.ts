@@ -1,3 +1,4 @@
+import { activeBackendSubscription } from "./dureBackendSubscription";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import {
 	type DureBackendIdentity,
@@ -140,14 +141,9 @@ export async function subscribeDureBackendFeed<Event>(
 		);
 		throw feed.contractError();
 	}
-	let closed = false;
-	const close = async () => {
-		if (closed) return;
-		closed = true;
-		await invokeCommand("dure_backend_unsubscribe", { subscriptionId });
-	};
+	const subscription = activeBackendSubscription(invokeCommand, subscriptionId);
 	dispatch = (message) => {
-		if (closed) return;
+		if (subscription.closed) return;
 		onEvent(
 			parseFeedMessage(feed, message, {
 				subscriptionId,
@@ -160,5 +156,5 @@ export async function subscribeDureBackendFeed<Event>(
 	// Updates were lost before the opening applied: the subscription can no
 	// longer be trusted, so it ends and is opened again.
 	if (queueOverflow) onEvent({ kind: "error", error: feed.contractError() });
-	return { backend: response.backend, close };
+	return { backend: response.backend, close: subscription.close };
 }

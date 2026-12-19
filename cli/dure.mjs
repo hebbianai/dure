@@ -3679,7 +3679,7 @@ ${formatGroupRows(SKILLS_COMMANDS)}
                                       Manage saved prompts through the connected app; never executes them
 ${CLIENT_COMMANDS_HELP}
   dure perf report [--projection terminal-input] [--json]
-  dure perf summary [--json]       One-shot input latency and frame-wait summary
+  dure perf summary [--json]       One-shot input timing and page work summary
   dure projects list [--backend ID] [--json]
                                       List backend project identities without the app daemon
   dure projects show <id> [--backend ID] [--json]

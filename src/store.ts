@@ -1,3 +1,4 @@
+import { pageWork } from "@/lib/workspace/performance/pageWork";
 import { create } from "zustand";
 import {
   createAgentChatDraftStoreSlice,
@@ -370,3 +371,7 @@ export async function rehydrateAppStoreFromDurableStorage(): Promise<void> {
 	};
 	await Promise.resolve(persistence.persist.rehydrate());
 }
+
+useStore.subscribe(() => {
+	pageWork.counts["write.app"]++;
+});
