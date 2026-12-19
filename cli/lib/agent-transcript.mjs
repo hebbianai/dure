@@ -267,27 +267,23 @@ function liveEntry(value, completedItemIds) {
 const PENDING_REQUESTS = new Map([
   ["permission", "Waiting for approval"],
   ["question", "Waiting for an answer"],
+  ["unknown", "Waiting for an answer"],
 ]);
 
 /** A request the agent waits on now. It is no row of the timeline until it is
- * answered (`pending_answer`). */
-function pendingRequestEntry(pending) {
-  const request = record(pending) && pending.request;
-  if (
-    !record(request) ||
-    !isDureDomainIdV1(request.requestId) ||
-    !PENDING_REQUESTS.has(request.kind) ||
-    !Number.isSafeInteger(request.createdAtMs) ||
-    request.createdAtMs < 0
-  ) {
-    fail("agent_transcript_response_invalid", "A waiting request is invalid.");
-  }
+ * answered (`pending_answer`). One this reader can't show, as from a newer
+ * backend, still says that it waits, and the rest of the transcript stays. */
+function pendingRequestEntry(pending, index) {
+  const request = record(pending) && record(pending.request) ? pending.request : {};
+  const kind = PENDING_REQUESTS.has(request.kind) ? request.kind : "unknown";
   return {
-    id: `pending:${request.requestId}`,
-    createdAtMs: request.createdAtMs,
+    id: `pending:${isDureDomainIdV1(request.requestId) ? request.requestId : `unreadable-${index}`}`,
+    createdAtMs: Number.isSafeInteger(request.createdAtMs) && request.createdAtMs >= 0 ? request.createdAtMs : 0,
     kind: "pending_request",
-    request: request.kind,
-    text: pendingRequestText(pendingPresentation(request)),
+    request: kind,
+    text: kind !== "unknown" && record(request.payload)
+      ? pendingRequestText(pendingPresentation(request))
+      : "Dure could not display this request.",
   };
 }
 

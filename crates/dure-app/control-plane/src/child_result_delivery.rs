@@ -1361,7 +1361,7 @@ pub(crate) fn result_message(
             // Guarded input waits while the prompt is open; only an explicit
             // `--ignore-draft` answers it from outside the terminal.
             AgentInterface::Terminal => format!(
-                "Read its {record} with `{command} {target}`. `dure send` doesn't answer it, and `dure send-keys {name}` with Enter or a digit is refused until it closes; `dure send-keys {name} <key...> --ignore-draft` answers it, so use that only when the user asks."
+                "Read its {record} with `{command} {target}`. `dure send` doesn't answer it: ask the user to answer it in its terminal. Only when the user asks you to, answer it with `dure send-keys {name} <key...> --ignore-draft`."
             ),
             // A message joins its turn or waits for the next one, and no
             // command answers the request.
@@ -1370,7 +1370,7 @@ pub(crate) fn result_message(
                     "Read what it asks with `{command} {target}`. `dure send` doesn't answer it: ask the user to answer it in the Dure app, in this agent's chat."
                 );
                 if outcome == ChildOutcomeV1::ApprovalRequired {
-                    next.push_str(" A user without the app can have you stop it and start the work again in a Run that asks for less: `dure run --help` says what each `--permission-override` allows, and the user chooses it.");
+                    next.push_str(" Without the app, the user can tell you to stop it and start the work again in a Run that asks for less: `dure run --help` says what each `--permission-override` allows. Don't choose that yourself.");
                 }
                 next
             }
@@ -1945,7 +1945,8 @@ mod tests {
     }
 
     /// Guarded input waits while a terminal child shows a question, an
-    /// approval or a dialog, so the parent is told the one way past it.
+    /// approval or a dialog, so the parent is told to ask the person first,
+    /// and the one way past it when they say so.
     #[test]
     fn what_a_terminal_child_asks_is_not_answered_with_a_plain_send() {
         let agent = AgentIdV1::new("agent-1").unwrap();
@@ -1965,7 +1966,7 @@ mod tests {
             );
             assert!(
                 body.contains(
-                    "\nRead its terminal with `dure read fix-12`. `dure send` doesn't answer it, and `dure send-keys fix-12` with Enter or a digit is refused until it closes; `dure send-keys fix-12 <key...> --ignore-draft` answers it, so use that only when the user asks.\n"
+                    "\nRead its terminal with `dure read fix-12`. `dure send` doesn't answer it: ask the user to answer it in its terminal. Only when the user asks you to, answer it with `dure send-keys fix-12 <key...> --ignore-draft`.\n"
                 ),
                 "{body}"
             );
@@ -1997,7 +1998,7 @@ mod tests {
         assert_eq!(
             message(ChildOutcomeV1::ApprovalRequired).1,
             "Your child Run **fix-12** is waiting for an approval.\n\
-             \nRead what it asks with `dure transcript agent-1`. `dure send` doesn't answer it: ask the user to answer it in the Dure app, in this agent's chat. A user without the app can have you stop it and start the work again in a Run that asks for less: `dure run --help` says what each `--permission-override` allows, and the user chooses it.\n\
+             \nRead what it asks with `dure transcript agent-1`. `dure send` doesn't answer it: ask the user to answer it in the Dure app, in this agent's chat. Without the app, the user can tell you to stop it and start the work again in a Run that asks for less: `dure run --help` says what each `--permission-override` allows. Don't choose that yourself.\n\
              Agent `agent-1` · Run `operation-1` · outcome `approval_required`.\n"
         );
     }

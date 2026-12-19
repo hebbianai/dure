@@ -135,11 +135,27 @@ describe("agent transcript policy", () => {
     expect((await read(1)).entries.map(({ id }) => id)).toEqual(["pending:question-1"]);
   });
 
-  it("refuses a waiting request it cannot read", async () => {
-    await expect(collectAgentTranscript({ agentId: "agent-1", providerId: "codex",
+  it("keeps the transcript when it cannot read a waiting request", async () => {
+    const transcript = await collectAgentTranscript({ agentId: "agent-1", providerId: "codex",
       interactionSessionId: "interaction-1", entryLimit: null,
-      readPage: async () => page([], { pendingRequests: [{ request: { requestId: "request-1", kind: "other", createdAtMs: 1 } }] }),
-    })).rejects.toMatchObject({ code: "agent_transcript_response_invalid" });
+      readPage: async () => page([row(1, { type: "message", role: "user", markdown: "Which branch is this?" })], {
+        pendingRequests: [
+          { request: { requestId: "request-1", kind: "other", payload: {}, createdAtMs: 9 } },
+          { request: { requestId: "request-2", kind: "permission", payload: "text", createdAtMs: 9 } },
+          { request: { kind: "question", payload: { input: { questions: [{ question: "Which base?", options: [] }] } } } },
+          null,
+        ],
+      }),
+    });
+    const unreadable = "Dure could not display this request.";
+    expect(transcript.entries).toEqual([
+      expect.objectContaining({ kind: "message", text: "Which branch is this?" }),
+      { id: "pending:request-1", createdAtMs: 9, kind: "pending_request", request: "unknown", text: unreadable },
+      { id: "pending:request-2", createdAtMs: 9, kind: "pending_request", request: "permission", text: unreadable },
+      { id: "pending:unreadable-2", createdAtMs: 0, kind: "pending_request", request: "question", text: "Which base?" },
+      { id: "pending:unreadable-3", createdAtMs: 0, kind: "pending_request", request: "unknown", text: unreadable },
+    ]);
+    expect(formatAgentTranscript(transcript)).toContain(`## Waiting for an answer (a person answers it in the Dure app)\n\n${unreadable}`);
   });
 
   it("resolves the same exact native conversation source for UI and CLI", () => {

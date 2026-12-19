@@ -137,10 +137,12 @@ export type AgentTranscriptEntryV1 =
     }
   | {
       id: string;
+      /** 0 when the request names no time. */
       createdAtMs: number;
       /** What the agent waits for a person to answer now. */
       kind: "pending_request";
-      request: "permission" | "question";
+      /** `unknown` is a kind this reader doesn't know. */
+      request: "permission" | "question" | "unknown";
       text: string;
     }
   | {
