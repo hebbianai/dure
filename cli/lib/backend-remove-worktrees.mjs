@@ -40,6 +40,7 @@ limited() { "$@"; }
 timeout 1 true >/dev/null 2>&1 && limited() { timeout ${ONE_WORKTREE_SECONDS} "$@"; }
 newline='
 '
+tab=$(printf '\\t')
 seen=$newline
 say() { printf '%s=%s\\n' "$1" "$2"; }
 ask() {
@@ -80,11 +81,31 @@ look() {
   first "at $1" || return 0
   if late; then say unread "$1"; return; fi
   unfiltered "$1"
-  if changes=$(ask "$1" status --porcelain --untracked-files=normal --ignore-submodules=none --no-renames); then
+  if changes=$(ask "$1" status --porcelain --untracked-files=normal --ignore-submodules=dirty --no-renames); then
     [ -z "$changes" ] || say uncommitted "$1"
   else
     say unread "$1"
+    return
   fi
+  # Git would look into a submodule by that one's own settings, which nobody
+  # has read yet. So each is looked at by itself.
+  IFS=$newline
+  for within in $(submodules "$1"); do
+    unset IFS
+    case "$within" in /) say unread "the submodules of $1"; continue;; '"'*) say unread "a submodule of $1 with such a name"; continue;; esac
+    if [ -e "$1/$within/.git" ]; then
+      look "$1/$within"
+    elif [ -d "$1/$within" ] && { [ ! -r "$1/$within" ] || [ ! -x "$1/$within" ]; }; then
+      say unread "$1/$within"
+    fi
+  done
+  unset IFS
+}
+# The submodules of "$1", a line for each, or "/" when Git can't list them. One
+# with a quote, a tab or a line break in its name stands in quotes.
+submodules() {
+  { ask "$1" -c core.quotePath=false ls-files --stage || echo failed; } |
+    sed -n -e "s/^160000 [0-9a-f]* [0-3]$tab//p" -e 's/^failed$/\\//p'
 }
 set -f
 for from; do
