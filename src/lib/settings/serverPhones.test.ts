@@ -73,6 +73,21 @@ describe("the servers a phone can pair with", () => {
 			true,
 			"showInBackends",
 		]);
+		// Settings → Backends knows why it doesn't answer.
+		const whileGone = (code: string) =>
+			serverRowCopy({ kind: "failed", cause: { code, message: "" }, known: [] }, true);
+		expect(whileGone("backend_transport_ssh_failed")).toEqual({
+			id: "settings.backends.host.gone",
+			failed: true,
+			offer: "showInBackends",
+		});
+		// What it said doesn't explain these.
+		for (const code of ["backend_transport_timeout", "phone_hub_identity_broken"])
+			expect(whileGone(code)).toEqual(
+				serverRowCopy({ kind: "failed", cause: { code, message: "" }, known: [] }),
+			);
+		// One that answers is there, whatever was said of it before.
+		expect(serverRowCopy({ kind: "read", phones: { state: "off" } }, true).offer).toBe("pair");
 		expect(failed("phone_hub_home_unknown")).toEqual(["appTooOld", true, undefined]);
 		// It answered, so it is not said to be out of reach.
 		expect(failed("phone_hub_identity_broken")).toEqual(["readFailed", true, "retry"]);
