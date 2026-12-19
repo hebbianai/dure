@@ -34,20 +34,23 @@ function readHook(value: unknown): SkippedHook[] {
 	return [{ event: hook.event, source, reason }];
 }
 
+/** Skipped hooks as they came; undefined when they don't read. */
+export function parseSkippedHooks(value: unknown): SkippedHooks | undefined {
+	const read = value as { count?: unknown; hooks?: unknown } | null;
+	if (!Number.isSafeInteger(read?.count) || !Array.isArray(read?.hooks))
+		return undefined;
+	return { count: read.count as number, hooks: read.hooks.flatMap(readHook) };
+}
+
 /** The skipped hooks `body` holds; undefined for any other body, and for
  * evidence of this kind that doesn't read, which no reader shows. */
 export function readSkippedHooks(
 	body: AgentTimelineItemBodyV1,
 ): SkippedHooks | undefined {
-	if (
-		body.type !== "provider_evidence" ||
-		body.kind !== HOOKS_SKIPPED_EVIDENCE_KIND
-	)
-		return undefined;
-	const value = body.value as { count?: unknown; hooks?: unknown } | null;
-	if (!Number.isSafeInteger(value?.count) || !Array.isArray(value?.hooks))
-		return undefined;
-	return { count: value.count as number, hooks: value.hooks.flatMap(readHook) };
+	return body.type === "provider_evidence" &&
+		body.kind === HOOKS_SKIPPED_EVIDENCE_KIND
+		? parseSkippedHooks(body.value)
+		: undefined;
 }
 
 /** The row that says which hooks don't run now: the newest of its kind, and

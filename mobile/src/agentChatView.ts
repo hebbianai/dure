@@ -53,6 +53,7 @@ import type { CopyText } from "./chatCodeBlock";
 import { createChatFrame, type LogRow } from "./chatFrame";
 import { messageRow } from "./chatMessageRow";
 import { noticeRow } from "./chatNoticeRow";
+import { skippedHooksRow } from "./chatSkippedHooksRow";
 import { summaryRow } from "./chatSummaryRow";
 import { gatherToolRuns, isToolRun } from "./chatTools";
 import { toolRunRow } from "./chatToolRun";
@@ -67,6 +68,7 @@ import type { AgentChatAction, AgentChatActionAnswer, AgentChatTimelineAnswer, W
 import { newActionId } from "./launch";
 import { keepReadingCards } from "./requestCardsScroll";
 import { createRequestPresses } from "./requestPress";
+import { parseSkippedHooks } from "@/lib/agents/chat/skippedHooks";
 
 export interface AgentChatViewOptions {
   /** Read the newest rows, or those before `before`. */
@@ -187,6 +189,10 @@ function itemRow(item: AgentChatItem, context: ItemRowContext): LogRow | undefin
       return row(() => element("p", "agent-chat__error-row", item.message));
     case "conversation_summary":
       return row(() => summaryRow(item, copyText, opened, String(item.sequence)));
+    case "skipped_hooks": {
+      const skipped = parseSkippedHooks({ count: item.count, hooks: item.hooks ?? [] });
+      return skipped && row(() => skippedHooksRow(skipped, opened, `hooks:${item.sequence}`));
+    }
     default:
       return undefined;
   }
@@ -340,7 +346,8 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
       if (agentChatResponding(timeline)) {
         parts.push(loader(12), element("span", undefined, t("chat.status.working")));
       }
-    } else if (timeline.items.length === 0 && sending === undefined) {
+    } else if (timeline.items.every((item) => item.kind === "skipped_hooks") && sending === undefined) {
+      // Hooks that don't run are no conversation yet.
       parts.push(element("span", undefined, t("chat.empty")));
     }
     status.replaceChildren(...parts);

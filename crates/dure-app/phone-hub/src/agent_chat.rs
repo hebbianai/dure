@@ -30,7 +30,7 @@ use dure_app::{
     AgentClientMessageIdV1, AgentCompactionTriggerV1, AgentConversationSummaryV1,
     AgentInputOriginV1, AgentInputReceiptV1, AgentInteractionBindingV1, AgentNoticeKindV1,
     AgentNoticeV1, AgentPendingAnswerReceiptV1, AgentPendingAnswerStateV1,
-    AgentPendingRequestKindV1, AgentPendingRequestV1, AgentTimelineItemBodyV1,
+    AgentPendingRequestKindV1, AgentPendingRequestV1, AgentSkippedHooksV1, AgentTimelineItemBodyV1,
     AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1, AgentTimelinePageV1,
     AgentTimelineReadV1, AgentTimelineTextKindV1, AgentTimelineToolStateV1,
     AgentTurnFailureCauseV1, AgentTurnFailureReasonV1, waiting_prompts,
@@ -39,9 +39,10 @@ use dure_hub_protocol::agent_chat::{
     AgentChatAnswer, AgentChatDelivery, AgentChatItem, AgentChatItemNotice, AgentChatLatestFailure,
     AgentChatNoticePart, AgentChatNoticeRemote, AgentChatNoticeSender, AgentChatOption,
     AgentChatPending, AgentChatPendingKind, AgentChatQuestion, AgentChatQueued, AgentChatRefusal,
-    AgentChatRefusalReason, AgentChatRole, AgentChatStatus, AgentChatTimeline, AgentChatToolState,
-    AgentChatTurn, HubAgentChatActionResult, HubAgentChatTimelineResult, HubAgentChatWatchEvent,
-    MAX_AGENT_CHAT_ITEMS, encode_action, encode_timeline, encode_watch_event, valid_action_id,
+    AgentChatRefusalReason, AgentChatRole, AgentChatSkippedHook, AgentChatStatus,
+    AgentChatTimeline, AgentChatToolState, AgentChatTurn, HubAgentChatActionResult,
+    HubAgentChatTimelineResult, HubAgentChatWatchEvent, MAX_AGENT_CHAT_ITEMS, encode_action,
+    encode_timeline, encode_watch_event, valid_action_id,
 };
 use dure_hub_protocol::conversation::normalize_agent_prompt;
 use dure_hub_protocol::frame::FrameError;
@@ -830,6 +831,24 @@ fn project(
                 at_ms: u64::try_from(row.item.created_at_ms)
                     .ok()
                     .filter(|at_ms| *at_ms > 0),
+            });
+            continue;
+        }
+        // The newest of these says what is true now, so one that names no hook
+        // crosses as well: it takes the row before it away.
+        if let Some(skipped) = AgentSkippedHooksV1::read(&row.item.body) {
+            items.push(AgentChatItem::SkippedHooks {
+                sequence: at,
+                count: u64::try_from(skipped.count).unwrap_or(u64::MAX),
+                hooks: skipped
+                    .hooks
+                    .into_iter()
+                    .map(|hook| AgentChatSkippedHook {
+                        event: hook.event,
+                        source: hook.source.as_str().to_owned(),
+                        reason: hook.reason.as_str().to_owned(),
+                    })
+                    .collect(),
             });
             continue;
         }
