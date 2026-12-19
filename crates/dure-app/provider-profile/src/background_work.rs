@@ -389,14 +389,22 @@ impl Scan {
             .retain(|known| !ended.contains_key(&known.prompt.id));
     }
 
-    /// A one-time job whose prompt came as a fire is over; of two with the
-    /// same prompt, the one due first fired.
-    fn fired(&mut self, prompt: u64) {
+    /// A one-time job whose prompt came as a fire at `at` is over, if its
+    /// time had come; of two with the same prompt, the one due first fired.
+    /// A terminal session writes a fire record as well, which already ended
+    /// the job, so the job due later is left alone.
+    fn fired(&mut self, prompt: u64, at: u64) {
         let fired = self
             .scheduled
             .iter()
             .enumerate()
-            .filter(|(_, job)| !job.prompt.recurring && job.fires_as == Some(prompt))
+            .filter(|(_, job)| {
+                !job.prompt.recurring
+                    && job.fires_as == Some(prompt)
+                    && job
+                        .until_unix_ms
+                        .is_some_and(|due| due <= at.saturating_add(EARLY_FIRE_ROOM_MS))
+            })
             .min_by_key(|(_, job)| job.until_unix_ms.unwrap_or(u64::MAX))
             .map(|(index, _)| index);
         if let Some(index) = fired {
@@ -430,8 +438,9 @@ impl Scan {
                 // a fired job's prompt comes as a meta prompt of its own.
                 if is_true(record.get("isMeta"))
                     && let Some(text) = record.pointer("/message/content").and_then(Value::as_str)
+                    && let Some(at) = at
                 {
-                    self.fired(prompt_key(text));
+                    self.fired(prompt_key(text), at);
                 }
                 self.resolve_results(&record, at);
                 if let Some(text) = record.pointer("/message/content").and_then(Value::as_str) {
@@ -483,6 +492,10 @@ fn carried_prompt(task: &Value) -> Option<Scheduled> {
 }
 
 /// Adds a job the scan has not seen yet.
+/// How long before its time a fire may still be a job's own: Claude fires a
+/// one-time job up to 90 seconds early.
+const EARLY_FIRE_ROOM_MS: u64 = 3 * 60 * 1_000;
+
 /// What a job's prompt is known by in this process: the reader keeps no
 /// prompt text.
 fn prompt_key(text: &str) -> u64 {

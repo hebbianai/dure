@@ -690,6 +690,36 @@ fn a_one_shot_job_is_over_once_its_own_prompt_fired() {
     assert_eq!(ids(&s), ["77b1c0de"]);
 }
 
+/// A terminal session writes a fire record and the fired prompt both. The
+/// record ends its job; the prompt then ends no other job with that prompt
+/// whose time has not come. A fire may come up to 90 seconds early.
+#[test]
+fn a_fire_ends_only_a_job_whose_time_has_come() {
+    let mut s = Session::new();
+    // Due a minute after each was created: one now, one in an hour.
+    cron(&mut s, T0, "tu-once", "d6a2387a", "7 12 26 10 *", false);
+    cron(
+        &mut s,
+        T0 + 3_540_000,
+        "tu-later",
+        "77b1c0de",
+        "7 13 26 10 *",
+        false,
+    );
+    fire(&mut s, T0 + 60_100, "d6a2387a");
+    fired(&mut s, T0 + 60_200);
+    let ids = |s: &Session, now| {
+        scheduled(s, None, now)
+            .into_iter()
+            .map(|prompt| prompt.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&s, T0 + 61_000), ["77b1c0de"]);
+    // Its own fire, 90 seconds early.
+    fired(&mut s, T0 + 3_600_000 - 90_000);
+    assert!(ids(&s, T0 + 3_600_000).is_empty());
+}
+
 /// Claude fires a job only once it is idle. A turn that runs past the job's
 /// time leaves it pending, whatever else that turn writes as user records,
 /// until the job's own prompt comes.
