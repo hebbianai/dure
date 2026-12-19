@@ -352,8 +352,12 @@ fn upload(route: &SshRoute, index: usize, source: &Path, bytes: Vec<u8>) -> Resu
 }
 
 /// The staged paths themselves while the terminal runs no SSH, or those of the
-/// copies made on the server it is connected to.
-pub(super) fn route(fence: &Fence<'_>, paths: Vec<String>) -> Result<Vec<String>, String> {
+/// copies made on the server it is connected to, each while `wanted` says so.
+pub(super) fn route(
+    fence: &Fence<'_>,
+    paths: Vec<String>,
+    wanted: impl Fn() -> bool,
+) -> Result<Vec<String>, String> {
     let sampler = SharedProcessSampler::host_default().map_err(|e| e.to_string())?;
     let route = observe_route(fence.terminal_process_id(), &sampler)?;
     let Some(ssh) = &route.ssh else {
@@ -367,6 +371,9 @@ pub(super) fn route(fence: &Fence<'_>, paths: Vec<String>) -> Result<Vec<String>
         fence.check()?;
         if observe_route(fence.terminal_process_id(), &sampler)? != route {
             return Err("session_file_ssh_changed".into());
+        }
+        if !wanted() {
+            return Err("session_file_not_wanted".into());
         }
         uploaded.push(upload(ssh, index, Path::new(path), data)?);
     }

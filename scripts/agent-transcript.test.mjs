@@ -52,14 +52,14 @@ function promptState(sequence, clientMessageId, state) {
   });
 }
 
-function page(rows, { hasMore = false, liveText = [], finalSequence, activeTurn = null } = {}) {
+function page(rows, { hasMore = false, liveText = [], finalSequence, activeTurn = null, pendingRequests = [] } = {}) {
   return {
     type: "page",
     page: {
       binding,
       rows,
       liveText,
-      pendingRequests: [],
+      pendingRequests,
       activeTurn, latestFailure: null,
       finalCursor: {
         epoch: "timeline-1",
@@ -97,6 +97,65 @@ describe("agent transcript policy", () => {
       expect(output).toContain("Finish the agreed report");
       expect(output).not.toContain("fixture-secret-value");
     }
+  });
+
+  it("ends with what the agent waits for a person to answer", async () => {
+    const waiting = (requestId, kind, payload) => ({
+      interactionSessionId: "interaction-1", runtime: binding.runtime,
+      request: { requestId, kind, turnId: "turn-1", clientMessageId: "message-1", payload, createdAtMs: 9 },
+    });
+    const read = (entryLimit) => collectAgentTranscript({ agentId: "agent-1", providerId: "codex",
+      interactionSessionId: "interaction-1", entryLimit,
+      readPage: async () => page([row(1, { type: "message", role: "user", markdown: "Which branch is this?" })], {
+        liveText: [{ streamId: "stream-1", itemId: "item-live", kind: "assistant", text: "Let me look.", updatedAtMs: 8 }],
+        pendingRequests: [
+          waiting("approval-1", "permission", {
+            presentation: { description: "Run it outside the sandbox?", blockedPath: "/work/tree" },
+            input: { command: "git rev-parse --abbrev-ref HEAD" },
+            providerRequest: { id: 7, method: "item/commandExecution/requestApproval", params: { itemId: "route-only" } },
+          }),
+          waiting("question-1", "question", { input: { questions: [
+            { id: "base", question: "Which base?", options: [{ label: "main", description: "The default" }, { label: "next" }] },
+          ] } }),
+        ],
+      }),
+    });
+    const transcript = await read(null);
+    expect(transcript.entries.map(({ kind, text }) => [kind, text])).toEqual([
+      ["message", "Which branch is this?"],
+      ["message", "Let me look."],
+      ["pending_request", 'Permission requested\n\nRun it outside the sandbox?\n\n/work/tree\n\n{\n  "command": "git rev-parse --abbrev-ref HEAD"\n}'],
+      ["pending_request", "Which base?\n• main — The default\n• next"],
+    ]);
+    expect(transcript.entries.slice(2)).toMatchObject([{ id: "pending:approval-1", request: "permission" }, { id: "pending:question-1", request: "question" }]);
+    const output = formatAgentTranscript(transcript);
+    expect(output).toContain("## Waiting for approval (a person answers it in the Dure app)\n\nPermission requested");
+    expect(output).toContain("## Waiting for an answer (a person answers it in the Dure app)\n\nWhich base?");
+    // The last entries are what waits, however few are asked for.
+    expect((await read(1)).entries.map(({ id }) => id)).toEqual(["pending:question-1"]);
+  });
+
+  it("keeps the transcript when it cannot read a waiting request", async () => {
+    const transcript = await collectAgentTranscript({ agentId: "agent-1", providerId: "codex",
+      interactionSessionId: "interaction-1", entryLimit: null,
+      readPage: async () => page([row(1, { type: "message", role: "user", markdown: "Which branch is this?" })], {
+        pendingRequests: [
+          { request: { requestId: "request-1", kind: "other", payload: {}, createdAtMs: 9 } },
+          { request: { requestId: "request-2", kind: "permission", payload: "text", createdAtMs: 9 } },
+          { request: { kind: "question", payload: { input: { questions: [{ question: "Which base?", options: [] }] } } } },
+          null,
+        ],
+      }),
+    });
+    const unreadable = "Dure could not display this request.";
+    expect(transcript.entries).toEqual([
+      expect.objectContaining({ kind: "message", text: "Which branch is this?" }),
+      { id: "pending:request-1", createdAtMs: 9, kind: "pending_request", request: "unknown", text: unreadable },
+      { id: "pending:request-2", createdAtMs: 9, kind: "pending_request", request: "permission", text: unreadable },
+      { id: "pending:unreadable-2", createdAtMs: 0, kind: "pending_request", request: "question", text: "Which base?" },
+      { id: "pending:unreadable-3", createdAtMs: 0, kind: "pending_request", request: "unknown", text: unreadable },
+    ]);
+    expect(formatAgentTranscript(transcript)).toContain(`## Waiting for an answer (a person answers it in the Dure app)\n\n${unreadable}`);
   });
 
   it("resolves the same exact native conversation source for UI and CLI", () => {

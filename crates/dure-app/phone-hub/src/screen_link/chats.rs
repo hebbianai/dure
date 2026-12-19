@@ -14,6 +14,7 @@ use super::wire::{self, ChatAnswer, ChatChanged, ChatRequest, ChatWatchRequest};
 use crate::agent_chat::{BackendFailure, ChatBackend, ChatChanges};
 use crate::host::{ChatAgents, LOCAL_PROFILE, ListedChats};
 use crate::layout::{ChatAgent, LayoutState, SidebarLayout};
+use crate::permission::Asks;
 use dure_app::AgentInputOriginV1;
 use dure_hub_protocol::frame;
 use dure_hub_protocol::watch::{Change, Changes as _, WatchPace};
@@ -83,9 +84,10 @@ impl<L: ChatBackend> ChatBackend for ChatsByProfile<L> {
         body: Value,
         within: Duration,
         origin: Option<AgentInputOriginV1>,
+        asks: Asks<'_>,
     ) -> Result<Value, BackendFailure> {
         self.backend(profile_id)
-            .request(profile_id, operation, body, within, origin)
+            .request(profile_id, operation, body, within, origin, asks)
     }
 
     fn subscribe(
@@ -125,6 +127,7 @@ impl ChatBackend for ScreenChats {
         body: Value,
         within: Duration,
         origin: Option<AgentInputOriginV1>,
+        asks: Asks<'_>,
     ) -> Result<Value, BackendFailure> {
         let question = |within_ms| {
             let request = ChatRequest {
@@ -142,6 +145,7 @@ impl ChatBackend for ScreenChats {
             .ask(
                 wire::CHAT_REQUEST,
                 until,
+                asks,
                 question,
                 wire::MAX_CHAT_ANSWER_BYTES,
             )
@@ -169,6 +173,7 @@ impl ChatBackend for ScreenChats {
             .ask(
                 wire::CHAT_WATCH,
                 until,
+                Asks::Reads,
                 question,
                 wire::MAX_CHAT_ANSWER_BYTES,
             )
@@ -196,12 +201,15 @@ pub fn answer_request(stream: UnixStream, backend: &dyn ChatBackend) {
     let Some((request, mut stream)) = read_question::<ChatRequest>(stream) else {
         return;
     };
+    // What it asks may be a write: the hub keeps the question open while it may.
+    let permission = stream.permission();
     let answered = backend.request(
         &request.profile_id,
         &request.operation,
         request.body,
         Duration::from_millis(request.within_ms),
         request.input_origin,
+        Asks::Writes(&permission),
     );
     let _ = tell(&mut stream, answered);
 }

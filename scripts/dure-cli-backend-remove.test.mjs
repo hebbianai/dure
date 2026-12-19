@@ -11,7 +11,7 @@ import { HOST_RELEASES_SCRIPT, HOST_REMOVE_FACTS_SCRIPT, parseRemoveFacts } from
 import { formatBackendRemovalPlan, planBackendRemoval } from "../cli/lib/backend-remove.mjs";
 import { mutateOrchestrationIntegrations } from "../cli/lib/orchestration-integration.mjs";
 import { hmuxSession } from "./lib/dure-session-test-fixture.mjs";
-import { sshBackendProfile } from "./lib/dure-cli-ssh-fixture.mjs";
+import { CAPABILITIES, computerOf, FACTS, GENERATION, LISTED, RELEASE, success } from "./lib/backend-remove-server.mjs";
 
 const scratch = [];
 afterEach(() => {
@@ -22,9 +22,6 @@ function temporary(prefix) {
   scratch.push(path);
   return path;
 }
-
-const RELEASE = "0.2.144+3d6680f524300276";
-const GENERATION = `local-v1-${"a".repeat(32)}`;
 
 /** Every path under `root` with what it holds and when it last changed. */
 function contents(root) {
@@ -63,6 +60,8 @@ const readHome = (home, environment = {}) =>
     input: HOST_REMOVE_FACTS_SCRIPT, env: { HOME: home, PATH: process.env.PATH, ...environment },
   });
 const factsOf = (home, environment) => parseRemoveFacts(readHome(home, environment).stdout);
+
+const computer = (server) => computerOf(temporary("dure-remove-computer-"), server);
 
 describe("what dure backend remove reads on the server", () => {
   it("finds what the install put there, names what it doesn't know, and changes nothing", () => {
@@ -287,92 +286,6 @@ describe("what dure backend remove reads on the server", () => {
   });
 });
 
-const FACTS = [
-  "system=Linux", "home=/home/dure", `release=271360 ${RELEASE}`, "command=dure", "service=present",
-  "chatRuntimeKiB=297984", "dataKiB=299008", "settings=~/.claude.json",
-  "read=all", "",
-].join("\n");
-/** What the release in use there says of itself. */
-const LISTED = `releases=${JSON.stringify({
-  kind: "dure.releases", unrecognized: [], leftovers: [],
-  releases: [{ id: RELEASE, bytes: 271360 * 1024, changed: false, uses: [{ use: "current", by: ["current"] }] }],
-})}`;
-
-const success = (stdout) => ({ kind: "success", stdout: Buffer.from(stdout) });
-
-const CAPABILITIES = [
-  "backend.transport.ssh_gateway", "phone_hub.v1", "schedule.list", "sessions.list", "sessions.list.pagination_v1",
-  "storage.v1", "storage.time_limit.v1",
-];
-
-/** A computer whose profiles `build` and `build-2` reach one server, and that
- * server: `facts`, `releases` and `worktrees` as its scripts answer, `answers`
- * by operation. */
-function computer({
-  facts = FACTS, releases = LISTED, worktrees = "read=all\n", answers = {}, ssh = null, generation = GENERATION,
-  pinned = null, capabilities = CAPABILITIES,
-} = {}) {
-  const root = temporary("dure-remove-computer-");
-  const knownHosts = join(root, "known_hosts");
-  writeFileSync(knownHosts, "build.example.test ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIpinned\n", { mode: 0o600 });
-  const profile = (id, overrides = {}) => sshBackendProfile({
-    id, host: "build.example.test", backendId: "dure-local", generation: GENERATION,
-    capabilities: pinned ?? capabilities, ...overrides,
-  });
-  const catalog = {
-    schemaVersion: 1, kind: "dure.backend_profiles",
-    profiles: [
-      { ...profile("other", { host: "other.example.test" }), default: true }, profile("build"), profile("build-2"),
-    ],
-  };
-  writeFileSync(join(root, "backend-profiles.json"), JSON.stringify(catalog), { mode: 0o600 });
-  writeFileSync(join(root, "backend-ssh-references.json"), JSON.stringify({
-    schemaVersion: 1, kind: "dure.backend_ssh_references",
-    references: ["build", "build-2", "other"].map((id) => ({
-      reference: `known-hosts-profile:${id}`, kind: "known_hosts_file", path: knownHosts,
-    })),
-  }), { mode: 0o600 });
-  const asked = [];
-  const sshExchange = async (argv, input) => {
-    if (ssh) return ssh;
-    if (argv.at(-1) === "/bin/sh -s") {
-      const script = input.toString("utf8");
-      if (script === HOST_REMOVE_FACTS_SCRIPT) return success(facts);
-      if (script === HOST_RELEASES_SCRIPT) return typeof releases === "string" ? success(releases) : releases;
-      expect(script).toMatch(/^# dure-backend-remove worktrees\nset -- /);
-      asked.push(script);
-      return typeof worktrees === "string" ? success(worktrees) : worktrees;
-    }
-    const request = JSON.parse(input.toString("utf8"));
-    asked.push(request.operation);
-    const given = answers[request.operation];
-    const answer = typeof given === "function" ? given(request.body) : {
-      "backend.ping": { schemaVersion: 1, status: "ready" },
-      "sessions.list": { schemaVersion: 1, complete: true, sessions: [] },
-      "schedule.list": { schemaVersion: 1, complete: true, schedules: [] },
-      "phone_hub.devices": { schemaVersion: 1, devices: [] },
-      "phone_hub.team_list": { schemaVersion: 1, organizations: [] },
-      "phone_hub.status": { schemaVersion: 1, features: ["host_off.v1"] },
-      "storage.inspect": { schemaVersion: 1, repositories: [] },
-      ...answers,
-    }[request.operation];
-    const refused = answer?.refused;
-    return success(JSON.stringify({
-      schemaVersion: 1, apiVersion: "dure.backend-transport/v1", requestId: request.requestId,
-      kind: refused ? "dure.backend.error" : "dure.backend.response",
-      backend: {
-        id: "dure-local", generation, protocol: { major: 1, minor: 0 }, observedAtMs: Date.now(),
-        capabilities,
-      },
-      ...(refused ? { error: { code: refused, message: "refused" } } : { result: answer }),
-    }));
-  };
-  return {
-    root, asked,
-    plan: () => planBackendRemoval({ profileId: "build" }, { environment: { DURE_HOME: root }, sshExchange }),
-  };
-}
-
 describe("the plan for removing a backend", () => {
   it("says what goes, stays and is removed here, for every profile of that server, and writes nothing", async () => {
     const { root, plan, asked } = computer({
@@ -395,7 +308,7 @@ describe("the plan for removing a backend", () => {
     expect(asked).not.toContain("backend.shutdown");
     expect(contents(root)).toEqual(before);
     const text = formatBackendRemovalPlan(report);
-    expect(text).toContain("nothing was changed, and this release can't carry it out yet");
+    expect(text).toContain("This only shows the plan: nothing was changed.");
     expect(text).toContain(
       "/home/dure/.dure (1 MB): sign-ins and history, with Slack and phone credentials and the key phones trust this " +
         "server by. Delete it yourself before you give the server to someone else",
@@ -414,6 +327,9 @@ describe("the plan for removing a backend", () => {
       "backend_remove_unknown"],
     ["nothing there any more",
       { facts: "system=Linux\nhome=/home/dure\nread=all\n", answers: { "backend.ping": { refused: "backend_gone" } } },
+      "backend_remove_nothing_there"],
+    ["only a release left that a terminal runs on",
+      { facts: `system=Linux\nhome=/home/dure\nrelease=271360 ${RELEASE}\nread=all\n`, answers: { "backend.ping": { refused: "backend_gone" } } },
       "backend_remove_nothing_there"],
     ["another backend", { generation: `local-v1-${"b".repeat(32)}` }, "backend_remove_other_backend"],
     ["a backend that fails to answer", { answers: { "backend.ping": { refused: "backend_recovering" } } },

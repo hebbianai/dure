@@ -5,9 +5,27 @@
 // a backend carries it. A Hmux listing reads Hmux itself: it asks this
 // machine's backend once for its own listing of the rows that may run one, and
 // takes each row's `chatRuntime` where the backend saw the same live
-// generation. Reading never starts, stops or resends anything.
+// generation. A command given one exact Session asks for that row alone
+// (`sessionChatAgent`). Reading never starts, stops or resends anything.
+import { CAPABILITY_MISSING } from "./backend-request-failure.mjs";
 import { collectSessionQuery, sessionIdentity } from "./session-query.mjs";
 import { sameGeneration } from "./session-runtime-projection.mjs";
+
+/** The Agent whose Chat runtime runs in one exact Session, as `backend`'s row
+ * of it says: `{ agentId }`, null when none does or the backend answers that
+ * it cannot show the Session, or `{ error }` when it did not say. */
+export async function sessionChatAgent({ sessionId, workspaceId }, {
+  backend,
+  collect = collectSessionQuery,
+  deadlineMs,
+  requestBackend,
+}) {
+  const shown = await collect({ action: "show", sessionId, workspaceId, backend, deadlineMs, requestBackend });
+  if (shown.kind === "dure.sessions.show") return { agentId: shown.session.chatRuntime?.agentId ?? null };
+  return shown.error?.code === "backend_transport_remote_error" || CAPABILITY_MISSING.has(shown.error?.code)
+    ? { agentId: null }
+    : { error: shown.error };
+}
 
 /** Whether a row of a Hmux listing may run a Chat runtime it does not name: a
  * live Session the app names no Agent for. */

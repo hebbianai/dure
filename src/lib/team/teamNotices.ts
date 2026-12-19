@@ -97,6 +97,11 @@ const NOTICE: ReadonlyMap<string, string> = new Map([
 	["hosting.switch", "team.notice.hostingSwitch"],
 	["hosting.switch_off", "team.notice.hostingSwitchOff"],
 	["hosting.off", "team.notice.hostingOff"],
+	// This computer's personal workspace (#2651).
+	["hosting.personal_off", "team.notice.personalOff"],
+	["hosting.personal_switch_off", "team.notice.personalSwitchOff"],
+	// What this computer's backend, as the home of its agents, would not do.
+	["home.unknown_agent", "team.notice.agentUnknown"],
 	["not_founded", "team.notice.notFounded"],
 	["founding_unsettled", "team.notice.foundingUnsettled"],
 ]);

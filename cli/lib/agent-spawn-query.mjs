@@ -72,7 +72,7 @@ const PERMISSION_OVERRIDES = [
   "bypass_approvals",
 ];
 
-function plannedStages(plan) {
+export function plannedStages(plan) {
   const launch = normalizedLaunch(plan);
   const stages = launch?.interactionProfile === "structured_protocol"
     ? STRUCTURED_STAGES

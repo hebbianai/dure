@@ -14,6 +14,7 @@ use crate::attach::copy_gateway;
 use crate::host::{ListedBox, RemoteBoxes, RemoteGateway};
 use crate::layout::RemoteHost;
 use crate::own_boxes::{KnownBoxes, OwnBoxes, OwnReach, PersonsSsh};
+use crate::permission::{Asks, PhonePermission};
 use crate::remote_rows::RemoteRows;
 use crate::roundtrip::ROUND_TRIP_DEADLINE;
 use crate::session_file::PasteTarget;
@@ -87,10 +88,12 @@ impl RemoteBoxes for ScreenBoxes {
         image: &PromptImageHeader,
         picture: &[u8],
         until: Instant,
+        permission: &PhonePermission,
     ) -> SessionFileResult {
         let asked = self.link.ask::<SessionFileResult>(
             wire::REMOTE_PASTE,
             until,
+            Asks::Writes(permission),
             |within_ms| {
                 let mut framed = frame::encode(
                     &RemotePasteRequest {
@@ -131,13 +134,14 @@ impl RemoteBoxes for ScreenBoxes {
         &self,
         host: &RemoteHost,
         writable: bool,
-        _asked: &crate::host::StillAsked,
+        permission: &PhonePermission,
     ) -> Result<RemoteGateway, String> {
         let (answer, stream) = self
             .link
             .ask(
                 wire::REMOTE_ATTACH,
                 Instant::now() + ROUND_TRIP_DEADLINE,
+                Asks::Writes(permission),
                 |within_ms| {
                     let request = RemoteAttachRequest {
                         host_id: host.id.clone(),
@@ -233,15 +237,17 @@ impl RemoteBoxes for HubBoxes {
         image: &PromptImageHeader,
         picture: &[u8],
         until: Instant,
+        permission: &PhonePermission,
     ) -> SessionFileResult {
-        self.screen.paste(host, target, image, picture, until)
+        self.screen
+            .paste(host, target, image, picture, until, permission)
     }
 
     fn gateway(
         &self,
         host: &RemoteHost,
         writable: bool,
-        asked: &crate::host::StillAsked,
+        asked: &PhonePermission,
     ) -> Result<RemoteGateway, String> {
         if self.screen.link.attached() {
             return self.screen.gateway(host, writable, asked);
@@ -263,11 +269,19 @@ impl RemoteBoxes for HubBoxes {
 /// them, to re-check against the screen's own Hosts and rows.
 pub fn answer_paste(
     stream: UnixStream,
-    paste: impl FnOnce(&str, &PasteTarget, &PromptImageHeader, &[u8], Duration) -> SessionFileResult,
+    paste: impl FnOnce(
+        &str,
+        &PasteTarget,
+        &PromptImageHeader,
+        &[u8],
+        Duration,
+        &PhonePermission,
+    ) -> SessionFileResult,
 ) {
     let Some((request, mut stream)) = read_question::<RemotePasteRequest>(stream) else {
         return;
     };
+    let permission = stream.permission();
     let headers = std::slice::from_ref(&request.image);
     let read = prompt_image::check_headers(headers)
         .and_then(|kinds| prompt_image::read_image(&mut stream, &request.image, kinds[0]));
@@ -278,6 +292,7 @@ pub fn answer_paste(
             &request.image,
             &picture,
             Duration::from_millis(request.within_ms),
+            &permission,
         ),
         Err(error) => SessionFileResult::refused(error.to_string()),
     };
@@ -290,13 +305,14 @@ pub fn answer_paste(
 /// gives, then copy its frames until either side ends.
 pub fn answer_attach(
     stream: UnixStream,
-    open: impl FnOnce(&str, bool, Duration) -> Result<RemoteGateway, String>,
+    open: impl FnOnce(&str, bool, Duration, &PhonePermission) -> Result<RemoteGateway, String>,
 ) {
     let Some((request, mut stream)) = read_question::<RemoteAttachRequest>(stream) else {
         return;
     };
     let within = Duration::from_millis(request.within_ms);
-    let (answer, gateway) = match open(&request.host_id, request.writable, within) {
+    let permission = stream.permission();
+    let (answer, gateway) = match open(&request.host_id, request.writable, within, &permission) {
         Ok(gateway) => (RemoteAttachAnswer::Opened, Some(gateway)),
         Err(detail) => (RemoteAttachAnswer::Refused { detail }, None),
     };

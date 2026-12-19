@@ -764,6 +764,8 @@ export const settings: Record<string, string> = {
 	"settings.accounts.separationUnsupported": "Ce fournisseur ne prend pas en charge la séparation des comptes ; la connexion système de cet appareil est utilisée telle quelle.",
 	"settings.accounts.separationNeedsPosix": "Les comptes {label} nécessitent macOS ou Linux pour l'instant ; la connexion système de cet appareil est donc utilisée telle quelle.",
 	"settings.accounts.rename": "Renommer",
+	"settings.accounts.nameTaken": "Un autre compte {provider} s'appelle déjà {name}.",
+	"settings.accounts.renameFailed": "Le compte garde son ancien nom : le backend de Dure n'a pas pu enregistrer le nouveau. Réessayez.",
 	"settings.appearance.scheme.import.duplicateId": "Cet id est déjà utilisé : {id}. Modifiez l'id dans le JSON et réessayez.",
 	"settings.notifications.status.alreadyHandled": "Cet événement de notification a déjà été traité.",
 	"settings.providers.capability.resume": "Continuer",
