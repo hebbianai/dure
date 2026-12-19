@@ -70,6 +70,8 @@ export const panels: Record<string, string> = {
 	"panels.git.availability.remote": "Git debe estar instalado en {host} para su control de versiones y sus worktrees dedicados. Las demás carpetas y terminales siguen disponibles.",
 	"panels.git.availability.install": "Instalar Git",
 	"panels.git.availability.recheck": "Comprobar de nuevo",
+	"panels.browser.mediaUnsupported": "Este navegador no puede reproducir un formato de vídeo de esta página. Prueba a abrir la página en tu navegador.",
+	"panels.browser.mediaDecodeFailed": "No se pudo decodificar un vídeo de esta página. Prueba a abrir la página en tu navegador.",
 	"panels.browser.newProfile": "Nuevo perfil",
 	"panels.browser.profileName": "Nombre del perfil",
 	"panels.browser.nativeUserAgent": "Usar User-Agent sin modificar",

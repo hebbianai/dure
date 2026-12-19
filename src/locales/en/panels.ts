@@ -70,6 +70,8 @@ export const panelsEnglishTranslations: Record<string, string> = {
 	"panels.git.availability.remote": "Git must be installed on {host} for its source control and dedicated worktrees. Other folders and terminals remain available.",
 	"panels.git.availability.install": "Install Git",
 	"panels.git.availability.recheck": "Check again",
+	"panels.browser.mediaUnsupported": "This browser can't play a video format on this page. Try opening the page in your browser.",
+	"panels.browser.mediaDecodeFailed": "A video on this page could not be decoded. Try opening the page in your browser.",
 	"panels.browser.newProfile": "New profile",
 	"panels.browser.profileName": "Profile name",
 	"panels.browser.nativeUserAgent": "Use unmodified User-Agent",

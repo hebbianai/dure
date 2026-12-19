@@ -70,6 +70,8 @@ export const panels: Record<string, string> = {
 	"panels.git.availability.remote": "{host}의 소스 제어와 전용 worktree를 사용하려면 해당 호스트에 Git을 설치해야 합니다. 다른 폴더와 터미널은 계속 사용할 수 있습니다.",
 	"panels.git.availability.install": "Git 설치",
 	"panels.git.availability.recheck": "다시 확인",
+	"panels.browser.mediaUnsupported": "이 브라우저는 이 페이지의 동영상 형식을 재생할 수 없습니다. 기본 브라우저에서 페이지를 열어 보세요.",
+	"panels.browser.mediaDecodeFailed": "이 페이지의 동영상을 디코딩하지 못했습니다. 기본 브라우저에서 페이지를 열어 보세요.",
 	"panels.browser.newProfile": "새 프로필",
 	"panels.browser.profileName": "프로필 이름",
 	"panels.browser.nativeUserAgent": "원본 User-Agent 사용",

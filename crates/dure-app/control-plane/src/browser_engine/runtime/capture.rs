@@ -12,6 +12,7 @@ mod tests;
 
 mod annotations;
 mod diff;
+mod media;
 pub(crate) use diff::CapturedImageDiff;
 
 const MAX_CAPTURE_DIMENSION: u32 = 65_535;
@@ -45,6 +46,7 @@ pub(crate) struct CapturedImage {
     pub(crate) viewport: Value,
     pub(crate) snapshot: Option<BrowserSnapshotIdentity>,
     pub(crate) annotations: Vec<Value>,
+    media: Option<media::MediaObservation>,
 }
 
 pub(crate) struct CapturedFile {
@@ -112,7 +114,12 @@ impl Execution<'_> {
         // getter in our isolated world; the page cannot lower this allocation
         // bound by replacing window.devicePixelRatio in its own world.
         let context = observed.cdp.isolated_context(&session).await?;
-        let window = observed.cdp.request("Runtime.evaluate",json!({"expression":"({density:window.devicePixelRatio,width:window.innerWidth,height:window.innerHeight})","contextId":context,"returnByValue":true,"throwOnSideEffect":true}),Some(&session)).await?;
+        let expression = if live {
+            include_str!("capture/live_view.js")
+        } else {
+            "({density:window.devicePixelRatio,width:window.innerWidth,height:window.innerHeight})"
+        };
+        let window = observed.cdp.request("Runtime.evaluate",json!({"expression":expression,"contextId":context,"returnByValue":true,"throwOnSideEffect":true}),Some(&session)).await?;
         let positive = |value: &Value| {
             value
                 .as_f64()
@@ -120,6 +127,7 @@ impl Execution<'_> {
                 .ok_or("browser_capture_dimensions_invalid")
         };
         let window = &window["result"]["value"];
+        let media = live.then(|| media::MediaObservation::from_codes(&window["mediaErrors"]));
         let density = positive(&window["density"])?;
         let viewport = &metrics["cssVisualViewport"];
         let page_scale = positive(&viewport["scale"])?;
@@ -299,6 +307,7 @@ impl Execution<'_> {
             viewport,
             snapshot,
             annotations: data,
+            media,
         })
     }
 
@@ -347,9 +356,14 @@ impl Execution<'_> {
             format: ImageFormat::Jpeg,
             ..ImageCapture::default()
         };
-        let CapturedImage { file, viewport, .. } = self.capture_view(page, &options, true).await?;
+        let CapturedImage {
+            file,
+            viewport,
+            media,
+            ..
+        } = self.capture_view(page, &options, true).await?;
         Ok(
-            json!({"page":file.page,"mimeType":file.mime_type,"base64":STANDARD.encode(file.bytes),"viewport":viewport}),
+            json!({"page":file.page,"mimeType":file.mime_type,"base64":STANDARD.encode(file.bytes),"viewport":viewport,"media":media}),
         )
     }
 

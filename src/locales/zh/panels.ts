@@ -70,6 +70,8 @@ export const panels: Record<string, string> = {
 	"panels.git.availability.remote": "需在 {host} 上安装 Git 才能使用其源代码管理和专用 worktree。其他文件夹和终端仍可使用。",
 	"panels.git.availability.install": "安装 Git",
 	"panels.git.availability.recheck": "重新检查",
+	"panels.browser.mediaUnsupported": "此浏览器无法播放本页的视频格式。请尝试在默认浏览器中打开此页面。",
+	"panels.browser.mediaDecodeFailed": "无法解码本页的视频。请尝试在默认浏览器中打开此页面。",
 	"panels.browser.newProfile": "新建配置文件",
 	"panels.browser.profileName": "配置文件名称",
 	"panels.browser.nativeUserAgent": "使用原始 User-Agent",

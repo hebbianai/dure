@@ -26,6 +26,7 @@ import { paneActionSnapshot } from "@/lib/workspace/pane/paneActionRegistry";
 import { useStore } from "@/store";
 
 interface Configuration {
+	theme?: "light" | "dark";
 	presentation?: boolean;
 	hidden?: boolean;
 	revision: number;
@@ -193,6 +194,13 @@ export async function runBrowserPanelProbe(): Promise<void> {
 			}
 			revision = config.revision;
 			currentAction = config.action;
+			if (config.theme) {
+				useStore.getState().setUiPrefs({ theme: config.theme });
+				await waitFor("requested panel theme", () =>
+					document.documentElement.classList.contains("dark") ===
+					(config.theme === "dark"),
+				);
+			}
 			if (config.action === "backend-ready") {
 				await probeSelectedDureBackend();
 			} else if (config.action === "attach") {
