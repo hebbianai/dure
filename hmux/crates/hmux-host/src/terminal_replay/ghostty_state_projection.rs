@@ -184,7 +184,9 @@ pub(super) fn native_history_viewport_rows(
 }
 
 fn is_default_blank(tables: &ProjectedTables, cell: &ProjectedCell) -> bool {
-    is_canonical_blank_grapheme(tables.text(cell), cell.width)
+    // One that lost its color only looks like it.
+    !cell.reduced
+        && is_canonical_blank_grapheme(tables.text(cell), cell.width)
         && *tables.style(cell) == ProjectedStyle::default()
         && tables.link(cell).is_empty()
 }
@@ -220,6 +222,8 @@ struct TableBuilder<'a> {
     /// The frame's grapheme for each projected text, by display width.
     graphemes: Vec<[u32; 3]>,
     styles: Vec<u32>,
+    /// A cell of these rows has lost a part.
+    reduced: bool,
 }
 
 impl<'a> TableBuilder<'a> {
@@ -236,6 +240,7 @@ impl<'a> TableBuilder<'a> {
             tables,
             graphemes: vec![[UNSET; 3]; source.text_count()],
             styles: vec![UNSET; source.style_count()],
+            reduced: false,
         }
     }
 
@@ -286,6 +291,7 @@ impl<'a> TableBuilder<'a> {
         let mut span = 0_u32;
         for (column, cell) in row.cells.iter().enumerate() {
             let width = projected_cell_width(&row.cells, column);
+            self.reduced |= cell.reduced;
             cells.push(TerminalCell {
                 grapheme_index: self.grapheme(cell, width),
                 style_index: self.style(cell),
@@ -335,7 +341,7 @@ impl<'a> TableBuilder<'a> {
 
     fn finish(self) -> (TerminalTables, bool) {
         let (tables, reduced) = self.tables.finish();
-        (tables, reduced || self.source.reduced())
+        (tables, reduced || self.reduced)
     }
 }
 
@@ -450,7 +456,10 @@ fn engine_error(operation: &'static str, code: i32) -> TerminalReplayError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use terminal_core_ghostty::ProjectedTablesBuilder;
+    use terminal_core_ghostty::{
+        NativeHistoryAnchor, NativeHistoryProjectedRow, NativeHistoryProjectionWork,
+        ProjectedTablesBuilder,
+    };
 
     const FIRST_LINE: LogicalCellAnchor = LogicalCellAnchor {
         logical_line_id: 1,
@@ -673,6 +682,57 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![FIRST, SECOND]
         );
+    }
+
+    #[test]
+    fn a_view_is_reduced_by_the_rows_it_shows_and_by_no_other() {
+        let mut source = ProjectedTablesBuilder::default();
+        let too_long = "a".repeat(5_000);
+        let rows = ["", too_long.as_str(), ""]
+            .map(|link| row(vec![source.cell("x", 1, ProjectedStyle::default(), link)]));
+        let source = source.finish();
+        let reduced = |rows: &[ProjectedRow]| {
+            structured_viewport_rows(
+                rows,
+                &source,
+                false,
+                false,
+                None,
+                FIRST_LINE,
+                ProjectedColorOverrides::default(),
+            )
+            .unwrap()
+            .content_reduced
+        };
+
+        assert!(reduced(&rows));
+        assert!(reduced(&rows[1..2]));
+        assert!(!reduced(&rows[..1]) && !reduced(&rows[2..]));
+    }
+
+    #[test]
+    fn a_kept_row_that_ends_in_lost_detail_says_so() {
+        let mut source = ProjectedTablesBuilder::default();
+        let cells = ["", &"a".repeat(5_000), ""]
+            .map(|link| source.cell(" ", 1, ProjectedStyle::default(), link));
+        let view = native_history_viewport_rows(NativeHistoryProjection {
+            columns: 3,
+            rows: vec![NativeHistoryProjectedRow {
+                anchor: NativeHistoryAnchor {
+                    logical_line_id: 1,
+                    logical_cell_offset: 0,
+                },
+                row: row(cells.to_vec()),
+            }],
+            tables: source.finish(),
+            work: NativeHistoryProjectionWork::default(),
+            has_more_before: false,
+            has_more_after: false,
+        })
+        .unwrap();
+
+        assert!(view.content_reduced);
+        assert_eq!(view.rows[0].cells.len(), 2, "only the plain blank goes");
     }
 
     #[test]

@@ -1,4 +1,4 @@
-import { DockedSessionMessage } from "@/components/terminal/SessionRegion";
+import { DockedTerminalNote } from "@/components/terminal/SessionRegion";
 import { TerminalEdgeNote } from "@/components/terminal/TerminalEdgeNote";
 import { t } from "@/lib/i18n";
 import { dismissTerminalContentNote } from "@/lib/terminal/presentation/terminalContentNote";
@@ -8,11 +8,11 @@ import { dismissTerminalContentNote } from "@/lib/terminal/presentation/terminal
  * screen, and the screen is what decides whether the line is there. */
 export function TerminalContentNote({ surfaceId }: { surfaceId: string }) {
 	return (
-		<DockedSessionMessage>
+		<DockedTerminalNote>
 			<TerminalEdgeNote
 				text={t("terminal.chrome.contentReduced")}
 				onClose={() => dismissTerminalContentNote(surfaceId)}
 			/>
-		</DockedSessionMessage>
+		</DockedTerminalNote>
 	);
 }

@@ -81,14 +81,16 @@ export function VisibilityRetainedStructuredTerminal({
 		props.onFirstPaint?.();
 	}, [clearSnapshot, props.onFirstPaint]);
 
-	const docked = useSessionDockTaken();
+	const surfaceId = props.surfaceId ?? props.sessionId;
+	// A message about the session takes the same edge as the notes about its
+	// picture, and says what matters more.
+	const message = useSessionDockTaken();
+	const contentNote = useTerminalContentNote(surfaceId) && !message;
+	const docked = message || contentNote;
+	const reducedNote = useReducedTerminalNote(surfaceId) && !docked;
 	const surfaceRef = useRef<HTMLDivElement>(null);
 	const gridRef = useRef<HTMLDivElement>(null);
-	useDockedTerminalLift(surfaceRef, gridRef, docked);
-	const surfaceId = props.surfaceId ?? props.sessionId;
-	// A docked message takes the same edge, and says what matters more.
-	const reducedNote = useReducedTerminalNote(surfaceId) && !docked;
-	const contentNote = useTerminalContentNote(surfaceId);
+	useDockedTerminalLift(surfaceRef, gridRef, docked, message);
 
 	return (
 		<div

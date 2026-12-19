@@ -17,7 +17,13 @@ const useTerminalContentNotes = create<{
 	readonly bySurface: ReadonlyMap<string, TerminalContentNote>;
 }>(() => ({ bySurface: new Map() }));
 
-const changes = new Map<string, ReturnType<typeof setTimeout>>();
+/** The terminal a surface shows, and the change its frames ask for. */
+interface ObservedTerminal {
+	readonly terminalEpoch: string;
+	change?: ReturnType<typeof setTimeout>;
+}
+
+const observed = new Map<string, ObservedTerminal>();
 
 function setNote(surfaceId: string, note: TerminalContentNote | undefined) {
 	useTerminalContentNotes.setState((state) => {
@@ -28,37 +34,51 @@ function setNote(surfaceId: string, note: TerminalContentNote | undefined) {
 	});
 }
 
+const hasNote = (surfaceId: string) =>
+	useTerminalContentNotes.getState().bySurface.has(surfaceId);
+
 /** Called for every frame a pane receives. */
 export function observeTerminalContent(
 	surfaceId: string,
+	terminalEpoch: string,
 	reduced: boolean,
 ): void {
-	const noted = useTerminalContentNotes.getState().bySurface.has(surfaceId);
-	const change = changes.get(surfaceId);
-	if (noted === reduced) {
-		if (change === undefined) return;
-		clearTimeout(change);
-		changes.delete(surfaceId);
+	let terminal = observed.get(surfaceId);
+	if (terminal?.terminalEpoch !== terminalEpoch) {
+		clearTimeout(terminal?.change);
+		if (hasNote(surfaceId)) setNote(surfaceId, undefined);
+		terminal = { terminalEpoch };
+		observed.set(surfaceId, terminal);
+	}
+	if (hasNote(surfaceId) === reduced) {
+		clearTimeout(terminal.change);
+		terminal.change = undefined;
 		return;
 	}
-	if (change !== undefined) return;
-	changes.set(
-		surfaceId,
-		setTimeout(
-			() => {
-				changes.delete(surfaceId);
-				setNote(surfaceId, reduced ? { dismissed: false } : undefined);
-			},
-			reduced ? SHOWN_AFTER_MS : GONE_AFTER_MS,
-		),
+	const current = terminal;
+	current.change ??= setTimeout(
+		() => {
+			current.change = undefined;
+			setNote(surfaceId, reduced ? { dismissed: false } : undefined);
+		},
+		reduced ? SHOWN_AFTER_MS : GONE_AFTER_MS,
 	);
+}
+
+/** The terminal has ended, or its view is lost: no frame says any more how the
+ * screen is shown. A line someone closed stays closed if the view comes back. */
+export function endTerminalContent(surfaceId: string): void {
+	const terminal = observed.get(surfaceId);
+	if (!terminal) return;
+	clearTimeout(terminal.change);
+	terminal.change = undefined;
+	const note = useTerminalContentNotes.getState().bySurface.get(surfaceId);
+	if (note?.dismissed === false) setNote(surfaceId, undefined);
 }
 
 /** Closes the line until the state comes back. */
 export function dismissTerminalContentNote(surfaceId: string): void {
-	if (useTerminalContentNotes.getState().bySurface.has(surfaceId)) {
-		setNote(surfaceId, { dismissed: true });
-	}
+	if (hasNote(surfaceId)) setNote(surfaceId, { dismissed: true });
 }
 
 export function useTerminalContentNote(surfaceId: string): boolean {
