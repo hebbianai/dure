@@ -34,7 +34,7 @@ import {
 import { ErrorText } from "@/components/ui/error-text";
 import { IconButton } from "@/components/ui/icon-button";
 import { TextShimmer } from "@/components/ui/text-shimmer";
-import { useWorkspaceRuntimeActive } from "@/components/workspace/WorkspaceRuntimeContext";
+import { useWorkspaceVisible } from "@/components/workspace/useWorkspaceVisible";
 import {
 	type DureSendHeader,
 	splitDureSendHeader,
@@ -221,13 +221,13 @@ function UserBubble({
  * while the agent works, so waiting has a visible measure. */
 function LiveElapsed({ startedAtMs }: { startedAtMs: number }) {
 	const [now, setNow] = useState(() => Date.now());
-	const workspaceActive = useWorkspaceRuntimeActive();
+	const visible = useWorkspaceVisible();
 	useLayoutEffect(() => {
-		if (!workspaceActive) return;
+		if (!visible) return;
 		setNow(Date.now());
 		const timer = setInterval(() => setNow(Date.now()), 1_000);
 		return () => clearInterval(timer);
-	}, [workspaceActive]);
+	}, [visible]);
 	return (
 		<span className="font-mono text-muted-foreground tabular-nums">
 			{formatWorkedDuration(Math.max(0, now - startedAtMs))}

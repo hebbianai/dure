@@ -29,7 +29,8 @@
 //!   beside it, such as a background agent's tool call. Only a turn that
 //!   failed or finished ends it before. It ends when the dialog closes or
 //!   shows something else, and the provider goes on with what it was doing
-//!   when it asked;
+//!   when it asked, or with the background work alone once its turn ended
+//!   beside the dialog, whichever order that end arrived in;
 //! - work its answer let go on can still be interrupted. The program coming
 //!   to `idle`, with no finished or failed turn to report, leaves a provider
 //!   at rest: it waits, or runs on what an earlier turn's end left (`at_rest`).
@@ -68,8 +69,10 @@ use std::time::{Duration, Instant};
 const DIALOG_READ_DELAY: Duration = Duration::from_secs(1);
 
 /// How long after the program shows something its report may come: a request
-/// after its dialog opened, a turn's failure after the program's `error`. The
-/// program shows it as it runs the reporter, which gives up before this.
+/// after its dialog opened, a turn's failure after the program's `error`, a
+/// turn the answer to a dialog began after the program left that dialog
+/// (`turnless_submit`). The program shows it as it runs the reporter, which
+/// gives up before this.
 pub(super) const REPORT_DELAY: Duration = Duration::from_secs(3);
 
 /// More prompts than this at once drop the oldest, which then waits as any
@@ -260,6 +263,18 @@ impl ProviderPrompt {
 
     fn is_open(&self) -> bool {
         matches!(self.episode, PromptEpisode::Open { .. })
+    }
+
+    /// The turn the raised prompt was asked in ended, and the background
+    /// work it left runs on.
+    fn turn_ended_beside_work(&mut self) {
+        if let PromptEpisode::Open {
+            over_background_work,
+            ..
+        } = &mut self.episode
+        {
+            *over_background_work = true;
+        }
     }
 
     /// The raised prompt, if it is the one `dialog` shows.
@@ -737,6 +752,7 @@ impl TerminalReplay {
             .is_some_and(|(incoming, current)| incoming.sequence < current.sequence);
         if overtaken {
             self.remember_overtaken_turn_end(&report);
+            self.follow_overtaken_turn_end(&report);
             // Its turn ended all the same, and took the prompts queued into
             // it along (`queued_turn`).
             self.take_queued_prompts(&report);
@@ -756,6 +772,22 @@ impl TerminalReplay {
         Ok(raised.map_or(AgentStateReportFold::NoOp, |projection| {
             AgentStateReportFold::Applied(Box::new(projection))
         }))
+    }
+
+    /// A standing prompt's turn ended beside background work, as `report`
+    /// says though a later event overtook it: a background agent's tool
+    /// call, say, beside the turn's Stop. Unless a later report said the
+    /// provider's own turn works, what the prompt's answer lets go on is that
+    /// work, as when the end arrives in order (`read_where_the_program_decides`).
+    fn follow_overtaken_turn_end(&mut self, report: &AgentStateReportObservation) {
+        let still_ends_turn = report.work_left_by_turn() == Some(true)
+            && report
+                .causality
+                .as_ref()
+                .is_some_and(|incoming| !self.turn_work_reported_since(incoming.sequence));
+        if still_ends_turn {
+            self.provider_prompt.turn_ended_beside_work();
+        }
     }
 
     /// Whether the current attention may be answered already, so the end of

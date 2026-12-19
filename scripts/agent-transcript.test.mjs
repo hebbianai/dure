@@ -99,6 +99,23 @@ describe("agent transcript policy", () => {
     }
   });
 
+  it("names the connector a person reconnected or is asked to, never its page", async () => {
+    const request = { requestId: "reconnect-1", kind: "question", createdAtMs: 9, payload: {
+      presentation: { description: "Reconnect GitHub on ChatGPT." },
+      reconnect: { connector: "GitHub", url: "https://chatgpt.com/apps/github/connector_1" },
+    } };
+    const transcript = await collectAgentTranscript({ agentId: "agent-1", providerId: "codex",
+      interactionSessionId: "interaction-1", entryLimit: null,
+      readPage: async () => page([row(1, { type: "pending_answer", idempotency_key: "answer-1",
+        request: { request }, answer: { decision: "allow" },
+      })], { pendingRequests: [{ request }] }),
+    });
+    expect(transcript.entries.map(({ text }) => text)).toEqual([
+      "allow\n\nReconnect GitHub", "Reconnect GitHub\n\nReconnect GitHub on ChatGPT.",
+    ]);
+    expect(formatAgentTranscript(transcript)).not.toContain("https://");
+  });
+
   it("ends with what the agent waits for a person to answer", async () => {
     const waiting = (requestId, kind, payload) => ({
       interactionSessionId: "interaction-1", runtime: binding.runtime,

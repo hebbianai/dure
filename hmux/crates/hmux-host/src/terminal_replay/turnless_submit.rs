@@ -30,6 +30,19 @@
 //! Without the program's status, or with no prompt known on the screen, the
 //! Enter waits for a report as before.
 //!
+//! An answer to a dialog the program reports open (`SubmittedInput::
+//! DialogAnswer`) waits too: the dialog may have closed just before the
+//! program read the key, and the key then began a turn. The program at rest
+//! afterwards ends that wait (`program_status_changed`), and so does a
+//! provider report. A program that goes on working once the dialog closed
+//! gives no such sign, and where the answer let a background agent go on
+//! after the provider's own turn had ended, no report comes until that work
+//! ends, often minutes later (#2705). Where the provider reports ordered
+//! events (`provider_reports_ordered_events`), a turn the key began is
+//! reported within `REPORT_DELAY` of the program reporting it left the
+//! dialog, as it reads the key then, so an answer that none followed by then
+//! began none.
+//!
 //! Where the provider reports turns, the same note of how the program stood
 //! at the Enter tells a fresh brief's Enter that reached the program before
 //! it could read keys, and keeps a sender behind a fresh brief's Enter until
@@ -37,9 +50,10 @@
 use std::time::Instant;
 
 use super::TerminalReplay;
-use super::agent_runtime::{InputAcknowledgement, SubmitWrite};
+use super::agent_runtime::{InputAcknowledgement, SubmitWrite, SubmittedInput};
 use super::brief_submit::UnreadBrief;
 use super::line_reading::PromptFrame;
+use super::provider_prompt::REPORT_DELAY;
 
 /// How the program stood when the earliest Enter nothing acknowledged yet
 /// arrived: what tells whether that Enter started a turn.
@@ -64,44 +78,57 @@ pub(super) enum Standing {
     /// It had reported no rest yet, and the Enter was a fresh brief's, which
     /// it may never have read (`brief_submit`).
     BeforeItsPrompt(UnreadBrief),
+    /// It reported a dialog open, which the Enter answered, and since when
+    /// it reports it left that dialog, if it does.
+    InDialog { left_at: Option<Instant> },
 }
 
 impl TerminalReplay {
-    /// Notes how the program stood as an Enter arrived `now` in `write`, and
-    /// the prompt it was `pressed_at`. An Enter after another that nothing
-    /// acknowledged yet shares that one's note, as it shares its wait. The
-    /// Host's own Enter for a brief the program never read shares the
-    /// brief's wait, but the brief's note ended as its key crossed
+    /// Notes how the program stood as an Enter that `submitted` arrived
+    /// `now` in `write`, and the prompt it was `pressed_at`. An Enter after
+    /// another that nothing acknowledged yet shares that one's note, as it
+    /// shares its wait, and an answer among them waits on the dialog it went
+    /// into. The Host's own Enter for a brief the program never read shares
+    /// the brief's wait, but the brief's note ended as its key crossed
     /// (`forget_brief_submit`): it notes the brief's Enter anew, reaching the
     /// program at rest, as the Host writes it only then.
     pub(super) fn note_program_at_submit(
         &mut self,
+        submitted: SubmittedInput,
         pressed_at: Option<PromptFrame>,
         write: Option<SubmitWrite>,
         now: Instant,
     ) {
+        let answers_dialog = submitted == SubmittedInput::DialogAnswer
+            && self.program_reports_blocked()
+            && self.provider_reports_ordered_events();
         if self
             .pending_controller_input
             .unacknowledged_submit()
             .is_some()
         {
-            if let Some(SubmitNote {
-                standing:
-                    Standing::Rested {
-                        pressed_at: shared, ..
-                    },
-                ..
-            }) = &mut self.submit_note
-            {
-                *shared = shared.take().or(pressed_at);
-            } else if self.submit_note.is_none() && write == Some(SubmitWrite::BriefResubmit) {
-                self.submit_note = Some(SubmitNote {
-                    busy_reports: self.program_status.busy_reports(),
-                    standing: Standing::Rested {
-                        pressed_at,
-                        brief_at: Some(now),
-                    },
-                });
+            match &mut self.submit_note {
+                Some(SubmitNote {
+                    standing:
+                        Standing::Rested {
+                            pressed_at: shared, ..
+                        },
+                    ..
+                }) => *shared = shared.take().or(pressed_at),
+                Some(SubmitNote {
+                    standing: Standing::InDialog { left_at },
+                    ..
+                }) if answers_dialog => *left_at = None,
+                None if write == Some(SubmitWrite::BriefResubmit) => {
+                    self.submit_note = Some(SubmitNote {
+                        busy_reports: self.program_status.busy_reports(),
+                        standing: Standing::Rested {
+                            pressed_at,
+                            brief_at: Some(now),
+                        },
+                    });
+                }
+                _ => {}
             }
             return;
         }
@@ -111,6 +138,8 @@ impl TerminalReplay {
                 pressed_at,
                 brief_at: brief.then_some(now),
             })
+        } else if answers_dialog {
+            Some(Standing::InDialog { left_at: None })
         } else {
             brief.then(|| Standing::BeforeItsPrompt(UnreadBrief::noted(now)))
         };
@@ -120,11 +149,55 @@ impl TerminalReplay {
         });
     }
 
+    /// The program reports it left the dialog it showed, at `now`: an
+    /// answer pressed into it waits `REPORT_DELAY` from then for a turn it
+    /// began.
+    pub(super) fn answered_dialog_left(&mut self, now: Instant) {
+        if let Some(SubmitNote {
+            standing: Standing::InDialog {
+                left_at: left @ None,
+            },
+            ..
+        }) = &mut self.submit_note
+        {
+            *left = Some(now);
+        }
+    }
+
     /// Ends the wait of an Enter that started no turn, looking once per
-    /// periodic tick, so a frame the program is still drawing is not taken
+    /// periodic tick: one at the program's prompt once it is back there
+    /// empty, or one that answered a dialog once a turn it began had to be
+    /// reported.
+    pub(super) fn settle_turnless_submit(&mut self, now: Instant) {
+        if let Some(SubmitNote {
+            standing: Standing::InDialog {
+                left_at: Some(left_at),
+            },
+            ..
+        }) = &self.submit_note
+        {
+            let left_at = *left_at;
+            self.settle_dialog_answer(left_at, now);
+        } else {
+            self.settle_submit_at_rest(now);
+        }
+    }
+
+    /// Ends the wait of an answer whose dialog the program left at `left_at`
+    /// once no turn was reported for `REPORT_DELAY`, whatever was typed
+    /// since: text typed after it keeps its own hold, and a prompt
+    /// submitted since waits for its own report.
+    fn settle_dialog_answer(&mut self, left_at: Instant, now: Instant) {
+        if now.saturating_duration_since(left_at) >= REPORT_DELAY {
+            self.acknowledge_controller_submit(InputAcknowledgement::DialogClosed);
+        }
+    }
+
+    /// Ends the wait of an Enter at the program's prompt once it is back
+    /// there empty, so a frame the program is still drawing is not taken
     /// for its prompt. Only while the submit itself waits, with nothing
     /// typed since: typed text has its own look (`counted_text_gone`).
-    pub(super) fn settle_turnless_submit(&mut self, now: Instant) {
+    fn settle_submit_at_rest(&mut self, now: Instant) {
         let Some(SubmitNote {
             busy_reports,
             standing: Standing::Rested { pressed_at, .. },

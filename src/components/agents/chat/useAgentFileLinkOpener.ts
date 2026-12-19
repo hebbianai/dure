@@ -13,16 +13,23 @@ import { homeDir } from "@/lib/ipc";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
+/** Whether only a click can place `location`, from this computer's home. */
+function readsHomeFolder(
+	{ path }: FileLocation,
+	{ backend }: FileLocationContext,
+): boolean {
+	return backend.source === "local" && path.startsWith("~/");
+}
+
 /** Opens `location` in the file viewer, in the Space `desktopId`. */
 async function openAgentFile(
 	desktopId: string,
 	location: FileLocation,
 	context: FileLocationContext,
 ): Promise<void> {
-	const homeDirectory =
-		context.backend.source === "local" && location.path.startsWith("~/")
-			? await homeDir().catch(() => undefined)
-			: undefined;
+	const homeDirectory = readsHomeFolder(location, context)
+		? await homeDir().catch(() => undefined)
+		: undefined;
 	const file = locatedFile(location, { ...context, homeDirectory });
 	if (file) openFileViewer(desktopId, { ...file.target, reveal: file.reveal });
 }
@@ -50,9 +57,12 @@ export function useAgentFileLinkOpener(
 		};
 		return (href) => {
 			const location = fileLocationFromHref(href);
-			return (
-				location && (() => void openAgentFile(desktopId, location, context))
-			);
+			if (!location) return null;
+			const opens =
+				readsHomeFolder(location, context) || locatedFile(location, context);
+			return opens
+				? () => void openAgentFile(desktopId, location, context)
+				: null;
 		};
 	}, [desktopId, hostId, workingDirectory]);
 }

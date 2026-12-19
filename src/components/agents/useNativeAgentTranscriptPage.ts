@@ -1,7 +1,6 @@
 import { useEffect, useMemo } from "react";
 import { useOlderProviderHistory } from "@/components/agents/chat/useOlderProviderHistory";
-import { useDocumentVisible } from "@/components/common/useDocumentVisible";
-import { useWorkspaceRuntimeActive } from "@/components/workspace/WorkspaceRuntimeContext";
+import { useWorkspaceVisible } from "@/components/workspace/useWorkspaceVisible";
 import type { AgentTimelinePageV1 } from "@/lib/agents/chat/agentConversationContract";
 import {
 	type NativeAgentChatPendingPrompt,
@@ -65,9 +64,8 @@ export function useNativeAgentTranscriptPage({
 		});
 	}, [ownerKey, provider, conversationId, cursor, turnCompletedCount]);
 
-	const spaceActive = useWorkspaceRuntimeActive();
-	const windowShown = useDocumentVisible();
-	const following = working && shown && spaceActive && windowShown;
+	const visible = useWorkspaceVisible();
+	const following = working && shown && visible;
 	useEffect(() => {
 		if (!following) return;
 		return nativeTranscriptReads.follow(ownerKey, { provider, conversationId });

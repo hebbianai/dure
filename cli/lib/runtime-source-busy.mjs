@@ -18,6 +18,8 @@ const REASONS = {
   agent_state_unavailable: "The session has not reported that it is idle.",
   controller_input_pending: "The session has typed input that was not submitted.",
   agent_observation_changed: "The session changed after it was observed idle.",
+  agent_provider_limit: "The session stopped at its account's usage limit. A restart could lose a wakeup it " +
+    "scheduled, which can't be seen while it is at the limit, so it restarts only after its next turn.",
 };
 
 const BACKGROUND_REASONS = new Set(["agent_working", "agent_background_work"]);
@@ -65,11 +67,16 @@ export function withSourceBusyGuidance(error, providerId, interactionProfile, ne
     : error;
 }
 
+/** The Host holds a turn's limit until the session's next turn, not until
+ * the limit resets: only a new turn shows whether a wakeup is pending. */
+const AFTER_LIMIT = "Run the same command again after its next turn, which it takes when it continues after " +
+  "the limit resets or when you message it.";
+
 function sourceBusyMessage({ reasonCode, providerId, interactionProfile, backgroundWork, next }) {
   return [[
     REASONS[reasonCode] ?? "The session is busy or has unsent input.",
     "Nothing was stopped or switched.",
-    NEXT_STEPS[next],
+    reasonCode === "agent_provider_limit" ? AFTER_LIMIT : NEXT_STEPS[next],
     // Exiting and its background option exist only in Claude Code's terminal.
     ...(providerId === "claude" && interactionProfile !== "structured_protocol" &&
       BACKGROUND_REASONS.has(reasonCode) ? [

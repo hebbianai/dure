@@ -256,9 +256,20 @@ impl HmuxSessionInspection {
     /// provider here: it is idle, its turn settled on an error, or it is
     /// stopped at its sign-in, so a fenced stop ends it without losing work.
     /// A Host admits that stop at any settled error only when it says so; an
-    /// older Host only at a typed failure. Idle-only consumers (hibernation,
-    /// child results) keep using [`Self::is_agent_quiescent`].
+    /// older Host only at a typed failure. Typed input that was not sent is
+    /// work a stop would lose, so it is no boundary either, as for the Host's
+    /// own boundary and the stop fence (`managed_stop_fence`): a transition
+    /// refuses it up front as `controller_input_pending` instead of a
+    /// reasonless retained source (#2694). Consumers that need an idle
+    /// provider, such as child results, use [`Self::is_agent_quiescent`].
     pub(crate) fn is_stop_boundary(&self) -> bool {
+        self.controller_input_pending != Some(true) && self.is_stop_boundary_state()
+    }
+
+    /// The provider's state at a stop boundary, before typed input is asked
+    /// about: the stop fence names that input itself, after this, so its
+    /// refusals keep their order.
+    fn is_stop_boundary_state(&self) -> bool {
         self.is_agent_quiescent()
             || self.settled_turn_failure().is_some()
             || (self
@@ -301,10 +312,21 @@ impl HmuxSessionInspection {
         self.lifecycle == "exited" && self.health == "exited"
     }
 
+    /// The provider's turn settled on its account's usage or rate limit, as
+    /// the Host typed it. A Host stops reporting the prompts the provider
+    /// scheduled to run later once a turn settles there (measured on 0.2.142,
+    /// #2694), so whether a wakeup is still pending can't be told.
+    pub(crate) fn is_at_provider_limit(&self) -> bool {
+        self.agent_runtime_state
+            .as_ref()
+            .is_some_and(AgentRuntimeState::is_settled_at_limit)
+    }
+
     pub(crate) fn managed_stop_quiescence_fence(
         &self,
     ) -> Result<ManagedStopQuiescenceFence, &'static str> {
-        self.managed_stop_fence(|_| self.is_stop_boundary())
+        // The fence names typed input itself, after the provider's state.
+        self.managed_stop_fence(|_| self.is_stop_boundary_state())
     }
 
     /// Whether only prompts the provider scheduled to run later keep it busy,
@@ -375,6 +397,10 @@ pub(crate) enum AgentBusyReason {
     InputPending,
     /// The source changed after the caller's exact idle observation.
     ObservationChanged,
+    /// The turn settled on the account's usage or rate limit. Only a restart
+    /// that wakes after its stop refuses it: what the provider scheduled may
+    /// not survive that restart while the limit holds.
+    ProviderLimit,
 }
 
 /// What a live provider reports doing, from either runtime mode's Host. One
@@ -416,6 +442,7 @@ impl AgentBusyReason {
             Self::AttentionRequired => "agent_attention_required",
             Self::InputPending => "controller_input_pending",
             Self::ObservationChanged => "agent_observation_changed",
+            Self::ProviderLimit => "agent_provider_limit",
         }
     }
 }
@@ -524,6 +551,27 @@ impl AgentRuntimeState {
             && self.attention_id.is_none()
     }
 
+    /// The typed failure the provider's turn ended on, while its prompt
+    /// waits on that error, with or without work beside it.
+    fn typed_turn_failure(&self) -> Option<dure_app::AgentTurnFailureReasonV1> {
+        if self.lifecycle != AgentRuntimeLifecycle::Running
+            || self.activity != AgentRuntimeActivity::Waiting
+            || self.attention != AgentRuntimeAttention::Error
+        {
+            return None;
+        }
+        self.turn_failure
+            .as_deref()
+            .and_then(dure_app::AgentTurnFailureReasonV1::from_token)
+    }
+
+    /// The turn ended on a typed failure that the account's limit caused.
+    fn is_settled_at_limit(&self) -> bool {
+        self.typed_turn_failure()
+            .and_then(dure_app::AgentTurnFailureReasonV1::account_recovery_cause)
+            == Some(dure_app::AccountRecoveryCauseV1::Limit)
+    }
+
     /// The provider is stopped at its sign-in, as a Host that projects the
     /// gate reports it: it runs nothing and takes no prompt until a person
     /// signs in or recovery moves the conversation to another account.
@@ -568,16 +616,12 @@ impl AgentRuntimeState {
             return None;
         }
         match self.attention {
-            AgentRuntimeAttention::Error => self
-                .turn_failure
-                .as_deref()
-                .and_then(dure_app::AgentTurnFailureReasonV1::from_token)
-                .map(|reason| {
-                    (
-                        reason,
-                        hmux_session_protocol::AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY,
-                    )
-                }),
+            AgentRuntimeAttention::Error => self.typed_turn_failure().map(|reason| {
+                (
+                    reason,
+                    hmux_session_protocol::AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY,
+                )
+            }),
             AgentRuntimeAttention::InputRequired => self.is_signed_out().then_some((
                 dure_app::AgentTurnFailureReasonV1::AuthenticationFailed,
                 hmux_session_protocol::AGENT_RUNTIME_SIGN_IN_GATE_CAPABILITY,
@@ -837,6 +881,45 @@ mod tests {
         assert_eq!(
             parse(&observed).semantic_idle_age(),
             Err("hmux_agent_runtime_not_quiescent")
+        );
+    }
+
+    /// At a limit the Host may report the turn's failure with or without the
+    /// work beside it; either way the limit is what is named. Other failures,
+    /// and a limit the Host did not type, are not limits.
+    #[test]
+    fn a_turn_settled_on_a_usage_or_rate_limit_is_at_the_provider_limit() {
+        let at = |failure: &str, background_work: bool| {
+            let mut observed = inspection();
+            let state = &mut observed["agentRuntimeState"];
+            state["activity"] = json!("waiting");
+            state["attention"] = json!("error");
+            state["attention_id"] = json!("attention-3");
+            state["turn_failure"] = json!(failure);
+            state["background_work"] = json!(background_work);
+            parse_exact_hmux_session(&serde_json::to_vec(&observed).unwrap(), &expected()).unwrap()
+        };
+        for (failure, background_work, limit) in [
+            ("usage_limit", false, true),
+            ("rate_limit", false, true),
+            ("rate_limit", true, true),
+            ("authentication_failed", false, false),
+            ("provider_error", false, false),
+            ("quota_exhausted_v9", false, false),
+        ] {
+            assert_eq!(
+                at(failure, background_work).is_at_provider_limit(),
+                limit,
+                "{failure}, background work {background_work}"
+            );
+        }
+        let idle =
+            parse_exact_hmux_session(&serde_json::to_vec(&inspection()).unwrap(), &expected())
+                .unwrap();
+        assert!(!idle.is_at_provider_limit());
+        assert_eq!(
+            AgentBusyReason::ProviderLimit.code(),
+            "agent_provider_limit"
         );
     }
 
@@ -1150,8 +1233,13 @@ mod tests {
                 "input is not provider activity"
             );
             assert_eq!(parsed.controller_input_pending, pending);
+            // Unsent text is work a stop would lose: no stop boundary, and the
+            // refusal names it. Input a Host leaves unknown keeps the idle
+            // boundary, as the stop fence does (#2694).
+            assert_eq!(parsed.is_stop_boundary(), pending != Some(true));
             let result = parsed.managed_stop_quiescence_fence();
             if pending == Some(true) {
+                assert_eq!(parsed.busy_reason().code(), "controller_input_pending");
                 assert_eq!(result.unwrap_err(), "hmux_controller_input_pending");
             } else {
                 assert_eq!(result.unwrap().observed_through_output_seq(), 9);

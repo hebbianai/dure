@@ -32,6 +32,9 @@ where
             "mcpServer/elicitation/request" if is_mcp_tool_approval(&event.params) => {
                 AgentPendingRequestKindV1::Permission
             }
+            "mcpServer/elicitation/request" if asks_to_reconnect(&event.params) => {
+                AgentPendingRequestKindV1::Question
+            }
             _ => {
                 self.client
                     .respond(
