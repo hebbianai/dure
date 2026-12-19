@@ -12,12 +12,16 @@
 //! host key, to the keys the app trusts for its Host now
 //! (`dure profiles add <ID> --host <HOST> --json`, #2232).
 //! Removing a Host takes its profile out (`dure profiles remove <ID> --json`).
-//! Each stage line an install prints on stderr reaches the window that asked;
-//! its report or refusal is the answer.
+//! Removing a backend from its server (#2245) first reads what that would stop,
+//! delete and leave (`dure backend remove <ID> --json`), and carries out exactly
+//! that plan by its token (`--plan <TOKEN>`).
+//! Each stage line an install or a removal prints on stderr reaches the window
+//! that asked; its report or refusal is the answer.
 
 use super::{required_channel_cli, use_app_catalog, valid_token, MAX_INSTALL_OUTPUT_BYTES};
 use hebbian_bounded_process::CommandSpec;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::ExitStatus;
@@ -35,11 +39,27 @@ const REPIN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const REMOVE_TIMEOUT: Duration = Duration::from_secs(60);
 /// Above the CLI's own deadlines for reading the host and the release.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(5 * 60);
-const STAGES: [&str; 4] = ["download", "install", "connect", "check"];
+/// Above the CLI's own deadline for a removal, with the plan it reads again
+/// before it.
+const REMOVAL_TIMEOUT: Duration = Duration::from_secs(20 * 60);
+/// A plan names every agent and worktree there.
+const MAX_REMOVAL_OUTPUT_BYTES: usize = 1024 * 1024;
+const INSTALL_PROGRESS: Progress = Progress {
+    kind: "dure.backend.install.progress",
+    stages: &["download", "install", "connect", "check"],
+};
+const REMOVAL_PROGRESS: Progress = Progress {
+    kind: "dure.backend.remove.progress",
+    stages: &["settings", "service", "phones", "backend", "files"],
+};
 const MAX_MESSAGE_CHARS: usize = 2_048;
 const INSTALL_API: Reports = Reports {
     api_version: "dure.backend-install/v1",
     error_kind: "dure.backend.install.error",
+};
+const REMOVAL_API: Reports = Reports {
+    api_version: "dure.backend-remove/v1",
+    error_kind: "dure.backend.remove.error",
 };
 const PROFILES_API: Reports = Reports {
     api_version: "dure.backend-profiles/v1",
@@ -61,7 +81,18 @@ enum BackendAction {
     Repin,
     RepinIfUpdated,
     PinAgain,
+    /// Takes the profile out here; the backend stays on its server.
     Remove,
+    RemovalPlan,
+    /// Takes the backend off its server, then its profiles out here.
+    RemoveBackend,
+}
+
+/// The stage lines of one CLI command family.
+#[derive(Clone, Copy)]
+struct Progress {
+    kind: &'static str,
+    stages: &'static [&'static str],
 }
 
 /// The reports of one CLI command family: their API, and the kind of a
@@ -82,6 +113,7 @@ impl BackendAction {
             Self::Repin | Self::RepinIfUpdated => ["backend", "repin"],
             Self::PinAgain => ["profiles", "add"],
             Self::Remove => ["profiles", "remove"],
+            Self::RemovalPlan | Self::RemoveBackend => ["backend", "remove"],
         }
     }
 
@@ -99,9 +131,9 @@ impl BackendAction {
     }
 
     /// Whether it changes the profile, so one at a time runs for it. A check
-    /// changes nothing.
+    /// and a removal's plan change nothing.
     fn claims(self) -> bool {
-        self != Self::Check
+        !matches!(self, Self::Check | Self::RemovalPlan)
     }
 
     /// How long it waits for another action on the profile to end, rather
@@ -117,7 +149,8 @@ impl BackendAction {
     fn timeout(self) -> Duration {
         match self {
             Self::Setup | Self::Update => INSTALL_TIMEOUT,
-            Self::Check => CHECK_TIMEOUT,
+            Self::Check | Self::RemovalPlan => CHECK_TIMEOUT,
+            Self::RemoveBackend => REMOVAL_TIMEOUT,
             Self::Repin | Self::RepinIfUpdated | Self::PinAgain => REPIN_TIMEOUT,
             Self::Remove => REMOVE_TIMEOUT,
         }
@@ -132,13 +165,31 @@ impl BackendAction {
             Self::Repin | Self::RepinIfUpdated => (PROFILES_API, "dure.backend_profiles.repin"),
             Self::PinAgain => (PROFILES_API, "dure.backend_profiles.add"),
             Self::Remove => (PROFILES_API, "dure.backend_profiles.remove"),
+            Self::RemovalPlan => (REMOVAL_API, "dure.backend.remove.plan"),
+            Self::RemoveBackend => (REMOVAL_API, "dure.backend.remove.done"),
+        }
+    }
+
+    /// The stage lines it prints.
+    fn progress(self) -> Progress {
+        match self {
+            Self::RemoveBackend => REMOVAL_PROGRESS,
+            _ => INSTALL_PROGRESS,
         }
     }
 
     /// Whether a report of it done may come with exit 1: a check that found
-    /// the host can't take the release ran, and says no.
+    /// the host can't take the release ran, and says no, and so did a look at a
+    /// backend that can't be removed now.
     fn done_on_refusal(self) -> bool {
-        self == Self::Check
+        matches!(self, Self::Check | Self::RemovalPlan)
+    }
+
+    fn max_output_bytes(self) -> usize {
+        match self {
+            Self::RemovalPlan | Self::RemoveBackend => MAX_REMOVAL_OUTPUT_BYTES,
+            _ => MAX_INSTALL_OUTPUT_BYTES,
+        }
     }
 }
 
@@ -174,6 +225,30 @@ pub(crate) struct BackendUpdateError {
     /// The releases an older-release refusal compared, for the row to name.
     #[serde(skip_serializing_if = "Option::is_none")]
     releases: Option<RefusedReleases>,
+    /// How far a removal of a backend got, for its row to say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    removal: Option<Box<StoppedRemoval>>,
+}
+
+/// A removal of a backend that didn't go through.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub(crate) struct StoppedRemoval {
+    /// The last step it began; none means that nothing has changed.
+    step: Option<&'static str>,
+    /// The server's own code for why.
+    reason: Option<String>,
+    /// What a backend that still runs has lost by then.
+    lost: Vec<LostPart>,
+}
+
+/// One thing a half removed backend has lost, with the command that brings it
+/// back, for a person to copy. `there` is one to run on the server.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct LostPart {
+    what: String,
+    command: Option<String>,
+    #[serde(default)]
+    there: bool,
 }
 
 /// What runs on the host now, and what this computer pinned there.
@@ -188,6 +263,7 @@ fn refusal(code: &str, message: impl Into<String>) -> BackendUpdateError {
         code: code.to_string(),
         message: message.into(),
         releases: None,
+        removal: None,
     }
 }
 
@@ -277,6 +353,61 @@ pub(crate) async fn dure_backend_profile_remove(
         run_command(BackendAction::Remove, command, |_| {}).map(drop)
     })
     .await
+}
+
+/// What removing the backend that profile `profile_id` reaches would stop,
+/// delete and leave on its server, whether it can be removed now, and the token
+/// that carries exactly that out. Nothing changes.
+#[tauri::command(async)]
+pub(crate) async fn dure_backend_removal_plan(
+    profile_id: String,
+) -> Result<Value, BackendUpdateError> {
+    run_action(BackendAction::RemovalPlan, profile_id, None, |command| {
+        whole_report(BackendAction::RemovalPlan, command, |_| {})
+    })
+    .await
+}
+
+/// Takes the backend that profile `profile_id` reaches off its server, as the
+/// plan that `token` stands for said, and then its profiles out here.
+#[tauri::command(async)]
+pub(crate) async fn dure_backend_remove(
+    profile_id: String,
+    token: String,
+    on_stage: Channel<BackendUpdateStage>,
+) -> Result<Value, BackendUpdateError> {
+    if !valid_token(&token) {
+        return Err(refusal(
+            "backend_remove_token_invalid",
+            "that isn't the token of a removal's plan",
+        ));
+    }
+    run_action(
+        BackendAction::RemoveBackend,
+        profile_id,
+        None,
+        move |command| {
+            let mut command = command.clone();
+            command.args(["--plan", &token]);
+            whole_report(BackendAction::RemoveBackend, &command, |stage| {
+                // A window that closed stops listening; the removal goes on.
+                let _ = on_stage.send(stage);
+            })
+        },
+    )
+    .await
+}
+
+/// The whole of the report that says the action was done, for the window to
+/// read.
+fn whole_report(
+    action: BackendAction,
+    command: &CommandSpec,
+    on_stage: impl FnMut(BackendUpdateStage),
+) -> Result<Value, BackendUpdateError> {
+    let output = run_to_end(action, command, on_stage)?;
+    answer(action, output.status, &output.stdout)?;
+    serde_json::from_slice(&output.stdout).map_err(|_| exited(action, Some(output.status)))
 }
 
 /// Runs an action that installs a release, passing each stage on to the
@@ -445,13 +576,23 @@ fn backend_command(
 fn run_command(
     action: BackendAction,
     command: &CommandSpec,
-    mut on_stage: impl FnMut(BackendUpdateStage),
+    on_stage: impl FnMut(BackendUpdateStage),
 ) -> Result<Report, BackendUpdateError> {
+    let output = run_to_end(action, command, on_stage)?;
+    answer(action, output.status, &output.stdout)
+}
+
+/// Runs the command, passing on each stage line it prints.
+fn run_to_end(
+    action: BackendAction,
+    command: &CommandSpec,
+    mut on_stage: impl FnMut(BackendUpdateStage),
+) -> Result<hebbian_bounded_process::CommandOutput, BackendUpdateError> {
     let mut read = 0;
     let output = hebbian_bounded_process::run_watching_stderr(
         command,
         action.timeout(),
-        MAX_INSTALL_OUTPUT_BYTES,
+        action.max_output_bytes(),
         |stderr| {
             let complete = stderr
                 .iter()
@@ -459,7 +600,7 @@ fn run_command(
                 .map_or(0, |end| end + 1);
             stderr[read..complete]
                 .split(|byte| *byte == b'\n')
-                .filter_map(progress_stage)
+                .filter_map(|line| progress_stage(action.progress(), line))
                 .for_each(&mut on_stage);
             read = complete;
         },
@@ -483,7 +624,7 @@ fn run_command(
             ),
         ));
     }
-    answer(action, output.status, &output.stdout)
+    Ok(output)
 }
 
 #[derive(Deserialize)]
@@ -497,11 +638,11 @@ struct ProgressLine {
 
 /// A stage line the CLI printed, or None for anything else on stderr (a
 /// runtime warning, say).
-fn progress_stage(line: &[u8]) -> Option<BackendUpdateStage> {
+fn progress_stage(progress: Progress, line: &[u8]) -> Option<BackendUpdateStage> {
     let line: ProgressLine = serde_json::from_slice(line).ok()?;
-    let stage = STAGES.into_iter().find(|stage| *stage == line.stage)?;
+    let stage = known_stage(progress, &line.stage)?;
     (line.schema_version == 1
-        && line.kind == "dure.backend.install.progress"
+        && line.kind == progress.kind
         && line.name.as_deref().is_none_or(valid_token))
     .then_some(BackendUpdateStage {
         stage,
@@ -541,6 +682,18 @@ struct ReportError {
     code: String,
     message: String,
     releases: Option<RefusedReleases>,
+    step: Option<String>,
+    reason: Option<String>,
+    #[serde(default)]
+    lost: Vec<LostPart>,
+}
+
+fn known_stage(progress: Progress, name: &str) -> Option<&'static str> {
+    progress
+        .stages
+        .iter()
+        .find(|stage| **stage == name)
+        .copied()
 }
 
 fn exited(action: BackendAction, status: Option<ExitStatus>) -> BackendUpdateError {
@@ -572,6 +725,17 @@ fn answer(
     if report.kind == done && report.error.is_none() && finished {
         return Ok(report);
     }
+    // The server can't be removed any more as the person was shown: the CLI
+    // answers with its plan of now, and has changed nothing.
+    if action == BackendAction::RemoveBackend
+        && report.kind == BackendAction::RemovalPlan.reports().1
+        && status.code() == Some(1)
+    {
+        return Err(report
+            .refusal
+            .filter(|refusal| valid_token(&refusal.code))
+            .map_or_else(exited, |refusal| cli_refusal(action, refusal)));
+    }
     match report.error {
         Some(error)
             if report.kind == reports.error_kind
@@ -579,7 +743,7 @@ fn answer(
                 && !status.success()
                 && valid_token(&error.code) =>
         {
-            Err(cli_refusal(error))
+            Err(cli_refusal(action, error))
         }
         _ => Err(exited()),
     }
@@ -595,14 +759,30 @@ fn checked(report: Report) -> BackendSetupCheck {
         refusal: report
             .refusal
             .filter(|refusal| valid_token(&refusal.code))
-            .map(cli_refusal),
+            .map(|refusal| cli_refusal(BackendAction::Check, refusal)),
     }
 }
 
-/// The CLI's own refusal, with its sentence bounded for the details, and the
-/// releases it compared when it names two this app can show.
-fn cli_refusal(error: ReportError) -> BackendUpdateError {
+/// The CLI's own refusal, with its sentence bounded for the details, the
+/// releases it compared when it names two this app can show, and how far a
+/// removal got.
+fn cli_refusal(action: BackendAction, error: ReportError) -> BackendUpdateError {
+    let a_line = |text: &String| text.len() <= 512 && !text.chars().any(char::is_control);
     BackendUpdateError {
+        removal: (action == BackendAction::RemoveBackend).then(|| {
+            Box::new(StoppedRemoval {
+                step: error
+                    .step
+                    .as_deref()
+                    .and_then(|step| known_stage(REMOVAL_PROGRESS, step)),
+                reason: error.reason.filter(|reason| valid_token(reason)),
+                lost: error
+                    .lost
+                    .into_iter()
+                    .filter(|part| valid_token(&part.what) && part.command.iter().all(a_line))
+                    .collect(),
+            })
+        }),
         releases: error
             .releases
             .filter(|releases| valid_token(&releases.running) && valid_token(&releases.pinned)),

@@ -723,6 +723,7 @@ export function exchangeSshBackendRequest(
     maxResponseBytes = MAX_BACKEND_TRANSPORT_RESPONSE_BYTES,
     signal,
     spawnProcess,
+    onStdout,
   },
 ) {
   if (
@@ -733,7 +734,7 @@ export function exchangeSshBackendRequest(
     return Promise.resolve({ kind: "unavailable", stdout: Buffer.alloc(0) });
   }
   return exchangeSshStdio(argv, input, {
-    deadlineMs, maxResponseBytes, signal, spawnProcess,
+    deadlineMs, maxResponseBytes, signal, spawnProcess, onStdout,
   });
 }
 

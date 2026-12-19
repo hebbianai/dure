@@ -398,19 +398,29 @@ export function noteBackendSetupChecked(
 	);
 }
 
-interface BackendSetupRequest {
-	/** The SSH Host whose Set up confirmation Settings → Backends opens next,
-	 * as Add Host asks for it. */
-	readonly hostId: string | null;
+interface BackendHostRequest {
+	/** What Settings → Backends asks next about an SSH Host: whether to set a
+	 * backend up there, as Add Host wants, or to remove the one it has, as the
+	 * question about removing the Host offers first. */
+	readonly request: {
+		readonly ask: "setup" | "remove";
+		readonly hostId: string;
+	} | null;
 }
 
-export const useBackendSetupRequestStore = create<BackendSetupRequest>(() => ({
-	hostId: null,
+export const useBackendHostRequestStore = create<BackendHostRequest>(() => ({
+	request: null,
 }));
 
 /** Asks Settings → Backends to open the Set up confirmation for `hostId`. */
 export function askBackendSetup(hostId: string): void {
-	useBackendSetupRequestStore.setState({ hostId });
+	useBackendHostRequestStore.setState({ request: { ask: "setup", hostId } });
+}
+
+/** Asks Settings → Backends to open the question about removing the backend of
+ * `hostId`. */
+export function askBackendRemoval(hostId: string): void {
+	useBackendHostRequestStore.setState({ request: { ask: "remove", hostId } });
 }
 
 /** Runs `action` for the backend `status` describes, unless this window is

@@ -79,52 +79,84 @@ function spend(token, environment, now) {
   return { until, sum };
 }
 
+/** What one line of the removal on the server says, or null for any other. */
+function readLine(line) {
+  try {
+    const said = JSON.parse(line);
+    return said && typeof said === "object" ? said : null;
+  } catch {
+    return null;
+  }
+}
+
+const SAID = "dure.backend.remove_here";
+/** Its steps that this computer knows, in the order they run. */
+const STEPS = Object.freeze(["settings", "service", "phones", "backend", "files"]);
+
 /** The lines the removal on the server said: its steps, and how it ended. */
 function readLines(stdout) {
-  const lines = (stdout ?? "").toString("utf8").split("\n").flatMap((line) => {
-    try {
-      const said = JSON.parse(line);
-      return said && typeof said === "object" ? [said] : [];
-    } catch {
-      return [];
-    }
-  });
-  const of = (kind) => lines.filter((line) => line.kind === `dure.backend.remove_here${kind}`);
+  const lines = (stdout ?? "").toString("utf8").split("\n").map(readLine);
+  const of = (kind) => lines.filter((line) => line?.kind === `${SAID}${kind}`);
   return { step: hostText(of(".step").at(-1)?.step), error: of(".error").at(-1)?.error ?? null, report: of("").at(-1) ?? null };
+}
+
+/** Tells `onStep` each step as the server's line for it comes. */
+function stepsAsTheyCome(onStep) {
+  let begun = "";
+  return (chunk) => {
+    const lines = (begun + chunk.toString("utf8")).split("\n");
+    begun = lines.pop();
+    for (const said of lines.map(readLine)) {
+      if (said?.kind === `${SAID}.step` && STEPS.includes(said.step)) onStep(said.step);
+    }
+  };
 }
 
 const records = (value) => (Array.isArray(value) ? value.filter((entry) => entry !== null && typeof entry === "object") : []);
 const texts = (value) => (Array.isArray(value) ? value.map((entry) => hostText(String(entry))) : []);
 
 /** For a person who would rather keep the backend that a removal left running
- * when it stopped at `step`: what it has lost by then, and how that comes back.
- * Null once nothing of it is left to keep, or while it lost nothing. */
-function waysToKeep(step, { profileId, stops, removes }) {
-  const began = ["settings", "service", "phones", "backend"].indexOf(step);
-  if (began < 0) return null;
-  const changes = [
-    began >= 1 && removes.service && ["no longer starts with the server", `dure backend update ${profileId}`],
-    removes.providerSettings.length > 0 && [
-      "has lost Dure's entries in Claude's and Codex's settings",
-      "on that server, dure integration install --global --approve-global-config",
-    ],
+ * when it stopped at `step`: what it has lost by then, each with the command
+ * that brings it back and whether that runs `there`, on the server. Empty once
+ * nothing of it is left to keep, or while it lost nothing. */
+function lostBy(step, { profileId, stops, removes }) {
+  const began = STEPS.indexOf(step);
+  if (began < 0 || step === "files") return [];
+  return [
+    began >= 1 && removes.service && { what: "service", command: `dure backend update ${profileId}` },
+    removes.providerSettings.length > 0 &&
+      { what: "settings", command: "dure integration install --global --approve-global-config", there: true },
     // That step gives them up first and then waits for them to hear it.
-    began >= 2 && stops.phones.length > 0 && ["may have given up its phones", "pair its phones again"],
+    began >= 2 && stops.phones.length > 0 && { what: "phones" },
   ].filter(Boolean);
-  if (changes.length === 0) return null;
-  const lost = new Intl.ListFormat("en").format(changes.map(([what]) => what));
-  return `Its backend may still run, but it ${lost}. To keep it after all: ${changes.map(([, back]) => back).join("; ")}`;
 }
 
-async function removeThere(host, plan) {
+const LOST = Object.freeze({
+  service: "no longer starts with the server",
+  settings: "has lost Dure's entries in Claude's and Codex's settings",
+  phones: "may have given up its phones",
+});
+
+/** The same in a person's words; nothing where nothing was lost. */
+function waysToKeep(lost) {
+  if (lost.length === 0) return undefined;
+  const back = lost.map(({ command, there }) =>
+    command === undefined ? "pair its phones again" : `${there ? "on that server, " : ""}${command}`);
+  return `Its backend may still run, but it ${new Intl.ListFormat("en").format(lost.map(({ what }) => LOST[what]))}. ` +
+    `To keep it after all: ${back.join("; ")}`;
+}
+
+async function removeThere(host, plan, onStep) {
   const { continues, generation, stops } = plan;
   if (!GENERATION.test(generation) || host.profile.expected.generation !== generation) {
     throw new BackendRemoveError("backend_remove_plan_changed");
   }
+  if (continues === "files") onStep("files");
   const script = continues === "files" ? HOST_LEFTOVERS_SCRIPT : hostRemoveScript(generation, stopsDigest(stops));
   const exchange = await host.run(SSH_STDIN_SHELL, Buffer.from(script, "utf8"), {
     deadlineMs: REMOVE_DEADLINE_MS,
     maxResponseBytes: MAX_REPORT_BYTES,
+    onStdout: stepsAsTheyCome(onStep),
   });
   if (exchange?.kind === "nonzero" && exchange.code === HOST_BUSY_EXIT) throw new BackendRemoveError("backend_remove_host_busy");
   if (continues === "files") {
@@ -133,14 +165,18 @@ async function removeThere(host, plan) {
     const detail = left.length > 0
       ? `these couldn't be deleted: ${left.map((line) => hostText(line.slice(5))).join(", ")}. Delete them yourself, then try again`
       : describeSshFailure(exchange);
-    throw new BackendRemoveError("backend_remove_stopped", { detail, step: "files" });
+    // Without a reason the connection ended, and the server may have finished.
+    const reason = left.length > 0 ? "backend_remove_files_left" : undefined;
+    throw new BackendRemoveError("backend_remove_stopped", { detail, step: "files", reason });
   }
   const { step, error, report } = readLines(exchange?.stdout);
   if (exchange?.kind === "success" && report !== null) return report;
   // It says each step as it begins one, so before the first nothing has changed.
+  const lost = lostBy(step, plan);
   throw new BackendRemoveError(error !== null && step === null ? "backend_remove_refused" : "backend_remove_stopped", {
     detail: hostText(error?.message) || describeSshFailure(exchange),
-    then: waysToKeep(step, plan),
+    then: waysToKeep(lost),
+    lost,
     step: step ?? null,
     reason: hostText(error?.code),
   });
@@ -148,15 +184,19 @@ async function removeThere(host, plan) {
 
 /**
  * Removes the backend that `profileId` reaches, as the plan `token` stands for
- * said: from its server, and then its profiles from this computer.
+ * said: from its server, and then its profiles from this computer. `onStep`
+ * hears each step as it begins there.
  */
-export async function removeBackend({ profileId, token }, { environment = process.env, now = Date.now(), ...given } = {}) {
+export async function removeBackend(
+  { profileId, token },
+  { environment = process.env, now = Date.now(), onStep = () => {}, ...given } = {},
+) {
   const { until, sum } = spend(token, environment, now);
   const plan = await planBackendRemoval({ profileId }, { environment, ...given });
   if (plan.refusal !== null) return plan;
   if (digest(plan, until) !== sum) throw new BackendRemoveError("backend_remove_plan_changed");
   const report = await withPinnedProfileHost({ profileId }, { environment, ...given }, (host) =>
-    removeThere(host, plan));
+    removeThere(host, plan, onStep));
   const release = ({ id, folder, uses }) => ({
     name: hostText(id), folder: hostText(folder),
     uses: records(uses).map(({ use, by }) => ({ use: hostText(use) ?? "", by: texts(by) })),
@@ -186,6 +226,8 @@ export async function removeBackend({ profileId, token }, { environment = proces
     keeps: {
       data: plan.keeps.data && plan.keeps.data.path,
       lingering: plan.keeps.lingering,
+      /** The ones the plan named, and one that the removal made. */
+      settingsCopies: [...new Set([...plan.keeps.settingsCopies, ...texts(report?.settingsCopies)])],
       releases: report === null
         // Nothing there could say more of them than the plan did.
         ? plan.keeps.releases.map(({ name, uses }) => ({ name, folder: null, uses }))
@@ -219,6 +261,9 @@ export function formatBackendRemoved({ destination, removed, profilesLeft, keeps
         folder === null ? `its folder in ${inHome(INSTALL_ROOT)} once nothing does` : `${folder} once that has ended`}.`),
     ...keeps.changedReleases.map((name) => `Dure ${name} stays: its files changed since Dure installed it.`),
     ...keeps.misplaced.map((path) => `${path} stays: something there uses it. Delete it once that has ended.`),
+    ...(keeps.settingsCopies.length > 0
+      ? [`Your settings as they were before Dure changed them stay in ${keeps.settingsCopies.join(", ")}.`]
+      : []),
     ...(keeps.lingering
       ? ["Your programs there keep running after you sign out (lingering). To turn that off there: loginctl disable-linger"]
       : []),

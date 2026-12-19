@@ -19,6 +19,15 @@ describe("KeepWhole", () => {
 		expect(whole(container)).toEqual(["Build box 2", "Build box 2"]);
 	});
 
+	it("keeps each of several names, also where one begins with another", () => {
+		const text = "build and build-box (a.b) are links";
+		const { container } = render(
+			<KeepWhole text={text} name={["build", "build-box", "(a.b)"]} />,
+		);
+		expect(container.textContent).toBe(text);
+		expect(whole(container)).toEqual(["build", "build-box", "(a.b)"]);
+	});
+
 	it("leaves text that doesn't name it, or names nothing, as it is", () => {
 		for (const name of [undefined, "", "gpu"]) {
 			const { container } = render(<KeepWhole text="Nothing there" name={name} />);

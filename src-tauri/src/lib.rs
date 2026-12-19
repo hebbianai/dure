@@ -2470,6 +2470,8 @@ pub fn run() {
             dure_cli_install::backend_actions::dure_backend_pin_again,
             dure_cli_install::backend_actions::dure_backend_repin_if_updated,
             dure_cli_install::backend_actions::dure_backend_profile_remove,
+            dure_cli_install::backend_actions::dure_backend_removal_plan,
+            dure_cli_install::backend_actions::dure_backend_remove,
             run_shell,
             provision_worktree,
             provision_worktree_command,

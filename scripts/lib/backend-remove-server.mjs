@@ -62,14 +62,14 @@ export function computerOf(root, {
 } = {}) {
   writeComputer(root, { pinned: pinned ?? capabilities });
   const asked = [];
-  const sshExchange = async (argv, input) => {
+  const sshExchange = async (argv, input, options) => {
     if (ssh) return ssh;
     if (argv.at(-1) === "/bin/sh -s") {
       const script = input.toString("utf8");
       if (script === HOST_REMOVE_FACTS_SCRIPT) return success(facts);
       if (script === HOST_RELEASES_SCRIPT) return typeof releases === "string" ? success(releases) : releases;
       asked.push(script);
-      if (run && !script.startsWith("# dure-backend-remove worktrees")) return run(script);
+      if (run && !script.startsWith("# dure-backend-remove worktrees")) return run(script, options);
       expect(script).toMatch(/^# dure-backend-remove worktrees\nset -- /);
       return typeof worktrees === "string" ? success(worktrees) : worktrees;
     }

@@ -27,6 +27,7 @@ import { GLOBAL_COMMANDS } from "./backend-install-host.mjs";
 import { APP_DATA_FOLDER, REMOVAL_RECORD } from "./backend-remove-host.mjs";
 import { PHONE_HUB_CAPABILITY, refusalCode, runningAmong, stopsDigest, whatStops } from "./backend-stops.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
+import { settingsCopiesOf } from "./kept-settings-copy.mjs";
 import { recordedManagedLocalProfile } from "./local-backend.mjs";
 import {
   deleteTree,
@@ -466,10 +467,20 @@ export async function removeBackendHere({
       refuse("backend_remove_files_left", `these couldn't be deleted: ${paths}. Delete them yourself, then try again`);
     }
     dropRecord(dureHome);
-    return { releases: left, phones: told.phones, untoldPhones: told.untold };
+    return { releases: left, settingsCopies: keptSettings(home), phones: told.phones, untoldPhones: told.untold };
   } finally {
     openGate();
     lock.release();
+  }
+}
+
+/** The copies that stay of Codex's settings from before Dure changed them. The
+ * removal makes one itself where the Dure that changed them made none yet. */
+function keptSettings(home) {
+  try {
+    return settingsCopiesOf(join(home, ".codex", "config.toml")).map((name) => `~/.codex/${name}`);
+  } catch {
+    return [];
   }
 }
 
