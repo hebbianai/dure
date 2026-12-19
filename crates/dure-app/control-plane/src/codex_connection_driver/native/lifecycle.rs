@@ -140,18 +140,13 @@ impl Lifecycle {
         if method == "thread/read" && !Self::owns_request_id(message) {
             return Ok(());
         }
-        // Native clients also start ephemeral threads for title generation.
-        // Those requests are not a selection of the pane's conversation.
-        if method == "thread/start"
-            && (message
-                .pointer("/params/ephemeral")
-                .and_then(Value::as_bool)
-                == Some(true)
-                || message
-                    .pointer("/params/threadSource")
-                    .and_then(Value::as_str)
-                    == Some("system"))
-        {
+        // Fork to Codex launches a new session. A fork inside an existing
+        // session cannot replace the Host's bound conversation identity.
+        if method == "thread/fork" && self.thread.is_some() {
+            return Ok(());
+        }
+        let creates_thread = matches!(method, "thread/start" | "thread/fork");
+        if creates_thread && super::is_side_thread(message) {
             return Ok(());
         }
         let id = message
@@ -166,7 +161,7 @@ impl Lifecycle {
         if self.pending.contains_key(&key) {
             return Err(CodexConnectionDriverError::new("native_request_id_in_use"));
         }
-        if matches!(method, "thread/start" | "thread/resume") {
+        if creates_thread || method == "thread/resume" {
             self.selection = Some(key.clone());
             self.event_revision += 1;
         }
@@ -470,16 +465,6 @@ impl Lifecycle {
             if pending.method == "hooks/list" {
                 return Ok(self.hook_review_report(message, fence));
             }
-            if matches!(
-                pending.method.as_str(),
-                "thread/start" | "thread/resume" | "thread/fork"
-            ) {
-                self.end_hook_review();
-            }
-            // A fork's own conversation is not followed.
-            if pending.method == "thread/fork" {
-                return Ok(self.unsettled_hook_review(fence));
-            }
             if pending.method == "thread/goal/get" {
                 if !self.is_selected_connection(connection)
                     || pending.thread != self.thread
@@ -496,6 +481,7 @@ impl Lifecycle {
                 self.event_revision += 1;
                 return Ok(self.completion_report(fence));
             }
+            self.end_hook_review();
             if message.get("id").map(|id| (connection, id.to_string())) != self.selection {
                 return Ok(None);
             }
@@ -536,7 +522,8 @@ impl Lifecycle {
                             Turn::Ended(id.into())
                         }
                     });
-                self.goal = (pending.method == "thread/start").then(|| "none".into());
+                // Only a resume waits for a goal read. A fork starts with no goal.
+                self.goal = (pending.method != "thread/resume").then(|| "none".into());
                 self.goal_revision += 1;
             } else if thread_path.is_some() {
                 self.thread_path = thread_path;
