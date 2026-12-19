@@ -754,6 +754,16 @@ fn the_record_names_no_setting_and_holds_no_value() {
 }
 
 #[test]
+fn an_earlier_builds_record_goes() {
+    let account = Account::new("codex");
+    std::fs::write(account.shared("config.toml"), "model = 'fixture'\n").unwrap();
+    let earlier = account.own(".dure-written-settings-v1");
+    std::fs::write(&earlier, "{}").unwrap();
+    account.launch();
+    assert!(!earlier.exists());
+}
+
+#[test]
 fn a_damaged_record_keeps_more_and_never_stops_a_launch() {
     let account = Account::new("codex");
     std::fs::write(account.shared("config.toml"), "model = 'fixture'\n").unwrap();

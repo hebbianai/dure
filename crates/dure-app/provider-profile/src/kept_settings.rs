@@ -32,6 +32,8 @@ const KEPT_COPIES: usize = 5;
 const KEPT_AT: &str = "%Y-%m-%dT%H%M%SZ";
 /// What the last launch wrote from the home, as digests ([`Record`]).
 pub(super) const RECORD_FILE: &str = ".dure-written-settings-v2";
+/// The record before accounts had settings of their own. It says too little.
+const EARLIER_RECORD_FILE: &str = ".dure-written-settings-v1";
 
 /// A file Dure writes into an account before each launch, and in which the
 /// provider saves what a person changes there.
@@ -470,6 +472,7 @@ impl<'a> SettingsKeeper<'a> {
             }
         }
         self.record(&record);
+        let _ = std::fs::remove_file(self.directory.join(EARLIER_RECORD_FILE));
     }
 
     /// The launch's files were put back: a copy of one that is in its place
