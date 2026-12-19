@@ -2114,6 +2114,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::agent_queue::CREATE_QUEUE,
     crate::agent_queue::QUEUED_ORDER,
     crate::agent_read_marks::CREATE_READ_MARKS,
+    crate::agent_mutes::CREATE_MUTES,
     CREATE_SESSION_BINDINGS,
     crate::session_checkout::CREATE_BINDINGS,
     crate::agent_runtime_checkout::roots::CREATE_ROOTS,
@@ -3703,6 +3704,21 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     83,
                     &[],
                     "migrate_v82_to_v83",
+                )
+                .await?;
+            }
+            83 => {
+                // Whether the person muted each Agent's alerts, which every
+                // computer and phone that reaches this backend shares (#2247).
+                // An older host cannot read the store.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    83,
+                    84,
+                    &[crate::agent_mutes::CREATE_MUTES],
+                    "migrate_v83_to_v84",
                 )
                 .await?;
             }

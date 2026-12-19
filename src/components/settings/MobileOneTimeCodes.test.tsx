@@ -169,7 +169,7 @@ describe("a one-time pairing code", () => {
 
 			await press(link);
 
-			expect(ipc.hubDeviceRevoke.mock.calls).toEqual([["phone-1", false]]);
+			expect(ipc.hubDeviceRevoke.mock.calls).toEqual([["phone-1", false, []]]);
 			expect(listed).toEqual([]);
 			expect(ipc.hubPairingOffer).toHaveBeenCalledTimes(2);
 			expect(qr()).not.toBeNull();
@@ -418,7 +418,7 @@ describe("a one-time pairing code", () => {
 		// Today's code registered its device when it was drawn, so taking it
 		// back removes that device, as "New code" always has for it.
 		await press("settings.mobile.pair.useOneTime");
-		expect(ipc.hubDeviceRevoke).toHaveBeenLastCalledWith("phone-2");
+		expect(ipc.hubDeviceRevoke).toHaveBeenLastCalledWith("phone-2", false, []);
 		expect(ipc.hubPairingOffer.mock.calls[2][3]).toBe(true);
 		expect(listed).toEqual([]);
 	});

@@ -1,7 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DurableProjectionRemovalRequest } from "@/lib/agents/durableAgentRemoval";
 import type { HmuxSessionSummary } from "@/lib/ipc";
-import { exitedManagedAgentCleanupCompensations, type CleanupCompensationStorage } from "@/lib/sessions/cleanup/exitedManagedAgentCleanupCompensation";
+import {
+	type CleanupCompensationStorage,
+	EXITED_MANAGED_AGENT_COMPENSATION_STORAGE_KEY,
+	exitedManagedAgentCleanupCompensations,
+	retireExitedManagedAgentCleanupCompensation,
+} from "@/lib/sessions/cleanup/exitedManagedAgentCleanupCompensation";
 import { reconcileExitedManagedAgentCleanupCompensations } from "@/lib/sessions/cleanup/exitedManagedAgentCleanupCompensationRuntime";
 import { applyExitedManagedAgentCleanupSync } from "@/lib/sessions/cleanup/exitedManagedAgentCleanupRuntime";
 import { useStore } from "@/store";
@@ -11,6 +16,7 @@ import {
 	managedBindingFixture,
 	stopFenceFixture,
 } from "@/test/agentFixtures";
+import { anotherWindowsTurn } from "@/test/anotherWindowsTurn";
 import type { Agent, Project } from "@/types";
 
 const mocks = vi.hoisted(() => ({
@@ -142,6 +148,84 @@ describe("exited managed Agent cleanup synchronization", () => {
 		).resolves.toBe(false);
 		expect(mocks.durableRemove).not.toHaveBeenCalled();
 		expect(useStore.getState().agents).toEqual([canonical]);
+	});
+
+	const cleaned = {
+		schemaVersion: 3,
+		agentId: "agent-1",
+		sessionId: "session-1",
+		workspaceId: "workspace-1",
+		createIdempotencyKey: "create-1",
+		credentialId: "account-1",
+		credentialGeneration: 2,
+		stopFence,
+		sourceTerminalEpoch: "terminal-1",
+	};
+
+	it("counts an Agent another window cleaned up first as cleaned up", async () => {
+		const turn = await anotherWindowsTurn(
+			EXITED_MANAGED_AGENT_COMPENSATION_STORAGE_KEY,
+		);
+		const applied = applyExitedManagedAgentCleanupSync(cleaned, { storage });
+		useStore.setState({ agents: [] });
+		turn.end();
+
+		await expect(applied).resolves.toBe(true);
+		expect(mocks.durableRemove).not.toHaveBeenCalled();
+		expect(exitedManagedAgentCleanupCompensations(storage)).toEqual([]);
+	});
+
+	it("does not bring an Agent back that another window has brought back", async () => {
+		await applyExitedManagedAgentCleanupSync(cleaned, { storage });
+		const [record] = exitedManagedAgentCleanupCompensations(storage);
+		const replaceAgent = vi.fn(() => true);
+		const replacementFence = {
+			...stopFence,
+			runnerInstance: "runner-2",
+			terminalEpoch: "terminal-2",
+		};
+
+		const turn = await anotherWindowsTurn(
+			EXITED_MANAGED_AGENT_COMPENSATION_STORAGE_KEY,
+		);
+		const reconciled = reconcileExitedManagedAgentCleanupCompensations(
+			[
+				hmuxSessionSummaryFixture({
+					manifestLifecycle: "ready",
+					inputAllowed: true,
+					terminalEpoch: "terminal-2",
+					stopFence: replacementFence,
+				}),
+			],
+			{
+				storage,
+				currentAgents: () => [],
+				currentProjects: () => [project],
+				desktopIdsForAgent: () => [],
+				replaceAgent,
+				restorePane: () => "restored",
+			},
+		);
+		expect(
+			retireExitedManagedAgentCleanupCompensation(storage, record.cleanupId),
+		).toBe(true);
+		turn.end();
+
+		await expect(reconciled).resolves.toEqual([]);
+		expect(replaceAgent).not.toHaveBeenCalled();
+	});
+
+	it("takes no turn at a census while nothing waits to be brought back", async () => {
+		const request = vi.spyOn(navigator.locks, "request");
+
+		await expect(
+			reconcileExitedManagedAgentCleanupCompensations([
+				hmuxSessionSummaryFixture({}),
+			]),
+		).resolves.toEqual([]);
+
+		expect(request).not.toHaveBeenCalled();
+		request.mockRestore();
 	});
 
 	it.each([
@@ -452,7 +536,7 @@ describe("exited managed Agent cleanup synchronization", () => {
 			stopFence,
 		});
 		expect(
-			reconcileExitedManagedAgentCleanupCompensations([sameGeneration]),
+			await reconcileExitedManagedAgentCleanupCompensations([sameGeneration]),
 		).toEqual([]);
 		expect(useStore.getState().agents).toEqual([]);
 
@@ -478,7 +562,7 @@ describe("exited managed Agent cleanup synchronization", () => {
 		};
 		useStore.setState({ agents: [canonicalSuccessor] });
 		expect(
-			reconcileExitedManagedAgentCleanupCompensations([replacement]),
+			await reconcileExitedManagedAgentCleanupCompensations([replacement]),
 		).toEqual([
 			expect.objectContaining({ agentId: "agent-1", outcome: "refused" }),
 		]);
@@ -487,7 +571,7 @@ describe("exited managed Agent cleanup synchronization", () => {
 
 		useStore.setState({ agents: [] });
 		expect(
-			reconcileExitedManagedAgentCleanupCompensations([replacement]),
+			await reconcileExitedManagedAgentCleanupCompensations([replacement]),
 		).toEqual([
 			expect.objectContaining({ agentId: "agent-1", outcome: "restored" }),
 		]);

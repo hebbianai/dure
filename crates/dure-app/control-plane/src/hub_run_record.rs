@@ -23,6 +23,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tokio::task::JoinHandle;
 
+use crate::backend_log::{self, event};
 use crate::previous_backend::EndedBackendV1;
 use crate::{
     ControlPlaneError, ensure_owner_subdirectory, generation_lock, now_ms, private_record,
@@ -306,7 +307,12 @@ impl HubRunRecorder {
             });
             if let Err(error) = private_record::write(&path, &record) {
                 eprintln!("dure-control-plane: hub run record was not settled: {error}");
+                continue;
             }
+            let ran_for = record.last_alive_at_ms.saturating_sub(record.started_at_ms);
+            backend_log::record(event::earlier_backend_lost(Duration::from_millis(
+                ran_for.try_into().unwrap_or_default(),
+            )));
         }
     }
 }
@@ -584,6 +590,7 @@ async fn record_terminating_signal(recorder: Arc<HubRunRecorder>, mut signals: T
     if let Err(error) = recorder.record_exit(HubExitCause::Signal, Some(name), None) {
         eprintln!("dure-control-plane: hub exit was not recorded: {error}");
     }
+    backend_log::flush();
     // Restore the default action and deliver the signal again, so the hub
     // ends exactly as it would have without this observer.
     unsafe {

@@ -1,0 +1,276 @@
+//! The backend's own log, `<backend>/logs/backend.log`: what a backend could
+//! otherwise tell nobody, since its error output goes nowhere on a normal
+//! start (#2570).
+//!
+//! One JSON line per event: the time, the Dure release, the backend's
+//! generation, the event's name and its fields. What an event may hold is
+//! decided by [`event`], which takes no text from anywhere.
+//!
+//! - [`record`] never waits. A thread of its own writes; when it falls behind
+//!   or the disk refuses a line, the events it lost are counted, and the count
+//!   is written once there is room.
+//! - The same event again within [`REPEAT_WINDOW`] is counted, not written,
+//!   so a loop can't push everything else out.
+//! - The file is bounded, with one previous file, and the owner's only
+//!   ([`BoundedLog`]).
+//!
+//! The log stays on this computer. Feedback and diagnostics don't read it.
+
+use std::collections::VecDeque;
+use std::path::Path;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
+use std::time::{Duration, Instant, SystemTime};
+
+use chrono::{DateTime, SecondsFormat, Utc};
+use serde_json::{Map, Value};
+
+use crate::bounded_log::BoundedLog;
+use crate::{ControlPlaneError, control_plane_build_identity};
+
+pub mod event;
+
+use event::{Count, Event, Generation, LogField};
+
+pub const LOG_FILE: &str = "backend.log";
+/// How long the same event again is only counted.
+const REPEAT_WINDOW: Duration = Duration::from_secs(10 * 60);
+/// The different events one window has lines for. More are only counted.
+const MAX_WINDOWS: usize = 64;
+/// The events that may wait for the writer.
+const QUEUE: usize = 256;
+/// The longest a backend that is ending waits for its last lines.
+const FLUSH_WAIT: Duration = Duration::from_millis(500);
+
+static WRITER: OnceLock<SyncSender<Message>> = OnceLock::new();
+/// The events [`record`] could not hand over.
+static NOT_TAKEN: AtomicU64 = AtomicU64::new(0);
+
+enum Message {
+    Event(Event, SystemTime),
+    /// The generation this backend runs as, known once it is prepared.
+    Generation(Option<Generation>),
+    /// Write what is only counted so far, then answer.
+    Flush(SyncSender<()>),
+}
+
+/// Starts this process's log in `<backend_root>/logs` and has every panic
+/// leave a line in it. A process has one log; a second call fails.
+pub fn install(backend_root: &Path) -> Result<(), ControlPlaneError> {
+    let lines = Lines::new(BoundedLog::open(backend_root, LOG_FILE)?);
+    let (sender, receiver) = sync_channel(QUEUE);
+    WRITER
+        .set(sender)
+        .map_err(|_| ControlPlaneError::Invalid("backend log is already installed"))?;
+    std::thread::Builder::new()
+        .name("backend-log".into())
+        .spawn(move || write_all(&receiver, lines))?;
+
+    let previous_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        // The place alone. A message can carry anything.
+        record(event::backend_panicked(info.location().map(Into::into)));
+        previous_hook(info);
+    }));
+    Ok(())
+}
+
+/// Records `event`. Returns at once, and does nothing in a process without a
+/// log.
+pub fn record(event: Event) {
+    #[cfg(test)]
+    RECORDED.with_borrow_mut(|recorded| recorded.push(event.clone()));
+    let Some(writer) = WRITER.get() else {
+        return;
+    };
+    let message = Message::Event(event, SystemTime::now());
+    if let Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) = writer.try_send(message) {
+        NOT_TAKEN.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Names the generation this backend runs as in every later line.
+pub fn runs_as(generation: &str) {
+    if let Some(writer) = WRITER.get() {
+        let _ = writer.try_send(Message::Generation(Generation::of(generation)));
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static RECORDED: std::cell::RefCell<Vec<Event>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// What this test's thread recorded since it last asked.
+#[cfg(test)]
+pub(crate) fn take_recorded() -> Vec<Event> {
+    RECORDED.take()
+}
+
+/// Waits until everything recorded so far is written, for at most
+/// [`FLUSH_WAIT`]. For a backend that is ending.
+pub fn flush() {
+    let Some(writer) = WRITER.get() else {
+        return;
+    };
+    let deadline = Instant::now() + FLUSH_WAIT;
+    let (done, written) = sync_channel(1);
+    let mut message = Message::Flush(done);
+    // The queue can be full of what is to be written.
+    while let Err(TrySendError::Full(returned)) = writer.try_send(message) {
+        if Instant::now() >= deadline {
+            return;
+        }
+        message = returned;
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let _ = written.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+}
+
+/// Flushes when the backend ends, however it ends: by returning, by an error
+/// or by a panic.
+pub(crate) struct FlushAtEnd;
+
+impl Drop for FlushAtEnd {
+    fn drop(&mut self) {
+        flush();
+    }
+}
+
+fn write_all(receiver: &Receiver<Message>, mut lines: Lines) {
+    loop {
+        let message = receiver.recv_timeout(lines.next_due(Instant::now()));
+        lines.not_written += NOT_TAKEN.swap(0, Ordering::Relaxed);
+        match message {
+            Ok(Message::Event(event, at)) => lines.take(event, at, Instant::now()),
+            Ok(Message::Generation(generation)) => lines.generation = generation,
+            Ok(Message::Flush(done)) => {
+                lines.settle(None);
+                lines.write_lost(SystemTime::now());
+                let _ = done.try_send(());
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                lines.settle(Some(Instant::now()));
+                lines.write_lost(SystemTime::now());
+            }
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+    }
+}
+
+/// An event that was written, and how often it came again since.
+struct Window {
+    ends: Instant,
+    event: Event,
+    at: SystemTime,
+    repeated: u64,
+}
+
+/// Turns events into lines of the log.
+struct Lines {
+    log: BoundedLog,
+    generation: Option<Generation>,
+    /// Oldest first.
+    windows: VecDeque<Window>,
+    not_written: u64,
+}
+
+impl Lines {
+    fn new(log: BoundedLog) -> Self {
+        Self {
+            log,
+            generation: None,
+            windows: VecDeque::new(),
+            not_written: 0,
+        }
+    }
+
+    fn take(&mut self, event: Event, at: SystemTime, now: Instant) {
+        self.settle(Some(now));
+        if let Some(window) = self
+            .windows
+            .iter_mut()
+            .find(|window| window.event.repeats(&event))
+        {
+            window.repeated += 1;
+            window.event = event;
+            window.at = at;
+            return;
+        }
+        if self.windows.len() == MAX_WINDOWS {
+            self.not_written += 1;
+            return;
+        }
+        self.write(&event, at, 0);
+        self.windows.push_back(Window {
+            ends: now + REPEAT_WINDOW,
+            event,
+            at,
+            repeated: 0,
+        });
+    }
+
+    /// Writes the count of each event that came again in a window that ended
+    /// by `now`, or in any window without one.
+    fn settle(&mut self, now: Option<Instant>) {
+        while self
+            .windows
+            .front()
+            .is_some_and(|window| now.is_none_or(|now| window.ends <= now))
+        {
+            if let Some(window) = self.windows.pop_front()
+                && window.repeated > 0
+            {
+                self.write(&window.event, window.at, window.repeated);
+            }
+        }
+    }
+
+    /// How long nothing is due.
+    fn next_due(&self, now: Instant) -> Duration {
+        self.windows
+            .front()
+            .map_or(REPEAT_WINDOW, |window| window.ends.duration_since(now))
+    }
+
+    fn write_lost(&mut self, at: SystemTime) {
+        if self.not_written > 0 {
+            let lost = event::events_not_written(Count(self.not_written));
+            if self.append(&lost, at, 0) {
+                self.not_written = 0;
+            }
+        }
+    }
+
+    fn write(&mut self, event: &Event, at: SystemTime, repeated: u64) {
+        self.write_lost(at);
+        if !self.append(event, at, repeated) {
+            // A line with a count stands for that many events.
+            self.not_written += repeated.max(1);
+        }
+    }
+
+    fn append(&mut self, event: &Event, at: SystemTime, repeated: u64) -> bool {
+        let at = DateTime::<Utc>::from(at).to_rfc3339_opts(SecondsFormat::Millis, true);
+        let mut line = Map::new();
+        line.insert("at".into(), at.into());
+        line.insert(
+            "version".into(),
+            control_plane_build_identity::release_version().into(),
+        );
+        line.insert("generation".into(), self.generation.value());
+        line.insert("event".into(), event.name().into());
+        for (name, value) in event.fields() {
+            line.insert(name.into(), value.clone());
+        }
+        if repeated > 0 {
+            line.insert("repeated".into(), repeated.into());
+        }
+        let line = format!("{}\n", Value::Object(line));
+        self.log.append(line.as_bytes()).is_ok()
+    }
+}
+
+#[cfg(test)]
+mod tests;

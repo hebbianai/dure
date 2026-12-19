@@ -12,7 +12,9 @@ use crate::input_transaction::input_operation_reason;
 use crate::terminal_geometry::{TerminalSurfaceGeometry, select_terminal_surface_geometry};
 
 use super::super::{Result, ServerState, lock};
-use super::publication::{AttachmentViewportProjection, ViewportProjectionPublication};
+use super::publication::{
+    AttachmentProjectionWorker, AttachmentViewportProjection, ViewportProjectionPublication,
+};
 
 /// Serializes an attachment mutation with the publication generation that
 /// makes it observable. Provider exit takes the same actor lock before sealing
@@ -298,7 +300,7 @@ impl ServerState {
         wheel_pty_sink: WheelPtySink,
         preferred_width: bool,
         active_connection: RetainedActiveConnection,
-    ) -> Result<()> {
+    ) -> Result<AttachmentProjectionWorker> {
         let mut mutation =
             TerminalSurfaceMutation::begin(&self.terminal_surfaces, &self.viewport_publication)?;
         let projection = {
@@ -318,8 +320,7 @@ impl ServerState {
             mutation.publish()?;
         }
         drop(mutation);
-        self.spawn_attachment_projection_worker(client_id, projection, active_connection);
-        Ok(())
+        Ok(self.spawn_attachment_projection_worker(client_id, projection, active_connection))
     }
 
     pub(crate) fn apply_terminal_viewport_intent(

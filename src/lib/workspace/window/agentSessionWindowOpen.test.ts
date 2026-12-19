@@ -249,7 +249,7 @@ describe("agent session secondary window", () => {
 	});
 
 	it("opens a large window kept on top at that level, and others at the normal one", async () => {
-		rememberKeepOnTop(localStorage, "win-session-agent-1", true);
+		await rememberKeepOnTop(localStorage, "win-session-agent-1", true);
 
 		await openAgentSessionWindow("agent-1", "UI polish");
 		await openAgentSessionWindow("agent-2", "Docs");
