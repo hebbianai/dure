@@ -288,6 +288,29 @@ export function channelsActions(store: TeamClientStore, client?: TeamClient): Te
 			inConversation(key, (organization) => store.tryAgain(organization, message)),
 		tryAllAgain: (organization) => store.tryAllAgain(organization),
 		closeRefused: (key, id) => store.closeRefused(conversationOf(key).organization, id),
+		addAgents: async (key, agents) => {
+			const { organization, conversation } = conversationOf(key);
+			if (store.getState().workspaces.get(organization)?.workspace.personal !== true)
+				return { taken: false, notice: { reason: "unsupported" } };
+			// One at a time, each into the workspace and then the channel: an
+			// agent already in either is let in again as it is.
+			for (const agent of agents) {
+				const registered = await store.send(organization, { do: "register_agent", agent, managers: [] });
+				if (!registered.taken) return registered;
+				if (registered.principal === undefined) return { taken: false, notice: { reason: "unreadable" } };
+				const seated = await store.send(organization, {
+					do: "seat_agent",
+					conversation,
+					agent: registered.principal,
+					withManagers: false,
+				});
+				if (!seated.taken) return seated;
+			}
+			// Who they are, by name, is read again; the watch tells that they
+			// entered the channel.
+			void store.refresh(organization);
+			return { taken: true };
+		},
 		openDirectMessage: async (organization, principal) => {
 			const via = await store.sharedConversation(organization, principal);
 			if (via === undefined) return { taken: false, notice: { reason: "not_shared" } };

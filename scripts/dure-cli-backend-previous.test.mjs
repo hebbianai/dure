@@ -75,6 +75,12 @@ keep running; a Chat reply it was still running stops. It is asked once more fir
     });
   });
 
+  it("offers no second end while one is under way", async () => {
+    const { out } = await run(runBackendPreviousCommand, ["previous"], { ...HUNG, beingEnded: true });
+    expect(out).toContain("The app or another terminal is already ending it");
+    expect(out).not.toContain("end-previous");
+  });
+
   // After a failed server update the installed `dure` is the older one again.
   it("names its own full path in every command while an older release is installed", async () => {
     const executable = join(root, "hmux");
@@ -86,22 +92,32 @@ keep running; a Chat reply it was still running stops. It is asked once more fir
     const environment = { HOME: root, DURE_APP_CHANNEL: "stable" };
     const there = { cliScriptPath: updated.scriptPath, environment };
     const dure = `'${join(dirname(updated.scriptPath), "dure")}'`;
-    const again = "To finish the update, run it again from your own computer.\n";
+    const again = "To finish the update, run it again from your own computer.";
+    const restart = "If it stays, restarting this computer ends it.\n";
     const end = (answer) => run(runBackendEndPreviousCommand, ["end-previous", "--process", TOKEN], answer, there);
 
     expect((await run(runBackendPreviousCommand, ["previous"], HUNG, there)).out)
       .toContain(`\n  ${dure} backend end-previous --process ${TOKEN}\n`);
     expect((await end({ outcome: "refused", reason: "changed" })).out).toContain(`\`${dure} backend previous\` shows it.`);
     expect((await end({ outcome: "ended", release: "0.2.146", signal: "SIGKILL" })).out)
-      .toBe(`Ended the older backend (Dure 0.2.146) with SIGKILL. ${again}`);
+      .toBe(`Ended the older backend (Dure 0.2.146) with SIGKILL. ${again}\n`);
     // Activating from here would leave the older `dure` beside a newer backend.
-    expect((await run(runBackendPreviousCommand, ["previous"], { ...HUNG, state: "answers" }, there)).out).toContain(`It answers. ${again}`);
-    expect((await end({ outcome: "refused", reason: "answers" })).out).toBe(`The older backend answers. ${again}`);
+    expect((await run(runBackendPreviousCommand, ["previous"], { ...HUNG, state: "answers" }, there)).out).toContain(`It answers. ${again} ${restart}`);
+    expect((await end({ outcome: "refused", reason: "answers" })).out).toBe(`The older backend answers. ${again} ${restart}`);
 
     // A Session from before an update keeps its older CLI, and `dure` is newer.
     selectLauncherVersion({ commandDirectory: join(root, "bin"), installRoot, versionRoot: updated.versionRoot });
     expect((await run(runBackendPreviousCommand, ["previous"], HUNG, { cliScriptPath: installed.scriptPath, environment })).out)
       .toContain(`\n  dure backend end-previous --process ${TOKEN}\n`);
+  });
+
+  it("leaves the rest to the new backend once that is in its place", async () => {
+    const stops = "The new one keeps asking it to stop, and takes over by itself once it has. If it stays, restarting this computer ends it.";
+    expect((await run(runBackendPreviousCommand, ["previous"], { ...HUNG, state: "answers", switched: true })).out)
+      .toContain(`It answers. ${stops}`);
+    expect(formatEndPrevious({ outcome: "refused", reason: "answers", switched: true })).toBe(`The older backend answers. ${stops}`);
+    expect(formatEndPrevious({ outcome: "ended", release: "0.2.146", signal: "SIGTERM", switched: true }))
+      .toBe("Ended the older backend (Dure 0.2.146) with SIGTERM. The new one takes over by itself.");
   });
 
   it("names the check that failed, and offers no end", async () => {
@@ -116,10 +132,12 @@ keep running; a Chat reply it was still running stops. It is asked once more fir
 
   it("leaves one that answers, or none at all, to the activation", async () => {
     const answers = (await run(runBackendPreviousCommand, ["previous"], { ...HUNG, state: "answers" })).out;
-    expect(answers).toContain("`dure backend activate` stops it the usual way.");
+    // One that refuses each stop answers too, and nothing else ends that.
+    expect(answers).toContain("`dure backend activate` stops it the usual way. If it stays, restarting this computer ends it.");
     expect(answers).not.toContain("end-previous");
     const unreachable = (await run(runBackendPreviousCommand, ["previous"], { ...HUNG, state: "unreachable" })).out;
     expect(unreachable).toContain("this shell can't reach its socket");
+    expect(unreachable).toContain("outside any sandbox. If it stays, restarting this computer ends it.");
     expect(unreachable).not.toContain("end-previous");
     expect((await run(runBackendPreviousCommand, ["previous"], { schemaVersion: 1, state: "none", checks: [] })).out)
       .toBe("No older backend is in the way.\n");
@@ -168,14 +186,13 @@ describe("dure backend end-previous", () => {
   });
 
   it("exits 1 and says why when nothing was ended", async () => {
-    for (const reason of ["none", "starting", "answers", "unreachable", "unverified", "changed"]) {
+    for (const reason of ["none", "starting", "ending", "answers", "unreachable", "unverified", "changed"]) {
       const { out, code } = await end({ outcome: "refused", reason });
       expect(code, reason).toBe(1);
       expect(out.trim(), reason).not.toBe("Nothing was ended.");
     }
-    // A second end at the same time can't tell that from a backend that starts.
-    expect((await end({ outcome: "refused", reason: "starting" })).out)
-      .toContain("or the older one is being ended already");
+    expect((await end({ outcome: "refused", reason: "ending" })).out)
+      .toContain("The app or another terminal is already ending it");
     expect((await end({ outcome: "stillRunning" })).code).toBe(1);
     expect(formatEndPrevious({ outcome: "refused", reason: "answers", signal: "SIGTERM" }))
       .toContain("It was sent SIGTERM before that.");

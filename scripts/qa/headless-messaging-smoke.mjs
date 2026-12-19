@@ -35,7 +35,8 @@
 // terminal or a Chat agent's tool shell gives it (HMUX_SESSION_ID or
 // DURE_AGENT_ID); the fakes run no commands themselves. Each must arrive with
 // the dure send header naming that agent by its Run, as no app lists it, and a
-// message from outside any agent as "unregistered".
+// message from outside any agent as "unregistered". A send to a name this
+// backend has no agent by is refused, naming dure send --to-client.
 //
 // Afterwards it stops the agents, then the backend by the process ID its
 // record names when that process carries this run's root, then any process
@@ -305,6 +306,15 @@ try {
     check("from worker's terminal to chatty, tracked: dure wait --message sees a turn take it up",
       waited.status === 0, json(waited)?.observation?.state ?? waited.stdout.trim().slice(0, 300));
     sends.push({ from: "worker's terminal", to: "chatty", by: "name, tracked", word: trackedWord });
+  }
+  // An agent on a computer that uses this backend is none of its own: the
+  // refusal says so and names the send that reaches it there.
+  for (const [how, track] of [["", []], [", tracked", ["--track"]]]) {
+    const refused = dure(["send", "mac-lead", ...track, "--json", "hello"], senders["chatty's tool shell"].environment);
+    const failure = json(refused)?.error;
+    check(`from chatty's tool shell to an agent this backend doesn't have${how}: sends nothing and names --to-client`,
+      refused.status !== 0 && failure?.deliveryState === "not_sent" &&
+        failure.message.includes("dure send --to-client mac-lead"), failure?.message ?? refused.stderr.trim().slice(0, 300));
   }
   await sleep(3000);
   const reached = { worker: received("worker"), chatty: received("chatty") };

@@ -1,5 +1,6 @@
 import type { CSSProperties } from "react";
 import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
+import { useAgentState } from "@/components/team/usePersonalAgents";
 import { avatarTint } from "@/lib/team/principalLine";
 import type { TeamPrincipal } from "@/lib/team/teamModel";
 import { agentDisplayState } from "@/lib/team/teamNotices";
@@ -29,11 +30,12 @@ export function TeamAvatar({
 	className?: string;
 }) {
 	const box = size === 24 ? "size-6" : "size-4";
+	const state = useAgentState(principal);
 	if (principal?.kind === "agent") {
 		const glyph = (
 			<AgentActivityGlyph
 				provider={principal.provider}
-				activity={agentDisplayState(principal.state)}
+				activity={agentDisplayState(state)}
 				size={14}
 			/>
 		);

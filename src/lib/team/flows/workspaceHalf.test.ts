@@ -159,6 +159,13 @@ describe("flowsWorkspaces", () => {
 		expect(named(undefined, "Harbor")).toBe("Harbor");
 		expect(named(undefined)).toBe(t("team.workspace.unnamed"));
 	});
+
+	it("leaves out the person's personal workspace, which nobody else comes into", () => {
+		const team = workspace([]);
+		const personal = emptyWorkspace({ id: "org-mine", principal: "prn-ada", personal: true, manages: true });
+		const shown = flowsWorkspaces(new Map([["org-mine", personal], ["org-1", team]]));
+		expect(shown.map((each) => each.id)).toEqual(["org-1"]);
+	});
 });
 
 describe("createWorkspaceHalf", () => {

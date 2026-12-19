@@ -2314,6 +2314,7 @@ pub fn run() {
             hub::commands::hub_devices,
             hub::commands::hub_team_space,
             hub::team_switch::hub_team_link,
+            hub::personal::hub_personal,
             hub::team_commands::hub_team_create,
             hub::team_commands::hub_team_delete,
             hub::team_commands::hub_team_list,

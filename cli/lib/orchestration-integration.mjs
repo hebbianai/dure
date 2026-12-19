@@ -13,7 +13,7 @@ import {
   relayEntryLayout,
   removeHooks,
 } from "./orchestration-integration-entries.mjs";
-import { prepareIntegrationRemoval } from "./orchestration-integration-removal.mjs";
+import { prepareIntegrationUninstall } from "./orchestration-integration-removal.mjs";
 import {
   ORCHESTRATION_API_VERSION,
   ORCHESTRATION_CLIENT_CAPABILITIES,
@@ -27,6 +27,8 @@ import {
 } from "./orchestration-integration-bundle.mjs";
 import { integrationReceiptOf, mcpRelay } from "./orchestration-launch-integration.mjs";
 import {
+  assertSafeTarget,
+  dureHomeOf,
   RECEIPT,
   orchestrationIntegrationProviders,
   selectedProviders,
@@ -313,28 +315,7 @@ export function mutateOrchestrationIntegrations(options) {
     }
   }
   if (options.action === "uninstall") {
-    // Every provider is checked before the first one changes.
-    const removals = providers.map(([provider, adapter]) => {
-      const target = targetFor({ ...options, provider, adapter });
-      assertSafeTarget(target.installRoot, target.providerRoot, options.installRoot !== undefined);
-      const remove = prepareIntegrationRemoval({
-        target,
-        global: Boolean(options.global),
-        dureHome: dureHomeOf(options),
-        timeoutMs: options.sharedStateLockTimeoutMs,
-      });
-      return { target, remove };
-    });
-    const failed = [];
-    for (const { remove } of removals) {
-      try {
-        remove();
-      } catch (error) {
-        failed.push(error.message);
-      }
-    }
-    if (failed.length > 0) throw new Error(failed.join(". "));
-    return removals.map(({ target }) => {
+    return prepareIntegrationUninstall(options)().map((target) => {
       return publicStatus(target, {
         status: "removed",
         scope: options.global ? "global" : "workspace",
@@ -804,8 +785,6 @@ function commitNativeConfig(target, options, prepare, rest) {
   return holdingClaudeSharedState({ dureHome: dureHomeOf(options), timeoutMs: options.sharedStateLockTimeoutMs }, commit);
 }
 
-const dureHomeOf = (options) => options.dureHome ?? path.join(options.homeDirectory, ".dure");
-
 function readJsonObject(filePath, label) {
   if (!fs.existsSync(filePath)) return {};
   if (fs.lstatSync(filePath).isSymbolicLink()) throw new Error(`refusing ${label} symlink: ${filePath}`);
@@ -872,19 +851,6 @@ function writeFileAtomic(filePath, content, mode = fs.statSync(filePath, { throw
     fs.renameSync(temporary, filePath);
   } finally {
     if (fs.existsSync(temporary)) fs.rmSync(temporary);
-  }
-}
-
-function assertSafeTarget(targetPath, providerRoot, explicitRoot) {
-  const resolvedTarget = path.resolve(targetPath);
-  const resolvedProvider = path.resolve(providerRoot);
-  if (
-    resolvedTarget === path.parse(resolvedTarget).root ||
-    resolvedTarget === resolvedProvider ||
-    (!explicitRoot && !resolvedTarget.startsWith(`${resolvedProvider}${path.sep}`)) ||
-    (explicitRoot && resolvedTarget.split(path.sep).filter(Boolean).length < 3)
-  ) {
-    throw new Error(`integration install root must stay below provider root: ${resolvedTarget}`);
   }
 }
 

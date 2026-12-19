@@ -429,7 +429,7 @@ function installControlPlaneProfile(fx, socketPath) {
 }
 
 /** A backend that answers a ping and, unless `release` is null, its release. */
-function backendPingServer({ generation = "local-v1-status-fixture", release = CLI_VERSION } = {}) {
+function backendPingServer({ generation = "local-v1-status-fixture", release = CLI_VERSION, waitsForPrevious = null } = {}) {
   const requests = [];
   const server = createServer((socket) => {
     let source = "";
@@ -452,9 +452,11 @@ function backendPingServer({ generation = "local-v1-status-fixture", release = C
             capabilities: ["orchestration.invoke"],
             observedAtMs: Date.now(),
           },
-          result: reportsRelease
-            ? { schemaVersion: 1, version: release }
-            : { schemaVersion: 1, status: "ready" },
+          result: !reportsRelease
+            ? { schemaVersion: 1, status: "ready" }
+            : observedRequest.body.waitsForPrevious
+              ? { schemaVersion: 1, version: release, waitsForPrevious }
+              : { schemaVersion: 1, version: release },
         })}\n`,
       );
     });
@@ -592,7 +594,36 @@ describe("Dure backend status CLI", () => {
         },
       });
       expect(formatBackendStatus(report)).toContain(`  release: Dure ${CLI_VERSION}\n`);
-      expect(backend.requests.map((request) => request.operation)).toEqual(["backend.ping", "backend.release"]);
+      expect(backend.requests.map((request) => request.operation).sort())
+        .toEqual(["backend.ping", "backend.release", "backend.release"]);
+    } finally {
+      await closeServer(backend.server);
+    }
+  });
+
+  // It answers everything a status asks, and still can't change anything.
+  test.each([
+    [59_999, "0.2.146", null],
+    [3 * 60_000 + 5_000, "0.2.146", "The new Dure backend has been waiting 3 min for the older one (Dure 0.2.146) to end. " +
+      "Until then it can't change anything, such as start an agent. To see why, run: dure backend previous"],
+    [5 * 3_600_000, undefined, "The new Dure backend has been waiting 5 h for the older one to end. " +
+      "Until then it can't change anything, such as start an agent. To see why, run: dure backend previous"],
+  ])("says that a backend waits for the older one once that takes over a minute (%i ms)", async (waitedMs, release, sentence) => {
+    const fx = fixture();
+    const socketPath = path.join(fx.root, "waiting-control-plane.sock");
+    installControlPlaneProfile(fx, socketPath);
+    const backend = backendPingServer({ waitsForPrevious: { sinceMs: 1, waitedMs, long: sentence !== null, ...(release && { release }) } });
+    await listen(backend.server, socketPath);
+
+    try {
+      const result = await runAsync(fx, "health", { payload: payloadForHostState("healthy") });
+      const report = JSON.parse(result.stdout);
+      expect(result.code).toBe(sentence === null ? 0 : 1);
+      expect(report.controlPlane).toMatchObject(sentence === null
+        ? { state: "ready", reasonCode: null, lastTypedError: null }
+        : { state: "degraded", reasonCode: "backend_waits_for_previous", lastTypedError: { message: sentence } });
+      expect(formatBackendStatus(report).includes("has been waiting")).toBe(sentence !== null);
+      if (sentence !== null) expect(formatBackendStatus(report)).toContain(`\n  ${sentence}\n`);
     } finally {
       await closeServer(backend.server);
     }
@@ -873,6 +904,7 @@ describe("Dure backend status CLI", () => {
           probed: 63,
           unprobed: 35,
         },
+        resourcePressure: { oneMinuteLoad: null, logicalCores: null },
         durationMs: 182,
         reasonCodes: ["hmux_probe_deadline_exhausted"],
       }),
@@ -939,6 +971,23 @@ describe("Dure backend status CLI", () => {
       );
     },
   );
+
+  test.each([
+    ["critical", "computer load: critical (12.0 on 4 cores; dure ls --backend local shows the CPU each session uses)"],
+    ["unavailable", "computer load: unknown"],
+  ])("says in words that %s pressure is the computer's load", (level, line) => {
+    const report = JSON.parse(
+      run(fixture(), "status", { payload: payloadForResource(level) }).stdout,
+    );
+    expect(formatBackendStatus(report).split("\n")).toContain(`  ${line}`);
+  });
+
+  test("names the sessions' CPU only when the computer is busy", () => {
+    const report = JSON.parse(run(fixture(), "status").stdout);
+    expect(formatBackendStatus(report).split("\n")).toContain(
+      "  computer load: normal (1.0 on 4 cores)",
+    );
+  });
 
   test.each([
     "wrong-schema",

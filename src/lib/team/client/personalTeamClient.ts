@@ -1,0 +1,293 @@
+// The TeamClient port over this computer's personal workspace (#2651): its
+// host is the backend that runs the person's agents, reached over the app's
+// local link (`hub_personal`). Nobody else is in it and nobody signs there,
+// so nothing is checked here beyond being read: each message is shown as
+// the person's own or as an agent's, by whom the host says it is from. Who
+// is in it is the person and the agents of this backend it was given.
+import {
+	readHostAnswer,
+	readHostRefusal,
+	readHostReply,
+	readHostWatched,
+	readTeamError,
+	type TeamAnswer,
+	type TeamCommand,
+	type TeamMark,
+	type TeamRefused,
+	type TeamWatched,
+} from "@/lib/team/client/contract";
+import type { JoinedWorkspace, TeamClient } from "@/lib/team/client/teamClient";
+import type { OrganizationId, PrincipalId, TeamAgent, TeamPrincipal } from "@/lib/team/teamModel";
+
+/** The backend's operations on the workspace, as the window sends them.
+ * Each resolves to the backend's answer and rejects with its error when the
+ * backend was not reached or would not take the request. */
+export interface PersonalCalls {
+	query(query: unknown): Promise<unknown>;
+	command(command: unknown): Promise<unknown>;
+	/** What was logged after `cursor`, or from now on without one: the
+	 * backend waits a few seconds for something before it answers. */
+	watch(cursor: string | undefined, limit: number): Promise<unknown>;
+	agents(asked: { agents: readonly string[]; principals: readonly PrincipalId[] }): Promise<unknown>;
+}
+
+/** Which workspace it is, as the backend's status says. */
+export interface PersonalWorkspaceFacts {
+	organization: OrganizationId;
+	person: PrincipalId;
+}
+
+/** An agent this app knows the backend runs: its id there, its name, and
+ * what its mark shows. */
+export interface KnownAgent {
+	id: string;
+	name: string;
+	provider?: TeamAgent["provider"];
+	state?: TeamAgent["state"];
+}
+
+export interface PersonalClientOptions {
+	/** This backend's agents as the app knows them now. */
+	known(): readonly KnownAgent[];
+	/** What the person is called in their own workspace. */
+	personName: string;
+	/** Whether the window is seen: a window nobody sees watches nothing. */
+	visible?(): boolean;
+	/** Tells when the window is seen again; returns how it stops telling. */
+	onVisible?(seen: () => void): () => void;
+	restartMs?: number;
+	maxRestartMs?: number;
+}
+
+/** The most events one watch page asks for. */
+const WATCH_LIMIT = 100;
+/** The most agents one `team.personal_agents` asks about: the backend's
+ * own bound. */
+const MOST_ASKED = 512;
+/** The least time between a watch that failed and the next, doubling up to
+ * the longest while it fails. */
+const RESTART_MS = 1_000;
+const MAX_RESTART_MS = 30_000;
+
+const UNREADABLE: TeamRefused = { refused: { reason: "unreadable" } };
+const ELSEWHERE: TeamRefused = { refused: { reason: "unknown_organization" } };
+/** What a personal workspace has no use for: nothing is kept unsent, signed
+ * or taken down there. */
+const NOT_HERE: TeamRefused = { refused: { reason: "unsupported" } };
+
+const record = (value: unknown): Record<string, unknown> | undefined =>
+	typeof value === "object" && value !== null && !Array.isArray(value)
+		? (value as Record<string, unknown>)
+		: undefined;
+
+/** A request's answer read by `read`, its refusal, or why it got none. */
+async function reached<T>(
+	request: () => Promise<unknown>,
+	read: (answered: Record<string, unknown>) => T | TeamRefused,
+): Promise<T | TeamRefused> {
+	let answered: unknown;
+	try {
+		answered = await request();
+	} catch (error) {
+		return readTeamError(error);
+	}
+	const doc = record(answered);
+	if (!doc) return UNREADABLE;
+	if (doc.refused !== undefined) return readHostRefusal(doc.refused);
+	// This backend did not send it on, as the home of its agents.
+	if (typeof doc.refusedAtHome === "string") return { refused: { reason: `home.${doc.refusedAtHome}` } };
+	return read(doc);
+}
+
+/** The core's command, without what only the view uses: the message it
+ * shows by its author, and the thread it shows it in. */
+function hostCommand(command: TeamCommand): unknown {
+	switch (command.do) {
+		case "post": {
+			const { target: _target, ...document } = command;
+			return document;
+		}
+		case "edit":
+		case "delete": {
+			const { target: _target, thread: _thread, ...document } = command;
+			return document;
+		}
+		default:
+			return command;
+	}
+}
+
+/** What a mention of `name` is written as: its words in lower case, joined
+ * by dashes; another one's handle gets a number. */
+function handles(names: readonly string[]): string[] {
+	const taken = new Set<string>();
+	return names.map((name) => {
+		const base =
+			name
+				.toLowerCase()
+				.replace(/[^a-z0-9]+/gu, "-")
+				.replace(/^-+|-+$/gu, "") || "agent";
+		let handle = base;
+		for (let next = 2; taken.has(handle); next += 1) handle = `${base}-${next}`;
+		taken.add(handle);
+		return handle;
+	});
+}
+
+/** The agents the backend says are in, each once, by their principal. */
+function readFound(doc: Record<string, unknown>): { agentId: string; principal: PrincipalId }[] | TeamRefused {
+	if (!Array.isArray(doc.agents)) return UNREADABLE;
+	return doc.agents.flatMap((item) => {
+		const found = record(item);
+		return found && typeof found.agentId === "string" && typeof found.principal === "string"
+			? [{ agentId: found.agentId, principal: found.principal }]
+			: [];
+	});
+}
+
+export function createPersonalTeamClient(
+	workspace: PersonalWorkspaceFacts,
+	calls: PersonalCalls,
+	options: PersonalClientOptions,
+): TeamClient {
+	const { organization, person } = workspace;
+	const mark: TeamMark = (message) => (message.author === person ? "local" : "agent");
+	const here = (asked: OrganizationId) => asked === organization;
+
+	/** The person and the agents of this backend that are in, by the names
+	 * this app gives them. One the app no longer knows is not listed. */
+	const people = async (): Promise<TeamAnswer | TeamRefused> => {
+		const known = options.known();
+		const ids = known.map((agent) => agent.id);
+		// Asked in pages: this app may hold more agents than one asks about.
+		const found: { agentId: string; principal: PrincipalId }[] = [];
+		let at = 0;
+		do {
+			const agents = ids.slice(at, at + MOST_ASKED);
+			const page = await reached(() => calls.agents({ agents, principals: [] }), readFound);
+			if ("refused" in page) return page;
+			found.push(...page);
+			at += MOST_ASKED;
+		} while (at < ids.length);
+		const byId = new Map(known.map((agent) => [agent.id, agent]));
+		const agents = found.flatMap(({ agentId, principal }) => {
+			const agent = byId.get(agentId);
+			return agent === undefined || principal === person ? [] : [{ principal, agent }];
+		});
+		const [own, ...theirs] = handles([options.personName, ...agents.map(({ agent }) => agent.name)]);
+		const listed: TeamPrincipal[] = [
+			{ kind: "person", id: person, name: options.personName, handle: own, role: "owner" },
+			...agents.map(
+				({ principal, agent }, index): TeamPrincipal => ({
+					kind: "agent",
+					id: principal,
+					name: agent.name,
+					handle: theirs[index],
+					owner: person,
+					agentId: agent.id,
+					...(agent.provider ? { provider: agent.provider } : {}),
+					...(agent.state ? { state: agent.state } : {}),
+				}),
+			),
+		];
+		return { answer: "people", people: listed };
+	};
+
+	const joined: JoinedWorkspace = {
+		id: organization,
+		principal: person,
+		personal: true,
+		founded: true,
+		manages: true,
+		prompts: false,
+	};
+
+	return {
+		workspaces: async () => [joined],
+		query: async (asked, query) => {
+			if (!here(asked)) return ELSEWHERE;
+			if (query.read === "people") return people();
+			return reached(
+				() => calls.query(query),
+				(doc) => readHostAnswer(doc.answer, mark),
+			);
+		},
+		command: async (asked, change) => {
+			if (!here(asked)) return ELSEWHERE;
+			return reached(
+				() => calls.command(hostCommand(change)),
+				(doc) => readHostReply(doc.reply),
+			);
+		},
+		watch: (asked, onWatched) => {
+			if (!here(asked)) return () => {};
+			const restartMs = options.restartMs ?? RESTART_MS;
+			const maxRestartMs = options.maxRestartMs ?? MAX_RESTART_MS;
+			const visible = options.visible ?? (() => true);
+			let stopped = false;
+			let running = false;
+			let cursor: string | undefined;
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			let wait = restartMs;
+			/** Asked again after a while, longer each time until it answers. */
+			const later = () => {
+				if (stopped || timer !== undefined) return;
+				timer = setTimeout(() => {
+					timer = undefined;
+					void next();
+				}, wait);
+				wait = Math.min(wait * 2, maxRestartMs);
+			};
+			const next = async () => {
+				if (stopped || running) return;
+				// Unseen, it waits to be seen; what came meanwhile is read then.
+				if (!visible()) return;
+				running = true;
+				let answered: unknown;
+				try {
+					answered = await calls.watch(cursor, WATCH_LIMIT);
+				} catch {
+					running = false;
+					return later();
+				}
+				running = false;
+				if (stopped) return;
+				const doc = record(answered);
+				const page = doc && doc.refused === undefined ? readHostWatched(doc.answer, mark) : UNREADABLE;
+				if ("refused" in page) {
+					// Watched anew from now on: the gap that starts it reads again.
+					cursor = undefined;
+					return later();
+				}
+				wait = restartMs;
+				cursor = page.cursor;
+				const watched: TeamWatched = page.watched;
+				if (watched.gap || watched.events.length > 0) onWatched(watched);
+				void next();
+			};
+			const stopSeeing = options.onVisible?.(() => void next()) ?? (() => {});
+			void next();
+			return () => {
+				stopped = true;
+				if (timer !== undefined) clearTimeout(timer);
+				stopSeeing();
+			};
+		},
+		resetMemory: async (asked) => (here(asked) ? { reply: "done" } : ELSEWHERE),
+		signAgain: async () => NOT_HERE,
+		hello: async (asked) => {
+			if (!here(asked)) return ELSEWHERE;
+			return reached(
+				() => calls.query({ read: "hello" }),
+				(doc) => {
+					const name = record(record(record(doc.answer)?.with)?.organization)?.name;
+					return typeof name === "string" ? { name } : UNREADABLE;
+				},
+			);
+		},
+		unsent: async (asked) => (here(asked) ? [] : ELSEWHERE),
+		tryAgain: async (asked) => (here(asked) ? null : ELSEWHERE),
+		tryAllAgain: async () => NOT_HERE,
+		takeDown: async () => NOT_HERE,
+	};
+}

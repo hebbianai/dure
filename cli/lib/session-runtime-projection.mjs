@@ -1,5 +1,6 @@
 import { agentProgress } from "./agent-progress.mjs";
 import { boundedText, record } from "./contracts/wire-validation.mjs";
+import { sessionHostBuild } from "./session-host-build.mjs";
 export const SESSION_QUERY_SCHEMA_VERSION = 1;
 const MAX_ID_BYTES = 512;
 const MAX_PATH_BYTES = 4_096;
@@ -565,6 +566,8 @@ export function projectSession(value, observedAtMs) {
     idleSinceMs,
     heldPrompts: held,
     processLoad: load,
+    // How it stands against the installed build is the listing's to say.
+    hostBuild: sessionHostBuild(value.host_build_version),
     fieldSources: {
       conversationId: conversation ? "hmux_host" : "unavailable",
       forkedFrom: "unavailable",

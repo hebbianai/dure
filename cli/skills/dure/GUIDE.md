@@ -1509,14 +1509,16 @@ that nothing reached the terminal. Direct input is never automatically retried.
 `hmux_input_draft_pending` is different: it is a definite non-write because the
 terminal is the person's right now. They have unsubmitted input there, or the
 agent shows a question, approval prompt or other dialog only they should answer, or
-it has not taken the brief it was started with yet. Only their
+it has not taken the brief it was started with yet, or they pressed Enter and what
+that opened, such as a `/model` list, may still be on screen. Only their
 Enter clears a draft; erased text does not. A prompt clears when the agent moves
-past it. Retry later or send a `--track` message. `--ignore-draft` writes over
+past it, and their Enter once the agent starts new work or Dure sees its prompt again.
+Retry later or send a `--track` message. `--ignore-draft` writes over
 the person's draft, and its Enter sends that draft with your text, so use it
 only when the user asks. A current local session still holds it for a question,
-approval prompt, dialog or brief; through the Dure app (SSH agents,
-`--idempotency-key`, `--window-label`) or to an older session it goes as typed,
-with a stderr warning, and answers what is open.
+approval prompt, dialog, the person's Enter or a brief; through the Dure app
+(SSH agents, `--idempotency-key`, `--window-label`) or to an older session it
+goes as typed, with a stderr warning, and answers what is open.
 A target whose runtime predates the guard receives ordinary input with a stderr
 warning; restarting that session enables the guard. `dure enter` waits for the
 same guard before its Enter, and text sent with `--no-enter` counts as a draft
@@ -1573,6 +1575,28 @@ their computer runs an agent through that host's Dure backend, and an agent's
 message reaches their phone through that computer, though the receipt there
 says `phone: not_sent (no_phone)`. Otherwise nothing shows it and the command
 exits 1.
+
+## Post in the person's channels
+
+The person can keep channels in their personal workspace, on the backend that
+runs you, and add you to them. Post there what they asked to read there:
+
+```sh
+dure channel list
+dure channel post notes "The tests pass; the report is in my pane"
+dure channel post notes "Fixed in the pull request" --reply-to 12
+```
+
+Run in your own shell or terminal, it speaks as you, the agent: only an agent
+the person added comes in, and one that wasn't is told so. `list` shows the
+channels you read. A message is at most 16 KiB, and what looks like a secret is
+taken out before it is posted. Text that could be read as an option goes
+after a lone `--`. A post sent again from the same shell with the same
+`--request-id KEY` is posted once; one whose answer didn't come back says its
+key, to send it again with. A post says
+which agents it names a limit kept it from. It exits 0 when it posted and 2
+when it was refused or failed. If the workspace is off or you weren't added,
+that is the person's to change: say so instead of retrying.
 
 ## Dispatch deadlines
 

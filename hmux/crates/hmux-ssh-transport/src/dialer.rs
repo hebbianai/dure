@@ -570,6 +570,8 @@ fn run_connection(
         if report.send(Ok(())).is_err() {
             return;
         }
+        // Whoever asked for it is done with it. Each channel asks for its own.
+        drop(config);
         serve_channels(session, inbox).await;
         // Returning drops the session handle, and with it the connection.
     });

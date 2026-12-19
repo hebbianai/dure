@@ -42,7 +42,7 @@ import type {
 	ConversationId,
 	OrganizationId,
 	PrincipalId,
-	TeamNotDelivered,
+	TeamChangeTaken,
 	TeamOutcome,
 	TeamRestored,
 } from "@/lib/team/teamModel";
@@ -611,7 +611,7 @@ export function createTeamClientStore(
 	const send = async (
 		organization: OrganizationId,
 		change: Exclude<TeamCommand, { do: "mark_read" }>,
-	): Promise<TeamOutcome<{ conversation?: ConversationId; notDelivered?: readonly TeamNotDelivered[] }>> => {
+	): Promise<TeamOutcome<TeamChangeTaken>> => {
 		const reply = await command(organization, change);
 		await unsent.after(organization, change, reply);
 		if (reply && "reply" in reply && reply.reply === "conversation")
@@ -627,13 +627,12 @@ export function createTeamClientStore(
 		}
 	};
 	/** A change's outcome from its reply, its refusal, or no answer. */
-	const outcomeOf = (
-		reply: TeamReply | TeamRefused | undefined,
-	): TeamOutcome<{ conversation?: ConversationId; notDelivered?: readonly TeamNotDelivered[] }> => {
+	const outcomeOf = (reply: TeamReply | TeamRefused | undefined): TeamOutcome<TeamChangeTaken> => {
 		if (reply === undefined) return { taken: false, notice: UNREACHABLE.refused };
 		if ("refused" in reply) return { taken: false, notice: reply.refused };
 		if (reply.reply === "conversation") return { taken: true, conversation: reply.id };
 		if (reply.reply === "posted") return { taken: true, notDelivered: reply.notDelivered };
+		if (reply.reply === "agent") return { taken: true, principal: reply.principal };
 		return { taken: true };
 	};
 	const marks = createReadMarks({

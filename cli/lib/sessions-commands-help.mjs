@@ -137,6 +137,17 @@ reset alone starts nothing, so send the agent a message after it.`,
     },
     {
       about: ["list", "show"],
+      text: `HOST and hostBuild ({id, version, installedId, installedVersion, state}) name
+the Dure release the Session's Host runs. A Host keeps the release it started
+with, so after an update a Session that was already running keeps its bugs
+until it moves to a new Host. Against the Hmux this command lists through,
+state is current, older (HOST adds (older)) or other (HOST adds (not
+installed)); a line below the table counts the live Sessions that are not
+current. Rows a backend lists stay unknown: it does not say which release it
+installs. hostBuild is null when the Host names no build.`,
+    },
+    {
+      about: ["list", "show"],
       text: `FAILURE names the failure Hmux recorded when a Session's provider ended, by its
 code and correlation ID. dure sessions show also prints the failure's summary
 and, when the provider said (a Claude Chat Session's does), how the provider's

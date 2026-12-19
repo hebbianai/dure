@@ -60,6 +60,7 @@ describe("the older backend the native app shows", () => {
 					{ check: "start", ok: false, recorded: "1000", found: "5000" },
 				],
 				process: null,
+				beingEnded: false,
 			},
 			end: null,
 			underWay: false,

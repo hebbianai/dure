@@ -342,6 +342,60 @@ fn local_file_routing_observes_the_live_native_provider() {
     fixture.terminate_and_verify();
 }
 
+/// A session in SSH gets a copy on the other machine, which is asked for right before it
+/// is made. This one's `ssh` never gets to a machine, so it would fail if it were tried.
+#[test]
+fn a_copy_to_another_machine_is_not_made_once_it_is_not_wanted() {
+    let state = tempfile::tempdir().unwrap();
+    let ssh = [
+        "/usr/bin/ssh",
+        "-F",
+        "none",
+        "-oUserKnownHostsFile=/dev/null",
+        "-oIdentitiesOnly=yes",
+        "-oProxyCommand=/bin/sleep 30",
+        "nowhere.invalid",
+    ];
+    let command = ssh.map(String::from).into();
+    let mut fixture = IdleRetirementFixture::create(&state, "file-route-over-ssh", command);
+    // Its own child is there, so that what runs in the session no longer changes.
+    let ssh = fixture.descriptor.provider_process.process_id.to_string();
+    let until = Instant::now() + Duration::from_secs(10);
+    let waits = || {
+        let all = std::process::Command::new("ps")
+            .args(["-axo", "ppid=,comm="])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&all.stdout).lines().any(|line| {
+            let mut of = line.split_whitespace();
+            of.next() == Some(ssh.as_str()) && of.next().is_some_and(|it| it.ends_with("sleep"))
+        })
+    };
+    while !waits() {
+        assert!(Instant::now() < until, "its proxy command never began");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let path = state.path().join("attachment.txt");
+    fs::write(&path, "attachment").unwrap();
+    let asked = std::cell::Cell::new(0);
+    let routed = hmux_client::session_files::route_files_while(
+        &fixture.catalog,
+        &SessionSelector::new(
+            &fixture.descriptor.session_id,
+            Some(fixture.descriptor.workspace_id.clone()),
+        ),
+        &fixture.descriptor.terminal_epoch,
+        vec![path.to_str().unwrap().to_owned()],
+        || {
+            asked.set(asked.get() + 1);
+            false
+        },
+    );
+    assert_eq!(routed, Err("session_file_not_wanted".to_string()));
+    assert_eq!(asked.get(), 1);
+    fixture.terminate_and_verify();
+}
+
 #[test]
 fn read_only_legacy_discovery_reattaches_the_exact_live_host_generation() {
     let state = tempfile::tempdir().unwrap();

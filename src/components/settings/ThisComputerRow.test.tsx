@@ -180,7 +180,7 @@ describe("this computer's row", () => {
 		show({ state: "answers", process: null });
 		expect(
 			screen.getByText(
-				"Dure 0.2.140 still answers, but 0.2.144 hasn't started yet. Dure keeps trying.",
+				"Dure 0.2.140 still answers, but 0.2.144 hasn't started yet. Dure keeps trying. If it stays, restarting this computer ends it.",
 			),
 		).toBeTruthy();
 		expect(
@@ -194,10 +194,23 @@ describe("this computer's row", () => {
 		show({}, "backendStarting");
 		expect(
 			screen.getByText(
-				"Another backend was starting, or this one is being ended already, so nothing was ended here. Try again in a moment.",
+				"Another backend was starting, so Dure ended nothing. Try again in a moment.",
 			),
 		).toBeTruthy();
 		expect(button("End it…")).not.toBeNull();
+	});
+
+	it("follows an end from a terminal", () => {
+		render(<ThisComputerRow />);
+		show({ beingEnded: true });
+		expect(
+			screen.getByText(
+				"It's already being ended from a terminal, so Dure didn't end it here.",
+			),
+		).toBeTruthy();
+		expect(screen.queryAllByRole("button")).toHaveLength(0);
+		show({ beingEnded: true }, "starting");
+		expect(screen.getByText("Starting the new one…")).toBeTruthy();
 	});
 
 	it("no longer says it runs once it is gone", () => {

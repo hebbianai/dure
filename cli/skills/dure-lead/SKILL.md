@@ -242,6 +242,7 @@ The fields that matter, under `session.` in `inspect` and `sessions[].` in `ls`:
 | `processLoad` | `{cpuPercent, processCount, windowMs}`: what the worker's process tree used over the Host's last few seconds (`CPU`, `PROCS` in the table); 100 is one busy core. Null until measured |
 | `heldPrompts` | `{count, sinceMs}` while unsent text at the worker's prompt holds messages back, such as your inbox wakes: it is not idle and reads nothing until that text is sent or cleared (`HELD` in the table) |
 | `failure` | a Host-reported failure code, when there is one |
+| `hostBuild` | `{version, state, installedVersion}`: the Dure release the worker's Host runs (`HOST` in the table). `older` means it started before the last update and keeps the bugs fixed since until it moves to a new Host |
 | `cwd` | must be the worker's worktree |
 
 `dure wait` returns when the worker's next turn completes after the wait
@@ -317,7 +318,7 @@ the tracking issue still shows that item as in progress.
   A chat worker has no Session (no `summary.sessionId`): send to its Agent ID
   instead, `dure send AGENT_ID "…"`.
   Then `dure wait` again. `hmux_input_draft_pending` means a person is typing
-  in that terminal or the worker shows them a question, approval or dialog: retry
+  in that terminal, or it shows them a question, approval, dialog or a list they opened: retry
   later without `--ignore-draft`. If the worker exited,
   `dure runs resume work-123 --confirm-restart --json` brings the conversation
   back; then send the message. Two rounds without a green run: leave the pull
