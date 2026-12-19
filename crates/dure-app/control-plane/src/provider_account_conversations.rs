@@ -236,8 +236,9 @@ impl<S: ProviderCredentialProfileStore> ProviderCredentialProfileRegistry<S> {
     }
 
     /// Once the source has stopped: waits until nothing has the conversation
-    /// open, then shares the accounts that still have their own. Nothing
-    /// started on either account in between, or it is refused.
+    /// open, then shares the accounts that still have their own, and makes the
+    /// source's projects known to the target. Nothing started on either
+    /// account in between, or it is refused.
     pub(crate) async fn share_for_switch(
         &self,
         provider_id: &ProviderIdV1,
@@ -259,16 +260,14 @@ impl<S: ProviderCredentialProfileStore> ProviderCredentialProfileRegistry<S> {
         let Some(home) = self.sharing_home(provider_id) else {
             return Ok(());
         };
-        let source = self
-            .source_folder(provider_id, profiles[0])
-            .await?
-            .unwrap_or_else(|| home.to_path_buf());
+        let source_account = self.source_folder(provider_id, profiles[0]).await?;
+        let source = source_account.as_deref().unwrap_or(home);
         let deadline = Instant::now() + patience;
         let unshared = loop {
             // Read again each time: another switch may share one of them, and
             // what runs there then holds nothing back.
             let unshared = self.unshared(provider_id, profiles).await?;
-            let held = conversation_sharing::conversation_is_open(provider, &source, conversation)
+            let held = conversation_sharing::conversation_is_open(provider, source, conversation)
                 || conversation_sharing::conversation_is_open(provider, home, conversation);
             let mut running = 0;
             for folder in &unshared {
@@ -296,6 +295,17 @@ impl<S: ProviderCredentialProfileStore> ProviderCredentialProfileRegistry<S> {
             .map_err(|_| ProviderCredentialProfileErrorV1::Unavailable)?
             .map_err(failed)?;
         }
+        // The target was readied for its launch before the source stopped, so
+        // it learns here what the source began: through the person's folder.
+        let target_account = self.account_folder(provider_id, profiles[1]).await?;
+        let (provider, home) = (provider.to_owned(), home.to_path_buf());
+        tokio::task::spawn_blocking(move || {
+            for folder in [source_account, target_account].iter().flatten() {
+                conversation_sharing::introduce_projects(&provider, &home, folder);
+            }
+        })
+        .await
+        .map_err(|_| ProviderCredentialProfileErrorV1::Unavailable)?;
         Ok(())
     }
 }
@@ -548,6 +558,53 @@ mod tests {
                 .await
                 .is_empty()
         );
+    }
+
+    /// A project the source began while it ran is known to the target when its
+    /// provider starts, with nothing of what is allowed there.
+    #[tokio::test]
+    async fn a_switch_tells_the_target_the_projects_of_its_source() {
+        let fixture = fixture().await;
+        let root = fixture.root.path();
+        let folder = root.join("accounts/antigravity-other");
+        fs::create_dir(&folder).unwrap();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+        let other = fixture
+            .accounts
+            .register(super::super::RegisterProviderCredentialProfileBodyV1 {
+                schema_version: 1,
+                provider_id: "antigravity".into(),
+                reference_id: "other".into(),
+                profile_directory_name: "antigravity-other".into(),
+            })
+            .await
+            .unwrap();
+        let other = AgentExecutionProfileV1::CredentialReference {
+            reference_id: other.reference_id,
+            credential_generation: Some(other.credential_generation),
+        };
+        let record =
+            |folder: &Path, id: &str| folder.join(format!(".gemini/config/projects/{id}.json"));
+        let own = root.join("accounts/antigravity-work");
+        fs::create_dir_all(record(&own, "any").parent().unwrap()).unwrap();
+        // The second switch finds both accounts sharing already.
+        for id in ["first", "second"] {
+            let allowed = serde_json::json!({
+                "id": id, "name": "Garden", "permissionGrants": { "v2Migrated": true }
+            });
+            fs::write(record(&own, id), allowed.to_string()).unwrap();
+            fixture
+                .accounts
+                .share_for_switch(&fixture.agy, [&fixture.work, &other], CONVERSATION)
+                .await
+                .unwrap();
+            let known: serde_json::Value =
+                serde_json::from_slice(&fs::read(record(&folder, id)).unwrap()).unwrap();
+            assert_eq!(
+                known,
+                serde_json::json!({ "id": id, "name": "Garden", "projectResources": {} })
+            );
+        }
     }
 
     /// The account a conversation ran on may be gone. The switch then needs

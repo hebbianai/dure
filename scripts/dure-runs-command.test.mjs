@@ -805,7 +805,7 @@ describe("Run account switching", () => {
       const text = formatRunsCommand(preview);
       expect(text).toContain(EXPLAINED);
       expect(text).toContain("It changes: work.");
-      expect(text).toContain("Sign-ins stay with their accounts. The old folders stay as they were:");
+      expect(text).toContain("Sign-ins and project permissions stay with their accounts. The old folders stay as they were:");
       expect(text).toContain(`  work: ${kept("work")}`);
       expect(text).toMatch(/Apply: .* --confirm-restart --share-conversations/);
     });

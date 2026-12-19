@@ -19,7 +19,9 @@
 //! Whatever refuses the change after that puts the account back on its own
 //! folders. A marker in the account names the copies of 2; the next launch on
 //! the account finishes what an interruption left. Sign-ins are never read, moved or
-//! linked: the folder that holds them stays the account's own.
+//! linked: the folder that holds them stays the account's own. So are the
+//! records of its projects, which hold what is allowed there: the others learn
+//! only that a project exists (`conversation_projects`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
@@ -36,6 +38,7 @@ use super::conversation_files::{
     Disk, Stamp, copy_entry, digest, entries, exchange, remove_copies, rename_noreplace,
     same_content, size, stamps,
 };
+use super::conversation_projects;
 use super::{
     create_or_require_owned_directory, lock_profile, overlay_topology::reserve_directory,
     require_owned_real_directory, sync_parent_directory, typed_error, unique_sidecar_path,
@@ -60,6 +63,9 @@ struct ConversationFolders {
     records: &'static [&'static str],
     /// The one among them without which there is no conversation.
     databases: &'static str,
+    /// The records of the projects that conversations name, in an account's
+    /// folder or the home. Never shared: each also says what is allowed there.
+    projects: &'static str,
 }
 
 /// agy (1.5.30 to 1.6.0) continues a conversation by its ID from its database
@@ -71,6 +77,7 @@ const CONVERSATION_FOLDERS: &[ConversationFolders] = &[ConversationFolders {
     locks: "presence",
     records: &["brain", "annotations", "conversations"],
     databases: "conversations",
+    projects: ".gemini/config/projects",
 }];
 
 fn folders_of(provider: &str) -> Option<&'static ConversationFolders> {
@@ -772,6 +779,18 @@ impl Account {
         }
     }
 
+    /// Lets the account and the person's own provider know each other's
+    /// projects, so that either goes on in a conversation the other began.
+    fn introduce_projects(&self) -> Result<(), String> {
+        let persons = self.shared_home()?.join(self.folders.projects);
+        let own = self.directory.join(self.folders.projects);
+        for (from, to) in [(&own, &persons), (&persons, &own)] {
+            conversation_projects::introduce(from, to)
+                .map_err(io_failure("add a project's record"))?;
+        }
+        Ok(())
+    }
+
     /// Nothing of a change is left to finish.
     fn finish(&self) -> Result<(), String> {
         self.clear_staging()?;
@@ -1025,12 +1044,26 @@ pub(super) fn share_new_account(provider: &str, home: &Path, account: &Path) {
     report(shared, "a new account keeps its own conversations");
 }
 
+/// Makes the projects of `account` known to the person's own provider, and
+/// through it to every account that shares the person's conversations, and the
+/// other way round. Nothing for an account that keeps its own conversations.
+pub fn introduce_projects(provider: &str, home: &Path, account: &Path) {
+    if let Ok(Some(account)) = Account::of(provider, home, account)
+        && account.is_shared() == Ok(true)
+    {
+        report(
+            account.introduce_projects(),
+            "a conversation's project is unknown to another account",
+        );
+    }
+}
+
 /// Readies `account` for a launch: finishes a change an interruption left,
-/// and makes the shared folders its links name where they are gone. What
-/// can't be done now leaves the account on folders that are whole, so the
-/// launch goes on.
-pub(super) fn prepare_launch(provider: &str, home: &Path, account: &Path) {
-    let Ok(Some(account)) = Account::of(provider, home, account) else {
+/// makes the shared folders its links name where they are gone, and the
+/// records of the projects their conversations name. What can't be done now
+/// leaves the account on folders that are whole, so the launch goes on.
+pub(super) fn prepare_launch(provider: &str, home: &Path, directory: &Path) {
+    let Ok(Some(account)) = Account::of(provider, home, directory) else {
         return;
     };
     if account.marker().exists() {
@@ -1046,6 +1079,7 @@ pub(super) fn prepare_launch(provider: &str, home: &Path, account: &Path) {
     if account.names().any(dangles) {
         report(account.reserve_shared(), "a shared folder is missing");
     }
+    introduce_projects(provider, home, directory);
 }
 
 fn report(result: Result<(), String>, what: &str) {

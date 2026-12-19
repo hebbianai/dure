@@ -39,7 +39,7 @@ export function sharingLines({ providerId, sharesConversations = [] }) {
       `together with those of your other ${provider} accounts, also in ${provider} outside Dure.`,
     ...(certain ? [`It changes: ${certain}.`] : []),
     ...(possible ? [`It ${certain ? "also " : ""}changes the account this stopped Agent last ran on, if that is ${possible}.`] : []),
-    "Sign-ins stay with their accounts. The old folders stay as they were:",
+    "Sign-ins and project permissions stay with their accounts. The old folders stay as they were:",
     ...sharesConversations.map(({ accountLabel, keptFolder }) => `  ${accountLabel}: ${keptFolder}`),
     ...staysBehindLines({ sharesConversations }),
   ];

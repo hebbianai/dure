@@ -13,6 +13,7 @@ mod claude_permission_mode;
 pub mod claude_settings;
 mod claude_shared_state;
 mod conversation_files;
+mod conversation_projects;
 pub mod conversation_sharing;
 
 /// Where a provider records the folders a person trusted at its prompt,
