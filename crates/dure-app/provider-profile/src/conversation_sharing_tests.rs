@@ -1244,3 +1244,6 @@ fn two_later_versions_of_one_conversation_are_never_merged() {
         "the person's later turn"
     );
 }
+
+#[path = "conversation_projects_tests.rs"]
+mod projects;

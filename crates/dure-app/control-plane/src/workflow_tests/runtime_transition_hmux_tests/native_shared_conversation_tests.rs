@@ -8,12 +8,16 @@ use hmux_client::{AgentRuntimeActivity, AgentRuntimeAttention};
 const AGY: &str = "antigravity";
 const STATE: &str = ".gemini/antigravity-cli";
 const OTHER: &str = "22222222-2222-4222-8222-222222222222";
+const PROJECTS: &str = ".gemini/config/projects";
+/// A project that only `work` knows, with a permission given there.
+const GARDEN: &str = r#"{"id":"garden","name":"Garden","permissionGrants":{"permissionGrants":{"allow":["command(*)"]}}}"#;
 
-/// Finds its conversation by its folder and locks it while it is open. A
-/// process of its own session keeps the lock two seconds longer, as a server
-/// agy left behind would.
+/// Finds its conversation by its folder and locks it while it is open. The
+/// conversation names its project; like agy 1.6.1, it goes on only where the
+/// account has a record of that project. A process of its own session keeps
+/// the lock two seconds longer, as a server agy left behind would.
 const STAND_IN: &str = r#"#!/usr/bin/env python3
-import fcntl, os, subprocess, sys, time
+import fcntl, json, os, subprocess, sys, time
 
 arguments = sys.argv[1:]
 events = os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "events")
@@ -36,6 +40,15 @@ try:
     event("opened")
 except OSError:
     event("found it already open")
+with open(database) as file:
+    project = file.readline().split()[-1]
+try:
+    with open(os.path.join(folder, "config", "projects", project + ".json")) as file:
+        record = json.load(file)
+    allows = "what work allowed" if "permissionGrants" in record else "nothing allowed yet"
+    event(f"went on in {record['name']} with {allows}")
+except OSError:
+    event("found no record of its project")
 with open(database, "a") as file:
     file.write(f"turn on {account}\n")
 subprocess.Popen(
@@ -109,8 +122,17 @@ impl Accounts {
                 fs::set_permissions(private, fs::Permissions::from_mode(0o700)).unwrap();
             }
             for id in conversations {
-                fs::write(agy.join(format!("conversations/{id}.db")), "begun\n").unwrap();
+                fs::write(
+                    agy.join(format!("conversations/{id}.db")),
+                    "begun in garden\n",
+                )
+                .unwrap();
                 fs::write(agy.join(format!("presence/{id}.lock")), "").unwrap();
+            }
+            if name == "work" {
+                let projects = home.join("accounts").join(&folder).join(PROJECTS);
+                fs::create_dir_all(&projects).unwrap();
+                fs::write(projects.join("garden.json"), GARDEN).unwrap();
             }
             let profile = state
                 .credential_profiles
@@ -158,6 +180,18 @@ impl Accounts {
             assert!(
                 std::time::Instant::now() < deadline,
                 "{event} in {:?}",
+                self.events()
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+
+    async fn until_count(&self, count: usize) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while self.events().len() < count {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{count} events in {:?}",
                 self.events()
             );
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
@@ -322,15 +356,18 @@ async fn an_agy_conversation_goes_on_under_another_account_uses_real_hmux() {
     assert_eq!(receipt["selectionRevision"], 2, "{receipt}");
     assert_eq!(receipt["providerConversationRef"], CONVERSATION);
     RealHmux::assert_exited(&original).await;
-    accounts.until("antigravity-home opened").await;
+    accounts.until_count(5).await;
     // The new agy opened the conversation after everything of the old one had
-    // let it go, also what outlived its terminal.
+    // let it go, also what outlived its terminal. It knows the project, and
+    // asks again there.
     assert_eq!(
         accounts.events(),
         [
             "antigravity-work opened",
+            "antigravity-work went on in Garden with what work allowed",
             "antigravity-work let go",
-            "antigravity-home opened"
+            "antigravity-home opened",
+            "antigravity-home went on in Garden with nothing allowed yet",
         ]
     );
     let shared = accounts.home.join(STATE);
@@ -338,7 +375,7 @@ async fn an_agy_conversation_goes_on_under_another_account_uses_real_hmux() {
     for folder in [&shared, &accounts.agy("work"), &accounts.agy("home")] {
         assert_eq!(
             fs::read_to_string(folder.join(&conversation)).unwrap(),
-            "begun\nturn on antigravity-work\nturn on antigravity-home\n"
+            "begun in garden\nturn on antigravity-work\nturn on antigravity-home\n"
         );
         assert!(folder.join(format!("conversations/{OTHER}.db")).is_file());
     }
@@ -350,7 +387,7 @@ async fn an_agy_conversation_goes_on_under_another_account_uses_real_hmux() {
                 .join(&conversation)
         )
         .unwrap(),
-        "begun\nturn on antigravity-work\n"
+        "begun in garden\nturn on antigravity-work\n"
     );
     assert_eq!(accounts.own_conversations().await, json!([]));
 
