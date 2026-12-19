@@ -358,15 +358,16 @@ impl ChatBackend for TransportBackend {
     }
 }
 
+/// What a phone is told of it.
 fn transport_failure(
     error: crate::dure_backend_transport::DureBackendTransportError,
 ) -> BackendFailure {
     BackendFailure {
         code: error.code().to_string(),
-        message: error.message().to_string(),
+        message: error.message_without_route().to_string(),
     }
 }
 
 #[cfg(test)]
 #[path = "desktop_host_tests.rs"]
-mod tests;
+pub(super) mod tests;

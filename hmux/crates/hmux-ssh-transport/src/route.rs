@@ -26,12 +26,13 @@
 //! or proxied, checks the endpoint's host key against its known_hosts pins,
 //! and that pin is what guarantees the endpoint whatever the route.
 //!
-//! The jump hosts Dure starts for `ProxyJump` read a `-F` profile that puts
-//! `StrictHostKeyChecking yes` and `BatchMode yes` ahead of the user's own
-//! configuration, and keepalives after it. OpenSSH hands `-F` on to every hop
-//! it starts, so each jump host's key must already be known, nothing may
-//! prompt, and a hop whose server stops answering ends in about a minute
-//! unless the configuration sets its own `ServerAlive*`. A `ProxyCommand` is
+//! The jump hosts of a `ProxyJump` are each an `ssh` of its own (`chain`) that
+//! reads a `-F` profile with `StrictHostKeyChecking yes` and `BatchMode yes`
+//! ahead of the user's own configuration, and keepalives after it. So each jump
+//! host's key must already be known, nothing may prompt, and a hop whose server
+//! stops answering ends in about a minute unless the configuration sets its own
+//! `ServerAlive*`. Each hop's log tells where a route stopped and why
+//! (`hop_log`). A `ProxyCommand` is
 //! the user's own program and runs as written. Dure cannot reach inside it,
 //! so for that route the endpoint pin is the guarantee, and a libssh2 session
 //! over it notices a link that went quiet only when the command ends.
@@ -41,7 +42,11 @@
 //! A proxied one is refused rather than dialled directly.
 
 mod accepted;
+#[cfg(unix)]
+mod chain;
 mod digest;
+#[cfg(unix)]
+mod hop_log;
 mod known_host;
 mod located;
 mod presented;
@@ -74,7 +79,7 @@ pub use presented::{LearnedRoute, Place, Presentation, tell_learned_routes_to};
 #[cfg(unix)]
 use proxy::PendingProxy;
 #[cfg(unix)]
-pub use proxy::{ProxyStream, RouteProcess, end_routes};
+pub use proxy::{ProxyStream, RouteFolders, RouteProcess, end_routes};
 pub(crate) use rejected::keep_rejected;
 pub use rejected::{RejectedKey, RejectedKeyReport, ShownKey, report_rejected_keys_to};
 pub use resolve::{JumpHost, PrintedConfig};
@@ -106,9 +111,7 @@ pub enum SshRoute {
     },
     /// Take only the way there from this config alias, for a connection whose
     /// pinned keys alone tell the machine: a backend profile's. Every jump
-    /// host the alias names is checked before any of them is reached. One that
-    /// a hop's own configuration adds is left to OpenSSH, which refuses it by
-    /// the same rule, the route's profile.
+    /// host on the way is checked before any of them is reached.
     ///
     /// Nothing is saved about the machine the alias led to: no known_hosts
     /// name and no route digest. The pinned keys tell it instead. They are
@@ -210,11 +213,14 @@ impl SshRoute {
                 let (destination, _) = openssh.resolve(alias, limit)?;
                 destination.require_saved(alias, saved)?;
                 let left = deadline.saturating_duration_since(Instant::now());
-                if let Some((jump_host, why)) = openssh.untrusted_jump_host(&destination, left)? {
-                    let name = format!("the jump host {}", jump_host.entry);
-                    return Err(SshTransportError::JumpHostUntrusted {
-                        reason: why.reason(&name, &jump_host),
-                    });
+                if let Some(untrusted) = openssh.untrusted_jump_host(&destination, left)? {
+                    let UntrustedJumpHost {
+                        name,
+                        known_host,
+                        why,
+                    } = untrusted;
+                    let reason = why.reason(&format!("the jump host {name}"), &known_host);
+                    return Err(SshTransportError::JumpHostUntrusted { name, reason });
                 }
                 Ok(destination)
             }
@@ -376,7 +382,7 @@ impl OpenSsh {
         &self,
         destination: &Destination,
         limit: Duration,
-    ) -> Result<Option<(KnownHost, Untrusted)>, SshTransportError> {
+    ) -> Result<Option<UntrustedJumpHost>, SshTransportError> {
         let deadline = Instant::now() + limit;
         for hop in destination.jump_hosts() {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -386,14 +392,29 @@ impl OpenSsh {
                     after: limit,
                 });
             }
-            let jump_host = self.locate_jump_host(hop, left)?;
-            match trusted_fingerprints(&jump_host) {
+            let known_host = self.locate_jump_host(hop, left)?;
+            match trusted_fingerprints(&known_host) {
                 Ok(_) | Err(Untrusted::ByAuthority | Untrusted::ByCommand) => {}
-                Err(why) => return Ok(Some((jump_host, why))),
+                Err(why) => {
+                    return Ok(Some(UntrustedJumpHost {
+                        name: hop.written.clone(),
+                        known_host,
+                        why,
+                    }));
+                }
             }
         }
         Ok(None)
     }
+}
+
+/// A jump host whose key `ssh` would refuse.
+#[derive(Debug)]
+pub struct UntrustedJumpHost {
+    /// As the configuration names it.
+    pub name: String,
+    pub known_host: KnownHost,
+    pub why: Untrusted,
 }
 
 /// Where a connection goes.
@@ -547,8 +568,9 @@ impl Destination {
         self.route.as_ref()
     }
 
-    /// The `ProxyJump` hosts on the way, first to last. OpenSSH connects to
-    /// them by itself and refuses one whose key is not known yet.
+    /// The jump hosts on the way, first to last: the ones `ProxyJump` lists,
+    /// after those the first of them is itself reached through. OpenSSH logs in
+    /// to them and refuses one whose key is not known yet.
     #[must_use]
     pub fn jump_hosts(&self) -> &[JumpHost] {
         self.proxy.as_ref().map_or(&[], PendingProxy::jump_hosts)

@@ -23,6 +23,8 @@ mod doctor;
 mod exact_probe_batch;
 mod exited_session_cleanup;
 #[cfg(unix)]
+mod left_routes;
+#[cfg(unix)]
 mod local_state_gc;
 mod managed_attach;
 mod managed_rehost_execution;

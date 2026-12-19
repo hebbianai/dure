@@ -705,7 +705,7 @@ impl Local {
     fn stopped_at_jump_host(&self, question: &KeyQuestion, located: &Located) -> Option<KeyCheck> {
         let (jump_host, why) = match self.untrusted_jump_host(&located.destination) {
             Ok(None) => return None,
-            Ok(Some(untrusted)) => untrusted,
+            Ok(Some(untrusted)) => (untrusted.known_host, untrusted.why),
             Err(failure) => {
                 return Some(KeyCheck::unchecked(
                     format!(

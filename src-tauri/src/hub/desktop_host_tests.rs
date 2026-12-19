@@ -8,6 +8,18 @@ use dure_hub_protocol::catalog::SessionFailureSummary;
 use hmux_ssh_transport::RemoteCatalogSession;
 use hmux_session_protocol::ErrorCode;
 
+pub(in crate::hub) fn stopped_at_jump_host(
+) -> crate::dure_backend_transport::DureBackendTransportError {
+    crate::dure_backend_transport::DureBackendTransportError::with_details(
+        "backend_transport_ssh_route_failed",
+        "the connection to the jump host bastion-2 was refused",
+        Some(serde_json::json!({
+            "routeCode": "hmux_ssh_jump_host_failed",
+            "jumpHost": { "name": "bastion-2", "failure": "refused" },
+        })),
+    )
+}
+
 fn refused(result: &SessionFileResult) -> String {
     match result {
         SessionFileResult::Refused { detail, .. } => detail.clone(),
@@ -168,4 +180,13 @@ fn a_remote_row_without_a_record_carries_none() {
     let row = remote_entry_from(&listed(None), "build-box", "Build box");
     assert_eq!(row.failure, None);
     assert!(serde_json::to_value(&row).unwrap().get("failure").is_none());
+}
+
+/// The jump hosts in the person's SSH config are theirs: a phone that asks
+/// about a chat on a server learns that the way there failed, not through what.
+#[test]
+fn a_phone_is_not_told_which_jump_host_stopped_the_way_to_a_server() {
+    let failure = transport_failure(stopped_at_jump_host());
+    assert_eq!(failure.code, "backend_transport_ssh_route_failed");
+    assert!(!format!("{failure:?}").contains("bastion-2"), "{failure:?}");
 }

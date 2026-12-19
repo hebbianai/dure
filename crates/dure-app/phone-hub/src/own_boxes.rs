@@ -90,13 +90,16 @@ pub enum Unreached {
 impl Unreached {
     /// What became of a connection that failed with the transport's `code`.
     /// `accepted`: the box had shown a trusted key. The transport calls a
-    /// handshake that breaks off after any key a rejected one.
+    /// handshake that breaks off after any key a rejected one. A phone learns that
+    /// the way there failed, not that a jump host is on it.
     fn failed(code: &'static str, accepted: bool) -> Self {
         match code {
             "hmux_ssh_host_key_rejected" if !accepted => Self::OtherHostKey,
             "hmux_ssh_authentication_refused" => Self::LoginRefused,
             "hmux_ssh_key_unusable" => Self::KeyUnusable,
-            "hmux_ssh_unreachable" => Self::Unreachable,
+            "hmux_ssh_unreachable" | "hmux_ssh_jump_host_failed" | "hmux_ssh_route_unclear" => {
+                Self::Unreachable
+            }
             code => Self::Failed(code),
         }
     }
@@ -218,8 +221,8 @@ impl PersonsSsh {
             .openssh
             .untrusted_jump_host(&located.destination, LOOKUP_LIMIT)
             .map_err(|_| Unreached::Route)?;
-        if let Some((_, why)) = jump_host {
-            return Err(why.into());
+        if let Some(jump_host) = jump_host {
+            return Err(jump_host.why.into());
         }
         // Where it can't be taken out, the person's own key still is the only
         // one that counts for this connection.

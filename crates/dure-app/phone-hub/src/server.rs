@@ -153,6 +153,8 @@ pub(super) struct ServedHub<'a> {
     pub push: Option<&'a super::push::PushService>,
     /// The one-time codes this hub drew. None: it draws none.
     pub codes: Option<&'a PairingCodes>,
+    /// The removed phones that have not heard so.
+    pub untold: Option<&'a super::untold::Untold>,
     /// The notices its phones may read. None: it keeps none, and a phone's
     /// question reads as unknown.
     pub notices: Option<&'a super::notice::NoticeStore>,
@@ -217,6 +219,8 @@ pub struct HubServices {
     pub(crate) push: Option<Arc<super::push::PushService>>,
     /// The one-time codes this hub drew.
     pub(crate) codes: Option<Arc<PairingCodes>>,
+    /// The removed phones that have not heard so.
+    pub(crate) untold: Option<Arc<super::untold::Untold>>,
     /// The notices its phones may read.
     pub(crate) notices: Option<Arc<super::notice::NoticeStore>>,
     /// The server keys that wait on the person, and who answers them.
@@ -262,6 +266,7 @@ impl HubServices {
             attachments: None,
             push: None,
             codes: None,
+            untold: None,
             notices: None,
             key_asks: None,
         }
@@ -295,6 +300,7 @@ impl HubServices {
             attachments: self.attachments.as_deref(),
             push: self.push.as_deref(),
             codes: self.codes.as_deref(),
+            untold: self.untold.as_deref(),
             notices: self.notices.as_deref(),
             key_asks: self.key_asks.as_ref(),
         }
@@ -319,6 +325,13 @@ impl HubServices {
     #[must_use]
     pub fn redeeming(mut self, codes: Arc<PairingCodes>) -> Self {
         self.codes = Some(codes);
+        self
+    }
+
+    /// Strike a removed phone off `untold` once it heard that it was removed.
+    #[must_use]
+    pub fn telling_removed(mut self, untold: Arc<super::untold::Untold>) -> Self {
+        self.untold = Some(untold);
         self
     }
 
@@ -1663,13 +1676,21 @@ pub(super) fn serve_one(
         }
     };
 
+    // A phone drops this computer only when its session list is refused. Its other
+    // requests end the same way and change nothing there (`take_back_grant` in
+    // `mobile/src-tauri/src/lib.rs`).
+    let lists = matches!(hello.request, HubRequest::Catalog).then(|| hello.token.clone());
     let hello = match listener::authenticate(hello, &devices) {
         Ok(hello) => hello,
         // 이유를 돌려주지 않는다 — 붙어 보는 것만으로 어떤 기기가 등록돼 있는지
         // 알 수 있게 되는 것을 막는다(`listener` 모듈 주석). Only a phone this
         // hub removed, and that asked, hears that it was removed.
         Err(error) => {
-            listener::end_unaccepted(tls, &error);
+            if listener::end_unaccepted(tls, &error)
+                && let (Some(untold), Some(token)) = (hub.untold, lists)
+            {
+                untold.told(&token);
+            }
             return;
         }
     };
@@ -2610,7 +2631,7 @@ mod tests {
         let checked = registry.snapshot().unwrap().devices;
         let ((_removed, of_removed), (_stays, of_stays)) = (dial(), dial());
 
-        assert!(registry.revoke(&checked[0].device_id).unwrap());
+        assert!(registry.revoke(&checked[0].device_id).unwrap().is_some());
         connections.close_device(&checked[0].device_id);
 
         assert!(!takes_a_phones_place(&of_removed, &registry, &checked[0]));

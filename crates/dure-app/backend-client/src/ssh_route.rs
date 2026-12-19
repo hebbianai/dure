@@ -42,6 +42,7 @@ const MAX_ROUTE_CONNECT_TIMEOUT_MS: u64 = 45_000;
 pub const ROUTE_REPORT_FILE: &str = "route-report.json";
 /// A report is one small JSON object; its message is bounded at 2 KiB.
 const MAX_REPORT_BYTES: u64 = 8 * 1024;
+const MAX_FAILURE_WORD_BYTES: usize = 64;
 /// `hmux capabilities --json` is a few kilobytes, and answers at once.
 const MAX_CAPABILITIES_BYTES: u64 = 256 * 1024;
 const CAPABILITIES_TIMEOUT: Duration = Duration::from_millis(2_500);
@@ -217,7 +218,8 @@ fn shell_word(word: &str) -> String {
 /// `None` where it wrote none: the route was carried, or never started. Read
 /// once, bounded, owner-only and never through a link. The message, which
 /// may name the alias, its addresses and jump hosts, is for the person; the
-/// details carry only the route's code.
+/// details carry the route's code and the jump host that stopped it, for a
+/// caller that words the refusal itself.
 pub(crate) fn reported_refusal(report: &Path) -> Option<DureBackendTransportError> {
     let mut file = OpenOptions::new()
         .read(true)
@@ -239,15 +241,38 @@ pub(crate) fn reported_refusal(report: &Path) -> Option<DureBackendTransportErro
         .ok()?;
     let report: Value = serde_json::from_slice(&source).ok()?;
     let code = report.get("code")?.as_str()?;
-    let message = report.get("message")?.as_str()?;
+    let message = printable(report.get("message")?.as_str()?);
     if report.get("schemaVersion")?.as_u64()? != 1 {
         return None;
     }
+    let mut details = json!({ "routeCode": code });
+    if let Some(jump_host) = report.get("jumpHost").and_then(reported_jump_host) {
+        details["jumpHost"] = jump_host;
+    }
     Some(DureBackendTransportError::with_details(
         refusal_code(code),
-        message,
-        Some(json!({ "routeCode": code })),
+        &message,
+        Some(details),
     ))
+}
+
+/// `text` without control characters, as it is shown and printed.
+fn printable(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control()).collect()
+}
+
+/// The jump host a report names, as `{name, failure}`: its name in the
+/// person's SSH config, and the word for why the route did not get past it
+/// (`JumpHostFailure` in hmux-ssh-transport). A word this client does not know
+/// is passed on.
+fn reported_jump_host(jump_host: &Value) -> Option<Value> {
+    let name = printable(jump_host.get("name")?.as_str()?);
+    let failure = jump_host.get("failure")?.as_str()?;
+    let is_name = !name.is_empty() && name.len() <= MAX_HOST_WORD_BYTES;
+    let is_word = !failure.is_empty()
+        && failure.len() <= MAX_FAILURE_WORD_BYTES
+        && failure.bytes().all(|byte| byte.is_ascii_alphanumeric());
+    (is_name && is_word).then(|| json!({ "name": name, "failure": failure }))
 }
 
 /// The transport's code for a route refusal Hmux reported as `code`.
@@ -511,6 +536,27 @@ mod tests {
         let vectors = proxy_vectors();
         for (code, expected) in vectors["reportCodes"].as_object().unwrap() {
             assert_eq!(refusal_code(code), expected.as_str().unwrap(), "{code}");
+        }
+    }
+
+    #[test]
+    fn shared_reported_jump_hosts_are_read_alike() {
+        for case in proxy_vectors()["reportedJumpHosts"].as_array().unwrap() {
+            let directory = tempfile::tempdir().unwrap();
+            let mut report = json!({
+                "schemaVersion": 1,
+                "code": "hmux_ssh_jump_host_failed",
+                "message": "the jump host\u{1b}[31m did not answer",
+            });
+            if let Some(jump_host) = case.get("jumpHost") {
+                report["jumpHost"] = jump_host.clone();
+            }
+            let path = write_report(directory.path(), 0o600, &report.to_string());
+            let refusal = reported_refusal(&path).unwrap();
+            assert_eq!(refusal.message, "the jump host[31m did not answer");
+            let details = refusal.details.unwrap();
+            let read = details.get("jumpHost").cloned().unwrap_or_default();
+            assert_eq!(read, case["read"], "{}", case["name"]);
         }
     }
 

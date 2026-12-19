@@ -190,7 +190,7 @@ fn a_reason_names_nothing_of_how_a_box_is_reached() {
 /// told by the transport's codes, so the transport says which those are.
 #[test]
 fn a_failure_the_person_can_mend_is_named() {
-    use hmux_ssh_transport::SshTransportError as Error;
+    use hmux_ssh_transport::{FailedJumpHost, JumpHostFailure, SshTransportError as Error};
     let target = || "build.test:2222".to_string();
     let detail = || "refused".to_string();
     let rejected = Error::HostKeyRejected {
@@ -207,9 +207,20 @@ fn a_failure_the_person_can_mend_is_named() {
     assert_eq!(Unreached::failed(refused, true), Unreached::LoginRefused);
     let key = Error::PrivateKey { detail: detail() }.code();
     assert_eq!(Unreached::failed(key, true), Unreached::KeyUnusable);
-    let (target, detail) = (target(), detail());
-    let connect = Error::Connect { target, detail }.code();
-    assert_eq!(Unreached::failed(connect, false), Unreached::Unreachable);
+    let name = "gate.test".to_string();
+    let failure = JumpHostFailure::Untrusted;
+    let stopped = [
+        Error::JumpHostFailed(FailedJumpHost { name, failure }),
+        Error::RouteUnclear { target: target() },
+        Error::Connect {
+            target: target(),
+            detail: detail(),
+        },
+    ];
+    for error in stopped {
+        let code = error.code();
+        assert_eq!(Unreached::failed(code, false), Unreached::Unreachable);
+    }
 }
 
 /// A revoked key is not one the person has yet to accept.

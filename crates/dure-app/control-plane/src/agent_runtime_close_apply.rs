@@ -75,7 +75,7 @@ pub(super) async fn drive_locked(
         // projection while the exact provider process is being stopped.
         state
             .agent_conversation_runtimes
-            .block_commands_for_close(&binding.interaction_session_id, &close.intent.operation_id)
+            .block_commands_for_close(binding, &close.intent.operation_id)
             .map_err(|_| retry("agent_runtime_stop_runtime_unavailable"))?;
     }
 

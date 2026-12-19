@@ -116,7 +116,12 @@ impl TestHub {
 
     /// Remove the paired phone, as the person does on this computer.
     pub fn remove_phone(&self) {
-        assert!(self.registry.revoke(&self.phone.device_id).unwrap());
+        assert!(
+            self.registry
+                .revoke(&self.phone.device_id)
+                .unwrap()
+                .is_some()
+        );
     }
 
     /// The same, with its connections cut as the hub's host does it.

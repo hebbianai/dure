@@ -43,6 +43,11 @@ export interface Moment {
 /** Now, on both clocks. */
 export const momentNow = (): Moment => ({ wallMs: Date.now(), monoMs: performance.now() });
 
+export const momentAfter = (start: Moment, ms: number): Moment => ({
+	wallMs: start.wallMs + ms,
+	monoMs: start.monoMs + ms,
+});
+
 /** A pairing code as the page follows it. */
 export interface PairingCode {
 	/** The device it is for. A one-time code's is on the list once redeemed. */
@@ -52,12 +57,26 @@ export interface PairingCode {
 	 *  whose device is on the list from the start and says nothing about a
 	 *  phone. */
 	endsAt?: Moment;
+	/** The last moment the hub could still take it, counted from its answer:
+	 *  the hub drew it somewhere in between. A phone that uses it after the
+	 *  page stopped showing it is still found until then. */
+	takenUntil?: Moment;
+	/** The hub said that a phone has used it. It is never open again. */
+	used?: true;
 }
+
+const isPast = (moment: Moment, now: Moment) =>
+	now.wallMs >= moment.wallMs || now.monoMs >= moment.monoMs;
 
 /** Whether a one-time code has ended at `now`, on either clock. */
 export function codeEnded(code: PairingCode, now: Moment): boolean {
-	const end = code.endsAt;
-	return end !== undefined && (now.wallMs >= end.wallMs || now.monoMs >= end.monoMs);
+	return code.endsAt !== undefined && isPast(code.endsAt, now);
+}
+
+/** Whether no phone can use a one-time code any more at `now`. */
+export function codeSpent(code: PairingCode, now: Moment): boolean {
+	const last = code.takenUntil ?? code.endsAt;
+	return last !== undefined && isPast(last, now);
 }
 
 /** How long after a phone used a code the page keeps looking for its first
@@ -70,9 +89,11 @@ const WATCH_USED_MS = 10 * 60_000;
  * - `used`: a phone redeemed it and has not connected with what it got. The
  *   answer may have been lost, so the person may still need a new code.
  * - `paired`: that phone has connected.
+ * - `taken`: the hub said that a phone used it, and not yet which.
  */
 export type PairingCodeState =
 	| { kind: "open" }
+	| { kind: "taken" }
 	| { kind: "expired" }
 	| { kind: "used" | "paired"; device: PairedDevice };
 
@@ -92,11 +113,24 @@ export function pairingCodeState(
 	return { kind: ended ? "expired" : "open" };
 }
 
-/** Whether nothing about the code is worth reading the list for again. */
-export function pairingCodeSettled(state: PairingCodeState, nowWallMs: number): boolean {
-	if (state.kind === "expired" || state.kind === "paired") return true;
-	if (state.kind !== "used") return false;
-	return nowWallMs - (state.device.redeemed?.at_ms ?? 0) > WATCH_USED_MS;
+/** Whether nothing about the code is worth reading the list for again. `spent`:
+ *  the list was asked for when no phone could use the code any more. `usedForMs`:
+ *  how long the page has seen a phone use it, by its own clock. */
+export function pairingCodeSettled(
+	state: PairingCodeState,
+	{ spent, usedForMs }: { spent: boolean; usedForMs: number },
+): boolean {
+	switch (state.kind) {
+		case "paired":
+			return true;
+		case "taken":
+		case "used":
+			return usedForMs > WATCH_USED_MS;
+		case "expired":
+			return spent;
+		default:
+			return false;
+	}
 }
 
 /**
