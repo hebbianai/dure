@@ -30,10 +30,10 @@ export function spawnUnavailableText(error) {
  * stored, or Codex can no longer renew the stored one. */
 export const CODEX_LOGIN_UNAVAILABLE = "codex_app_server_credential_unavailable";
 
-/** The text for a Run whose launch stopped at a Codex login that can't be
- * used, from its spawn report: which login, how to start on another and how to
+/** The text for a `dure run` whose launch stopped at a Codex login that can't
+ * be used, from its report: which login, how to start on another and how to
  * keep the Run. Null for any other Run. A key keeps the account it was used
- * with, and the Run's branch stays, so another account takes new names. */
+ * with, and the Run's branch stays, so another account takes new ones. */
 export function runLoginGuidance({ receipt, source }) {
   if (receipt?.recovery?.error_code !== CODEX_LOGIN_UNAVAILABLE) return null;
   const { providerId, executionProfile, idempotencyKey, worktree } = receipt.plan.request;
@@ -46,7 +46,8 @@ export function runLoginGuidance({ receipt, source }) {
       (registered ? "" : " A Run uses that login unless --account or the app selects another one."),
     "To start on another account, run the command again with --account ACCOUNT" +
       (worktree.kind === "dedicated"
-        ? `, a new --idempotency-key and a new --worktree name, since this Run made the branch ${worktree.branch}. `
+        ? `, a new --idempotency-key and, because this Run made the branch ${worktree.branch}, another --worktree name ` +
+          "(or --branch, if you named the branch). "
         : " and a new --idempotency-key. ") +
       `dure accounts list ${providerId} --backend ${source.profileId} shows the accounts.`,
     `To keep this Run, ${signIn}, then run the same command with --idempotency-key ${idempotencyKey}.`,

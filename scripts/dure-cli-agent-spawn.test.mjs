@@ -32,7 +32,7 @@ import {
   worktree,
 } from "./fixtures/agent-spawn-receipts.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
-import { collectAgentRun } from "../cli/lib/agent-run.mjs";
+import { collectAgentRun, formatAgentRun } from "../cli/lib/agent-run.mjs";
 import { leadRunPrompt } from "../cli/lib/lead-run-prompt.mjs";
 import { recordedStartupGate, stoppedAtStartupGate } from "../cli/lib/run-startup-gate.mjs";
 import {
@@ -279,7 +279,7 @@ describe("agent spawn query contract", () => {
       requestBackend: async () => backendResult({ schemaVersion: 1, receipt: value }),
     });
     const said = (report) => {
-      const text = formatAgentSpawnQuery(report);
+      const text = formatAgentRun(report);
       const [rows, guidance] = text.split("error\tcodex_app_server_credential_unavailable\n");
       expect(rows).toContain("state\tretry_required");
       return guidance;
@@ -291,7 +291,8 @@ describe("agent spawn query contract", () => {
         "codex's default login isn't signed in on backend remote-a, or its sign-in expired. A Run uses that " +
           "login unless --account or the app selects another one.\n" +
           "To start on another account, run the command again with --account ACCOUNT, a new --idempotency-key " +
-          "and a new --worktree name, since this Run made the branch agent/codex-1. " +
+          "and, because this Run made the branch agent/codex-1, another --worktree name " +
+          "(or --branch, if you named the branch). " +
           "dure accounts list codex --backend remote-a shows the accounts.\n" +
           "To keep this Run, sign in on that host with codex login --device-auth, then run the same command with " +
           "--idempotency-key spawn-request-1.",
@@ -307,7 +308,7 @@ describe("agent spawn query contract", () => {
     it("asks for no new worktree name when the Run made none", async () => {
       const value = loginRefusedStructuredReceipt();
       value.plan.request.worktree = { kind: "project_root" };
-      const guidance = formatAgentSpawnQuery({ ...(await stopped(loginRefusedStructuredReceipt())), receipt: value });
+      const guidance = formatAgentRun({ ...(await stopped(loginRefusedStructuredReceipt())), receipt: value });
       expect(guidance).toContain("with --account ACCOUNT and a new --idempotency-key. dure accounts list");
       expect(guidance).not.toContain("--worktree");
     });
@@ -323,11 +324,16 @@ describe("agent spawn query contract", () => {
       expect(guidance).not.toContain("codex login");
     });
 
+    it("leaves the advice out of dure spawn, whose commands do not take it", async () => {
+      const report = await stopped(loginRefusedStructuredReceipt());
+      expect(formatAgentSpawnQuery(report).endsWith("error\tcodex_app_server_credential_unavailable")).toBe(true);
+    });
+
     it("adds nothing to a Run that stopped for another reason", async () => {
       const value = loginRefusedStructuredReceipt();
       value.recovery.error_code = "codex_app_server_launch_failed";
       const report = await stopped(value);
-      expect(formatAgentSpawnQuery(report).endsWith("error\tcodex_app_server_launch_failed")).toBe(true);
+      expect(formatAgentRun(report).endsWith("error\tcodex_app_server_launch_failed")).toBe(true);
       expect(runReceiptSummary(report).error.message).toBeNull();
     });
   });
