@@ -16,7 +16,7 @@ fn mention(seq: u64, thread: u64, delivery: &str) -> SenderOrigin {
 }
 
 fn from(origin: SenderOrigin) -> InteractionSender {
-    InteractionSender::from_origin(origin, "#notes".into())
+    InteractionSender::from_origin(origin)
 }
 
 /// A channel origin names its message by the team store's IDs: each a
@@ -37,6 +37,7 @@ fn a_channel_origin_takes_only_bounded_ids_and_a_place_in_its_thread() {
     };
     for bad in [
         mention(0, 0, "dlv-0"),
+        mention(2, 0, "dlv-2"),
         mention(1, 2, "dlv-1"),
         mention(2, 1, ""),
         mention(2, 1, "dlv 2"),
@@ -49,10 +50,11 @@ fn a_channel_origin_takes_only_bounded_ids_and_a_place_in_its_thread() {
     }
 }
 
-/// Where a Message came from on this backend is never beside an Agent or a
-/// remote sender: it is the sender's whole account.
+/// Where a Message came from on this backend is the sender's whole account:
+/// never beside an Agent, a remote sender or a replace key, and under its
+/// own label, of this backend's words alone.
 #[test]
-fn a_channel_origin_is_never_beside_an_agent_or_a_remote_sender() {
+fn a_channel_origin_is_the_senders_whole_account() {
     let beside_agent = InteractionSender {
         agent: Some(SenderAgentRef::new("agent-lead").unwrap()),
         ..from(mention(1, 1, "dlv-1"))
@@ -67,6 +69,22 @@ fn a_channel_origin_is_never_beside_an_agent_or_a_remote_sender() {
         ..from(mention(1, 1, "dlv-1"))
     };
     assert!(beside_remote.validate().is_err());
+    let replacing = InteractionSender {
+        replace_key: Some("mentions".into()),
+        ..from(mention(1, 1, "dlv-1"))
+    };
+    assert!(replacing.validate().is_err());
+    for label in [None, Some("#notes".to_owned())] {
+        let relabelled = InteractionSender {
+            label,
+            ..from(mention(1, 1, "dlv-1"))
+        };
+        assert!(relabelled.validate().is_err(), "{relabelled:?}");
+    }
+    assert_eq!(
+        from(mention(1, 1, "dlv-1")).label.as_deref(),
+        Some("a channel mention")
+    );
 }
 
 /// As a record keeps it: beside the label, by its kind, and read back as it
@@ -78,7 +96,7 @@ fn a_channel_origin_reads_back_as_recorded() {
     assert_eq!(
         recorded,
         json!({
-            "label": "#notes",
+            "label": "a channel mention",
             "origin": {
                 "kind": "channel",
                 "organization": "org-0123456789abcdef0123456789abcdef",
@@ -106,11 +124,11 @@ fn a_channel_origin_reads_back_as_recorded() {
     }
 }
 
-/// Two mentions alike are two Messages: an inbox takes both, and the second
-/// doesn't take over the first's held wake, since no Agent is resolved for
-/// them.
+/// Two Messages from one origin, alike in every word, are two: with no
+/// Agent resolved for their sender, the second never takes over the first's
+/// held wake as a repeat would.
 #[tokio::test]
-async fn two_mentions_alike_are_two_messages() {
+async fn a_message_from_an_origin_is_never_a_repeat() {
     let inbox = Inbox::new();
     let first = inbox
         .send(
@@ -123,8 +141,8 @@ async fn two_mentions_alike_are_two_messages() {
     inbox.hold(&first, 1_010).await;
     inbox
         .send(
-            "mention-2",
-            Some(from(mention(2, 2, "dlv-2"))),
+            "mention-1-again",
+            Some(from(mention(1, 1, "dlv-1"))),
             "@lead look at the build",
             2_000,
         )
@@ -132,9 +150,9 @@ async fn two_mentions_alike_are_two_messages() {
     assert_eq!(
         inbox.wake_reason("mention-1").await.as_deref(),
         Some("hmux_input_draft_pending"),
-        "the first mention keeps its own wake"
+        "the first keeps its own wake"
     );
-    for id in ["mention-1", "mention-2"] {
+    for id in ["mention-1", "mention-1-again"] {
         assert_eq!(inbox.progress(id).await.deliveries.len(), 1, "{id}");
     }
 }

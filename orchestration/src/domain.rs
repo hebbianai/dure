@@ -710,13 +710,13 @@ pub struct InteractionSender {
 impl InteractionSender {
     /// A Message that came from `origin`, with the label a client that
     /// doesn't read `origin` shows, which also groups its Messages. It names
-    /// no Agent: two mentions alike are two Messages, never a repeat of one
+    /// no Agent: a Message from it is never a repeat of another
     /// ([`InteractionRecord::supersedes`]).
     #[must_use]
-    pub fn from_origin(origin: SenderOrigin, label: String) -> Self {
+    pub fn from_origin(origin: SenderOrigin) -> Self {
         Self {
             agent: None,
-            label: Some(label),
+            label: Some(origin.label().to_owned()),
             replace_key: None,
             remote: None,
             origin: Some(origin),
@@ -747,8 +747,11 @@ impl InteractionSender {
             return Err(invalid("sender", "empty"));
         }
         if let Some(origin) = &self.origin {
-            if self.agent.is_some() || self.remote.is_some() {
+            if self.agent.is_some() || self.remote.is_some() || self.replace_key.is_some() {
                 return Err(invalid("sender.origin", "beside_sender"));
+            }
+            if self.label.as_deref() != Some(origin.label()) {
+                return Err(invalid("sender.label", "not_the_origins"));
             }
             origin.validate()?;
         }
@@ -867,12 +870,22 @@ impl SenderOrigin {
             Self::Channel(channel) => channel.validate(),
         }
     }
+
+    /// What a client that doesn't read the origin shows, which also groups
+    /// its Messages: this backend's own words, never a name anyone chose.
+    /// An inbox's wake writes its senders' labels to the agent's terminal,
+    /// and a channel's name is whatever the person or an agent called it.
+    #[must_use]
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Channel(_) => "a channel mention",
+        }
+    }
 }
 
 /// The message of a channel that mentioned the agent, by the IDs of the
 /// team store that keeps it: the agent reads it, and its thread, by them,
-/// and replies there. The agent works for the message's sender until the
-/// turn that reads it ends.
+/// and replies there.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ChannelOrigin {
@@ -887,7 +900,9 @@ pub struct ChannelOrigin {
     /// What carried it to the agent.
     pub delivery: String,
     /// Whether the person this backend runs for wrote it, through none but
-    /// their own agents.
+    /// their own agents: a copy for the agent to read. Whose request the
+    /// agent's turn works for is the home's record of that turn to say,
+    /// and nothing decides by this copy.
     pub by_owner: bool,
 }
 
