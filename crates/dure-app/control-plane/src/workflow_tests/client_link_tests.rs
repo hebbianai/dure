@@ -2799,7 +2799,8 @@ async fn a_relay_between_two_profiles_of_one_backend_is_refused() {
 /// what it was given.
 struct FakeInboxes {
     answer: Mutex<crate::client_link::Relayed>,
-    given: Mutex<Vec<dure_app::ClientLinkRelayDeliverV1>>,
+    /// Each with the profile it was reached by.
+    given: Mutex<Vec<(String, dure_app::ClientLinkRelayDeliverV1)>>,
 }
 
 impl FakeInboxes {
@@ -2811,7 +2812,8 @@ impl FakeInboxes {
     }
 
     fn given(&self) -> Vec<dure_app::ClientLinkRelayDeliverV1> {
-        self.given.lock().unwrap().clone()
+        let given = self.given.lock().unwrap();
+        given.iter().map(|(_, request)| request.clone()).collect()
     }
 }
 
@@ -2823,9 +2825,11 @@ impl crate::client_link::RemoteInboxes for FakeInboxes {
         request: &'a dure_app::ClientLinkRelayDeliverV1,
     ) -> crate::client_link::Boxed<'a, crate::client_link::Relayed> {
         Box::pin(async move {
-            assert_eq!(to.profile_id, "remote-b");
             assert_eq!(to.destination.host, GPU);
-            self.given.lock().unwrap().push(request.clone());
+            self.given
+                .lock()
+                .unwrap()
+                .push((to.profile_id.clone(), request.clone()));
             *self.answer.lock().unwrap()
         })
     }
@@ -2855,6 +2859,18 @@ async fn relaying(
             .await
             .unwrap();
     }
+    let (state, log, inboxes) = reading(state, remote, answer, timing);
+    (root, state, log, inboxes)
+}
+
+/// `state` as a computer that reads `remote`, where B answers relays with
+/// `answer`.
+fn reading(
+    mut state: ServiceState,
+    remote: Remote,
+    answer: crate::client_link::Relayed,
+    timing: crate::client_link::LinkTiming,
+) -> (Arc<ServiceState>, Arc<Mutex<RemoteLog>>, Arc<FakeInboxes>) {
     let log = Arc::new(Mutex::new(RemoteLog::default()));
     // What A may read isn't what these tests count: its own budget never
     // holds the link back here.
@@ -2872,7 +2888,240 @@ async fn relaying(
     });
     let inboxes = FakeInboxes::answering(answer);
     state.remote_inboxes = Arc::clone(&inboxes) as Arc<dyn crate::client_link::RemoteInboxes>;
-    (root, Arc::new(state), log, inboxes)
+    (Arc::new(state), log, inboxes)
+}
+
+/// The host `remote-a2` points at.
+const A2: &str = "build-lan.example.test";
+
+/// The catalog of two servers with two profiles each: `remote-a` and
+/// `remote-a2` reach one, `remote-b` and `remote-b2` the other. `remote-a2`
+/// expects the backend of `a2_expects` there.
+fn two_servers_twice(state: &ServiceState, a2_expects: &str) -> Vec<Value> {
+    let of = |profile: &str, host: &str, expects: &str| {
+        let mut reached = remote_profile(profile, false);
+        reached["transport"]["host"] = json!(host);
+        reached["expected"]["generation"] = json!(format!("generation-{expects}"));
+        reached
+    };
+    vec![
+        local_profile(&state.home.join("backend.sock")),
+        of("remote-a", HOST, "remote-a"),
+        of("remote-a2", A2, a2_expects),
+        of("remote-b", GPU, "remote-b"),
+        of("remote-b2", GPU, "remote-b"),
+    ]
+}
+
+/// Pins each server's own key for both its profiles.
+fn pin_two_servers_twice(state: &ServiceState) {
+    ssh_references(state);
+    let catalog = state
+        .home
+        .join(dure_backend_client::ssh_references::CATALOG_FILE);
+    let mut references: Value = serde_json::from_slice(&std::fs::read(&catalog).unwrap()).unwrap();
+    for profile in ["remote-a2", "remote-b2"] {
+        let copy = state.home.join(profile.replace("remote-", "known-hosts-"));
+        dure_backend_client::test_support::write_owner_file(&copy, b"", false);
+        let identity = state.home.join("identity-a");
+        for (reference, kind, path) in [
+            ("known-hosts-profile", "known_hosts_file", copy),
+            ("credential-profile", "identity_file", identity),
+        ] {
+            references["references"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({
+                    "reference": format!("{reference}:{profile}"),
+                    "kind": kind,
+                    "path": path,
+                }));
+        }
+    }
+    std::fs::write(&catalog, format!("{references}\n")).unwrap();
+    for (profile, host, key) in [
+        ("remote-a", HOST, HOST_KEY),
+        ("remote-a2", A2, HOST_KEY),
+        ("remote-b", GPU, OTHER_KEY),
+        ("remote-b2", GPU, OTHER_KEY),
+    ] {
+        pin_keys(state, profile, host, &[key]);
+    }
+}
+
+/// The relay that a message goes by which the link over `from` read and which
+/// names `named`, as `from>to`.
+async fn goes_by(state: &ServiceState, from: &str, named: &str) -> Result<Option<String>, ()> {
+    let consents = rows(state).await;
+    let consent = consents.iter().find(|consent| consent.profile_id == from);
+    let relay = crate::client_link::holding_relay(state, consent.unwrap(), named).await?;
+    Ok(relay.map(|relay| format!("{}>{}", relay.from.profile_id, relay.to.profile_id)))
+}
+
+/// [`two_servers_twice`] with consent for both profiles of the first, from
+/// before one was enough, and for one of the second, and the relay between the
+/// servers given for `remote-a` and `remote-b`. `remote-a2` pins `a2_pins`.
+async fn two_servers_with_a_relay(state: &ServiceState, a2_pins: &[(&str, &str)]) {
+    pin_two_servers_twice(state);
+    pin_keys(state, "remote-a2", A2, a2_pins);
+    write_catalog_profiles(&state.home, two_servers_twice(state, "before"));
+    for (profile, host) in [("remote-a", HOST), ("remote-a2", A2), ("remote-b", GPU)] {
+        give(state, put(profile, Some(host))).await.unwrap();
+    }
+    replace_catalog_profiles(&state.home, two_servers_twice(state, "remote-a"));
+    give_relay(state, "remote-a", "remote-b", Some(GPU))
+        .await
+        .unwrap();
+}
+
+/// A relay is for two backends, whichever of their profiles the link reads
+/// and the sender names, also in the time after an update of B when only one
+/// of its profiles is pinned again. It goes one way.
+#[tokio::test]
+async fn a_relay_goes_by_the_two_backends_and_not_by_their_profiles() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    two_servers_with_a_relay(&state, &[HOST_KEY]).await;
+    let given = || Ok(Some("remote-a>remote-b".to_owned()));
+    for from in ["remote-a", "remote-a2"] {
+        for named in ["remote-b", "remote-b2"] {
+            assert_eq!(
+                goes_by(&state, from, named).await,
+                given(),
+                "{from} {named}"
+            );
+        }
+        assert_eq!(goes_by(&state, "remote-b", from).await, Ok(None), "{from}");
+        assert_eq!(goes_by(&state, from, "nobody").await, Ok(None), "{from}");
+    }
+    let b2_expects = |generation: &str| {
+        let mut catalog = two_servers_twice(&state, "remote-a");
+        catalog[4]["expected"]["generation"] = json!(generation);
+        replace_catalog_profiles(&state.home, catalog);
+    };
+    b2_expects("generation-before-the-update");
+    for keys in [&[OTHER_KEY][..], &[OTHER_KEY, HOST_KEY]] {
+        pin_keys(&state, "remote-b2", GPU, keys);
+        assert_eq!(goes_by(&state, "remote-a", "remote-b2").await, given());
+    }
+    // Another server there, with a key of its own.
+    pin_keys(&state, "remote-b2", GPU, &[HOST_KEY]);
+    assert_eq!(goes_by(&state, "remote-a", "remote-b2").await, Ok(None));
+}
+
+/// The server a relay comes from must have proved that it is the one the
+/// person let in, to the link as its consent was given: not one that claims
+/// its generation, nor one whose profile points at the right server only now.
+/// While that can't be told, the message waits.
+#[tokio::test]
+async fn a_relay_is_only_for_the_server_that_proved_itself() {
+    // `remote-a2` also trusts a key that `remote-a` doesn't, and its server may
+    // have proved that one.
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    two_servers_with_a_relay(&state, &[HOST_KEY, OTHER_KEY]).await;
+    assert_eq!(goes_by(&state, "remote-a2", "remote-b").await, Ok(None));
+    assert!(
+        goes_by(&state, "remote-a", "remote-b")
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    // The link over `remote-a2` reads another server, until its profile is
+    // pointed at the first one under the link.
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    two_servers_with_a_relay(&state, &[HOST_KEY]).await;
+    let mut elsewhere = two_servers_twice(&state, "remote-a");
+    elsewhere[2]["transport"]["port"] = json!(2222);
+    replace_catalog_profiles(&state.home, elsewhere);
+    assert_eq!(goes_by(&state, "remote-a2", "remote-b").await, Err(()));
+
+    // Removed and added again as it was: only the record says so.
+    replace_catalog_profiles(&state.home, two_servers_twice(&state, "remote-a"));
+    assert!(
+        goes_by(&state, "remote-a2", "remote-b")
+            .await
+            .unwrap()
+            .is_some()
+    );
+    record_removals(&state.home, &["remote-a2"]);
+    assert_eq!(goes_by(&state, "remote-a2", "remote-b").await, Err(()));
+
+    std::fs::write(state.home.join("backend-profiles.json"), b"{").unwrap();
+    assert_eq!(goes_by(&state, "remote-a", "remote-b").await, Err(()));
+}
+
+/// A server and its copy share host keys, account and Dure home. Once either
+/// was updated they are two backends to relay between.
+#[tokio::test]
+async fn a_relay_goes_between_a_server_and_its_copy() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    pin_two_servers_twice(&state);
+    write_catalog_profiles(&state.home, two_servers_twice(&state, "the-copy"));
+    give(&state, put("remote-a", Some(HOST))).await.unwrap();
+    give(&state, put("remote-a2", Some(A2))).await.unwrap();
+    give_relay(&state, "remote-a", "remote-a2", Some(A2))
+        .await
+        .unwrap();
+    assert_eq!(
+        goes_by(&state, "remote-a", "remote-a2").await,
+        Ok(Some("remote-a>remote-a2".to_owned()))
+    );
+}
+
+/// A relay goes out over the profile of B that the person gave it for, and
+/// names the profile of A it was given for, though the sender names another of
+/// B and the link reads A over another. Turned off between any two profiles of
+/// the two backends, it is off.
+#[tokio::test]
+async fn a_relay_goes_over_the_profiles_it_was_given_for() {
+    use crate::client_link::Relayed;
+    use dure_app::{ClientLinkRelayOutcomeV1, ClientOutboxOutcomeV1};
+    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+    make_fixture_mutation_authority(&mut state);
+    // Both profiles of A have consent from before one was enough.
+    pin_two_servers_twice(&state);
+    write_catalog_profiles(&state.home, two_servers_twice(&state, "before"));
+    for (profile, host) in [("remote-a", HOST), ("remote-a2", A2), ("remote-b2", GPU)] {
+        give(&state, put(profile, Some(host))).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    replace_catalog_profiles(&state.home, two_servers_twice(&state, "remote-a"));
+    give_relay(&state, "remote-a2", "remote-b2", Some(GPU))
+        .await
+        .unwrap();
+    let (state, log, inboxes) = reading(
+        state,
+        Remote::Relaying,
+        Relayed::Outcome(ClientLinkRelayOutcomeV1::Delivered),
+        FAST,
+    );
+    let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
+    eventually(|| settled_as(&log, ClientOutboxOutcomeV1::Delivered) == 6).await;
+    for (reached_by, request) in inboxes.given.lock().unwrap().iter() {
+        assert_eq!(reached_by, "remote-b2");
+        assert_eq!(request.from_profile_id, "remote-a2");
+    }
+    // Spent from the budget of the profile it was given for, whichever profile
+    // the link reads: six of its 20 at once are gone, and none of the link's.
+    let now = tokio::time::Instant::now();
+    for (profile, left) in [("remote-a", true), ("remote-a2", false)] {
+        let budgets = state.client_links.budgets(profile);
+        let mut budgets = budgets.lock().unwrap();
+        for _ in 0..15 {
+            budgets.spend_relay("remote-b2", now);
+        }
+        assert_eq!(
+            budgets.relay_ready_at("remote-b2", now) <= now,
+            left,
+            "{profile}"
+        );
+    }
+    let off = withdraw_relay(&state, "remote-a", "remote-b").await;
+    assert_eq!(off["removed"], true);
+    assert!(relays(&state).await.is_empty());
+    eventually(|| settled_as(&log, ClientOutboxOutcomeV1::NotDelivered) == 14).await;
+    assert_eq!(inboxes.given().len(), 6);
+    keeper.abort();
 }
 
 /// How many of `remote-a`'s entries the link reported, as `outcome`.
@@ -2909,6 +3158,7 @@ async fn a_relay_goes_to_the_agent_on_b_within_its_budgets() {
     let given = inboxes.given();
     assert_eq!(given.len(), 6);
     let first = &given[0];
+    assert_eq!(inboxes.given.lock().unwrap()[0].0, "remote-b");
     assert_eq!(first.from_profile_id, "remote-a");
     assert_eq!(first.from_agent_id.as_str(), "agent-remote-1");
     assert_eq!(first.agent_id.as_str(), "agent-b-1");
@@ -3204,11 +3454,15 @@ async fn holding_now(state: &ServiceState) -> (Vec<String>, bool) {
         .map(|consent| consent.profile_id)
         .collect();
     profiles.sort();
-    let relay = crate::client_link::holding_relay(state, "remote-a", "remote-b")
-        .await
-        .unwrap()
-        .is_some();
-    (profiles, relay)
+    let consents = rows(state).await;
+    let link = consents
+        .iter()
+        .find(|consent| consent.profile_id == "remote-a");
+    let relay = match link {
+        Some(link) => crate::client_link::holding_relay(state, link, "remote-b").await,
+        None => Ok(None),
+    };
+    (profiles, matches!(relay, Ok(Some(_))))
 }
 
 /// `remote-a` and `remote-b` with consent, and the relay from one to the

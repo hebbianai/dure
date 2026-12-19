@@ -92,6 +92,7 @@ A relay lets agents on backend A message agents on backend B through this
 computer, one way: B to A is a relay of its own. It is given as consent is
 given, at this Mac's prompt or by typing B's host, only while messages from
 both A and B are on, and only between two backends, never two profiles of one.
+It covers every profile of the two: an agent may name any, and off turns it off.
 An agent on A sends with dure send --to-client --via <B> <agent-id>; this
 computer passes it to that agent through B's own delivery, as untrusted text
 that names the agent on A, which answers and approves nothing. A relay from A
