@@ -688,6 +688,51 @@ describe("Run account switching", () => {
     }
   });
 
+  it("says which servers stay on the account a switch leaves, and asks only this computer's backend", async () => {
+    const capability = "provider_credential_profile.servers.v1";
+    const leaving = ({ servers = ["linear", "sen\u200btry"], kind = "local", from = "old", answers = true } = {}) => {
+      const f = accountFixture("codex", kind);
+      f.backend.profile.expected = { ...f.backend.profile.expected, capabilities: answers ? [capability] : [] };
+      f.runtime.receipt.executionProfile = from
+        ? { kind: "credential_reference", reference_id: from, credential_generation: "generation-1" }
+        : { kind: "provider_default" };
+      const answer = f.requestBackend.getMockImplementation();
+      const asked = [];
+      f.requestBackend.mockImplementation(async (profile, request) => {
+        if (!request.operation.includes(".servers.")) return answer(profile, request);
+        asked.push(request);
+        if (servers === "fails") throw new Error("unreachable");
+        return { result: { schemaVersion: 1, servers: servers.map((name) => ({ name })) } };
+      });
+      return { ...f, asked };
+    };
+    const line = "Servers that stay on old: linear, sen<U+200B>try";
+    for (const confirmRestart of [false, true]) {
+      const f = leaving();
+      const report = await collectRunsCommand({ ...f, opts: { ...f.opts, confirmRestart } });
+      expect(report.accountSwitch.serversStaying).toEqual({ account: "old", names: ["linear", "sen\u200btry"] });
+      expect(formatRunsCommand(report).split("\n").filter((shown) => shown === line)).toHaveLength(1);
+      expect(f.asked).toEqual([{ operation: "provider_credential_profile.servers.list",
+        requiredCapabilities: [capability], body: { schemaVersion: 1, providerId: "codex",
+          fromCredentialId: "old", toCredentialId: "work" } }]);
+    }
+    // To the default account, every server of the account's own stays.
+    const toDefault = leaving();
+    await collectRunsCommand({ ...toDefault, opts: { ...toDefault.opts, account: "default" } });
+    expect(toDefault.asked[0].body).toEqual({ schemaVersion: 1, providerId: "codex", fromCredentialId: "old" });
+    // With none, or no answer, the switch is as it was.
+    for (const [options, asked] of [[{ servers: [] }, 1], [{ servers: "fails" }, 1], [{ kind: "ssh" }, 0],
+      [{ from: null }, 0], [{ answers: false }, 0]]) {
+      const f = leaving(options);
+      const report = await collectRunsCommand({ ...f, opts: { ...f.opts, confirmRestart: true } });
+      expect(report.accountSwitch).toMatchObject({ state: "completed" });
+      expect(report.accountSwitch).not.toHaveProperty("serversStaying");
+      expect(f.asked).toHaveLength(asked);
+    }
+    const many = leaving({ servers: Array.from({ length: 23 }, (_, n) => `s${n}`) });
+    expect(formatRunsCommand(await collectRunsCommand(many))).toMatch(/, s19 and 3 more$/m);
+  });
+
   it("switches a running Agent whose conversation the backend never recorded, on the one its session names", async () => {
     const unrecorded = (health, conversation) => {
       const f = accountFixture();
