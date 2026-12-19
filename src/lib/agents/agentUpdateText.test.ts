@@ -41,6 +41,14 @@ describe("Update agents texts", () => {
 		expect(
 			agentUpdatePaneText({ kind: "updating" }, versions),
 		).toBe(t("agents.update.state.updating"));
+		// While the run stops at another agent it asks nothing, and says so.
+		expect(
+			agentUpdatePaneText(
+				{ kind: "waiting", reason: "agent_working", message: "" },
+				versions,
+				"api-worker",
+			),
+		).toBe(t("agents.update.stoppedLine", { name: "api-worker" }));
 		// One the run could not ask keeps running on its release.
 		expect(
 			agentUpdatePaneText({ kind: "refused", message: "offline" }, versions),

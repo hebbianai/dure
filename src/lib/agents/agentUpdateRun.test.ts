@@ -10,7 +10,7 @@ import {
 	addAgentUpdate,
 	getAgentUpdateRun,
 	goOnWithoutAgent,
-	heldByAgentUpdate,
+	agentUpdateRowInHand,
 	isAgentUpdateRunning,
 	resetAgentUpdateRunForTest,
 	startAgentAgain,
@@ -109,11 +109,7 @@ const states = () =>
 		getAgentUpdateRun().rows.map((row) => [row.agentId, row.state.kind]),
 	);
 
-/** The agent's row while the run has it in hand. */
-const held = (agentId: string) =>
-	getAgentUpdateRun().rows.find(
-		(row) => row.agentId === agentId && heldByAgentUpdate(row.state),
-	);
+const held = (agentId: string) => agentUpdateRowInHand(agentId);
 
 afterEach(resetAgentUpdateRunForTest);
 
@@ -475,14 +471,52 @@ describe("the Update agents run", () => {
 		expect(backend.calls).toEqual(["a", "b"]);
 	});
 
-	it("keeps a going run's agents when asked to start another", async () => {
+	it("takes other agents beside a going run's, and keeps the ones it has", async () => {
+		// One pane's agent must not keep Update agents from the others.
 		const backend = fakeBackend({ a: [WORKING] });
 		backend.hosts.a = { revision: "1", resting: WORKING };
-		startAgentUpdate([candidate("a")], backend.deps);
+		addAgentUpdate(candidate("a"), backend.deps);
 		await settled();
-		startAgentUpdate([candidate("b")], backend.deps);
-		await settled();
+		expect(backend.calls).toEqual(["a"]);
 
-		expect(getAgentUpdateRun().rows.map((row) => row.agentId)).toEqual(["a"]);
+		startAgentUpdate([candidate("a"), candidate("b")], backend.deps);
+		await settled();
+		// a keeps its row and its wait; b is asked at once.
+		expect(backend.calls).toEqual(["a", "b"]);
+		expect(states()).toEqual({ a: "waiting", b: "updated" });
+		expect(getAgentUpdateRun().cardAnswered).toBe(true);
+	});
+
+	it("leaves the agent it stopped at as it is when its pane hands it over again", async () => {
+		const backend = fakeBackend({ a: [NOT_STARTED] }, { a: [NOT_STARTED] });
+		addAgentUpdate(candidate("a"), backend.deps);
+		await settled();
+		expect(getAgentUpdateRun().stoppedAt).toBe("a");
+
+		// Its Host may still read as ready: the row stays, and so does the stop,
+		// so Start again and Go on without it still apply.
+		expect(addAgentUpdate(candidate("a"), backend.deps)).toEqual(NOT_STARTED);
+		await settled();
+		expect(backend.calls).toEqual(["a"]);
+		expect(states()).toEqual({ a: "start_failed" });
+		expect(getAgentUpdateRun().stoppedAt).toBe("a");
+		expect(held("a")?.state).toEqual(NOT_STARTED);
+		// A pane hand-off doesn't answer the card for the other agents.
+		expect(getAgentUpdateRun().cardAnswered).toBe(false);
+	});
+
+	it("asks nothing of an agent handed over while it stops at another", async () => {
+		const backend = fakeBackend({ a: [NOT_STARTED] }, { a: [NOT_STARTED] });
+		addAgentUpdate(candidate("a"), backend.deps);
+		await settled();
+		expect(addAgentUpdate(candidate("b"), backend.deps)).toEqual(READY);
+		await settled();
+		expect(backend.calls).toEqual(["a"]);
+		expect(held("b")?.state).toEqual(READY);
+
+		goOnWithoutAgent();
+		await settled();
+		expect(backend.calls).toEqual(["a", "b"]);
+		expect(states()).toEqual({ a: "start_failed", b: "updated" });
 	});
 });

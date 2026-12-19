@@ -28,11 +28,15 @@ export function NativeAgentRehostNotice({
 	paneId: string;
 }) {
 	const refreshing = usePaneActionPending(paneId, "rehost");
-	const { offer: update, held, refused } = usePaneAgentUpdate(agentId);
+	const { offer: update, held, refused, stoppedAt } = usePaneAgentUpdate(agentId);
 	const row = held ?? refused;
 	const rowText =
 		row &&
-		agentUpdatePaneText(row.state, { from: row.fromVersion, to: row.toVersion });
+		agentUpdatePaneText(
+			row.state,
+			{ from: row.fromVersion, to: row.toVersion },
+			stoppedAt,
+		);
 	return (
 		<ChatAlert
 			tone={refused ? "destructive" : "neutral"}

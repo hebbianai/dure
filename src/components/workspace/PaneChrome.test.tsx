@@ -1996,6 +1996,9 @@ describe("PaneChrome", () => {
       status: "attached",
       actions: {},
     });
+    updateMocks.update.mockResolvedValueOnce({
+      kind: "waiting", reason: "agent_working", message: "",
+    });
     try {
       renderAgentPane(localAgent, { binding, sessionId: binding.sessionId });
 
@@ -2023,6 +2026,24 @@ describe("PaneChrome", () => {
         ),
       );
       expect(buildRehostMocks.rehostManagedBuild).not.toHaveBeenCalled();
+      // The backend refused for now. While the run has it, the action stays
+      // and answers with that row, and the run is not asked twice.
+      await waitFor(() =>
+        expect(getAgentUpdateRun().rows).toEqual([
+          expect.objectContaining({ state: expect.objectContaining({ kind: "waiting" }) }),
+        ]),
+      );
+      await waitFor(() =>
+        expect(paneActionSnapshot(paneId)?.actions).toContain("rehost"),
+      );
+      await expect(invokePaneAction(paneId, "rehost")).resolves.toMatchObject({
+        ok: true,
+        result: {
+          outcome: "pending",
+          value: { state: "waiting", reason: "agent_working" },
+        },
+      });
+      expect(updateMocks.update).toHaveBeenCalledOnce();
     } finally {
       unregisterStatus();
     }
@@ -2223,11 +2244,10 @@ describe("PaneChrome", () => {
 
     // The run asks for it, and the backend refuses for now: a note, not an
     // error, and the pane is not covered, since nothing replaces its Host.
+    // The toast says what the run's row says: it waits for its turn.
+    const waits = `${t("agents.update.state.working")}. ${t("agents.update.refreshNow")}`;
     await waitFor(() =>
-      expect(toastMocks.show).toHaveBeenCalledWith(
-        t("agents.update.betweenTurns"),
-        { paneId },
-      ),
+      expect(toastMocks.show).toHaveBeenCalledWith(waits, { paneId }),
     );
     expect(screen.queryByText("재호스트 중…")).toBeNull();
     await waitFor(() => expect(updateMocks.update).toHaveBeenCalledOnce());
@@ -2259,6 +2279,42 @@ describe("PaneChrome", () => {
       ]),
     );
     expect(isAgentUpdateRunning()).toBe(false);
+  });
+
+  it("holds Refresh back while the Update agents run restarts the agent", async () => {
+    const binding = hmuxManagedBinding("local-restarting", "ws-local");
+    const localAgent = olderLocalAgent(binding);
+    const paneId = `agent:${localAgent.id}`;
+    updateMocks.host = { revision: "1", resting: { kind: "ready", scheduled: false } };
+    let finish!: (state: AgentUpdateRowState) => void;
+    updateMocks.update.mockImplementationOnce(
+      () => new Promise<AgentUpdateRowState>((resolve) => { finish = resolve; }),
+    );
+    const unregisterStatus = registerPaneActions({ owner: {},
+      paneId,
+      status: "attached",
+      actions: {},
+    });
+    try {
+      renderAgentPane(localAgent, { binding, sessionId: binding.sessionId });
+      await waitFor(() =>
+        expect(paneActionSnapshot(paneId)?.actions).toContain("refresh"),
+      );
+      fireEvent.click(await findUpdateMenuItem());
+      await waitFor(() => expect(updateMocks.update).toHaveBeenCalledOnce());
+
+      // Refresh would race the run's restart.
+      await waitFor(() =>
+        expect(paneActionSnapshot(paneId)?.actions).not.toContain("refresh"),
+      );
+      openPaneMenu();
+      const refresh = await screen.findByRole("menuitem", { name: /^새로고침/ });
+      expect(refresh.getAttribute("aria-disabled")).toBe("true");
+      await act(async () => finish({ kind: "updated" }));
+      expect(refreshMocks.resumeExactManagedAgentPane).not.toHaveBeenCalled();
+    } finally {
+      unregisterStatus();
+    }
   });
 
   it("leaves an agent its update stopped to the pane's own repair, not the conversation chooser", async () => {

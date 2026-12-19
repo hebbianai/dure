@@ -71,11 +71,16 @@ export function agentUpdateRowText(
 /** What an agent's pane says of its row in the Update agents run, in the
  * list's words. One that waits for its current work to end also names
  * Refresh, which restarts it now and stops that work; Refresh is no way past
- * the other reasons. */
+ * the other reasons. While the run stops at another agent, `stoppedAt`, it
+ * asks nothing, and says so. */
 export function agentUpdatePaneText(
 	state: AgentUpdateRowState,
 	versions: { from: string; to: string },
+	stoppedAt?: string,
 ): string {
+	if (stoppedAt !== undefined) {
+		return t("agents.update.stoppedLine", { name: stoppedAt });
+	}
 	const text = agentUpdateRowText(state, versions);
 	return state.kind === "waiting" &&
 		(state.reason === "agent_working" ||

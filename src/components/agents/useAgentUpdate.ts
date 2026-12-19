@@ -10,8 +10,8 @@ import {
 import {
 	type AgentUpdateRow,
 	type AgentUpdateRunState,
+	agentUpdateRowInHand,
 	getAgentUpdateRun,
-	heldByAgentUpdate,
 	subscribeAgentUpdateRun,
 } from "@/lib/agents/agentUpdateRun";
 import { usePaneActionPending } from "@/components/workspace/useNamedPaneAction";
@@ -68,11 +68,14 @@ export function useAgentUpdatingLine(
 /** What `agentId`'s pane offers to move it to the installed Dure: its
  * update, or, while the Update agents run has it in hand, that row instead,
  * since it is the run's to ask. `refused` is its row when the run could not
- * ask, beside the offer to try again. */
+ * ask, beside the offer to try again. `stoppedAt` names the agent the run
+ * stops at when that is another one: the run asks nothing until the person
+ * goes on there. */
 export function usePaneAgentUpdate(agentId: string | undefined): {
 	offer?: AgentUpdateCandidate;
 	held?: AgentUpdateRow;
 	refused?: AgentUpdateRow;
+	stoppedAt?: string;
 } {
 	const offer = useAgentUpdateOffer(agentId);
 	const row = useSyncExternalStore(subscribeAgentUpdateRun, () =>
@@ -80,7 +83,16 @@ export function usePaneAgentUpdate(agentId: string | undefined): {
 			? undefined
 			: getAgentUpdateRun().rows.find((one) => one.agentId === agentId),
 	);
-	if (row && heldByAgentUpdate(row.state)) return { held: row };
+	const held = useSyncExternalStore(subscribeAgentUpdateRun, () =>
+		agentId === undefined ? undefined : agentUpdateRowInHand(agentId),
+	);
+	const stoppedAt = useSyncExternalStore(subscribeAgentUpdateRun, () => {
+		const run = getAgentUpdateRun();
+		return run.stoppedAt === null || run.stoppedAt === agentId
+			? undefined
+			: run.rows.find((one) => one.agentId === run.stoppedAt)?.name;
+	});
+	if (held) return { held, ...(stoppedAt ? { stoppedAt } : {}) };
 	return offer && row?.state.kind === "refused"
 		? { offer, refused: row }
 		: { offer };
