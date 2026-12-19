@@ -527,6 +527,54 @@ async fn a_refusal_row_ends_when_the_chat_is_hibernated_by_hand() {
 }
 
 /// Stopped, the Chat is no longer the one refused (#2554).
+/// A scheduled Chat whose own worktree was removed can't start there
+/// again, so its schedule stops it for good instead of putting it to sleep
+/// to be woken (#2639). Before, the hibernation was refused at once, every
+/// half hour, and the Chat and its provider stayed.
+#[tokio::test]
+async fn a_scheduled_chat_whose_worktree_is_gone_is_stopped_not_hibernated() {
+    let chat = chat_agent().await;
+    let workspace = chat
+        .state
+        .store
+        .workspace(&WorkspaceIdV1::new("workspace-1").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    // Its worktree, beside the project checkout, is gone.
+    let worktree = std::path::Path::new(&workspace.root_path).join("removed-worktree");
+    chat.state
+        .store
+        .upsert_workspace(&dure_app::WorkspaceRecordV1 {
+            root_path: worktree.to_string_lossy().into_owned(),
+            ..workspace
+        })
+        .await
+        .unwrap();
+
+    conversation::hibernate_if_idle(&chat.state, &chat.agent, IDLE_AFTER)
+        .await
+        .unwrap();
+
+    // Not hibernated: a hibernation stops its source through the replacement.
+    assert_eq!(chat.stops.load(Ordering::SeqCst), 0);
+    assert!(matches!(
+        crate::agent_runtime_projection::read_from(&chat.state.store, &chat.agent)
+            .await
+            .unwrap(),
+        crate::agent_runtime_projection::AgentRuntimeObservedV1::Closed { .. }
+    ));
+    assert!(
+        chat.state
+            .store
+            .active_agent_runtime_transition(&chat.agent)
+            .await
+            .unwrap()
+            .is_none(),
+        "it was not hibernated"
+    );
+}
+
 #[tokio::test]
 async fn a_refusal_row_ends_when_the_chat_is_stopped() {
     let (chat, _) = refused_chat().await;

@@ -92,6 +92,25 @@ pub(crate) async fn hibernate_if_idle(
         );
         return Ok(());
     }
+    // A Chat whose folder is gone can't start there again: it stops for good
+    // rather than sleep to be woken, and its next message says why (#2639).
+    if matches!(
+        crate::agent_runtime_transition_apply::runtime_workspace(state, &selection).await,
+        Err(crate::agent_runtime_transition_apply::RuntimeWorkspaceError::FolderRemoved(_))
+    ) {
+        state.runtime_idle.clear_scheduled_refusal(agent_id);
+        return crate::agent_runtime_close_apply::apply(
+            state,
+            &format!("{attempt}-folder-gone"),
+            crate::agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+                schema_version: dure_app::AGENT_RUNTIME_CLOSE_SCHEMA_VERSION_V1,
+                agent_id: agent_id.clone(),
+            },
+        )
+        .await
+        .map(|_| ())
+        .map_err(|error| error.code);
+    }
     // The structured stop refuses a source that became busy after this read.
     match hibernate(
         state,
