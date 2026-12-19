@@ -500,7 +500,7 @@ async function cmdOrchestrationTool(opts) {
 }
 
 async function cmdBackend(opts) {
-  const setup = { install: "runBackendInstallCommand", check: "runBackendCheckCommand", update: "runBackendUpdateCommand", repin: "runBackendRepinCommand", remove: "runBackendRemoveCommand", prepare: "runBackendPrepareCommand", releases: "runBackendReleasesCommand", "team-trial": "runBackendTeamTrialCommand", previous: "runBackendPreviousCommand", "end-previous": "runBackendEndPreviousCommand" };
+  const setup = { install: "runBackendInstallCommand", check: "runBackendCheckCommand", update: "runBackendUpdateCommand", repin: "runBackendRepinCommand", remove: "runBackendRemoveCommand", "remove-here": "runBackendRemoveHereCommand", prepare: "runBackendPrepareCommand", releases: "runBackendReleasesCommand", "team-trial": "runBackendTeamTrialCommand", previous: "runBackendPreviousCommand", "end-previous": "runBackendEndPreviousCommand" };
   const subcommand = groupSubcommand(BACKEND_COMMANDS, opts.rest, [...Object.keys(setup), "reconcile", "activate", "status", "health"]);
   if (subcommand === undefined) return;
   const usage = `Usage: ${commandUsage(BACKEND_COMMANDS, subcommand)}`;

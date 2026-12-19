@@ -25,7 +25,7 @@
 // deletes it.
 
 import { randomBytes } from "node:crypto";
-import { chmodSync, lstatSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync } from "node:fs";
+import { chmodSync, lstatSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { appHome } from "./backend-profiles.mjs";
@@ -48,10 +48,12 @@ const MAX_METADATA_BYTES = 64 * 1024;
 const RELEASE_ID = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$/;
 /** A release outside `versions/`: set aside whole, as `.aside.<release>.<when, in
  * seconds, 8 hex digits>`, or being deleted, as `.remove.<release>.<8 hex digits>`,
- * so that some of it may be gone. */
-const OUTSIDE = /^\.(aside|remove)\.(.+)\.([0-9a-f]{8})$/;
+ * so that some of it may be gone. `.gone.<release>.<8 hex digits>` is one that
+ * a removal of the backend found unused once it was set aside: only deleting it
+ * is left, and that needs no release that works (`HOST_LEFTOVERS_SCRIPT`). */
+const OUTSIDE = /^\.(aside|remove|gone)\.(.+)\.([0-9a-f]{8})$/;
 const asideName = (id, at) => `.aside.${id}.${Math.ceil(at / 1000).toString(16).padStart(8, "0")}`;
-const removalName = (id) => `.remove.${id}.${randomBytes(4).toString("hex")}`;
+const removalName = (id, kind = "remove") => `.${kind}.${id}.${randomBytes(4).toString("hex")}`;
 
 /** This command cannot act on the releases here. */
 export class InstalledReleasesError extends Error {
@@ -205,7 +207,7 @@ function makeFoldersWritable(directory) {
 }
 
 /** Delete a tree without following a link in it. Null, or why some is left. */
-function deleteTree(directory) {
+export function deleteTree(directory) {
   try {
     rmSync(directory, { recursive: true, force: true });
     return null;
@@ -366,9 +368,10 @@ function dueForDeletion({ installRoot, asideMs }, unusedOnes, now) {
  * what uses them. Nothing new can start from them there, and a process that
  * was starting as one moved shows the release's id in its old path or its new
  * one, as both hold it. `recover` gets each one that is in use, or whose use is
- * `unknown`, and returns what it became in the report.
+ * `unknown`, and returns what it became in the report. `isUnused` says which
+ * uses count.
  */
-function judge(store, holdings, recover, options) {
+function judge(store, holdings, recover, { isUnused = unused, ...options }) {
   const outcome = { unused: [], kept: [], misplaced: [], unfinished: [], waiting: [], unknown: null };
   if (holdings.length === 0) return outcome;
   let uses = new Map();
@@ -379,7 +382,7 @@ function judge(store, holdings, recover, options) {
   }
   for (const holding of holdings) {
     const found = { ...holding, uses: uses.get(holding.id) ?? [] };
-    const became = outcome.unknown === null && unused(found) ? { unused: holding } : recover(found, outcome.unknown);
+    const became = outcome.unknown === null && isUnused(found) ? { unused: holding } : recover(found, outcome.unknown);
     for (const [list, entry] of Object.entries(became)) outcome[list].push(entry);
   }
   return outcome;
@@ -538,6 +541,142 @@ export function removeUnusedReleases(
   }
   const { removed, unfinished } = deleteAll(outcome.due, removeTree, note);
   return { ...outcome.report, removed, unfinished: [...outcome.report.unfinished, ...unfinished] };
+}
+
+/** The programs of `uses` but for this command's own. */
+const otherProcesses = (uses) =>
+  uses.filter(({ use }) => use === "process").flatMap(({ by }) => by.filter((pid) => pid !== process.pid));
+
+/** Whether a program other than this command runs now from an installed release
+ * that nothing else keeps, as `staysWithoutBackend` tells. Also true while that
+ * can't be told. */
+export function releasesRun(store, options) {
+  try {
+    const { releases } = installed(store);
+    const uses = readReleaseUses(store, releases, options);
+    return releases.some(({ id }) =>
+      staysWithoutBackend({ uses: uses.get(id) }) === null && otherProcesses(uses.get(id)).length > 0);
+  } catch (error) {
+    if (error instanceof ReleaseUseUnknownError) return true;
+    throw error;
+  }
+}
+
+/** Take an empty folder away; one with something in it stays. */
+function removeIfEmpty(folder) {
+  try {
+    rmdirSync(folder);
+  } catch (error) {
+    if (!["ENOTEMPTY", "EEXIST", "ENOENT", "ENOTDIR"].includes(error?.code)) throw error;
+  }
+}
+
+/**
+ * Remove every release from a computer whose backend has stopped for good, by
+ * the rule of `staysWithoutBackend`, and then what the install put beside them.
+ * A release that a program runs from stays, except for this command's own,
+ * which goes last and only when all the others are settled: until then the
+ * release in use works, and a removal that stopped can go on with it. Also what
+ * earlier cleanups set aside goes, and nothing waits for a later one, as nobody
+ * is left here to run it. The report is `removeUnusedReleases`'s; `kept` has for
+ * each what keeps it. `lock` is the installer's, held by the caller.
+ */
+export function removeReleasesWithBackend(
+  store,
+  {
+    lock,
+    checkFiles = ownedVersionMetadata,
+    letStartsFinish = () => pause(STARTING_MS),
+    clock = Date.now,
+    deleteTree: removeTree = deleteTree,
+    ...options
+  },
+) {
+  const { installRoot } = store;
+  const isOwn = ({ id }) => id === store.release;
+  const keeps = ({ uses }, changed = false) => {
+    const processes = otherProcesses(uses);
+    const stays = staysWithoutBackend({ uses, changed });
+    return stays === null && processes.length === 0
+      ? null
+      : [...(stays?.uses ?? []), ...(processes.length > 0 ? [{ use: "process", by: processes }] : [])];
+  };
+  const isUnused = (release) => keeps(release) === null;
+  const outcome = { removed: [], kept: [], waiting: [], misplaced: [], unfinished: [], unknown: null };
+  const add = ({ unknown = null, ...lists }) => {
+    for (const [list, entries] of Object.entries(lists)) outcome[list]?.push(...entries);
+    outcome.unknown ??= unknown;
+  };
+  const ended = () => {
+    const kept = outcome.kept.map(({ id, version, folder, uses }) => ({ id, version, folder, uses: keeps({ uses }) ?? [] }));
+    return report(store, { ...outcome, kept, waiting: outcome.waiting.map((release) => waitingEntry(store, release)) });
+  };
+  /** Ends `holdings` as far as nothing uses them. `from` is where the reader of
+   * what uses them is now. */
+  const end = (holdings, from = store) => {
+    if (holdings.length === 0) return;
+    // Also for an earlier cleanup's: that one may have been cut right after the move.
+    letStartsFinish();
+    const { unused: due, ...judged } = judge(from, holdings, (release, unknown) => recover(store, release, unknown), {
+      ...options,
+      isUnused,
+    });
+    add(judged);
+    for (const release of due) {
+      // Seen unused once nothing can start from it: from here on it only goes.
+      const folder = join(installRoot, removalName(release.id, "gone"));
+      renameSync(release.folder, folder);
+      // One that an earlier cleanup had left counts too: the plan named it.
+      const { unfinished } = deleteAll([{ ...release, folder }], removeTree, ({ id, version, bytes }) =>
+        outcome.removed.push({ id, version, bytes }));
+      add({ unfinished });
+    }
+  };
+  const take = (releases) => {
+    const { aside, failed } = setAside(store, releases, clock);
+    const own = aside.find(isOwn);
+    end(aside, own && { ...store, controlPlane: join(own.folder, "bin", basename(store.controlPlane)) });
+    add({ unfinished: failed });
+  };
+
+  end(outside(store));
+  if (outcome.unknown !== null) return ended();
+  // What went back is installed again, and is looked at with the others.
+  outcome.kept = [];
+  let now;
+  try {
+    now = survey(store, options);
+  } catch (error) {
+    add({ unknown: whatIsUnknown(error) });
+    return ended();
+  }
+  const { intact, changed } = checkUnchanged(now.releases, checkFiles);
+  const goes = (release) => keeps(release, !intact.has(release.id)) === null;
+  outcome.changed = changed;
+  outcome.unrecognized = now.unrecognized;
+  add({ kept: now.releases.filter((release) => !goes(release)) });
+  take(now.releases.filter((release) => goes(release) && !isOwn(release)));
+  if (outcome.unknown !== null || outcome.unfinished.length > 0) return ended();
+  take(now.releases.filter((release) => goes(release) && isOwn(release)));
+  if (outcome.unknown !== null || outcome.unfinished.some(({ path }) => path === join(installRoot, "versions", store.release))) {
+    return ended();
+  }
+  // Also where this release stays: without a backend nothing is installed here.
+  rmSync(join(installRoot, "current"), { force: true });
+  for (const [folder, name] of [["bin", "dure"], ["launcher", "dure.mjs"]]) {
+    const stat = lstatSync(join(installRoot, folder), { throwIfNoEntry: false });
+    if (stat && isOwnFolder(stat)) rmSync(join(installRoot, folder, name), { force: true });
+  }
+  releaseDureCliMutationLock(lock);
+  for (const folder of ["bin", "launcher", "versions", ""]) removeIfEmpty(join(installRoot, folder));
+  return ended();
+}
+
+/** The installer's lock on the releases of this computer, for a removal of its
+ * backend: `release` gives it back, also when the releases are gone. */
+export function holdInstalledReleases(store) {
+  const lock = lockStore(store);
+  return { lock, release: () => releaseDureCliMutationLock(lock) };
 }
 
 /** Every installed release with its size, its uses and whether its files
