@@ -136,6 +136,9 @@ pub(super) struct ServedHub<'a> {
     /// The side that keeps this box's agents' read marks: its backend. None:
     /// the hub offers no row a mark.
     pub agent_reads: Option<&'a dyn super::agent_read::AgentReads>,
+    /// The side that holds this box's agents' mutes. Without it only the
+    /// screen changes one.
+    pub agent_mutes: Option<&'a dyn super::agent_mute::AgentMutes>,
     /// The side that reads an agent's conversation and types a prompt into it.
     pub conversations: Option<&'a dyn conversation::ConversationSink>,
     /// The side that reads and drives a chat-owned agent's conversation.
@@ -196,6 +199,7 @@ pub struct HubServices {
     pub(crate) agent_settings: Option<Arc<agent_setting::AgentSettingSink>>,
     /// The side that keeps this box's agents' read marks.
     pub(crate) agent_reads: Option<Arc<dyn super::agent_read::AgentReads>>,
+    pub(crate) agent_mutes: Option<Arc<dyn super::agent_mute::AgentMutes>>,
     /// The side that reads an agent's conversation and types a prompt into it.
     pub(crate) conversations: Option<Arc<dyn conversation::ConversationSink>>,
     /// The side that reads and drives a chat-owned agent's conversation.
@@ -249,6 +253,7 @@ impl HubServices {
             accounts: None,
             agent_settings: None,
             agent_reads: None,
+            agent_mutes: None,
             conversations: None,
             agent_chats: None,
             terminal_widths: None,
@@ -282,6 +287,7 @@ impl HubServices {
             accounts: self.accounts.as_deref(),
             agent_settings: self.agent_settings.as_deref(),
             agent_reads: self.agent_reads.as_deref(),
+            agent_mutes: self.agent_mutes.as_deref(),
             conversations: self.conversations.as_deref(),
             agent_chats: self.agent_chats.as_deref(),
             terminal_widths: self.terminal_widths.as_ref(),
@@ -392,6 +398,14 @@ impl HubServices {
     #[must_use]
     pub fn marking_reads(mut self, reads: Arc<dyn super::agent_read::AgentReads>) -> Self {
         self.agent_reads = Some(reads);
+        self
+    }
+
+    /// Hold this box's agents' mutes with `mutes`, its backend, and say them
+    /// on their rows (#2247).
+    #[must_use]
+    pub fn holding_mutes(mut self, mutes: Arc<dyn super::agent_mute::AgentMutes>) -> Self {
+        self.agent_mutes = Some(mutes);
         self
     }
 
