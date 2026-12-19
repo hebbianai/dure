@@ -10,6 +10,7 @@ import {
 	AgentChatVirtualTimeline,
 	type ChatTimelineContent,
 } from "@/components/agents/chat/AgentChatVirtualTimeline";
+import { AnsweredRequestRow } from "@/components/agents/chat/AnsweredRequestRow";
 import { ChatConversationSummary } from "@/components/agents/chat/ChatConversationSummary";
 import { ChatDisclosure } from "@/components/agents/chat/ChatDisclosure";
 import { ChatInboxWake } from "@/components/agents/chat/ChatInboxWake";
@@ -56,7 +57,6 @@ import type {
 	AgentTimelinePageV1,
 } from "@/lib/agents/chat/agentConversationContract";
 import type { MessageImageV1 } from "@/lib/agents/chat/agentConversationTypes";
-import { presentPendingAnswer } from "@/lib/agents/chat/agentPendingPresentation";
 import {
 	formatWorkedDuration,
 	opaqueJsonText,
@@ -428,57 +428,8 @@ function TimelineRow({
 			// One whose text is known waits after the conversation
 			// (`splitWaitingInputs`); a Chat session's queue is the composer's.
 			return null;
-		case "pending_answer": {
-			const answer = presentPendingAnswer(body.request.request, body.answer);
-			return (
-				<div className="w-full whitespace-pre-wrap break-words">
-					<p className="text-muted-foreground">
-						{t(
-							answer.decision === "allow"
-								? "agents.chat.answer.allowed"
-								: answer.decision === "deny"
-									? "agents.chat.answer.declined"
-									: "agents.chat.answer.delivered",
-						)}
-					</p>
-					{answer.permission && (
-						<p
-							data-selectable
-							lang={messageLang(answer.permission.description ?? "")}
-						>
-							{[
-								answer.permission.title,
-								answer.permission.description,
-								answer.permission.blockedPath,
-							]
-								.filter(Boolean)
-								.join("\n")}
-						</p>
-					)}
-					{answer.questions.map((question, index) => (
-						<dl key={`${index}:${question.question}`} className="mt-1">
-							<dt
-								data-selectable
-								lang={messageLang(question.question)}
-								className="text-muted-foreground"
-							>
-								{question.question}
-							</dt>
-							<dd
-								data-selectable
-								lang={
-									question.answer == null
-										? undefined
-										: messageLang(question.answer)
-								}
-							>
-								{question.answer ?? t("agents.chat.answer.sensitiveHidden")}
-							</dd>
-						</dl>
-					))}
-				</div>
-			);
-		}
+		case "pending_answer":
+			return <AnsweredRequestRow body={body} />;
 		case "reasoning":
 			return (
 				<ChatDisclosure

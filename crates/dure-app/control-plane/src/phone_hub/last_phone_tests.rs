@@ -2,7 +2,7 @@
 //! link ends once that phone had its moment to hear so, and pairing a phone
 //! turns it on again.
 
-use super::host_hub::{link_runs, paced, turned_on_long_ago};
+use super::host_hub::{link_runs, paced, refused, status_of, turn_on_host, turned_on_long_ago};
 use super::*;
 
 async fn revoke(hub: &PhoneHubService, phone: &Phone) {
@@ -61,10 +61,18 @@ async fn the_last_phone_hears_that_it_was_removed() {
     let service = hosting_on_relay(dure_home.path(), PushService::new(None)).await;
     let phone = Phone::pair(&service).await;
     revoke(&service, &phone).await;
+    assert_eq!(
+        status_of(&service).await["untoldPhones"][0]["deviceId"],
+        phone.field("deviceId")
+    );
     paced(&service).await;
 
     let removed = HelloError::Frame(FrameError::Closed).to_string();
     assert_eq!(phone.refused().await, removed);
+    until("it is struck off", async || {
+        status_of(&service).await["untoldPhones"] == json!([])
+    })
+    .await;
     let stranger = phone.holding("a token nobody gave out");
     assert_ne!(stranger.refused().await, removed);
     service.shutdown().await;
@@ -423,4 +431,138 @@ async fn a_record_that_is_lost_cuts_nobody_off() {
     assert!(!link_runs(&service).await);
     assert!(!home.join("screen-layout.json").exists());
     service.shutdown().await;
+}
+
+/// The person removes a server's backend (#2245): its own hub gives up every
+/// phone, whichever computer paired it, and every code that may still bring one,
+/// in one step. Who has not heard of it yet is named until they have, so the
+/// person can be told whose phone still lists the server. The server's identity
+/// stays, and a phone can be paired again.
+#[tokio::test(flavor = "multi_thread")]
+async fn turning_a_hosts_own_hub_off_removes_every_phone() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting(dure_home.path()).await;
+    let relay = relay();
+    turn_on_host(&service, &relay).await;
+    let draw = async |label: &str| {
+        let body = json!({ "schemaVersion": 1, "label": label });
+        operation(&service, DRAW_CODE, body).await
+    };
+    let mut phones = Vec::new();
+    for name in ["Pixel", "iPhone"] {
+        let code = draw(name).await;
+        phones.push(Phone::redeeming(&code, name).await.unwrap());
+    }
+    wait_registered(&service).await;
+    phones[0].catalog().await;
+    let open = draw("Tablet").await;
+
+    let give_up = json!({ "schemaVersion": 1, "host": true });
+    let off = operation(&service, DISABLE, give_up.clone()).await;
+    assert_eq!(off["devices"], 0);
+    assert_eq!(off["hostHub"], true, "the server's identity stays");
+    let named = |status: &Value| -> Vec<String> {
+        let untold = status["untoldPhones"].as_array().unwrap();
+        let label = |phone: &Value| phone["label"].as_str().unwrap().to_owned();
+        untold.iter().map(label).collect()
+    };
+    assert_eq!(named(&off), ["Pixel", "iPhone"]);
+    assert!(
+        Phone::redeeming(&open, "Tablet").await.is_err(),
+        "a code drawn before brings nobody"
+    );
+
+    // One comes back and hears of it. A stranger strikes nobody off.
+    paced(&service).await;
+    let removed = HelloError::Frame(FrameError::Closed).to_string();
+    phones[0].holding("a token nobody gave out").refused().await;
+    assert_eq!(phones[0].refused().await, removed);
+    until("the one that heard is struck off", async || {
+        named(&status_of(&service).await) == ["iPhone"]
+    })
+    .await;
+
+    turned_on_long_ago(&service).await;
+    paced(&service).await;
+    assert!(!link_runs(&service).await);
+    // Asked again, it is off already, and the other still has not heard.
+    let again = operation(&service, DISABLE, give_up).await;
+    assert_eq!(named(&again), ["iPhone"]);
+
+    turn_on_host(&service, &relay).await;
+    let code = draw("Pixel").await;
+    wait_registered(&service).await;
+    let back = Phone::redeeming(&code, "Pixel").await.unwrap();
+    back.catalog().await;
+    service.shutdown().await;
+}
+
+/// Off is off: a server's own hub that was turned on for a code nobody drew
+/// waits no longer.
+#[tokio::test(flavor = "multi_thread")]
+async fn turning_a_hosts_own_hub_off_ends_the_wait_for_a_code() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting(dure_home.path()).await;
+    turn_on_host(&service, &relay()).await;
+    paced(&service).await;
+    assert!(link_runs(&service).await);
+    let give_up = json!({ "schemaVersion": 1, "host": true });
+    operation(&service, DISABLE, give_up).await;
+    paced(&service).await;
+    assert!(!link_runs(&service).await);
+    service.shutdown().await;
+}
+
+/// A hub says that its phones are gone only where it could look. Each request
+/// names whose hub it means, so an app's switch never gives up a server's phones.
+#[tokio::test(flavor = "multi_thread")]
+async fn phones_are_given_up_only_where_they_are_known() {
+    let give_up = json!({ "schemaVersion": 1, "host": true });
+    let switch = json!({ "schemaVersion": 1 });
+    let relay = relay();
+
+    let nothing = tempfile::tempdir().unwrap();
+    let service = hosting(nothing.path()).await;
+    let status = operation(&service, DISABLE, give_up.clone()).await;
+    assert_eq!(status["home"], "absent");
+    turn_on(&service, &relay).await;
+    Phone::pair(&service).await;
+    assert_eq!(refused(&service, DISABLE, give_up.clone()).await, APP_HOME);
+    assert_eq!(status_of(&service).await["devices"], 1);
+    service.shutdown().await;
+
+    let server = tempfile::tempdir().unwrap();
+    let service = hosting(server.path()).await;
+    turn_on_host(&service, &relay).await;
+    let body = json!({ "schemaVersion": 1, "label": "Pixel" });
+    let code = operation(&service, DRAW_CODE, body).await;
+    Phone::redeeming(&code, "Pixel").await.unwrap();
+    paced(&service).await;
+    assert_eq!(refused(&service, DISABLE, switch).await, HOST_HOME);
+    assert_eq!(status_of(&service).await["devices"], 1);
+
+    // Its list is lost while it runs, then the whole home can't be read.
+    let list = server.path().join("phone-hub/hub-devices.json");
+    let kept = std::fs::read(&list).unwrap();
+    std::fs::remove_file(&list).unwrap();
+    assert_eq!(
+        refused(&service, DISABLE, give_up.clone()).await,
+        PHONES_UNKNOWN
+    );
+    service.shutdown().await;
+    let broken = hosting(server.path()).await;
+    assert_eq!(status_of(&broken).await["home"], "broken");
+    assert_eq!(
+        refused(&broken, DISABLE, give_up.clone()).await,
+        "phone_hub_identity_broken"
+    );
+    // Put right since, and not read again until now.
+    crate::private_record::write_bytes(&list, &kept).unwrap();
+    let off = operation(&broken, DISABLE, give_up).await;
+    assert_eq!(
+        (off["home"].clone(), off["devices"].clone()),
+        (json!("hosted"), json!(0))
+    );
+    assert_eq!(off["untoldPhones"][0]["label"], "Pixel");
+    broken.shutdown().await;
 }

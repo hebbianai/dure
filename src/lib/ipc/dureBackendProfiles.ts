@@ -242,6 +242,19 @@ export function sshHostOfProfile(
 		: undefined;
 }
 
+/** The Host a list names `profile`'s backend after: the one whose only backend
+ * it is. Of several profiles that reach one Host, none stands for it. */
+export function hostNamedByBackend(
+	profile: ProfileHostEvidence,
+	profiles: readonly DureBackendProfileSummary[],
+	hosts: readonly SshHostConfig[],
+): SshHostConfig | undefined {
+	const host = sshHostOfProfile(profile, profiles, hosts);
+	return host && hostBackend(host.id, profiles, hosts).kind === "one"
+		? host
+		: undefined;
+}
+
 /** The Host `profile` was pinned for, while their addresses agree. */
 function pinnedForHost(
 	profile: ProfileHostEvidence,

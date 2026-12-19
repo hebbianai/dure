@@ -93,7 +93,7 @@ function Fixture() {
       rows: [...p.rows, ...Array.from({ length: 200 }, (_, i) => row(p.finalCursor.sequence + i + 1))],
       finalCursor: { epoch: "qa", sequence: p.finalCursor.sequence + 200 } })),
   };
-  const session = { page: value, activeTurn: activeTurn ?? undefined, loadingOlder, phase: "ready", reconnecting: false,
+  const session = { page: value, liveText: { subscribe: () => noop, read: () => value.liveText }, activeTurn: activeTurn ?? undefined, loadingOlder, phase: "ready", reconnecting: false,
     draftIdentity: { agentId: "qa", backendProfileId: "local", interactionSessionId: "qa" },
     sending: false, retryTurnAvailable: false, interrupting: false, queuedMessages: [],
     loadOlder: async () => { setLoadingOlder(true); await Promise.resolve();

@@ -102,6 +102,13 @@ export function PairingCodePanel({
 			</div>
 		);
 	}
+	if (code && state.kind === "taken") {
+		return (
+			<InsteadOfQr>
+				<p className="text-sm text-muted-foreground">{t("settings.mobile.pair.taken")}</p>
+			</InsteadOfQr>
+		);
+	}
 	if (code && state.kind === "expired") {
 		return (
 			<InsteadOfQr>

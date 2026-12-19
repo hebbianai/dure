@@ -101,6 +101,27 @@ pub(crate) async fn forget_client_link_runs(
     Ok(())
 }
 
+/// Forget what is kept for a profile beside its consent, who was introduced to
+/// its backend and the Runs started there. For each `[profile, until]` in
+/// `?1`: what was kept until then, or after `?2`, which is now: by a clock
+/// that was ahead, and no telling when.
+const FORGET_REMOVED: [&str; 2] = [
+    "DELETE FROM client_link_introductions WHERE EXISTS ( \
+       SELECT 1 FROM json_each(?1) WHERE json_extract(value, '$[0]') = profile_id \
+         AND (introduced_at_ms <= json_extract(value, '$[1]') OR introduced_at_ms > ?2))",
+    "DELETE FROM client_link_runs WHERE EXISTS ( \
+       SELECT 1 FROM json_each(?1) WHERE json_extract(value, '$[0]') = profile_id \
+         AND (recorded_at_ms <= json_extract(value, '$[1]') OR recorded_at_ms > ?2))",
+];
+
+/// The same, for every profile that isn't in `?1`.
+const FORGET_OTHERS: [&str; 2] = [
+    "DELETE FROM client_link_introductions \
+     WHERE profile_id NOT IN (SELECT value FROM json_each(?1))",
+    "DELETE FROM client_link_runs \
+     WHERE profile_id NOT IN (SELECT value FROM json_each(?1))",
+];
+
 fn outcome_name(outcome: ClientLinkDeliveryOutcomeV1) -> &'static str {
     match outcome {
         ClientLinkDeliveryOutcomeV1::Delivered => "delivered",
@@ -149,6 +170,48 @@ impl SqliteDomainStore {
             .commit()
             .await
             .map_err(|error| map_sqlx("introduce_client_link_agent", error))
+    }
+
+    /// Forgets who was introduced to the backend of each profile in `removed`
+    /// by the moment beside it, when it was removed, and the Runs started
+    /// there by then. What was kept since, until now, is for a profile added
+    /// again under the same ID.
+    pub async fn forget_client_link_profiles(
+        &self,
+        removed: &[(&str, i64)],
+        now_ms: i64,
+    ) -> Result<(), DomainStoreErrorV1> {
+        self.forget_profiles(FORGET_REMOVED, &removed, Some(now_ms))
+            .await
+    }
+
+    /// Forgets who was introduced to the backend of any profile but
+    /// `profiles`, and the Runs started there.
+    pub async fn forget_client_link_profiles_but(
+        &self,
+        profiles: &[&str],
+    ) -> Result<(), DomainStoreErrorV1> {
+        self.forget_profiles(FORGET_OTHERS, &profiles, None).await
+    }
+
+    async fn forget_profiles(
+        &self,
+        forget: [&'static str; 2],
+        which: &impl serde::Serialize,
+        now_ms: Option<i64>,
+    ) -> Result<(), DomainStoreErrorV1> {
+        let failed = |error| map_sqlx("forget_client_link_profiles", error);
+        let which = serde_json::to_string(which)
+            .map_err(|error| crate::error::serialization("client link profiles", error))?;
+        let mut transaction = self.pool.begin().await.map_err(failed)?;
+        for forget in forget {
+            let mut query = sqlx::query(forget).bind(&which);
+            if let Some(now_ms) = now_ms {
+                query = query.bind(now_ms);
+            }
+            query.execute(&mut *transaction).await.map_err(failed)?;
+        }
+        transaction.commit().await.map_err(failed)
     }
 
     /// Records `run`, which an agent of this computer started on its
@@ -580,6 +643,74 @@ mod tests {
             agent_id: agent(n),
             introduced_at_ms: at,
         }
+    }
+
+    /// A profile that is gone takes the introductions and Runs kept until it
+    /// was removed with it, and leaves the others theirs.
+    #[tokio::test]
+    async fn a_profile_that_is_gone_takes_its_introductions_and_runs_with_it() {
+        let (_root, store) = store().await;
+        let kept = async || {
+            let mut kept = Vec::new();
+            for profile in ["build-box", "gone-box", "other-box"] {
+                let introduced = store
+                    .client_link_introduced(profile, "backend-a", &agent(0))
+                    .await
+                    .unwrap();
+                let run = store
+                    .client_link_run(profile, "backend-a", &run(profile, 0, 1, 1).operation_id)
+                    .await
+                    .unwrap();
+                assert_eq!(introduced, run.is_some(), "{profile}");
+                if introduced {
+                    kept.push(profile);
+                }
+            }
+            kept
+        };
+        for profile in ["build-box", "gone-box", "other-box"] {
+            store
+                .introduce_client_link_agent(&introduction(profile, 0, 10))
+                .await
+                .unwrap();
+            store
+                .record_client_link_run(&run(profile, 0, 1, 10))
+                .await
+                .unwrap();
+        }
+        for removed in [&[][..], &[("gone-box", 9)], &[("never-was", 20)]] {
+            store
+                .forget_client_link_profiles(removed, 30)
+                .await
+                .unwrap();
+            assert_eq!(kept().await, ["build-box", "gone-box", "other-box"]);
+        }
+        store
+            .forget_client_link_profiles(&[("gone-box", 10), ("build-box", 1)], 30)
+            .await
+            .unwrap();
+        assert_eq!(kept().await, ["build-box", "other-box"]);
+        store
+            .forget_client_link_profiles_but(&["build-box"])
+            .await
+            .unwrap();
+        assert_eq!(kept().await, ["build-box"]);
+        // Kept by a clock that was ahead of now.
+        store
+            .forget_client_link_profiles(&[("build-box", 1)], 9)
+            .await
+            .unwrap();
+        assert!(kept().await.is_empty());
+        store
+            .introduce_client_link_agent(&introduction("build-box", 0, 10))
+            .await
+            .unwrap();
+        store
+            .record_client_link_run(&run("build-box", 0, 1, 10))
+            .await
+            .unwrap();
+        store.forget_client_link_profiles_but(&[]).await.unwrap();
+        assert!(kept().await.is_empty());
     }
 
     fn delivery(

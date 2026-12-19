@@ -61,6 +61,16 @@ pub(crate) struct OrderedReply {
     pub incoming_before: u64,
 }
 
+/// How a connection ended.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ConnectionEnd {
+    /// This client let go of it ([`JsonRpcSocketClient::detach`]) before it
+    /// ended otherwise.
+    Detached,
+    /// It closed or broke.
+    Closed,
+}
+
 type PendingReply = oneshot::Sender<(Result<Value, JsonRpcSocketClientError>, u64)>;
 
 enum ClientCommand {
@@ -87,7 +97,10 @@ enum ClientCommand {
 pub(crate) struct JsonRpcSocketClient {
     commands: mpsc::Sender<ClientCommand>,
     close: watch::Sender<bool>,
+    detach: watch::Sender<bool>,
+    end: watch::Receiver<Option<ConnectionEnd>>,
     connected: Arc<AtomicBool>,
+    delivered: Arc<AtomicU64>,
     next_request_id: Arc<AtomicU64>,
 }
 
@@ -236,19 +249,30 @@ impl JsonRpcSocketClient {
         let (commands, command_receiver) = mpsc::channel(COMMAND_CAPACITY);
         let (incoming_sender, incoming_receiver) = mpsc::channel(INCOMING_CAPACITY);
         let (close, close_receiver) = watch::channel(false);
+        let (detach, detach_receiver) = watch::channel(false);
+        let (end_sender, end) = watch::channel(None);
         let connected = Arc::new(AtomicBool::new(true));
+        let delivered = Arc::new(AtomicU64::new(0));
         tokio::spawn(run_connection(
             socket,
             command_receiver,
             incoming_sender,
-            Arc::clone(&connected),
-            close_receiver,
+            ConnectionSignals {
+                connected: Arc::clone(&connected),
+                delivered: Arc::clone(&delivered),
+                close: close_receiver,
+                detach: detach_receiver,
+                end: end_sender,
+            },
         ));
         Ok((
             Self {
                 commands,
                 close,
+                detach,
+                end,
                 connected,
+                delivered,
                 next_request_id: Arc::new(AtomicU64::new(1)),
             },
             JsonRpcSocketIncoming {
@@ -405,23 +429,78 @@ impl JsonRpcSocketClient {
         self.connected.store(false, Ordering::SeqCst);
         self.close.send_replace(true);
     }
+
+    /// Lets go of the connection as a client that goes away while its peer
+    /// runs on: sends a Close and nothing after it, failing what callers
+    /// send from then on, and goes on delivering what the peer sent before
+    /// it took the Close until the connection ends. A peer that keeps what
+    /// follows for its next client, as the Codex connection driver does,
+    /// then loses nothing between the two (#2467).
+    pub(crate) fn detach(&self) {
+        self.connected.store(false, Ordering::SeqCst);
+        self.detach.send_replace(true);
+    }
+
+    /// How the connection ended, once it has.
+    pub(crate) async fn ended(&self) -> ConnectionEnd {
+        let mut end = self.end.clone();
+        match end.wait_for(Option::is_some).await {
+            Ok(end) => end.unwrap_or(ConnectionEnd::Closed),
+            Err(_) => ConnectionEnd::Closed,
+        }
+    }
+
+    /// How many notifications and server requests the connection delivered.
+    pub(crate) fn delivered(&self) -> u64 {
+        self.delivered.load(Ordering::SeqCst)
+    }
+}
+
+/// What a connection's task shares with its client.
+struct ConnectionSignals {
+    connected: Arc<AtomicBool>,
+    delivered: Arc<AtomicU64>,
+    close: watch::Receiver<bool>,
+    detach: watch::Receiver<bool>,
+    end: watch::Sender<Option<ConnectionEnd>>,
 }
 
 async fn run_connection(
     mut socket: tokio_tungstenite::WebSocketStream<UnixStream>,
     mut commands: mpsc::Receiver<ClientCommand>,
     incoming: mpsc::Sender<JsonRpcSocketIncomingV1>,
-    connected: Arc<AtomicBool>,
-    mut close: watch::Receiver<bool>,
+    signals: ConnectionSignals,
 ) {
+    let ConnectionSignals {
+        connected,
+        delivered: delivered_count,
+        mut close,
+        mut detach,
+        end,
+    } = signals;
     let pending = Arc::new(Mutex::new(BTreeMap::<u64, PendingReply>::new()));
     let mut delivered = 0_u64;
+    let mut detached = false;
     'connection: loop {
         tokio::select! {
             biased;
             _ = close.changed() => break,
+            _ = detach.changed(), if !detached => {
+                connected.store(false, Ordering::SeqCst);
+                let sent = tokio::select! {
+                    biased;
+                    _ = close.changed() => break 'connection,
+                    sent = socket.close(None) => sent,
+                };
+                if sent.is_err() { break; }
+                detached = true;
+            }
             command = commands.recv() => {
                 let Some(command) = command else { break };
+                if detached {
+                    fail_after_detach(command);
+                    continue;
+                }
                 let (value, written) = match command {
                     ClientCommand::Request { id, method, params, reply } => {
                         pending.lock().await.insert(id, reply);
@@ -484,6 +563,8 @@ async fn run_connection(
                             Err(_) => break,
                         }
                     }
+                    // Nothing may follow this client's Close, a Pong included.
+                    Message::Ping(_) if detached => continue,
                     Message::Ping(payload) => {
                         let pong = tokio::select! {
                             biased;
@@ -521,6 +602,7 @@ async fn run_connection(
                 };
                 if delivered_now.is_err() { break; }
                 delivered += 1;
+                delivered_count.store(delivered, Ordering::SeqCst);
             }
         }
     }
@@ -528,6 +610,25 @@ async fn run_connection(
     let error = JsonRpcSocketClientError::new("connection_closed", "app-server disconnected");
     for (_, reply) in std::mem::take(&mut *pending.lock().await) {
         let _ = reply.send((Err(error.clone()), delivered));
+    }
+    end.send_replace(Some(if detached {
+        ConnectionEnd::Detached
+    } else {
+        ConnectionEnd::Closed
+    }));
+}
+
+/// Fails what a caller sends after the client let go: nothing may follow
+/// its Close.
+fn fail_after_detach(command: ClientCommand) {
+    let error = JsonRpcSocketClientError::new("connection_detached", "app-server let go");
+    match command {
+        ClientCommand::Request { reply, .. } => {
+            let _ = reply.send((Err(error), 0));
+        }
+        ClientCommand::Notification { written, .. } | ClientCommand::Response { written, .. } => {
+            let _ = written.send(Err(error));
+        }
     }
 }
 
@@ -654,6 +755,76 @@ mod tests {
                 (2, json!({ "delta": "after" }))
             ]
         );
+        fixture.await.expect("fixture task");
+    }
+
+    /// A client that lets go sends a Close and nothing after it, and still
+    /// delivers what the peer sent before it took the Close; the connection
+    /// then ends as detached (#2467). The peer here lets go as the Codex
+    /// connection driver does: it drops the connection without a Close.
+    #[tokio::test]
+    async fn a_client_that_lets_go_delivers_what_came_before_the_peer_took_its_close() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let socket_path = root.path().join("app.sock");
+        let listener = UnixListener::bind(&socket_path).expect("bind fixture");
+        let fixture = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("accept");
+            let mut socket = accept_async(stream).await.expect("websocket");
+            for index in 1..=50 {
+                let message =
+                    json!({ "method": "item/agentMessage/delta", "params": { "delta": index } });
+                socket
+                    .send(Message::Text(message.to_string().into()))
+                    .await
+                    .expect("send");
+            }
+            // Only now does the peer read, and the client's Close is first.
+            let close = socket.next().await.expect("close").expect("frame");
+            assert!(close.is_close(), "{close:?}");
+        });
+
+        let (client, mut incoming) = JsonRpcSocketClient::connect(&socket_path)
+            .await
+            .expect("connect");
+        let first = incoming.recv().await.expect("first");
+        client.detach();
+        assert!(!client.is_connected());
+        let refused = client
+            .request("fixture/read", json!({}))
+            .await
+            .expect_err("nothing follows the Close");
+        assert_eq!(refused.code, "connection_detached");
+        let mut deltas = vec![first.params["delta"].clone()];
+        while let Some(event) = incoming.recv().await {
+            deltas.push(event.params["delta"].clone());
+        }
+        assert_eq!(
+            deltas,
+            (1..=50).map(|index| json!(index)).collect::<Vec<_>>()
+        );
+        assert_eq!(client.ended().await, ConnectionEnd::Detached);
+        assert_eq!(client.delivered(), 50);
+        fixture.await.expect("fixture task");
+    }
+
+    /// A connection that ended before its client let go ended as closed,
+    /// however soon the client lets go after.
+    #[tokio::test]
+    async fn a_connection_that_ends_before_its_client_lets_go_ends_closed() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let socket_path = root.path().join("app.sock");
+        let listener = UnixListener::bind(&socket_path).expect("bind fixture");
+        let fixture = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("accept");
+            drop(accept_async(stream).await.expect("websocket"));
+        });
+
+        let (client, mut incoming) = JsonRpcSocketClient::connect(&socket_path)
+            .await
+            .expect("connect");
+        assert!(incoming.recv().await.is_none());
+        client.detach();
+        assert_eq!(client.ended().await, ConnectionEnd::Closed);
         fixture.await.expect("fixture task");
     }
 

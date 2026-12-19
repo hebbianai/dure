@@ -28,7 +28,8 @@
 // **폰이 읽으려고** 존재하므로 쓰는 쪽과 읽는 쪽이 한 정의를 봐야 한다. 여기
 // 남는 것은 켜져 있는 허브에서 그 문서를 만드는 일뿐.
 pub use dure_hub_protocol::offer::{
-    HostPairing, HubOffer, OfferError, OfferGrant, decode, encode, is_fingerprint, is_hub_offer,
+    HOST_PAIRING_FIELDS, HostMachine, HostPairing, HubOffer, OfferError, OfferGrant, decode,
+    encode, is_fingerprint, is_hub_offer,
 };
 
 /// 켜져 있는 허브와 방금 만든 `grant` 로 제안 하나를 만든다.
@@ -59,6 +60,39 @@ pub fn offer_for(
     }
 }
 
+/// The code of a full Host's own hub (#2247), which registered with `relay`:
+/// an offer as a computer's, with the `account` the hub runs as, as the
+/// computer that shows it checked it, and that computer's own hub, if it has
+/// one, by its certificate (`drawn_by`). It invites the phone to no server
+/// over SSH: the phone reaches that Host through this hub.
+#[must_use]
+pub fn offer_for_host(
+    address: &str,
+    fingerprint: &str,
+    grant: OfferGrant,
+    label: &str,
+    relay: (&str, &str),
+    account: HostMachine,
+    drawn_by: Option<String>,
+) -> HubOffer {
+    let (relay_endpoint, server_id) = relay;
+    HubOffer {
+        // No phone dials it: the hub listens nowhere but at the relay.
+        endpoint: format!("{address}:0"),
+        fingerprint: fingerprint.to_string(),
+        grant,
+        box_label: label.to_string(),
+        relay_endpoint: Some(relay_endpoint.to_string()),
+        server_id: Some(server_id.to_string()),
+        direct_pairing_payload: None,
+        host: HostPairing {
+            field_version: Some(HOST_PAIRING_FIELDS),
+            machine: Some(account),
+            drawn_by,
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -79,6 +113,31 @@ mod tests {
             direct_pairing_payload: Some(direct_pairing().into()),
             host: HostPairing::default(),
         }
+    }
+
+    /// A Host's code is read as one: it names the account its hub runs as and
+    /// the computer that drew it, and invites the phone to no server over SSH.
+    #[test]
+    fn a_host_s_code_names_its_account_and_no_server_invitation() {
+        let account = HostMachine {
+            user: "dure_runner".into(),
+            host_key_fingerprints: vec![format!("SHA256:{}", "K".repeat(43))],
+        };
+        let offer = offer_for_host(
+            "build.example.test",
+            &format!("SHA256:{}", "A".repeat(43)),
+            OfferGrant::Secret("S".repeat(43)),
+            "Build box",
+            ("relay.example:8787", "server-1"),
+            account.clone(),
+            None,
+        );
+        let encoded = encode(&offer);
+        assert!(encoded.starts_with("dure-hub:5?"));
+        let read = decode(&encoded).expect("the phone reads it");
+        assert_eq!(read, offer);
+        assert_eq!(read.host.machine, Some(account));
+        assert_eq!(read.direct_pairing_payload, None);
     }
 
     #[test]

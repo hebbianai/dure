@@ -118,6 +118,9 @@ where
         + 'static,
 {
     slots: Arc<Mutex<BTreeMap<AgentInteractionSessionIdV1, RuntimeSlot>>>,
+    /// Set once this backend has begun to end, and never cleared: from
+    /// then on a connection's end leaves its provider to the next backend.
+    ending: Arc<std::sync::atomic::AtomicBool>,
     configuration: ManagedStructuredRuntimeConfiguration,
     credential_profiles: Arc<ProviderCredentialProfileRegistry<S>>,
     conversation_service: Arc<AgentConversationService<S>>,
@@ -142,6 +145,7 @@ where
     ) -> Self {
         Self {
             slots: Arc::new(Mutex::new(BTreeMap::new())),
+            ending: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             configuration,
             credential_profiles,
             conversation_service,
@@ -746,6 +750,7 @@ where
         handler: tokio::task::JoinHandle<()>,
     ) {
         let slots = Arc::clone(&self.slots);
+        let ending = Arc::clone(&self.ending);
         let configuration = self.configuration.clone();
         let conversation_service = Arc::clone(&self.conversation_service);
         let runtime_registry = Arc::clone(&self.runtime_registry);
@@ -763,9 +768,16 @@ where
             let Some(runtime) = active.take() else {
                 return;
             };
-            let stopped = stop_exact(&configuration, &runtime.descriptor)
-                .await
-                .is_ok();
+            // A connection this backend let go of, or one that ends once
+            // this backend has begun to end, leaves its provider to the next
+            // backend, files and all. Before, the store closing under a
+            // streaming bridge ended it, and this stopped the provider in
+            // the middle of its turn (#2467).
+            let detached = bridge.detached() || ending.load(std::sync::atomic::Ordering::SeqCst);
+            let stopped = !detached
+                && stop_exact(&configuration, &runtime.descriptor)
+                    .await
+                    .is_ok();
             let _ = runtime_registry.retire(&binding.interaction_session_id, &binding.runtime);
             if stopped {
                 cleanup_runtime_files(&runtime.files);
@@ -780,8 +792,62 @@ where
                 slots.remove(&binding.interaction_session_id);
             }
             drop(slots);
-            let _ = conversation_service.invalidate_runtime(&binding).await;
+            if !detached {
+                let _ = conversation_service.invalidate_runtime(&binding).await;
+            }
         });
+    }
+
+    /// Marks this backend as ending, before anything of it stops (#2467).
+    /// From then on a provider's connection that ends doesn't stop the
+    /// provider: the next backend finds it running, or ended, and goes on
+    /// from there. A stop that a person or an operation asks for still
+    /// stops it.
+    pub(crate) fn begin_ending(&self) {
+        self.ending.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Lets go of every attached provider before this backend ends
+    /// (#2467). Each connection that can closes as a backend that goes
+    /// away, all at once, and what reached this backend is stored first;
+    /// the providers run on for the next backend. A runtime that an
+    /// operation holds, or that is still storing at `deadline`, ends with
+    /// the process as before. Each one that leaves messages unstored says
+    /// how many.
+    pub(crate) async fn detach_for_shutdown(&self, deadline: tokio::time::Instant) {
+        let slots: Vec<RuntimeSlot> = self.slots.lock().await.values().cloned().collect();
+        let attached = slots
+            .iter()
+            .filter_map(|slot| {
+                let active = slot.try_lock().ok()?;
+                let runtime = active.as_ref()?;
+                Some((
+                    runtime.binding.interaction_session_id.clone(),
+                    Arc::clone(&runtime.bridge),
+                ))
+            })
+            .collect::<Vec<_>>();
+        let mut detaching = attached
+            .iter()
+            .filter_map(|(_, bridge)| bridge.detach())
+            .collect::<futures_util::stream::FuturesUnordered<_>>();
+        let _ = tokio::time::timeout_at(deadline, async {
+            while futures_util::StreamExt::next(&mut detaching)
+                .await
+                .is_some()
+            {}
+        })
+        .await;
+        drop(detaching);
+        for (session, bridge) in &attached {
+            let unhandled = bridge.unhandled();
+            if unhandled > 0 {
+                eprintln!(
+                    "dure-control-plane: Chat {} ended with {unhandled} incoming messages unstored",
+                    session.as_str(),
+                );
+            }
+        }
     }
 
     async fn rotate_failed_binding(

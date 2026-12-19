@@ -37,7 +37,15 @@ import {
 	PhoneConnectionNotice,
 } from "@/components/settings/PhoneConnectionNotice";
 import { PairingCodePanel, QrPanel } from "@/components/settings/PairingCodePanel";
+import {
+	SentenceWithLink,
+	Step,
+	StepCounter,
+} from "@/components/settings/PairingSteps";
+import { ServerPairStep } from "@/components/settings/ServerPairStep";
+import { ServerPhones } from "@/components/settings/ServerPhones";
 import { usePairingCodeState } from "@/components/settings/usePairingCodeState";
+import { useServerPhones } from "@/components/settings/useServerPhones";
 import { Button } from "@/components/ui/button";
 import {
 	Dialog,
@@ -71,12 +79,13 @@ import {
 	ONE_TIME_CODES_SINCE,
 	type PairingCode,
 	mobilePageBody,
+	momentAfter,
 	momentNow,
 	preferredPairingAddress,
 	type PushServiceLine,
 	pushServiceLine,
-	splitAroundPlaceholder,
 } from "@/lib/settings/mobilePairing";
+import { type PhoneServer, SERVER_PHONES_SINCE } from "@/lib/settings/serverPhones";
 import { cn } from "@/lib/utils";
 
 /**
@@ -94,7 +103,12 @@ interface Offer extends PairingCode {
 	lifetimeMinutes?: number;
 }
 
-export function MobileConnectivityPage() {
+export function MobileConnectivityPage({
+	onShowBackend,
+}: {
+	/** Open one server's row in Settings → Backends. */
+	onShowBackend?: (profileId: string) => void;
+} = {}) {
 	const host = useHubHostState();
 	const [devices, setDevices] = useState<PairedDevice[]>([]);
 	/** 목록을 한 번은 읽었는지. 읽기 전에 마법사를 그리면 등록된 폰이 있는
@@ -118,6 +132,9 @@ export function MobileConnectivityPage() {
 		| undefined
 	>();
 	const [confirmForget, setConfirmForget] = useState(false);
+	/** The server a phone is being paired with, in place of this computer. */
+	const [pairingServer, setPairingServer] = useState<PhoneServer | undefined>();
+	const servers = useServerPhones(SERVER_PHONES_SINCE !== undefined);
 	/** 지금 해지가 도는 기기. 서버들을 ssh 로 도는 동안 화면이 멈춘 것처럼
 	 *  보이면 안 되고, 그 사이 다른 줄이 눌려서도 안 된다. */
 	const [revoking, setRevoking] = useState<string | undefined>();
@@ -205,6 +222,9 @@ export function MobileConnectivityPage() {
 			if (previous && previousOneTime) {
 				const taken = await hubCodeWithdraw(previous);
 				if (taken.outcome === "redeemed") {
+					// Another object, so the page looks for that phone again also
+					// where it had stopped.
+					if (offerRef.current) offerRef.current = { ...offerRef.current, used: true };
 					if (alive.current) setOffer(offerRef.current);
 					return;
 				}
@@ -238,6 +258,7 @@ export function MobileConnectivityPage() {
 				"",
 				oneTime,
 			);
+			const answered = momentNow();
 			const matrix = await mobilePairingQr(made.payload);
 			const left = made.redeemable_for_ms;
 			if (left !== null && !pairing.current) {
@@ -251,7 +272,8 @@ export function MobileConnectivityPage() {
 				matrix,
 				payload: made.payload,
 				...(left !== null && {
-					endsAt: { wallMs: asked.wallMs + left, monoMs: asked.monoMs + left },
+					endsAt: momentAfter(asked, left),
+					takenUntil: momentAfter(answered, left),
 					lifetimeMinutes: Math.round(left / 60_000),
 				}),
 			};
@@ -382,6 +404,22 @@ export function MobileConnectivityPage() {
 		readFailed: readError !== undefined,
 	});
 
+	if (pairingServer)
+		return (
+			<>
+				<PageTitle title={t("settings.mobilePairing.title")} />
+				<ServerPairStep
+					server={pairingServer}
+					readDevices={servers.devices}
+					onClose={() => {
+						servers.expectChange(pairingServer.profileId);
+						setPairingServer(undefined);
+					}}
+					onLeft={servers.read}
+				/>
+			</>
+		);
+
 	return (
 		<>
 			<PageTitle title={t("settings.mobilePairing.title")} desc={t("settings.mobile.subtitle")}>
@@ -477,6 +515,17 @@ export function MobileConnectivityPage() {
 						setOffer(undefined);
 						setStage(undefined);
 					}}
+				/>
+			)}
+			{/* Whatever this computer's own list says: a phone on a server doesn't
+			    depend on it. */}
+			{SERVER_PHONES_SINCE !== undefined && body !== "pair" && body !== "loading" && (
+				<ServerPhones
+					servers={servers}
+					// A code names this computer's own hub, which has to be put right
+					// first: the notice above says how.
+					onPair={body === "notice" ? undefined : setPairingServer}
+					onShowBackend={onShowBackend}
 				/>
 			)}
 			<Dialog
@@ -579,55 +628,6 @@ function ConnectionOffNote({ route }: { route: string }) {
 	return <p className="text-sm text-muted-foreground">{t("settings.mobile.connectionOff")}</p>;
 }
 
-/** 시안의 "1/2" — 단계 수를 세는 줄. */
-function StepCounter({ index, total }: { index: number; total: number }) {
-	return (
-		<span className="text-xs font-medium text-muted-foreground">
-			{t("settings.mobile.step.counter", { index, total })}
-		</span>
-	);
-}
-
-/** 번호가 붙은 한 단계. 원은 24px, 본문은 15/22 — 시안의 값 그대로. */
-function Step({ index, children }: { index: number; children: React.ReactNode }) {
-	return (
-		<li className="flex w-full items-start gap-3.5">
-			<span className="grid size-6 shrink-0 place-items-center rounded-full border border-border text-[12.5px] font-semibold text-foreground shadow-xs">
-				{index}
-			</span>
-			<div className="flex min-w-0 flex-1 flex-col gap-2.5 pt-0.5 text-[15px] leading-[22px] text-foreground">
-				{children}
-			</div>
-		</li>
-	);
-}
-
-/** A quiet sentence with one action where it says `{link}`. */
-function SentenceWithLink({
-	sentence,
-	link,
-	onClick,
-}: {
-	sentence: string;
-	link: string;
-	onClick: () => void;
-}) {
-	const { before, after } = splitAroundPlaceholder(sentence);
-	return (
-		<p className="text-xs text-muted-foreground">
-			{before}
-			<button
-				type="button"
-				onClick={onClick}
-				className="font-medium text-muted-foreground underline underline-offset-4"
-			>
-				{link}
-			</button>
-			{after}
-		</p>
-	);
-}
-
 /** 1/2 — 앱 받기. QR은 고른 플랫폼의 설치 페이지를 나른다. */
 function InstallStep({ onContinue }: { onContinue: () => void }) {
 	const [platform, setPlatform] = useState<MobilePlatform>("ios");
@@ -663,8 +663,8 @@ function InstallStep({ onContinue }: { onContinue: () => void }) {
 					{t("settings.mobile.install.heading")}
 				</h3>
 			</div>
-			<div className="flex items-start gap-10 pt-4">
-				<ol className="flex min-w-0 flex-1 list-none flex-col gap-6">
+			<div className="flex flex-wrap items-start gap-10 pt-4">
+				<ol className="flex min-w-[min(100%,18rem)] flex-1 list-none flex-col gap-6">
 					<Step index={1}>
 						<p>{t("settings.mobile.install.step1")}</p>
 						<div className="flex flex-col gap-2">
@@ -757,12 +757,12 @@ function PairStep({
 				</h3>
 				<p className="text-sm text-muted-foreground">{t("settings.mobile.pair.desc")}</p>
 			</div>
-			<div className="flex items-start gap-10 pt-4">
+			<div className="flex flex-wrap items-start gap-10 pt-4">
 				{/* Once a phone has used the code the steps are behind the person, and
 				    asking for another kind of code would remove that phone. */}
 				<ol
 					className={cn(
-						"flex min-w-0 flex-1 list-none flex-col gap-6",
+						"flex min-w-[min(100%,18rem)] flex-1 list-none flex-col gap-6",
 						taken && "opacity-50",
 					)}
 				>

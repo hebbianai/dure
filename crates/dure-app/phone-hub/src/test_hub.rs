@@ -116,7 +116,12 @@ impl TestHub {
 
     /// Remove the paired phone, as the person does on this computer.
     pub fn remove_phone(&self) {
-        assert!(self.registry.revoke(&self.phone.device_id).unwrap());
+        assert!(
+            self.registry
+                .revoke(&self.phone.device_id)
+                .unwrap()
+                .is_some()
+        );
     }
 
     /// Rename the device list aside, as the backend does to the app's copy

@@ -1,8 +1,15 @@
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import {
+	useCallback,
+	useEffect,
+	useMemo,
+	useState,
+	useSyncExternalStore,
+} from "react";
 import type { StructuredAgentRuntimeProjectionGenerationV1 } from "@/lib/agents/agentRuntimeProjectionRecovery";
 import type { AgentChatDraftIdentity } from "@/lib/agents/chat/agentChatDraftStoreSlice";
 import type { AgentChatSessionController } from "@/lib/agents/chat/agentChatSessionController";
 import { acquireAgentChatSession } from "@/lib/agents/chat/agentChatSessionRuntime";
+import type { AgentChatLiveText } from "@/lib/agents/chat/agentChatSessionView";
 import type { AgentGoalUpdateV1 } from "@/lib/agents/chat/agentConversationContract";
 import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
 import { publishConversationTitle } from "@/lib/agents/chat/conversationPresentationState";
@@ -19,7 +26,11 @@ const DETACHED = {
 	loadingOlder: false,
 	queuedMessages: [],
 } as const;
+const NO_LIVE_TEXT: ReturnType<AgentChatLiveText["read"]> = [];
 
+/** A Chat Agent's shared session. Its component draws again when the session
+ * changes, but not for each word of a running answer: `liveText` is for the
+ * transcript to follow by itself. */
 export function useAgentChatSession(
 	agentId: string,
 	profile: AgentStructuredInteractionProfileV1,
@@ -70,8 +81,15 @@ export function useAgentChatSession(
 		[controller],
 	);
 	const getSnapshot = useCallback(
-		() => controller?.getSnapshot() ?? DETACHED,
+		() => controller?.getSettledSnapshot() ?? DETACHED,
 		[controller],
+	);
+	const liveText = useMemo<AgentChatLiveText>(
+		() => ({
+			subscribe,
+			read: () => controller?.getSnapshot().page?.liveText ?? NO_LIVE_TEXT,
+		}),
+		[controller, subscribe],
 	);
 	const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 
@@ -84,6 +102,7 @@ export function useAgentChatSession(
 
 	return {
 		...snapshot,
+		liveText,
 		draftIdentity: {
 			agentId,
 			backendProfileId: profile.backendProfileId,

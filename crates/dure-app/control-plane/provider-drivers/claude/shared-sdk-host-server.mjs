@@ -328,6 +328,17 @@ export async function startSharedClaudeSdkHostServer(configuration) {
 				socket.destroy();
 			}
 		});
+		// A controller that goes away with frames it hasn't read, as a backend
+		// that crashes or is killed while a turn streams, resets the connection
+		// instead of closing it, and a write to it then fails as well. Either is
+		// a detach like any other: Node emits 'close' after 'error', and 'close'
+		// lets the controller go, once. Without this listener the error ended
+		// the Host and every Query it ran (#2467).
+		socket.on("error", (error) => {
+			process.stderr.write(
+				`${new Date().toISOString()} dure-claude-sdk-host: controller connection ${error?.code ?? "failed"} ${error?.syscall ?? ""}\n`,
+			);
+		});
 		socket.on("close", () => {
 			unsubscribe?.();
 			connection?.detach();
@@ -346,8 +357,19 @@ export async function startSharedClaudeSdkHostServer(configuration) {
 	});
 	server.listen(endpoint);
 	await new Promise((resolve, reject) => {
-		server.once("listening", resolve);
+		server.once("listening", () => {
+			server.off("error", reject);
+			resolve();
+		});
 		server.once("error", reject);
+	});
+	// Once it listens, Node reports a failed accept as the server's 'error'.
+	// Recent libuv rarely does on Unix, but one must cost that connection
+	// only, not every Query the Host runs.
+	server.on("error", (error) => {
+		process.stderr.write(
+			`${new Date().toISOString()} dure-claude-sdk-host: accept ${error?.code ?? "failed"}\n`,
+		);
 	});
 	fs.chmodSync(endpoint, 0o600);
 
