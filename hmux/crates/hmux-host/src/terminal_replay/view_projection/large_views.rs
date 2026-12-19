@@ -3,6 +3,7 @@
 
 use std::fmt::Write as _;
 
+use terminal_core_ghostty::PROJECTED_LINK_BYTES;
 use terminal_state_protocol::{
     MAX_TABLE_ENTRIES, MAX_VIEWPORT_FRAME_BYTES, ProtocolError, TerminalStateRecord, ViewportFrame,
     encode_record, terminal_state_record,
@@ -173,7 +174,7 @@ fn a_screen_with_a_different_long_link_in_every_cell_keeps_all_its_text() {
     assert!(shown.iter().all(|text| *text == "x"));
     let links = &frame.tables.as_ref().unwrap().hyperlinks;
     assert!(!links.is_empty(), "the first links still work");
-    assert!(links.iter().map(|link| link.uri.len()).sum::<usize>() <= 512 * 1024);
+    assert!(links.iter().map(|link| link.uri.len()).sum::<usize>() <= PROJECTED_LINK_BYTES);
     assert!(memory < CAPTURE_BYTES / 4, "{memory}");
     assert!(sent_bytes(&record) < MAX_VIEWPORT_FRAME_BYTES);
 }
