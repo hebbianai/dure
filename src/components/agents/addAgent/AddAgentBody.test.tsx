@@ -2301,7 +2301,12 @@ describe("고급 · 자격 증명", () => {
 	});
 
 	// #2658: the active login's file is there, but its provider refused it.
-	it("never preselects an account this computer's backend found signed out", async () => {
+	it("shows, in every mode, that it skips an account this computer's backend found signed out", async () => {
+		// Basic mode with one Claude account shows no Advanced section otherwise.
+		useStore.setState((state) => ({
+			uiPrefs: { ...state.uiPrefs, interfaceMode: "basic" as const },
+			accounts: [claudePersonal, codexWork],
+		}));
 		const local = invokeMock.getMockImplementation()!;
 		invokeMock.mockImplementation(async (command, arguments_) => {
 			const request = (arguments_ ?? {}) as {
@@ -2343,11 +2348,9 @@ describe("고급 · 자격 증명", () => {
 			};
 		});
 		renderBody();
-		fireEvent.click(await screen.findByRole("button", { name: /고급/ }));
-		const credential = screen.getByRole("combobox", { name: "자격 증명" });
-		await waitFor(() =>
-			expect(credential.textContent).toBe(t("agents.account.defaultCli")),
-		);
+		const credential = await screen.findByRole("combobox", { name: "자격 증명" });
+		expect(screen.getByRole("button", { name: /고급/ }).getAttribute("aria-expanded")).toBe("true");
+		expect(credential.textContent).toBe(t("agents.account.defaultCli"));
 		openSelect(credential);
 		expect(
 			screen.getByRole("option", { name: new RegExp(claudePersonal.name) }).textContent,

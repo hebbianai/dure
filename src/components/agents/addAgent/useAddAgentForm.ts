@@ -105,7 +105,9 @@ export function useAddAgentForm(
     setAccountId(id);
     setAccountChosen(true);
   }, []);
-  const [advancedOpen, setAdvancedOpen] = useState(false);
+  // Until the person opens or closes Advanced, it is open only when the
+  // account the dialog would use was skipped as signed out (below).
+  const [advancedChoice, setAdvancedOpen] = useState<boolean | null>(null);
   const [worktreeRoot, setWorktreeRoot] = useState<WorktreeRoot>(DEFAULT_WORKTREE_ROOT);
   const [permission, setPermission] = useState<AgentPermission>("inherit");
   const choosePermission = useCallback((next: AgentPermission) => {
@@ -210,6 +212,9 @@ export function useAddAgentForm(
     (accountChosen || offeredAccount.reading?.signedIn !== false)
       ? offeredAccount.id
       : null;
+  // The skipped account and the login used instead are shown in every mode.
+  const accountSkipped = !!offeredAccount && accountId === null;
+  const advancedOpen = advancedChoice ?? accountSkipped;
   const credentialOptions = useMemo(
     () =>
       credentialAccounts?.map((account) => ({
@@ -371,6 +376,8 @@ export function useAddAgentForm(
     credentialOptions,
     selectedAccount,
     hostLoginsNote,
+    /** The account the dialog would use was skipped as signed out. */
+    accountSkipped,
     advancedOpen,
     setAdvancedOpen,
     worktreeRoot,
