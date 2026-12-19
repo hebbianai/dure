@@ -1,10 +1,13 @@
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
-import { agentRanLogins, onThisComputer, registeredAccountNames } from "./recovery-accounts.mjs";
+import { agentRanLogins, onThisComputer, ownConversationFolders, registeredAccountNames } from "./recovery-accounts.mjs";
 
 /** Credential profiles registered on one backend: the exact handles runtime
  * switches and Runs launch with, each with the names `dure accounts list`
  * shows for it. `agentRan` says whether Dure ran an Agent on the profile's
- * login, absent from a backend that does not say. Returns null for an invalid
+ * login, absent from a backend that does not say; `keptFolder` is where an
+ * account that has conversations of its own keeps them once a switch makes it
+ * share them, null for one that needs no change, and absent from a backend
+ * that does not say. Returns null for an invalid
  * response so callers refuse instead of guessing a generation. */
 export async function readRegisteredAccountProfiles({ providerId, backend, requestBackend }) {
   const { result } = await requestBackend(backend.profile, {
@@ -19,9 +22,11 @@ export async function readRegisteredAccountProfiles({ providerId, backend, reque
   }
   const namesOf = registeredAccountNames({ providerId, result, local: onThisComputer(backend.profile) });
   const agentRan = agentRanLogins(result, providerId);
+  const keptFolders = ownConversationFolders(result, providerId);
   return profiles.map(({ referenceId, credentialGeneration }) => ({ referenceId, credentialGeneration,
     ...namesOf({ referenceId, credentialGeneration }),
-    ...(agentRan ? { agentRan: agentRan.has(credentialGeneration) } : {}) }));
+    ...(agentRan ? { agentRan: agentRan.has(credentialGeneration) } : {}),
+    ...(keptFolders ? keptFolders.get(credentialGeneration) ?? { keptFolder: null } : {}) }));
 }
 
 /** The one login an account ID or name selects, as its profile. An exact ID

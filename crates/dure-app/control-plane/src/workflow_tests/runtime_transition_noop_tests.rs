@@ -13,6 +13,7 @@ async fn unchanged_request_replay_cannot_retarget_after_credential_or_profile_ch
             expected_operation_id: None,
             source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
             only_if_ended: false,
+            share_conversations: false,
             target_execution_profile: None,
             target_launch_selection: None,
         };
