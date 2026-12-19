@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import type { AccountProfile } from "@/types";
-import { resolveCliRunAccount } from "./cliRunAccount";
+import { cliRunAccountAnswers, resolveCliRunAccount } from "./cliRunAccount";
 
 function fixture() {
 	const accounts = ["work", "personal"].map(
@@ -125,4 +125,33 @@ describe("CLI Run account selection", () => {
 			).executionProfile,
 		).toMatchObject({ reference_id: "work" });
 	});
+});
+
+it("hands native code the same account decisions with no secrets or cached generations", () => {
+	const { state } = fixture();
+	state.activeAccounts.claude = "removed";
+	state.accounts[1].dir = "/profiles/untrusted";
+	const answers = cliRunAccountAnswers(state);
+	const { active, named, missing } = answers.providers.claude;
+	expect(active).toMatchObject({
+		kind: "refuse",
+		message: expect.stringContaining("removed"),
+	});
+	expect(named.default).toEqual({ kind: "default" });
+	expect(named.work).toEqual({
+		kind: "register",
+		registration: {
+			providerId: "claude",
+			referenceId: "work",
+			profileDirectoryName: "claude-work",
+		},
+	});
+	expect(named.personal).toMatchObject({ kind: "refuse" });
+	expect(missing).toMatchObject({
+		kind: "refuse",
+		message: expect.stringContaining("work, personal"),
+	});
+	expect(answers.extension.active).toEqual({ kind: "default" });
+	expect(answers.extension.missing).toMatchObject({ kind: "refuse" });
+	expect(JSON.stringify(answers)).not.toContain("/profiles/");
 });
