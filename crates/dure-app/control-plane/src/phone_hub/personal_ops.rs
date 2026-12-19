@@ -312,7 +312,10 @@ async fn present(
 }
 
 /// Whether this backend runs the agent it names so.
-async fn here(state: &ServiceState, agent: &AgentRef) -> Result<bool, BackendDispatchError> {
+pub(super) async fn here(
+    state: &ServiceState,
+    agent: &AgentRef,
+) -> Result<bool, BackendDispatchError> {
     let Ok(agent_id) = AgentIdV1::new(agent.as_str()) else {
         return Ok(false);
     };

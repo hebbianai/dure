@@ -10,10 +10,11 @@ use std::collections::BTreeSet;
 
 use dure_team::conversation::DeliveryState;
 use dure_team::home::{
-    HomeChange, InboxItem, Moved, Observed, Receipt, Released, observe, receive,
+    HomeChange, HomeFacts, InboxItem, Moved, Observed, Receipt, Released, Turn, TurnCause,
+    observe, receive,
 };
 use dure_team::host::{Command, Dispatch, HostFacts, Served, Settlement, dispatch, serve_command};
-use dure_team::id::{AgentRef, DeliveryId, HomeId, PrincipalId};
+use dure_team::id::{AgentRef, DeliveryId, HomeId, PrincipalId, TurnId};
 
 use super::{Home, Opened, PersonalError, local_caller, refused_as_unavailable};
 
@@ -37,6 +38,19 @@ pub(crate) struct Planned {
     pub(crate) inbox: Vec<Mention>,
     at_home: Vec<HomeChange>,
     settled: Vec<(DeliveryId, Settlement)>,
+}
+
+/// One reading of an agent's turns, as its runtime gives it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum Reading {
+    /// A turn runs, or waits for its person's answer: the turn its runtime
+    /// names so.
+    Working(TurnId),
+    /// No turn runs. `ran` names a turn that finished since the last
+    /// reading, or that may have, as after a restart: nothing saw it run.
+    Waiting { ran: Option<TurnId> },
+    /// Its process is gone, or it was stopped or removed.
+    Exited,
 }
 
 impl Planned {
@@ -117,6 +131,7 @@ impl Opened {
                 person: &person,
                 home: &home,
                 present: &present,
+                moved: None,
             };
             let (settlement, at_home) = match receive(&at, &deliver) {
                 Receipt::Taken { inbox, changes } => {
@@ -163,30 +178,60 @@ impl Opened {
     /// agents in `present`: what that releases to its inbox, what it lets go
     /// of, and what the host hears of either, planned to be kept once the
     /// released is handed on.
+    ///
+    /// An agent whose inbox had something that claimed its next turn, and
+    /// that finished a turn nobody saw run, read it in that turn: the turn
+    /// ran and ended.
     pub(crate) async fn plan_turn(
         &self,
         home: &HomeId,
         agent: AgentRef,
-        observed: Observed,
+        reading: Reading,
         present: BTreeSet<AgentRef>,
     ) -> Result<Planned, PersonalError> {
         let (organization, person, home) =
             (self.organization.clone(), self.person.clone(), home.clone());
         let planned = self.store.serve_home(move |host, records, _| {
-            let at = Home {
+            let mut at = Home {
                 facts: host.facts,
                 records,
                 organization: &organization,
                 person: &person,
                 home: &home,
                 present: &present,
+                moved: None,
+            };
+            let running = |turn| Observed::Running {
+                turn,
+                // Nothing here tells the person's own input from the rest.
+                cause: TurnCause::Unattributed,
             };
             let Moved {
                 changes,
                 inbox,
                 settled,
                 ..
-            } = observe(&at, &agent, &observed);
+            } = match reading {
+                Reading::Working(turn) => observe(&at, &agent, &running(turn)),
+                Reading::Exited => observe(&at, &agent, &Observed::Exited),
+                Reading::Waiting { ran: Some(turn) }
+                    if matches!(at.turn(&agent), Turn::Claimed { .. }) =>
+                {
+                    let mut moved = observe(&at, &agent, &running(turn));
+                    at.moved = moved.changes.iter().rev().find_map(|change| match change {
+                        HomeChange::SetTurn { agent: set, turn } if set == &agent => {
+                            Some((set.clone(), turn.clone()))
+                        }
+                        _ => None,
+                    });
+                    let ended = observe(&at, &agent, &Observed::Waiting);
+                    moved.changes.extend(ended.changes);
+                    moved.inbox.extend(ended.inbox);
+                    moved.settled.extend(ended.settled);
+                    moved
+                }
+                Reading::Waiting { .. } => observe(&at, &agent, &Observed::Waiting),
+            };
             let inbox = inbox
                 .into_iter()
                 .filter_map(|released| match released {

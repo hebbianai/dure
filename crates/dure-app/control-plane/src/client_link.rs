@@ -110,7 +110,7 @@ pub(crate) use introduce::{CLIENT, INTRODUCE, RECORD_RUN, RUNS};
 #[cfg(test)]
 pub(crate) use link::{Boxed, LinkFailure, LinkPhase, RemoteOutbox};
 pub(crate) use link::{LinkTiming, Links, RemoteOutboxes, SshOutboxes, keep as keep_links};
-pub(crate) use message::framed_by_a_link;
+pub(crate) use message::{framed_by_a_link, quote};
 #[cfg(test)]
 pub(crate) use message::{EntryKey, Kind, frame, remote_sender};
 use reach::{Reached, profile_in, profile_now};

@@ -34,7 +34,7 @@ use dure_team_sqlite::{HomeRecords, Ports, StoreError, Stored, TeamStore};
 
 mod route;
 
-pub(crate) use route::{Mention, Planned};
+pub(crate) use route::{Mention, Planned, Reading};
 
 use super::cursor::{CursorKey, SealedCursors};
 use super::home::{Audited, NotKept, TeamHome};
@@ -54,6 +54,9 @@ pub(crate) struct PersonalWorkspace {
     /// What wakes its watchers: it rises each time the workspace logs
     /// something, whoever asked for it.
     wake: Arc<Wake>,
+    /// What wakes its route ([`crate::phone_hub::personal_route`]): a
+    /// delivery it made, its switch, and its closing.
+    route: Arc<tokio::sync::Notify>,
     /// One step at a time: opening, founding, turning off and closing.
     state: tokio::sync::Mutex<Kept>,
 }
@@ -133,6 +136,7 @@ impl PersonalWorkspace {
             home,
             clock,
             wake: Arc::default(),
+            route: Arc::default(),
             state: tokio::sync::Mutex::new(if on { Kept::On(None) } else { Kept::Off }),
         }
     }
@@ -148,8 +152,15 @@ impl PersonalWorkspace {
         matches!(*self.state.lock().await, Kept::Off)
     }
 
+    /// What wakes its route: something for it to give an agent, or its
+    /// switch or hosting changed.
+    pub(crate) fn route_wake(&self) -> Arc<tokio::sync::Notify> {
+        Arc::clone(&self.route)
+    }
+
     /// Turns it on or off. Off lets go of its file; what it holds stays.
     pub(crate) async fn set(&self, on: bool) {
+        self.route.notify_one();
         let mut state = self.state.lock().await;
         match (&mut *state, on) {
             (Kept::Closed, _) | (Kept::On(_), true) | (Kept::Off, false) => {}
@@ -168,6 +179,7 @@ impl PersonalWorkspace {
         if let Kept::On(opened) = std::mem::replace(&mut *state, Kept::Closed) {
             close(opened).await;
         }
+        self.route.notify_one();
     }
 
     /// The workspace, open: opened now if it was not, and founded if this
@@ -287,7 +299,8 @@ impl PersonalWorkspace {
     /// no route. Its watch cursors are sealed with a key of its own place,
     /// made when it is first opened: nothing is written for a person who
     /// never turns it on. Whatever it logs wakes whoever watches, from this
-    /// computer: its windows ([`Opened::watch`]).
+    /// computer: its windows ([`Opened::watch`]). A delivery it makes wakes
+    /// its route.
     fn ports(&self) -> Ports {
         let cursors = self.home.cursor_key().map_or_else(
             |error| {
@@ -296,14 +309,20 @@ impl PersonalWorkspace {
             },
             |key| CursorKey::of(&key),
         );
-        let wake = Arc::clone(&self.wake);
+        let (wake, route) = (Arc::clone(&self.wake), Arc::clone(&self.route));
         let stored = move |stored: Stored| {
-            if stored
-                .changes
+            let changes = &stored.changes;
+            if changes
                 .iter()
                 .any(|change| matches!(change, Change::Log { .. }))
             {
                 wake.rise();
+            }
+            if changes
+                .iter()
+                .any(|change| matches!(change, Change::AddDelivery(_)))
+            {
+                route.notify_one();
             }
         };
         Ports {
@@ -407,6 +426,7 @@ impl Opened {
                         person: &person,
                         home: &home,
                         present: &present,
+                        moved: None,
                     };
                     match act(&at_home, agent, &organization) {
                         Ok(acting) => Some(acting),
@@ -570,6 +590,7 @@ impl Opened {
                 person: &person,
                 home: &home,
                 present: &present,
+                moved: None,
             };
             let read = Served {
                 answer: Ok(read(&home)),
@@ -621,6 +642,9 @@ struct Home<'a> {
     person: &'a PrincipalId,
     home: &'a HomeId,
     present: &'a BTreeSet<AgentRef>,
+    /// Where one agent is between turns once a reading moved it, before
+    /// that is kept: its record says otherwise until then.
+    moved: Option<(AgentRef, Turn)>,
 }
 
 impl HomeFacts for Home<'_> {
@@ -663,7 +687,10 @@ impl HomeFacts for Home<'_> {
     }
 
     fn turn(&self, agent: &AgentRef) -> Turn {
-        self.records.turn(agent)
+        match &self.moved {
+            Some((moved, turn)) if moved == agent => turn.clone(),
+            _ => self.records.turn(agent),
+        }
     }
 
     fn held(&self, agent: &AgentRef) -> Vec<Held> {

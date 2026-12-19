@@ -71,6 +71,7 @@ mod local_box;
 mod mutes;
 pub(crate) mod notices;
 pub(crate) mod personal_ops;
+pub(crate) mod personal_route;
 mod reads;
 mod recorded_conversations;
 mod recovery;
@@ -1307,6 +1308,10 @@ impl PhoneHubService {
             &lock,
             team::system_clock(),
             self.switch.personal(&lock),
+        ));
+        tokio::spawn(personal_route::follow(
+            Weak::clone(&backend),
+            Arc::clone(&personal),
         ));
         let screen = ScreenHost::new(
             self.runtime_root.clone(),
