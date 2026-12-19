@@ -12,7 +12,20 @@
     {"hooks": [{"type": "command", "command": "mine", "later": 1}]},
     {"hooks": [{"type": "prompt", "prompt": "x"}]},
     {"hooks": [{"type": "agent"}]},
-    {"hooks": [{"type": "command", "command": "mine", "statusMessage": "x"}]}
+    {"hooks": [{"type": "command", "command": "mine", "statusMessage": "x"}]},
+    {"hooks": [{"type": "command", "command": "mine", "commandWindows": "x"}]},
+    {"hooks": [{"type": "command", "command": "mine", "commandWindows": ""}]},
+    {"hooks": [{"type": "command", "command": "mine", "additionalContextLimit": 5}]},
+    {"hooks": [{"type": "command", "command": "mine", "additionalContextLimit": 0}]},
+    {"hooks": [{"type": "command", "command": "mine", "includeWorkspaceRoots": true}]},
+    {"hooks": [{"type": "command", "command": "mine", "includeWorkspaceRoots": false}]},
+    {"hooks": [{"type": "command", "command": "mine", "async": false}]},
+    {"hooks": [{"type": "command", "command": "mine", "statusMessage": ""}]},
+    {"hooks": [{"type": "command", "command": "mine", "timeout": 4294967296}]},
+    {"hooks": [{"type": "command", "command": "mine", "timeout": 9007199254740992}]},
+    {"matcher": "", "hooks": [{"type": "command", "command": "mine"}]},
+    {"matcher": "*", "hooks": [{"type": "command", "command": "mine"}]},
+    {"hooks": [{"type": "command", "command": "mine"}, {"type": "command", "command": "mine2"}]}
   ],
   "refused": [
     5,
@@ -23,6 +36,12 @@
     {"hooks": [{"type": "later", "command": "mine"}]},
     {"hooks": [{"type": "command"}]},
     {"hooks": [{"type": "command", "command": "mine", "timeout": "5"}]},
-    {"hooks": [{"type": "command", "command": "mine", "timeout": -1}]}
+    {"hooks": [{"type": "command", "command": "mine", "timeout": -1}]},
+    {"hooks": [{"type": "command", "command": "mine", "commandWindows": 5}]},
+    {"hooks": [{"type": "command", "command": "mine", "additionalContextLimit": "5"}]},
+    {"hooks": [{"type": "command", "command": "mine", "includeWorkspaceRoots": "true"}]},
+    {"hooks": [{"type": "command", "command": "mine", "async": "true"}]},
+    {"hooks": [{"type": "command", "command": "mine", "statusMessage": 5}]},
+    {"hooks": [{"type": "command", "command": "mine", "timeout": 1.5}]}
   ]
 }

@@ -86,6 +86,7 @@ use fs2::FileExt;
 use hmux_runtime_contract::ProviderStateEnvironment;
 use kept_settings::{SettingsFile, SettingsKeeper};
 use overlay_topology::{SharedEntries, SharedEntry};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, Write};
@@ -1713,7 +1714,8 @@ fn refresh_spawn_files(
     fault: &mut FaultInjection,
 ) -> Result<(), WriteFailure> {
     let mut transaction = OverlayTransaction::default();
-    let hooks_before = json_settings(&account_directory.join(CODEX_HOOKS_FILE));
+    // What `hooks.json` has before this launch, and after.
+    let codex_hooks = RefCell::new(None);
     let mut keeper = SettingsKeeper::open(
         policy.settings_files,
         account_directory,
@@ -1744,9 +1746,19 @@ fn refresh_spawn_files(
                 )?;
             } else if is_merged {
                 let paths = [source, own];
-                sync_merged_settings(name, paths, &mut transaction, &mut keeper, fault, |_, _| {
-                    None
-                })?;
+                sync_merged_settings(
+                    name,
+                    paths,
+                    &mut transaction,
+                    &mut keeper,
+                    fault,
+                    |source, current| {
+                        if *name == "hooks.json" {
+                            codex_hooks.replace(Some([current.to_vec(), source.to_vec()]));
+                        }
+                        None
+                    },
+                )?;
                 continue;
             }
             let destination = account_directory.join(name);
@@ -1758,7 +1770,7 @@ fn refresh_spawn_files(
                 home,
                 account_directory,
                 codex_notify_script,
-                hooks_before.as_ref(),
+                codex_hooks.take(),
                 &mut transaction,
                 &mut keeper,
                 fault,
@@ -1827,21 +1839,13 @@ fn codex_trust_rekey_pairs(home: &Path, account_directory: &Path) -> Vec<(String
         .collect()
 }
 
-const CODEX_HOOKS_FILE: &str = "hooks.json";
-
-/// A JSON settings file that can be read.
-fn json_settings(path: &Path) -> Option<serde_json::Value> {
-    let (content, _) = read_settings_file(path).ok()??;
-    serde_json::from_slice(&content).ok()
-}
-
 /// Compose once under the existing profile lock and rollback transaction, after
-/// `hooks.json`, which is `hooks_before` until then.
+/// `hooks.json`, when that had `hooks` before and has them now.
 fn sync_codex_overlay_config(
     home: &Path,
     account_directory: &Path,
     notify_script: Option<&str>,
-    hooks_before: Option<&serde_json::Value>,
+    hooks: Option<[Vec<u8>; 2]>,
     transaction: &mut OverlayTransaction,
     keeper: &mut SettingsKeeper,
     fault: &mut FaultInjection,
@@ -1849,7 +1853,6 @@ fn sync_codex_overlay_config(
     let name = "config.toml";
     let paths = [home.join(".codex").join(name), account_directory.join(name)];
     let rekey_pairs = codex_trust_rekey_pairs(home, account_directory);
-    let hooks_now = json_settings(&account_directory.join(CODEX_HOOKS_FILE));
     sync_merged_settings(
         name,
         paths,
@@ -1866,14 +1869,16 @@ fn sync_codex_overlay_config(
                 .and_then(|hooks| hooks.get("state"))
                 .and_then(toml::Value::as_table);
             let source = std::str::from_utf8(source).ok()?;
-            let merged = toml::from_str::<toml::Table>(source).ok();
+            let hooks = hooks.as_ref();
+            let hooks = hooks.map(|[before, after]| [before.as_slice(), after.as_slice()]);
             let rewritten: Vec<_> = rekey_pairs
                 .iter()
                 .map(|prefixes| {
-                    if prefixes.1.ends_with(&format!("/{CODEX_HOOKS_FILE}:")) {
-                        Rewritten::new(prefixes, hooks_before, hooks_now.as_ref())
+                    if prefixes.1.ends_with("/hooks.json:") {
+                        Rewritten::new::<serde_json::Value>(prefixes, hooks)
                     } else {
-                        Rewritten::new(prefixes, local.as_ref(), merged.as_ref())
+                        let both = Some([current, source.as_bytes()]);
+                        Rewritten::new::<toml::Value>(prefixes, both)
                     }
                 })
                 .collect();

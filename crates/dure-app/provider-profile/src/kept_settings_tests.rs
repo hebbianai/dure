@@ -458,8 +458,8 @@ fn an_empty_settings_file_of_the_home_has_no_settings() {
     assert_eq!(launched, serde_json::json!({"language": "mine"}));
 }
 
-/// Hooks follow the home, and what was set in the account is kept. What Codex
-/// saves about hooks stays in the account.
+/// A hook that decides for a person is the home's, and one set in the account
+/// is kept. What Codex saves about hooks stays in the account.
 #[test]
 fn hooks_set_in_the_account_go_and_are_kept() {
     for (name, home, own) in [
