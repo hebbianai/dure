@@ -6,7 +6,7 @@ import {
 	parseManagedRunProjectionInput,
 } from "@/lib/cli/managedRunPresentationModel";
 import { sameHmuxManagedGeneration } from "@/lib/hmux/identity/hmuxManagedGeneration";
-import { readNativeRunLaunch } from "@/lib/ipc/dureSessionAgents";
+import { readNativeRunLaunch } from "@/lib/ipc/dureNativeRunLaunch";
 import { useStore } from "@/store";
 
 /** The native broker can retire a request before the main window receives

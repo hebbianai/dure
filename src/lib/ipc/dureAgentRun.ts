@@ -1085,11 +1085,11 @@ export function canonicalAddAgentRunIdempotencyKey(actionId: string): string {
 	return `add-agent:${actionId}`;
 }
 
-export function createDureAgentRunTransport(options?: {
-	invokeCommand?: DureBackendInvoke;
-}): DureAgentRunTransport {
-	const backendRequest = createDureBackendRequester({
-		invokeCommand: options?.invokeCommand,
+export { invalidReceipt as invalidRunReceipt };
+
+export function createRunRequester(invokeCommand?: DureBackendInvoke) {
+	return createDureBackendRequester({
+		invokeCommand,
 		invalidResponseCode: "agent_run_response_invalid",
 		invalidResponseMessage: t("ipc.dureRun.invalidResponse"),
 		backendChangedCode: "agent_run_backend_changed",
@@ -1097,6 +1097,12 @@ export function createDureAgentRunTransport(options?: {
 		requestFailedCode: "agent_run_transport_failed",
 		requestFailedMessage: t("ipc.dureRun.requestFailed"),
 	});
+}
+
+export function createDureAgentRunTransport(options?: {
+	invokeCommand?: DureBackendInvoke;
+}): DureAgentRunTransport {
+	const backendRequest = createRunRequester(options?.invokeCommand);
 
 	return {
 		async run(request, routeAuthority) {

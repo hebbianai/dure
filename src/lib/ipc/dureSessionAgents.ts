@@ -2,10 +2,6 @@
 // Run that started one. The app asks when Hmux names a session that its own
 // Agent list does not have (#2385). Identity only: the Host stays the authority
 // on whether the session lives.
-import { validWorktree } from "../../../cli/lib/contracts/agent-spawn-worktree.mjs";
-import { nativeRunEvidence, runWorktreeEvidence } from "./dureAgentRun";
-import type { ParsedWorktree } from "./dureAgentRunWorktree";
-import type { DureBackendRouteAuthorityV1 } from "./dureBackendRoute";
 import { isDureDomainIdV1 } from "../../../cli/lib/contracts/protocol-identity.mjs";
 import {
 	createDureBackendRequester,
@@ -14,9 +10,9 @@ import {
 import { t } from "@/lib/i18n";
 import { asRecord } from "@/lib/payloadGuards";
 
-const requester = (profileId = "local") =>
+const requester = () =>
 	createDureBackendRequester({
-		profileId,
+		profileId: "local",
 		invalidResponseCode: "session_agents_response_invalid",
 		invalidResponseMessage: "ipc.dureRun.invalidResponse",
 		backendChangedCode: "session_agents_backend_changed",
@@ -75,63 +71,5 @@ export async function readAgentRun(
 		operationId,
 		name,
 		...(typeof sessionId === "string" ? { sessionId } : {}),
-	};
-}
-
-/** Read only the launch facts the current runtime cannot supply, on the
- * same backend generation that reported the Agent. */
-export async function readNativeRunLaunch(
-	authority: DureBackendRouteAuthorityV1,
-	agentId: string,
-	operationId: string,
-) {
-	const { result } = await requester(authority.profileId)(
-		"agent_spawn.status",
-		{ schemaVersion: 1, operationId },
-		{ kind: "exact", authority },
-	);
-	const receipt = asRecord(result.receipt);
-	const plan = asRecord(receipt?.plan);
-	const request = asRecord(plan?.request);
-	const launch = asRecord(plan?.launch);
-	const completed = receipt?.completed;
-	const target = asRecord(plan?.authority);
-	if (
-		result.schemaVersion !== 1 ||
-		receipt?.schemaVersion !== 1 ||
-		receipt.operationId !== operationId ||
-		plan?.operationId !== operationId ||
-		plan.agentId !== agentId ||
-		!isDureDomainIdV1(plan.workspaceId) ||
-		target?.backendId !== authority.backend.id ||
-		launch?.interactionProfile !== "native_cli" ||
-		!isDureDomainIdV1(launch.sessionId) ||
-		!Array.isArray(completed) ||
-		!request ||
-		!isDureDomainIdV1(request.providerId) ||
-		!validWorktree(request.worktree)
-	)
-		throw invalidResponse();
-	const identity = {
-		operationId,
-		workspaceId: plan.workspaceId,
-		providerId: request.providerId,
-	};
-	return {
-		...identity,
-		agentId,
-		agentName: request.agentName,
-		projectId: target.projectId,
-		...nativeRunEvidence(completed, identity, launch.sessionId),
-		parent: request.parentAgent ?? request.parent ?? undefined,
-		startedAtMs: receipt.createdAtMs,
-		worktree: runWorktreeEvidence(
-			completed,
-			{
-				workspaceId: plan.workspaceId,
-				worktree: request.worktree as ParsedWorktree,
-			},
-			receipt.checkoutRegistration,
-		),
 	};
 }
