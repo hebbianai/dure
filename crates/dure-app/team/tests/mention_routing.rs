@@ -128,7 +128,7 @@ fn a_mention_names_only_those_who_can_read_the_conversation() {
 }
 
 #[test]
-fn a_reply_in_a_thread_an_agent_started_reaches_that_agent_unnamed() {
+fn a_persons_reply_in_a_thread_an_agent_started_reaches_that_agent_unnamed() {
     let Design {
         mut world, lead, ..
     } = design();
@@ -158,6 +158,26 @@ fn a_reply_in_a_thread_an_agent_started_reaches_that_agent_unnamed() {
         .as_agent(&agent("lead"), &answer, NOW)
         .expect("the lead answers");
     assert_eq!(deliveries(&world).len(), 1);
+
+    // Another agent's reply there reaches the lead only by its name.
+    let unnamed = world.message("design", Some(root), "looks green to me", &[]);
+    world
+        .link("prn-mina")
+        .as_agent(&agent("reviewer"), &unnamed, NOW)
+        .expect("the reviewer answers");
+    assert_eq!(deliveries(&world).len(), 1);
+    let named = world.message("design", Some(root), "lead, one more", &[&lead]);
+    let Ok(Reply::Posted { seq: named, .. }) =
+        world
+            .link("prn-mina")
+            .as_agent(&agent("reviewer"), &named, NOW)
+    else {
+        panic!("the reviewer names the lead");
+    };
+    assert_eq!(
+        deliveries(&world).last(),
+        Some(&("lead".to_string(), named, DeliveryState::Pending))
+    );
 }
 
 #[test]
