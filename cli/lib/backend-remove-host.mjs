@@ -117,7 +117,7 @@ if [ -n "\${XDG_DATA_HOME:-}" ]; then
   if present "$XDG_DATA_HOME" && ! folder "$XDG_DATA_HOME"; then
     unread '$XDG_DATA_HOME'
   elif present "$XDG_DATA_HOME/io.hebbian.ade"; then
-    echo 'app=$XDG_DATA_HOME/io.hebbian.ade'
+    printf 'app=%s/io.hebbian.ade\\n' "$XDG_DATA_HOME"
   fi
 fi
 mentions() {
