@@ -18,6 +18,8 @@ use serde::Deserialize;
 
 #[path = "provider_credential_profile_marker.rs"]
 mod marker;
+#[path = "provider_credential_profile_servers.rs"]
+pub(crate) mod servers;
 
 use crate::backend_log;
 use crate::backend_log::event::{self, AccountProvider, SystemCode};
@@ -110,6 +112,11 @@ pub(crate) trait ProviderCredentialProfileLaunchPreparer: Send + Sync {
             Ok(false) => Err("schedule_claude_project_trust_required"),
             Err(_) => Err("schedule_claude_trust_unavailable"),
         }
+    }
+
+    /// Where the providers' own folders are.
+    fn platform_home(&self) -> Option<&Path> {
+        None
     }
 
     /// Prepare one profile directory. A refusal's detail names only the failed
@@ -232,6 +239,10 @@ impl NativeProviderCredentialProfileLaunchPreparer {
 }
 
 impl ProviderCredentialProfileLaunchPreparer for NativeProviderCredentialProfileLaunchPreparer {
+    fn platform_home(&self) -> Option<&Path> {
+        self.platform_home.as_deref()
+    }
+
     fn workspace_trusted(
         &self,
         provider_id: &ProviderIdV1,
