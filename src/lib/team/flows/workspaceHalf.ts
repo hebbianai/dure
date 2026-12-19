@@ -153,7 +153,8 @@ const done = () => ({});
  * Channels view's store read them: from the log the device client
  * followed, never the host's word. A workspace whose people were not read
  * yet shows nobody, and this person as a member, so no owner's control
- * shows before the log says so. */
+ * shows before the log says so. The person's personal workspace (#2651) is
+ * none of them: nobody else comes in, and its own switch is all it has. */
 export function flowsWorkspaces(
 	workspaces: ReadonlyMap<OrganizationId, WorkspaceState>,
 	hosted: readonly TeamHostedWorkspace[] = [],
@@ -161,7 +162,8 @@ export function flowsWorkspaces(
 	// Not named by this device's record, nor by its host yet (never, while
 	// team chat is off): this computer's hub knows its own.
 	const here = new Map(hosted.map((each) => [each.id, each.name]));
-	return [...workspaces.values()].map(({ workspace, people }) => {
+	return [...workspaces.values()].flatMap(({ workspace, people }) => {
+		if (workspace.personal) return [];
 		const members: TeamMember[] = [...people.values()].flatMap((person) =>
 			person.kind === "person" && !person.gone
 				? [
@@ -175,13 +177,15 @@ export function flowsWorkspaces(
 					]
 				: [],
 		);
-		return {
-			id: workspace.id,
-			name: workspace.name ?? here.get(workspace.id) ?? t("team.workspace.unnamed"),
-			role: members.find((member) => member.you)?.role ?? "member",
-			manages: workspace.manages === true,
-			members,
-		};
+		return [
+			{
+				id: workspace.id,
+				name: workspace.name ?? here.get(workspace.id) ?? t("team.workspace.unnamed"),
+				role: members.find((member) => member.you)?.role ?? "member",
+				manages: workspace.manages === true,
+				members,
+			},
+		];
 	});
 }
 
