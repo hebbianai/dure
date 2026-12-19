@@ -116,7 +116,7 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		expect(lastSent(send).servers).toEqual([]);
 		const profiles = [testDureBackendProfile("build-backend", "ssh", {
 			target: {
-				source: "ssh", appHostId: "build",
+				source: "ssh", hostId: "build-backend", appHostId: "build",
 				remote: { host: "build.test", port: 22, user: "dev" },
 			},
 		})];

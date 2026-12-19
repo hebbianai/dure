@@ -243,6 +243,7 @@ describe("buildSidebarLayout", () => {
 		});
 		const on = (hostId: string): DureBackendProfileSummary["target"] => ({
 			source: "ssh",
+			hostId: `${hostId}-backend`,
 			appHostId: hostId,
 			remote: { host: `${hostId}.test`, port: 22, user: "dev" },
 		});
