@@ -547,6 +547,8 @@ export const agents: Record<string, string> = {
 	"agents.quickDispatch.claudeRoom": "Le moteur de chat de Claude a besoin de {needed} Mo dans le dossier personnel sur {host}, mais seulement {free} Mo sont libres.",
 	"agents.quickDispatch.claudeRoomHere": "Le moteur de chat de Claude a besoin de {needed} Mo dans votre dossier personnel, mais seulement {free} Mo sont libres.",
 	"agents.quickDispatch.unreachableHere": "Le backend Dure de cet ordinateur est injoignable.",
+	"agents.quickDispatch.startTimedOut": "L'agent n'a pas démarré en {minutes} minutes.",
+	"agents.quickDispatch.startTimedOutOn": "L'agent n'a pas démarré sur {host} en {minutes} minutes.",
 	"agents.quickDispatch.noProject": "Sans projet",
 	"agents.quickDispatch.chooseFolder": "Choisir un autre dossier…",
 	"agents.quickDispatch.localFolderPath": "Chemin du dossier local",

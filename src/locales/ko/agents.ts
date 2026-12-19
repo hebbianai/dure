@@ -547,6 +547,8 @@ export const agents: Record<string, string> = {
 	"agents.quickDispatch.claudeRoom": "Claude 채팅 런타임에는 {host}의 홈 폴더에 {needed} MB가 필요한데, {free} MB만 남아 있습니다.",
 	"agents.quickDispatch.claudeRoomHere": "Claude 채팅 런타임에는 홈 폴더에 {needed} MB가 필요한데, {free} MB만 남아 있습니다.",
 	"agents.quickDispatch.unreachableHere": "이 컴퓨터의 Dure 백엔드에 연결할 수 없습니다.",
+	"agents.quickDispatch.startTimedOut": "{minutes}분이 지나도 에이전트가 시작되지 않았습니다.",
+	"agents.quickDispatch.startTimedOutOn": "{minutes}분이 지나도 {host}에서 에이전트가 시작되지 않았습니다.",
 	"agents.quickDispatch.noProject": "프로젝트 없음",
 	"agents.quickDispatch.chooseFolder": "다른 폴더 선택…",
 	"agents.quickDispatch.localFolderPath": "로컬 폴더 경로",

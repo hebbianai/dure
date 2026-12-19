@@ -220,7 +220,8 @@ const defaultDependencies: QuickDispatchRunDependencies = {
 
 /** The backend answered that the start goes on past the time of one request, as
  *  a first Claude chat does that downloads its runtime over a slow line. Asking
- *  again waits for the same start, so it is no failed attempt. */
+ *  again waits for the same start, so it is no failed attempt. A step that
+ *  hangs answers the same, so START_LIMIT_MS ends it. */
 const startGoesOn = (cause: unknown): boolean =>
 	(cause as { code?: unknown } | null)?.code === "backend_request_deadline_exceeded";
 
@@ -239,6 +240,15 @@ function isPromptDeliveryUncertain(cause: unknown): boolean {
  *  spins for tens of minutes. */
 const MAX_FAILED_ATTEMPTS = 3;
 const SAME_INTENT_RETRY_DELAY_MS = 1500;
+/** How long a start may go on since it was journaled, also over restarts of the
+ *  app. The longest step that ends by itself is the download of Claude's chat
+ *  runtime, after 30 minutes. */
+const START_LIMIT_MINUTES = 40;
+
+const startTimedOut = (host: string | null): string =>
+	host === null
+		? t("agents.quickDispatch.startTimedOut", { minutes: START_LIMIT_MINUTES })
+		: t("agents.quickDispatch.startTimedOutOn", { minutes: START_LIMIT_MINUTES, host });
 
 /** The name of the SSH host a start goes to; null for this computer. */
 function startHostName(
@@ -432,7 +442,11 @@ async function runIntent(
 				}
 				break;
 			} catch (cause) {
-				if (!startGoesOn(cause)) {
+				if (startGoesOn(cause)) {
+					if (deps.nowMs() - intent.createdAtMs >= START_LIMIT_MINUTES * 60_000) {
+						throw new QuickDispatchError("quick_dispatch_start_timed_out", startTimedOut(startHostName(intent, deps)));
+					}
+				} else {
 					failures += 1;
 					const another = shouldRetryCanonicalAddAgentAction(cause) && !backendIsGoneHere(cause);
 					if (!another || failures >= MAX_FAILED_ATTEMPTS) throw cause;

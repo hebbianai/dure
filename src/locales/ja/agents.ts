@@ -548,6 +548,8 @@ export const agents: Record<string, string> = {
 	"agents.quickDispatch.claudeRoom": "Claude のチャットランタイムには {host} のホームフォルダーに {needed} MB が必要ですが、空きは {free} MB です。",
 	"agents.quickDispatch.claudeRoomHere": "Claude のチャットランタイムにはホームフォルダーに {needed} MB が必要ですが、空きは {free} MB です。",
 	"agents.quickDispatch.unreachableHere": "このコンピューターの Dure バックエンドに接続できません。",
+	"agents.quickDispatch.startTimedOut": "{minutes} 分たってもエージェントが起動しませんでした。",
+	"agents.quickDispatch.startTimedOutOn": "{minutes} 分たっても {host} でエージェントが起動しませんでした。",
 	"agents.quickDispatch.noProject": "プロジェクトなし",
 	"agents.quickDispatch.chooseFolder": "別のフォルダーを選択…",
 	"agents.quickDispatch.localFolderPath": "ローカルフォルダーのパス",
