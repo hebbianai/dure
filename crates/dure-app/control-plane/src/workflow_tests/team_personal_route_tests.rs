@@ -7,13 +7,15 @@ use std::sync::{Mutex, Weak};
 
 use dure_team::conversation::DeliveryState;
 use dure_team::host::Command;
-use dure_team::id::{DeliveryId, HomeId, PrincipalId, ResourceId};
+use dure_team::id::{AgentRef, DeliveryId, HomeId, PrincipalId, ResourceId};
 use futures_util::future::BoxFuture;
 
 use super::child_result_delivery_tests::{manage_coordinator, parent_message};
 use super::team_personal_tests::{add, client, command, notes, switch};
 use super::*;
-use crate::phone_hub::personal_route::{AgentTurns, Passed, Route, TurnReader, mention_ids, pass};
+use crate::phone_hub::personal_route::{
+    AgentTurns, Passed, Route, TurnReader, hand_only, mention_ids, pass,
+};
 use crate::team::Opened;
 
 const AGENT: &str = "coordinator-1";
@@ -265,13 +267,114 @@ async fn a_mention_of_an_agent_between_turns_goes_at_once() {
         mentioned.state_of(&second).await,
         Some(DeliveryState::Taken)
     );
-    // A wake that follows an unread one may wait for it; none is sent twice.
-    let woken = mentioned.wakes.requests().len();
-    assert!((1..=2).contains(&woken), "{woken}");
+    // The first wake is not read: the second Message waits behind it in
+    // the inbox, and no second wake is typed over it.
+    assert_eq!(mentioned.wakes.requests().len(), 1);
     mentioned.pass(&mut route, &turns).await;
-    assert_eq!(mentioned.wakes.requests().len(), woken);
+    assert_eq!(mentioned.wakes.requests().len(), 1);
     assert_eq!(
         mentioned.message_of(&second).await["common"]["sender"]["origin"]["delivery"],
         second.as_str()
     );
+}
+
+/// Something in the agent's inbox claims its next turn, and a mention of
+/// another thread waits behind it. The agent finishes a turn nobody saw
+/// run: it read what claimed it, and the mention that waited goes.
+#[tokio::test]
+async fn a_turn_nobody_saw_run_ends_the_claim_and_lets_the_next_mention_go() {
+    let mentioned = Mentioned::start().await;
+    let turns = Turns::new(counted(3, false));
+    let mut route = Route::default();
+    let (_, first) = mentioned.mention("@coordinator one", "c-1").await;
+    mentioned.pass(&mut route, &turns).await;
+    assert_eq!(mentioned.state_of(&first).await, Some(DeliveryState::Taken));
+    let (_, second) = mentioned.mention("@coordinator two", "c-2").await;
+    mentioned.pass(&mut route, &turns).await;
+    assert_eq!(mentioned.state_of(&second).await, Some(DeliveryState::Held));
+
+    turns.set(counted(4, false));
+    let passed = mentioned.pass(&mut route, &turns).await;
+    assert!(passed.moved, "{passed:?}");
+    assert_eq!(
+        mentioned.state_of(&second).await,
+        Some(DeliveryState::Taken)
+    );
+    assert_eq!(
+        mentioned.message_of(&second).await["common"]["sender"]["origin"]["delivery"],
+        second.as_str()
+    );
+}
+
+/// The backend hands a mention on and stops before it keeps anything. The
+/// next backend decides the same again and hands on the same Message,
+/// which the inbox already holds: the agent has it once and is woken once.
+#[tokio::test]
+async fn a_mention_handed_on_before_a_stop_is_had_once() {
+    let mentioned = Mentioned::start().await;
+    let turns = Turns::new(counted(3, false));
+    let (_, delivery) = mentioned.mention("@coordinator look", "c-1").await;
+    let opened = mentioned.opened().await;
+    let present = [AgentRef::new(AGENT).unwrap()].into_iter().collect();
+    let planned = opened
+        .plan_delivery(&mentioned.home(), delivery.clone(), present)
+        .await
+        .unwrap();
+    assert_eq!(planned.inbox.len(), 1);
+    hand_only(&mentioned.state, &opened, &planned).await;
+    assert_eq!(mentioned.wakes.requests().len(), 1);
+    assert_eq!(
+        mentioned.state_of(&delivery).await,
+        Some(DeliveryState::Pending)
+    );
+
+    let mut route = mentioned.restart().await;
+    let passed = mentioned.pass(&mut route, &turns).await;
+    assert!(passed.moved, "{passed:?}");
+    assert_eq!(
+        mentioned.state_of(&delivery).await,
+        Some(DeliveryState::Taken)
+    );
+    assert_eq!(mentioned.message_of(&delivery).await["kind"], "message");
+    assert_eq!(mentioned.wakes.requests().len(), 1);
+}
+
+/// A mention of an agent that was stopped is refused, as one held when it
+/// stopped is dropped: it never waits for an agent that can't read it.
+#[tokio::test]
+async fn a_mention_of_a_stopped_agent_is_refused() {
+    let mentioned = Mentioned::start().await;
+    let turns = Turns::new(AgentTurns::Ended);
+    let mut route = Route::default();
+    let (_, delivery) = mentioned.mention("@coordinator anyone?", "c-1").await;
+    let passed = mentioned.pass(&mut route, &turns).await;
+    assert_eq!(
+        mentioned.state_of(&delivery).await,
+        Some(DeliveryState::Refused)
+    );
+    assert_eq!(passed, Passed::default());
+    assert!(mentioned.wakes.requests().is_empty());
+}
+
+/// While an agent's turns can't be told, nothing is decided for it: its
+/// mention waits, and goes once they can.
+#[tokio::test]
+async fn a_mention_waits_while_its_agents_turns_cant_be_told() {
+    let mentioned = Mentioned::start().await;
+    let turns = Turns::new(AgentTurns::Unknown);
+    let mut route = Route::default();
+    let (_, delivery) = mentioned.mention("@coordinator later", "c-1").await;
+    let passed = mentioned.pass(&mut route, &turns).await;
+    assert!(passed.waiting && !passed.moved, "{passed:?}");
+    assert_eq!(
+        mentioned.state_of(&delivery).await,
+        Some(DeliveryState::Pending)
+    );
+    turns.set(counted(3, false));
+    mentioned.pass(&mut route, &turns).await;
+    assert_eq!(
+        mentioned.state_of(&delivery).await,
+        Some(DeliveryState::Taken)
+    );
+    assert_eq!(mentioned.wakes.requests().len(), 1);
 }

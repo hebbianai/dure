@@ -160,7 +160,6 @@ impl PersonalWorkspace {
 
     /// Turns it on or off. Off lets go of its file; what it holds stays.
     pub(crate) async fn set(&self, on: bool) {
-        self.route.notify_one();
         let mut state = self.state.lock().await;
         match (&mut *state, on) {
             (Kept::Closed, _) | (Kept::On(_), true) | (Kept::Off, false) => {}
@@ -171,6 +170,8 @@ impl PersonalWorkspace {
                 close(opened).await;
             }
         }
+        // Once it is as switched: the route reads it so when it wakes.
+        self.route.notify_one();
     }
 
     /// Lets go of its file. Nothing is opened afterwards.
