@@ -980,10 +980,25 @@ pub(crate) fn revoke(args: PairRevokeArgs, json: bool) -> CommandResult {
     let home = dirs::home_dir().ok_or_else(|| {
         CliError("revocation could not resolve this account's home directory".into())
     })?;
-    let mut registry = DeviceRegistry::acquire(
+    let mut registry = match DeviceRegistry::acquire(
         DeviceRegistry::default_path()?,
         Some(Instant::now() + REMOVAL_WAIT),
-    )?;
+    ) {
+        Ok(registry) => registry,
+        Err(error) if json && error.0 == PAIRING_DEADLINE_ELAPSED => {
+            cli_println!(
+                "{}",
+                serde_json::json!({
+                    "schemaVersion": 1,
+                    "deviceId": args.device,
+                    "registryBusy": true,
+                    "hosts": [],
+                })
+            )?;
+            return Err(error.into());
+        }
+        Err(error) => return Err(error.into()),
+    };
     let device = registry.find(&args.device)?.clone();
     let installer = SshExecInstaller::new(home, args.remote_hmux, None);
     let current_hosts = args

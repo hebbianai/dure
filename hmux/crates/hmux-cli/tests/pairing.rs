@@ -968,3 +968,20 @@ fn removal_on_an_older_server_names_the_connection_and_the_update() {
         assert!(report.contains(expected), "{report}");
     }
 }
+
+#[test]
+fn a_busy_pairing_registry_reports_a_retryable_removal() {
+    let fixture = Fixture::remote_only();
+    let mut path = fixture.devices().into_os_string();
+    path.push(".lock");
+    let lock = std::fs::File::create(path).unwrap();
+    fs2::FileExt::lock_exclusive(&lock).unwrap();
+    let result = fixture
+        .command()
+        .args(["pair", "revoke", "phone", "--json"])
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["registryBusy"], true);
+}

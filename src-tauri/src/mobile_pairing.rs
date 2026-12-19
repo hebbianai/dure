@@ -72,6 +72,8 @@ pub struct PairingRevokeFailure {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PairingRevokeReport {
+    #[serde(default)]
+    registry_busy: bool,
     hosts: Vec<PairingRevokeHost>,
 }
 
@@ -529,7 +531,7 @@ pub(crate) fn revoke_ssh_pairings(
 ) -> Result<Vec<PairingRevokeFailure>, String> {
     let binary = resolve_hmux(app)?;
     let _one_at_a_time = one_removal_at_a_time();
-    remove_ssh_keys(&binary, pairings, forget_unreachable)
+    remove_ssh_keys(&binary, pairings, forget_unreachable).map_err(KeyRemovalError::message)
 }
 
 /// Take back the invite drawn for `device_id`: stop it if it still waits, and
@@ -567,22 +569,44 @@ enum KeysOf {
     ThisPairing,
 }
 
+#[derive(Debug)]
+enum KeyRemovalError {
+    RegistryBusy,
+    Other(String),
+}
+
+impl From<String> for KeyRemovalError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
+impl KeyRemovalError {
+    fn message(self) -> String {
+        match self {
+            Self::RegistryBusy => "Hmux is still updating the paired device list".into(),
+            Self::Other(message) => message,
+        }
+    }
+}
+
 /// The keys first: `hmux pair revoke` waits for an installation that is under
 /// way. Stopped halfway, its key could still land after the removal. One that
 /// began between the two left its record first, so the second look finds it.
 fn remove_keys_and_invite(
-    remove: impl Fn() -> Result<Vec<PairingRevokeFailure>, String>,
+    remove: impl Fn() -> Result<Vec<PairingRevokeFailure>, KeyRemovalError>,
     stop: impl FnOnce() -> bool,
 ) -> Result<Vec<PairingRevokeFailure>, String> {
-    // A busy registry can mean the installation still holds its lease.
-    // Let it finish and leave this removal on the retry list.
-    let removed = remove()?;
-    if !stop() {
-        return Ok(removed);
+    let removed = remove();
+    // Only a held registry lease can mean we are waiting for an installation.
+    // Otherwise retire the invite even if the lookup failed.
+    if matches!(removed, Err(KeyRemovalError::RegistryBusy)) || !stop() {
+        return removed.map_err(KeyRemovalError::message);
     }
+    let removed = removed.map_err(KeyRemovalError::message)?;
     // The first pass may have removed the key and forgotten the pairing.
     // Its connection warnings still belong to this removal.
-    let mut left = remove()?;
+    let mut left = remove().map_err(KeyRemovalError::message)?;
     left.extend(removed.into_iter().filter(|row| row.connection_only));
     Ok(left)
 }
@@ -591,7 +615,7 @@ fn remove_ssh_keys(
     binary: &std::path::Path,
     pairings: &[String],
     forget_unreachable: bool,
-) -> Result<Vec<PairingRevokeFailure>, String> {
+) -> Result<Vec<PairingRevokeFailure>, KeyRemovalError> {
     if pairings.is_empty() {
         return Ok(Vec::new());
     }
@@ -627,7 +651,7 @@ fn remove_each(
     pairings: &[String],
     forget_unreachable: bool,
     revoke: impl Fn(&str) -> std::io::Result<std::process::Output>,
-) -> Result<Vec<PairingRevokeFailure>, String> {
+) -> Result<Vec<PairingRevokeFailure>, KeyRemovalError> {
     let mut all_failures: Vec<PairingRevokeFailure> = Vec::new();
     for id in pairings {
         let revoked =
@@ -646,7 +670,8 @@ fn remove_each(
             return Err(format!(
                 "Hmux exited without a per-server key deletion result ({})",
                 revoked.status
-            ));
+            )
+            .into());
         }
     }
     Ok(all_failures)
@@ -686,10 +711,13 @@ fn list_pairings(binary: &std::path::Path) -> std::io::Result<std::process::Outp
     Ok(listing)
 }
 
-fn pairing_revoke_failures(report: &str) -> Result<Vec<PairingRevokeFailure>, String> {
+fn pairing_revoke_failures(report: &str) -> Result<Vec<PairingRevokeFailure>, KeyRemovalError> {
     let report: PairingRevokeReport = serde_json::from_str(report).map_err(|error| {
         format!("Could not read the Hmux per-server key deletion result: {error}")
     })?;
+    if report.registry_busy {
+        return Err(KeyRemovalError::RegistryBusy);
+    }
     Ok(report
         .hosts
         .into_iter()
@@ -949,12 +977,26 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_lookup_still_stops_the_invite_and_reports_the_failure() {
+        let stopped = std::cell::Cell::new(false);
+        let result = remove_keys_and_invite(
+            || Err(KeyRemovalError::Other("could not list keys".into())),
+            || {
+                stopped.set(true);
+                true
+            },
+        );
+        assert!(stopped.get());
+        assert_eq!(result.unwrap_err(), "could not list keys");
+    }
+
+    #[test]
     fn a_busy_registry_leaves_the_installation_for_the_next_try() {
         let result = remove_keys_and_invite(
-            || Err("registry busy".into()),
+            || pairing_revoke_failures(r#"{"registryBusy":true,"hosts":[]}"#),
             || panic!("the installation must finish first"),
         );
-        assert_eq!(result.unwrap_err(), "registry busy");
+        assert!(result.unwrap_err().contains("still updating"));
     }
 
     #[test]
