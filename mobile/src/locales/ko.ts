@@ -2,7 +2,7 @@
 export const ko: Record<string, string> = {
   "terminal.enableInput": "입력 켜기",
   "terminal.reconnectNow": "지금 재연결",
-  "terminal.inputUnconfirmed": "마지막 입력을 확인하지 못해 다시 보내지 않았습니다. 다시 입력하기 전에 터미널을 확인하세요.",
+  "terminal.inputUnconfirmed": "마지막 입력이 전달되지 않았을 수 있습니다. 다시 보내기 전에 터미널을 확인하세요.",
   "terminal.connectionLost": "이 세션과의 연결이 끊어졌습니다.",
   "session.status.running": "실행 중",
   "session.status.attention": "주의",

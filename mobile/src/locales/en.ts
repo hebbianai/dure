@@ -2,7 +2,7 @@
 export const en: Record<string, string> = {
   "terminal.enableInput": "Enable input",
   "terminal.reconnectNow": "Reconnect now",
-  "terminal.inputUnconfirmed": "Dure couldn’t confirm your last input. It wasn’t sent again. Check the terminal before trying again.",
+  "terminal.inputUnconfirmed": "Your last input may not have arrived. Check the terminal before sending it again.",
   "terminal.connectionLost": "The connection to this session was lost.",
   "session.status.running": "Running",
   "session.status.attention": "Needs attention",
