@@ -1255,6 +1255,19 @@ mod tests {
         );
     }
 
+    /// The SSH client sends a command as one packet and refuses one from about
+    /// 34.7 KB on, below the app's own bound for a command.
+    #[test]
+    fn the_script_fits_in_one_packet_of_the_ssh_client() {
+        for provider in ["codex", "claude"] {
+            let directory = format!(".dure/accounts/{provider}-{}", "x".repeat(200));
+            let upload = format!(".hebbian-upload-{}", "x".repeat(60));
+            let command = overlay_command("commit", provider, &directory, true, &upload, None);
+            let bytes = command.unwrap().len();
+            assert!(bytes < 32 * 1024, "{provider}: {bytes} bytes");
+        }
+    }
+
     /// One launch on a Host, with the folder of its commands in front.
     fn launch(home: &Path, provider: &str, commands: Option<&Path>) -> std::process::Output {
         let directory = format!(".dure/accounts/{provider}-work");
