@@ -766,6 +766,8 @@ export const settings: Record<string, string> = {
 	"settings.accounts.rename": "名前を変更",
 	"settings.accounts.nameTaken": "別の {provider} アカウントがすでに「{name}」という名前です。",
 	"settings.accounts.renameFailed": "アカウントは元の名前のままです。Dure のバックエンドが新しい名前を保存できませんでした。もう一度お試しください。",
+	"settings.accounts.removeLeavesRecovery": "自動復旧でエージェントがこのアカウントに移ることはなくなります。",
+	"settings.accounts.removeKeptInRecovery": "'{name}' は一覧に残ります。Dure が自動復旧から外せませんでした。もう一度お試しください。",
 	"settings.appearance.scheme.import.duplicateId": "この id は既に使用されています: {id}。JSON 内の id を変更して再試行してください。",
 	"settings.notifications.status.alreadyHandled": "この通知イベントは処理済みです。",
 	"settings.providers.capability.resume": "続きから",

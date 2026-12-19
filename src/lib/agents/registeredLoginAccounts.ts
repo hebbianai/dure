@@ -96,6 +96,24 @@ export function registryKeeps(
 	);
 }
 
+/** Every ID registered for the login of `account` in the registry last
+ * read, or its own ID alone when the registry doesn't list it. */
+export function loginReferenceIds(
+	account: Pick<AccountProfile, "id" | "provider">,
+	snapshots:
+		| readonly { providerId: string; profiles: readonly RecoveryProfile[] }[]
+		| undefined,
+): string[] {
+	const profiles =
+		snapshots?.find(({ providerId }) => providerId === account.provider)
+			?.profiles ?? [];
+	return (
+		registeredLogins(profiles).find(({ referenceIds }) =>
+			referenceIds.includes(account.id),
+		)?.referenceIds ?? [account.id]
+	);
+}
+
 /**
  * Whether an account's login leaves the app's list with it, so the name its
  * backend keeps should go too once the account is removed (#2659). It stays
@@ -109,13 +127,7 @@ export function loginLeavesWithAccount(
 		| readonly { providerId: string; profiles: readonly RecoveryProfile[] }[]
 		| undefined,
 ): boolean {
-	const profiles =
-		snapshots?.find(({ providerId }) => providerId === account.provider)
-			?.profiles ?? [];
-	const login = registeredLogins(profiles).find(({ referenceIds }) =>
-		referenceIds.includes(account.id),
-	);
-	return !login?.referenceIds.some(
+	return !loginReferenceIds(account, snapshots).some(
 		(id) => id !== account.id && namesProviderDirectory(account.provider, id),
 	);
 }
