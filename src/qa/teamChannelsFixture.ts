@@ -46,6 +46,7 @@ export type TeamChannelsScenario =
 	| "unsent"
 	| "refused"
 	| "personal"
+	| "personal-many"
 	| "personal-channel";
 
 export interface TeamChannelsFixture {
@@ -614,6 +615,7 @@ export function teamChannelsScenario(value: string | null): TeamChannelsScenario
 		value === "unsent" ||
 		value === "refused" ||
 		value === "personal" ||
+		value === "personal-many" ||
 		value === "personal-channel"
 		? value
 		: "few";
@@ -811,7 +813,13 @@ export function teamChannelsFixture(scenario: TeamChannelsScenario): TeamChannel
 }
 
 /** The person in their own workspace (#2651), and what the core grants them. */
-const PERSONAL = { person: PEOPLE[0], organizationActions: ORGANIZATION_ACTIONS, conversationActions: EVERY_ACTION };
+/** What the personal workspace's host grants: no files, which it doesn't
+ * offer (`PERSONAL_FEATURES`). */
+const PERSONAL = {
+	person: PEOPLE[0],
+	organizationActions: ORGANIZATION_ACTIONS,
+	conversationActions: EVERY_ACTION.filter((action) => !action.startsWith("file.")),
+};
 
 function written(scenario: TeamChannelsScenario): Written {
 	switch (scenario) {
@@ -864,6 +872,8 @@ function written(scenario: TeamChannelsScenario): Written {
 			return ownerFixture();
 		case "personal":
 			return personalFixture(PERSONAL);
+		case "personal-many":
+			return personalFixture(PERSONAL, { many: true });
 		case "personal-channel":
 			return personalChannelFixture(PERSONAL);
 	}

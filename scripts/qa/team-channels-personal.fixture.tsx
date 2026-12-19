@@ -2,7 +2,8 @@
 // switch in Settings, over the canned backend of `pnpm ui:capture`.
 // `?scene=` picks what shows: `start` (the default) is its first page on a
 // computer that runs a few agents, one of them in a server's project;
-// `start-none` is that page on one with no agents yet; `channel` is a
+// `start-none` is that page on one with no agents yet; `start-many` is it
+// on one that runs forty, whose list scrolls on its own; `channel` is a
 // channel its person made with two agents, who have posted; `members` is
 // that channel's members with Add agents open; `settings` is Settings →
 // Workspaces with the workspace on and team chat off.
@@ -74,6 +75,8 @@ function Scene() {
 	switch (scene) {
 		case "start-none":
 			return <TeamChannelsQaRoot scenario="empty" />;
+		case "start-many":
+			return <TeamChannelsQaRoot scenario="personal-many" />;
 		case "channel":
 			return <TeamChannelsQaRoot scenario="personal-channel" />;
 		case "members":

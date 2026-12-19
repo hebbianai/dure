@@ -70,7 +70,7 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "team-channels-personal": {
     page: "scripts/qa/team-channels-personal.fixture.html",
     viewport: { width: 1200, height: 760 },
-    scenes: ["start", "start-none", "channel", "members", "settings"],
+    scenes: ["start", "start-none", "start-many", "channel", "members", "settings"],
     about: "The personal workspace's first page, a channel with its agents, Add agents, and its switch",
   },
 });

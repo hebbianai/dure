@@ -5,7 +5,7 @@
 import type { TeamAgent, TeamListedConversation, TeamMessage, TeamPrincipal } from "@/lib/team/teamModel";
 import type { TeamChannelsApp, Written } from "@/qa/teamChannelsWritten";
 import { agentFixture } from "@/test/agentFixtures";
-import type { Agent, Project } from "@/types";
+import type { Agent, AgentActivity, Project } from "@/types";
 
 /** The person, and what the core grants them in their own workspace. */
 export interface PersonalPerson {
@@ -17,9 +17,30 @@ export interface PersonalPerson {
 const HERE: Project = { id: "pr-dure", name: "dure", path: "/Users/mina/dure", kind: "local", isRepo: true };
 const SERVER: Project = { id: "pr-lab", name: "lab", path: "/srv/lab", kind: "ssh", sshHostId: "lab", isRepo: true };
 
+const agent = (id: string, displayName: string, extra: Partial<Agent> = {}) =>
+	agentFixture({ id, name: id, displayName, projectId: HERE.id, provider: "claude", ...extra });
+
+/** Forty agents, as someone who runs leads has: three leads, each with the
+ * workers it started, some of them done. */
+function crowd(): TeamChannelsApp {
+	const leads = ["Release lead", "Docs lead", "Platform lead"];
+	const verbs = ["Fix", "Review", "Port", "Test", "Draft"];
+	const things = ["login", "billing", "search", "sync", "export", "onboarding", "release notes", "docs"];
+	const agents = leads.map((name, index) => agent(`ag-lead-${index}`, name));
+	for (let index = 3; index < 40; index += 1)
+		agents.push(
+			agent(`ag-${index}`, `${verbs[index % 5]} ${things[index % 8]}`, {
+				runParent: { agentId: `ag-lead-${index % 3}` },
+				...(index % 4 === 0 ? { provider: "codex" as const } : {}),
+			}),
+		);
+	const states: readonly AgentActivity[] = ["working", "waiting", "working", "exited"];
+	const agentActivity: Record<string, AgentActivity> = {};
+	for (const [index, each] of agents.entries()) agentActivity[each.id] = index < 3 ? "working" : states[index % 4];
+	return { projects: [HERE, SERVER], agents, agentActivity };
+}
+
 function app(): TeamChannelsApp {
-	const agent = (id: string, displayName: string, extra: Partial<Agent> = {}) =>
-		agentFixture({ id, name: id, displayName, projectId: HERE.id, provider: "claude", ...extra });
 	return {
 		projects: [HERE, SERVER],
 		agents: [
@@ -39,8 +60,9 @@ function app(): TeamChannelsApp {
 	};
 }
 
-/** The workspace before its first channel. */
-export function personalFixture({ person, organizationActions }: PersonalPerson): Written {
+/** The workspace before its first channel; `many`, on a computer that runs
+ * forty agents. */
+export function personalFixture({ person, organizationActions }: PersonalPerson, { many = false } = {}): Written {
 	return {
 		snapshot: {
 			viewer: person.id,
@@ -52,7 +74,7 @@ export function personalFixture({ person, organizationActions }: PersonalPerson)
 			messages: new Map(),
 			milestones: new Map(),
 		},
-		app: app(),
+		app: many ? crowd() : app(),
 	};
 }
 
