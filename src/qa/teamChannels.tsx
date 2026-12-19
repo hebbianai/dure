@@ -1,6 +1,6 @@
 // Development-only root for the Channels view (#1394): the real sidebar
 // column and main area over an in-memory organization, at
-// `?qaTeamChannels=empty|few|many|memory|memory-unbound|owner|host-private|host-direct|host-open|host-members|host-missing|host-restored|host-restored-owner|host-restored-unknown|host-restored-shorter|host-restored-many|host-restored-ended`, with
+// `?qaTeamChannels=empty|few|many|memory|memory-unbound|owner|host-private|host-direct|host-open|host-members|host-missing|host-restored|host-restored-owner|host-restored-unknown|host-restored-shorter|host-restored-many|host-restored-ended|personal`, with
 // `&qaTeamRefuse=<reason>` to have a reset or a take-down refused. main.tsx mounts it under
 // import.meta.env.DEV only, so release builds leave it out. Everything a
 // person does here changes the fixture the way the host would answer.
@@ -16,6 +16,7 @@ import { TeamChannelsMain } from "@/components/team/TeamChannelsMain";
 import { TeamChannelsPane } from "@/components/team/TeamChannelsPane";
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
 import { useChannelsView } from "@/lib/team/channelsViewStore";
+import { localAgents } from "@/lib/team/personalAgents";
 import {
 	type ConversationKey,
 	conversationKey,
@@ -27,6 +28,7 @@ import {
 } from "@/lib/team/teamModel";
 import { TeamClientSource } from "@/components/team/TeamClientSource";
 import { createFakeTeamHost } from "@/lib/team/client/fakeTeamClient";
+import { useStore } from "@/store";
 import {
 	newFixtureChannel,
 	newFixtureDm,
@@ -294,6 +296,36 @@ export function fixtureActions(
 			}));
 			return { taken: true, conversation: key };
 		},
+		// As the personal workspace's host brings this computer's agents in
+		// (#2651): each by the app's name for it, in the channel at once.
+		addAgents: async (conversation, agents) => {
+			const known = localAgents(useStore.getState());
+			update((snapshot) => {
+				const directory = new Map(snapshot.directory);
+				const principals = agents.map((id) => {
+					const app = known.find((each) => each.id === id);
+					const principal = `a-local-${id}`;
+					directory.set(principal, {
+						kind: "agent",
+						id: principal,
+						name: app?.name ?? id,
+						handle: id,
+						owner: snapshot.viewer,
+						agentId: id,
+						...(app ? { provider: app.provider } : {}),
+						...(app?.state ? { state: app.state } : {}),
+					});
+					return principal;
+				});
+				const members = snapshot.members.get(conversation) ?? [snapshot.viewer];
+				return {
+					...snapshot,
+					directory,
+					members: withEntry(snapshot.members, conversation, [...new Set([...members, ...principals])]),
+				};
+			});
+			return TAKEN;
+		},
 		openDirectMessage: async (organization, principal) => {
 			const existing = (latest().conversations.get(organization) ?? []).find(
 				(each) =>
@@ -422,6 +454,9 @@ function ClientChannels({ fixture }: { fixture: TeamChannelsFixture }) {
 
 export function TeamChannelsQaRoot({ scenario }: { scenario: TeamChannelsScenario }) {
 	const fixture = useMemo(() => teamChannelsFixture(scenario), [scenario]);
+	useLayoutEffect(() => {
+		if (fixture.app) useStore.setState(fixture.app);
+	}, [fixture]);
 	useLayoutEffect(() => {
 		const { start } = fixture;
 		if (!start) return;

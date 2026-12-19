@@ -1,0 +1,256 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+	type KnownAgent,
+	type PersonalCalls,
+	type PersonalClientOptions,
+	createPersonalTeamClient,
+} from "@/lib/team/client/personalTeamClient";
+
+const WORKSPACE = { organization: "org-mine", person: "prn-me" };
+
+/** A message as the core writes it. */
+const message = (seq: number, author: string, body = "hello") => ({
+	id: `msg-${seq}`,
+	conversation: "cnv-ops",
+	seq,
+	author,
+	body,
+	mentions: [],
+	clientId: `c-${seq}`,
+	createdAtMs: 1_000 + seq,
+});
+
+function calls(overrides: Partial<PersonalCalls> = {}): PersonalCalls {
+	return {
+		query: vi.fn(async () => ({ schemaVersion: 1, answer: { answer: "granted", with: [] } })),
+		command: vi.fn(async () => ({ schemaVersion: 1, reply: { reply: "done" } })),
+		watch: vi.fn(() => new Promise<unknown>(() => {})),
+		agents: vi.fn(async () => ({ schemaVersion: 1, agents: [] })),
+		...overrides,
+	};
+}
+
+function client(given: PersonalCalls, known: KnownAgent[] = [], extra: Partial<PersonalClientOptions> = {}) {
+	return createPersonalTeamClient(WORKSPACE, given, { known: () => known, personName: "You", ...extra });
+}
+
+afterEach(() => {
+	vi.useRealTimers();
+});
+
+describe("the personal workspace's client", () => {
+	it("lists the one workspace, as the person's own and founded by them", async () => {
+		const [joined, ...more] = await client(calls()).workspaces();
+		expect(more).toEqual([]);
+		expect(joined).toMatchObject({ id: "org-mine", principal: "prn-me", personal: true, founded: true, manages: true });
+	});
+
+	it("shows the person's messages as their own and the rest as agents', since nobody signs there", async () => {
+		const given = calls({
+			query: vi.fn(async () => ({
+				schemaVersion: 1,
+				answer: { answer: "messages", with: { messages: [message(1, "prn-me"), message(2, "prn-agent")], more: false } },
+			})),
+		});
+		const asked = { read: "messages", conversation: "cnv-ops", range: "latest", limit: 50 } as const;
+		const read = await client(given).query("org-mine", asked);
+		expect(given.query).toHaveBeenCalledWith(asked);
+		if (!("answer" in read) || read.answer !== "messages") throw new Error(`not messages: ${JSON.stringify(read)}`);
+		expect(read.messages.map((each) => [each.seq, each.shownAs])).toEqual([
+			[1, "local"],
+			[2, "agent"],
+		]);
+	});
+
+	it("names the person and the agents of this backend that are in, by the app's names, each with its id here", async () => {
+		const given = calls({
+			agents: vi.fn(async () => ({
+				schemaVersion: 1,
+				agents: [
+					{ agentId: "ag-lead", principal: "prn-lead" },
+					// One the app no longer knows is not named.
+					{ agentId: "ag-gone", principal: "prn-gone" },
+					// Nor is the person, whatever the backend says.
+					{ agentId: "ag-odd", principal: "prn-me" },
+				],
+			})),
+		});
+		const known: KnownAgent[] = [
+			{ id: "ag-lead", name: "You", provider: "claude", state: "working" },
+			{ id: "ag-odd", name: "Odd" },
+		];
+		const read = await client(given, known).query("org-mine", { read: "people" });
+		expect(given.agents).toHaveBeenCalledWith({ agents: ["ag-lead", "ag-odd"], principals: [] });
+		if (!("answer" in read) || read.answer !== "people") throw new Error(`not people: ${JSON.stringify(read)}`);
+		expect(read.people).toEqual([
+			{ kind: "person", id: "prn-me", name: "You", handle: "you", role: "owner" },
+			// The same name gets a handle of its own.
+			{
+				kind: "agent",
+				id: "prn-lead",
+				name: "You",
+				handle: "you-2",
+				owner: "prn-me",
+				agentId: "ag-lead",
+				provider: "claude",
+				state: "working",
+			},
+		]);
+	});
+
+	it("sends the core's command without what only the view uses", async () => {
+		const given = calls({
+			command: vi.fn(async () => ({ schemaVersion: 1, reply: { reply: "posted", seq: 3, notDelivered: [] } })),
+		});
+		const target = { author: "prn-me", clientId: "c-1" };
+		const reply = await client(given).command("org-mine", {
+			do: "edit",
+			conversation: "cnv-ops",
+			seq: 1,
+			body: "again",
+			target,
+			thread: 1,
+		});
+		expect(given.command).toHaveBeenCalledWith({ do: "edit", conversation: "cnv-ops", seq: 1, body: "again" });
+		expect(reply).toEqual({ reply: "posted", seq: 3, notDelivered: [] });
+	});
+
+	it("reads an agent's principal from bringing it in", async () => {
+		const given = calls({
+			command: vi.fn(async () => ({ schemaVersion: 1, reply: { reply: "agent", principal: "prn-lead" } })),
+		});
+		const reply = await client(given).command("org-mine", { do: "register_agent", agent: "ag-lead", managers: [] });
+		expect(given.command).toHaveBeenCalledWith({ do: "register_agent", agent: "ag-lead", managers: [] });
+		expect(reply).toEqual({ reply: "agent", principal: "prn-lead" });
+	});
+
+	it("tells the host's refusal, the home's, and why the backend wasn't reached, each by its reason", async () => {
+		const refusing = (answer: unknown) => client(calls({ command: vi.fn(async () => answer) }));
+		const post = { do: "post", conversation: "cnv-ops", body: "hi", mentions: [], clientId: "c-9" } as const;
+		expect(await refusing({ schemaVersion: 1, refused: { refused: "not_member" } }).command("org-mine", post)).toEqual(
+			{ refused: { reason: "not_member" } },
+		);
+		expect(await refusing({ schemaVersion: 1, refusedAtHome: "unknown_agent" }).command("org-mine", post)).toEqual({
+			refused: { reason: "home.unknown_agent" },
+		});
+		const off = client(
+			calls({
+				command: vi.fn(async () => {
+					throw { code: "team_hosting_failed", because: "personal_off" };
+				}),
+			}),
+		);
+		expect(await off.command("org-mine", post)).toEqual({ refused: { reason: "hosting.personal_off" } });
+		expect(await refusing("not an answer").command("org-mine", post)).toEqual({ refused: { reason: "unreadable" } });
+	});
+
+	it("holds no other workspace, and nothing a team host has: unsent changes, signing again, take-downs", async () => {
+		const given = calls();
+		const mine = client(given);
+		expect(await mine.query("org-other", { read: "conversations", limit: 10 })).toEqual({ refused: { reason: "unknown_organization" } });
+		expect(await mine.command("org-other", { do: "mark_read", conversation: "cnv-ops", seq: 1 })).toEqual({
+			refused: { reason: "unknown_organization" },
+		});
+		expect(given.query).not.toHaveBeenCalled();
+		expect(given.command).not.toHaveBeenCalled();
+		expect(await mine.unsent("org-mine")).toEqual([]);
+		expect(await mine.tryAgain("org-mine", "c-1")).toBeNull();
+		for (const refused of [
+			await mine.signAgain("org-mine"),
+			await mine.tryAllAgain("org-mine"),
+			await mine.takeDown("org-mine", { conversation: "cnv-ops", seq: 1, target: { author: "prn-me", clientId: "c-1" } }),
+		])
+			expect(refused).toEqual({ refused: { reason: "unsupported" } });
+	});
+
+	it("reads its name from the host's hello", async () => {
+		const given = calls({
+			query: vi.fn(async () => ({
+				schemaVersion: 1,
+				answer: { answer: "hello", with: { organization: { id: "org-mine", name: "Mine" } } },
+			})),
+		});
+		expect(await client(given).hello("org-mine")).toEqual({ name: "Mine" });
+		expect(given.query).toHaveBeenCalledWith({ read: "hello" });
+	});
+});
+
+describe("the personal workspace's watch", () => {
+	const page = (cursor: string, extra: Record<string, unknown> = {}) => ({
+		schemaVersion: 1,
+		answer: { answer: "watched", with: { gap: false, events: [], cursor, more: false, ...extra } },
+	});
+
+	it("asks from now on, then from each cursor, and hands over what came, marked", async () => {
+		const pages = [
+			page("k1", { gap: true }),
+			page("k2", { events: [{ event: "posted", ...message(4, "prn-agent") }] }),
+		];
+		const asked: (string | undefined)[] = [];
+		const watch = vi.fn((cursor: string | undefined) => {
+			asked.push(cursor);
+			const next = pages.shift();
+			return next ? Promise.resolve(next) : new Promise<unknown>(() => {});
+		});
+		const told: unknown[] = [];
+		const stop = client(calls({ watch })).watch("org-mine", (watched) => told.push(watched));
+		await vi.waitFor(() => expect(asked).toEqual([undefined, "k1", "k2"]));
+		expect(told).toEqual([
+			{ gap: true, events: [] },
+			{ gap: false, events: [{ event: "posted", message: expect.objectContaining({ seq: 4, shownAs: "agent" }) }] },
+		]);
+		stop();
+	});
+
+	it("waits while the window is not seen, and goes on once it is", async () => {
+		let seen = false;
+		let again: () => void = () => {};
+		const watch = vi.fn(() => new Promise<unknown>(() => {}));
+		const stop = client(calls({ watch }), [], {
+			visible: () => seen,
+			onVisible: (told: () => void) => {
+				again = told;
+				return () => {};
+			},
+		}).watch("org-mine", () => {});
+		await Promise.resolve();
+		expect(watch).not.toHaveBeenCalled();
+		seen = true;
+		again();
+		await vi.waitFor(() => expect(watch).toHaveBeenCalledTimes(1));
+		stop();
+	});
+
+	it("starts over from now after a refusal, a while later and longer each time", async () => {
+		vi.useFakeTimers();
+		const asked: (string | undefined)[] = [];
+		const answers: unknown[] = [
+			page("k1"),
+			{ schemaVersion: 1, refused: { refused: "cursor_expired" } },
+			{ schemaVersion: 1, refused: { refused: "cursor_expired" } },
+		];
+		const watch = vi.fn((cursor: string | undefined) => {
+			asked.push(cursor);
+			return answers.length ? Promise.resolve(answers.shift()) : new Promise<unknown>(() => {});
+		});
+		const stop = client(calls({ watch }), [], { restartMs: 100, maxRestartMs: 1_000 }).watch("org-mine", () => {});
+		await vi.advanceTimersByTimeAsync(0);
+		expect(asked).toEqual([undefined, "k1"]);
+		await vi.advanceTimersByTimeAsync(99);
+		expect(asked).toHaveLength(2);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(asked).toEqual([undefined, "k1", undefined]);
+		// Twice as long the second time.
+		await vi.advanceTimersByTimeAsync(199);
+		expect(asked).toHaveLength(3);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(asked).toHaveLength(4);
+		stop();
+	});
+
+	it("watches no other workspace", () => {
+		const watch = vi.fn(() => new Promise<unknown>(() => {}));
+		client(calls({ watch })).watch("org-other", () => {})();
+		expect(watch).not.toHaveBeenCalled();
+	});
+});

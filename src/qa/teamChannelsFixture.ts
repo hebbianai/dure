@@ -4,6 +4,8 @@
 // team contract can stand in for this file without touching the view.
 import type { FakeOrganization } from "@/lib/team/client/fakeTeamClient";
 import { withRestore } from "@/qa/teamRestoreFixture";
+import { agentFixture } from "@/test/agentFixtures";
+import type { Agent, AgentActivity, Project } from "@/types";
 import {
 	type ConversationKey,
 	conversationKey,
@@ -45,12 +47,22 @@ export type TeamChannelsScenario =
 	| "host-restored-not-owner"
 	| "owner"
 	| "unsent"
-	| "refused";
+	| "refused"
+	| "personal";
+
+/** This computer's agents and projects as the app holds them, which the
+ * personal workspace offers (#2651). */
+export interface TeamChannelsApp {
+	agents: Agent[];
+	projects: Project[];
+	agentActivity: Record<string, AgentActivity>;
+}
 
 export interface TeamChannelsFixture {
 	snapshot: TeamChannelsSnapshot;
 	/** What the view opens on. */
 	start?: { organization: string; conversation?: ConversationKey };
+	app?: TeamChannelsApp;
 }
 
 type WrittenListed = Omit<TeamListedConversation, "key">;
@@ -69,11 +81,12 @@ interface Written {
 		refused?: ReadonlyMap<string, readonly TeamRefusedChange[]>;
 	};
 	start?: { organization: string; conversation?: string };
+	app?: TeamChannelsApp;
 }
 
 /** A written fixture with every conversation under its workspace, as the
  * view takes it. */
-function byKey({ snapshot, start }: Written): TeamChannelsFixture {
+function byKey({ snapshot, start, app }: Written): TeamChannelsFixture {
 	const keys = new Map<string, ConversationKey>();
 	for (const [organization, all] of snapshot.conversations) {
 		for (const { conversation } of all) {
@@ -106,6 +119,7 @@ function byKey({ snapshot, start }: Written): TeamChannelsFixture {
 			...(refused ? { refused: keyed(refused) } : {}),
 		},
 		...(start ? { start: { organization: start.organization, ...(opened ? { conversation: opened } : {}) } } : {}),
+		...(app ? { app } : {}),
 	};
 }
 
@@ -627,7 +641,8 @@ export function teamChannelsScenario(value: string | null): TeamChannelsScenario
 		value === "host-restored-not-owner" ||
 		value === "owner" ||
 		value === "unsent" ||
-		value === "refused"
+		value === "refused" ||
+		value === "personal"
 		? value
 		: "few";
 }
@@ -872,5 +887,45 @@ function written(scenario: TeamChannelsScenario): Written {
 			return refusedFixture();
 		case "owner":
 			return ownerFixture();
+		case "personal":
+			return personalFixture();
 	}
+}
+
+/** The person's own workspace before its first channel (#2651), on a
+ * computer that runs a few agents, one of them in a server's project. */
+function personalFixture(): Written {
+	const here: Project = { id: "pr-dure", name: "dure", path: "/Users/mina/dure", kind: "local", isRepo: true };
+	const server: Project = { id: "pr-lab", name: "lab", path: "/srv/lab", kind: "ssh", sshHostId: "lab", isRepo: true };
+	const agent = (id: string, displayName: string, extra: Partial<Agent> = {}) =>
+		agentFixture({ id, name: id, displayName, projectId: here.id, provider: "claude", ...extra });
+	return {
+		snapshot: {
+			viewer: VIEWER,
+			organizations: [{ id: "o-personal", name: "Mina Park", personal: true, granted: ORGANIZATION_ACTIONS }],
+			organizationMembers: keyed({ "o-personal": [VIEWER] }),
+			directory: directoryOf([PEOPLE[0]]),
+			conversations: keyed({ "o-personal": [] }),
+			members: keyed({}),
+			messages: keyed({}),
+			milestones: keyed({}),
+		},
+		app: {
+			projects: [here, server],
+			agents: [
+				agent("ag-release", "Release lead"),
+				agent("ag-docs", "Docs", { provider: "codex" }),
+				agent("ag-login", "Fix the login redirect", { runParent: { agentId: "ag-release" } }),
+				agent("ag-triage", "Triage"),
+				agent("ag-lab", "Lab runner", { projectId: server.id }),
+			],
+			agentActivity: {
+				"ag-release": "working",
+				"ag-docs": "waiting",
+				"ag-login": "working",
+				"ag-triage": "exited",
+				"ag-lab": "working",
+			},
+		},
+	};
 }
