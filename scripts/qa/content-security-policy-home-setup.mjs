@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { withoutLocalGitOverrides } from "../lib/git-environment.mjs";
+import { pdfFixture } from "./lib/pdf-fixture.mjs";
 import { png } from "./lib/png-fixture.mjs";
 
 // The files the Content Security Policy walk-through opens
@@ -20,29 +21,6 @@ const required = (name) => {
 const home = realpathSync(required("HOME"));
 if (home !== realpathSync(path.join(required("DURE_QA_STATE_ROOT"), "home"))) {
   throw new Error("Content Security Policy QA HOME escaped its isolated root");
-}
-
-/** A one-page PDF that says `text`, with exact cross-reference offsets. */
-function pdf(text) {
-  const stream = `BT /F1 28 Tf 40 160 Td (${text}) Tj ET`;
-  const objects = [
-    "<< /Type /Catalog /Pages 2 0 R >>",
-    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 420 297] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
-    `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`,
-    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-  ];
-  let body = "%PDF-1.4\n";
-  const offsets = objects.map((object, index) => {
-    const offset = body.length;
-    body += `${index + 1} 0 obj\n${object}\nendobj\n`;
-    return offset;
-  });
-  const table = body.length;
-  body += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
-  for (const offset of offsets) body += `${String(offset).padStart(10, "0")} 00000 n \n`;
-  body += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${table}\n%%EOF\n`;
-  return Buffer.from(body, "latin1");
 }
 
 const repo = path.join(home, "csp-walkthrough");
@@ -89,7 +67,7 @@ const files = {
     '<p>Inline styles apply; the script below never runs.</p><img src="shots/chart.png" alt="Chart" width="320">',
     "<script>document.body.dataset.ran = 'yes'</script></body></html>",
   ].join("")),
-  pdf: write("brief.pdf", pdf("Content Security Policy")),
+  pdf: write("brief.pdf", pdfFixture("Content Security Policy")),
   mockup: write("design/mockups/qa/Card/default.html", [
     '<div style="padding:24px"><div class="rounded-lg border border-border bg-card p-4 text-foreground">',
     '<p class="text-sm font-medium">Mockup card</p><p class="text-xs text-muted-foreground">App tokens, previewed theme</p>',

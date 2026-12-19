@@ -135,6 +135,7 @@ fn every_window_people_use_fits_with_full_color_emoji_and_history() {
 
                 assert_eq!(frame.canonical_columns, u32::from(columns));
                 assert_eq!(frame.rows.len(), usize::from(rows));
+                assert!(frame.content_reduced, "these are too many color pairs");
                 assert!(memory <= CAPTURE_BYTES, "{columns}x{rows}: {memory}");
                 let shown = texts(frame);
                 // The cursor's own row is empty, and an emoji fills two cells.
@@ -148,6 +149,46 @@ fn every_window_people_use_fits_with_full_color_emoji_and_history() {
             });
         }
     });
+}
+
+/// Every cell has a color, and there are fewer pairs than a frame holds.
+#[test]
+fn a_full_color_screen_of_the_largest_size_is_whole() {
+    let (columns, rows) = (512_usize, 512_usize);
+    let mut replay = replay(columns as u16, rows as u16);
+    for _ in 0..8 {
+        ingest(&mut replay, &colorful(columns, rows / 8, 0));
+    }
+    let mut projection = replay.attach_view_projection().unwrap();
+
+    let (_, record) = view(&mut replay, &mut projection).unwrap();
+    let frame = frame(&record);
+    assert!(texts(frame).len() > columns * rows / 8 * 7 - 2 * rows);
+    assert!(frame.tables.as_ref().unwrap().styles.len() > 20_000);
+    assert!(!frame.content_reduced);
+    assert!(sent_bytes(&record) < MAX_VIEWPORT_FRAME_BYTES);
+}
+
+#[test]
+fn plain_lines_are_whole_also_right_after_too_many_colors() {
+    let (columns, rows) = (760_usize, 120_usize);
+    let mut replay = replay(columns as u16, rows as u16);
+    ingest(&mut replay, &colorful(columns, rows - 5, 0));
+    // The view is copied together with the oldest rows, which it touches.
+    ingest(&mut replay, &"plain\r\n".repeat(rows));
+    let mut projection = replay.attach_view_projection().unwrap();
+    let (_, record) = view(&mut replay, &mut projection).unwrap();
+    assert!(
+        texts(frame(&record))
+            .iter()
+            .all(|text| "plain".contains(*text))
+    );
+    assert!(!frame(&record).content_reduced);
+
+    super::tests::scroll(&mut replay, &mut projection, 1, rows as i32);
+    let (_, record) = view(&mut replay, &mut projection).unwrap();
+    assert!(texts(frame(&record)).contains(&"x"));
+    assert!(frame(&record).content_reduced);
 }
 
 #[test]
@@ -174,6 +215,7 @@ fn a_screen_with_a_different_long_link_in_every_cell_keeps_all_its_text() {
     assert!(shown.iter().all(|text| *text == "x"));
     let links = &frame.tables.as_ref().unwrap().hyperlinks;
     assert!(!links.is_empty(), "the first links still work");
+    assert!(frame.content_reduced);
     assert!(links.iter().map(|link| link.uri.len()).sum::<usize>() <= PROJECTED_LINK_BYTES);
     assert!(memory < CAPTURE_BYTES / 4, "{memory}");
     assert!(sent_bytes(&record) < MAX_VIEWPORT_FRAME_BYTES);
@@ -224,6 +266,12 @@ fn a_picture_with_more_colors_than_a_frame_holds_is_still_shown() {
         .filter(|cell| cell.style_index != 0)
         .count();
     assert!(colored > 60_000, "{colored} cells kept their colors");
+    assert!(frame.content_reduced);
+
+    // It describes the frame that is sent, so a screen that fits is whole again.
+    ingest(&mut replay, "\x1b[0m\x1b[2J\x1b[Hdone");
+    let (_, record) = view(&mut replay, &mut projection).unwrap();
+    assert!(!self::frame(&record).content_reduced);
 }
 
 #[test]

@@ -181,6 +181,7 @@ fn leave_out_detail(record: &mut TerminalStateRecord) -> bool {
         for style in &mut tables.styles {
             style.hyperlink_index = 0;
         }
+        frame.content_reduced = true;
         return true;
     }
     let plain = plain_style(&CellStyle::default());
@@ -188,7 +189,11 @@ fn leave_out_detail(record: &mut TerminalStateRecord) -> bool {
         flags: u64::MAX,
         ..CellStyle::default()
     });
-    if tables.styles.iter().any(|style| ![plain, hidden].contains(style)) {
+    if tables
+        .styles
+        .iter()
+        .any(|style| ![plain, hidden].contains(style))
+    {
         let is_hidden = tables
             .styles
             .iter()
@@ -201,6 +206,7 @@ fn leave_out_detail(record: &mut TerminalStateRecord) -> bool {
             cursor.style_index = u32::from(is_hidden[cursor.style_index as usize]);
         }
         tables.styles = vec![plain, hidden];
+        frame.content_reduced = true;
         return true;
     }
     false

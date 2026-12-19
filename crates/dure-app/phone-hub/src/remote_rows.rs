@@ -91,6 +91,11 @@ impl RemoteRows {
         }
     }
 
+    /// Forgets every box: what it last said is too old to go by.
+    pub(crate) fn forget(&self) {
+        self.known.lock().clear();
+    }
+
     /// Asks `host` on a thread of its own, within the refresh budget, and
     /// keeps what it says for the catalogs that follow.
     fn refresh(&self, host: RemoteHost, name: u64) -> std::io::Result<()> {
@@ -208,7 +213,10 @@ impl RemoteBoxes for RemoteRows {
         }
         let until = Instant::now() + wait;
         loop {
-            let remembered = &boxes[&host.id];
+            // Forgotten meanwhile: somebody else answers for it now.
+            let Some(remembered) = boxes.get(&host.id) else {
+                return Err(format!("{} did not answer in time", host.name));
+            };
             let answered = remembered.answers > waiting_for;
             let left = until.saturating_duration_since(Instant::now());
             if answered || left.is_zero() {
@@ -226,8 +234,13 @@ impl RemoteBoxes for RemoteRows {
         }
     }
 
-    fn gateway(&self, host: &RemoteHost, writable: bool) -> Result<RemoteGateway, String> {
-        self.boxes.gateway(host, writable)
+    fn gateway(
+        &self,
+        host: &RemoteHost,
+        writable: bool,
+        asked: &crate::host::StillAsked,
+    ) -> Result<RemoteGateway, String> {
+        self.boxes.gateway(host, writable, asked)
     }
 }
 

@@ -48,6 +48,10 @@ message ViewportFrame {
   // Present only while this connection has an active find. Highlights are
   // relative to this frame's rows; counts describe the Host's last search.
   ViewportFind find = 23;
+  // This frame leaves out links, colors or parts of long texts, because the
+  // screen has more of them than a view may carry. Describes this frame only:
+  // a later frame without it is whole. An older Host never sends it.
+  bool content_reduced = 24;
 }
 
 message InputOutputTiming {

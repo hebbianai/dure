@@ -305,7 +305,8 @@ async fn a_restarted_backend_still_sends_the_kept_sidebar() {
         .find(|it| it.box_id == "gate")
         .expect("the remote server is named");
     assert_eq!(away.box_label, "Gate");
-    assert!(away.detail.contains("only while Dure is open"), "{away:?}");
+    let told = "Open Dure on the computer to reach this server";
+    assert_eq!(away.detail, told, "the app said nothing of how");
     assert_eq!(
         next.kept_layout().await.unwrap().layout().get(),
         published.kept()
@@ -1105,7 +1106,7 @@ async fn a_phone_reaches_what_only_the_app_reaches_while_it_is_attached() {
     .await;
     let (listed, away) = seen().await;
     assert!(listed.is_empty(), "{listed:?}");
-    assert!(away.unwrap().contains("only while Dure is open"));
+    assert!(away.unwrap().contains("Open Dure on the computer"));
     let answer = read().await;
     assert_eq!(answer["code"], "unavailable", "{answer}");
     assert_eq!(

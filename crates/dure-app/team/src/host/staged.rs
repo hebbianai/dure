@@ -13,6 +13,8 @@ use crate::resource::{ResourceRef, Scope};
 pub(super) struct Staged<'a> {
     pub(super) facts: &'a dyn PolicyFacts,
     pub(super) changes: &'a [Change],
+    /// The organization's own, where a drafted founding makes it.
+    pub(super) scope: Scope,
 }
 
 impl Staged<'_> {
@@ -37,6 +39,10 @@ impl PolicyFacts for Staged<'_> {
             Change::AddInvite { facts, invite } if &PrincipalId::of_invite(&invite.id) == id => {
                 Some(facts.clone())
             }
+            Change::Found(charter) => charter
+                .person(&self.scope)
+                .filter(|(person, _)| person == id)
+                .map(|(_, facts)| facts),
             _ => None,
         });
         drafted.or_else(|| self.facts.principal(id))
@@ -47,7 +53,13 @@ impl PolicyFacts for Staged<'_> {
     }
 
     fn organization(&self, id: &OrgId) -> Option<OrganizationFacts> {
-        self.facts.organization(id)
+        let drafted = self.changes.iter().find_map(|change| match change {
+            Change::Found(charter) if matches!(&self.scope, Scope::Organization(it) if it == id) => {
+                Some(charter.facts())
+            }
+            _ => None,
+        });
+        drafted.or_else(|| self.facts.organization(id))
     }
 
     fn parent(&self, resource: &ResourceRef) -> Option<ResourceRef> {

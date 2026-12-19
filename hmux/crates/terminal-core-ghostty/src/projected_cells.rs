@@ -56,6 +56,10 @@ pub struct ProjectedCell {
     text: u32,
     style: u32,
     pub width: u8,
+    /// A limit here left out a part of what this cell shows. A part that isn't
+    /// valid, such as a link that is no text, doesn't count: nothing can show
+    /// that.
+    pub reduced: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -140,6 +144,8 @@ pub struct ProjectedTablesBuilder {
     long_text_bytes: usize,
     link_bytes: usize,
     table_bytes: usize,
+    /// The current cell loses a part to a limit.
+    reduced: bool,
 }
 
 impl Default for ProjectedTablesBuilder {
@@ -161,6 +167,7 @@ impl Default for ProjectedTablesBuilder {
             long_text_bytes: 0,
             link_bytes: 0,
             table_bytes: 0,
+            reduced: false,
         }
     }
 }
@@ -175,11 +182,15 @@ impl ProjectedTablesBuilder {
         style: ProjectedStyle,
         link: &str,
     ) -> ProjectedCell {
+        self.reduced = false;
         let link = self.link(link);
+        let text = self.text(text);
+        let style = self.style(LinkedStyle { style, link });
         ProjectedCell {
-            text: self.text(text),
-            style: self.style(LinkedStyle { style, link }),
+            text,
+            style,
             width,
+            reduced: self.reduced,
         }
     }
 
@@ -221,6 +232,7 @@ impl ProjectedTablesBuilder {
             || first_character_end.is_some()
                 && self.long_text_bytes + text.len() > PROJECTED_LONG_TEXT_BYTES
         {
+            self.reduced = true;
             return match first_character_end {
                 Some(end) => self.text(&text[..end]),
                 None => self.replacement(),
@@ -250,7 +262,11 @@ impl ProjectedTablesBuilder {
     }
 
     fn link(&mut self, address: &str) -> u32 {
-        if address.is_empty() || address.len() > MAX_LINK_BYTES {
+        if address.is_empty() {
+            return 0;
+        }
+        if address.len() > MAX_LINK_BYTES {
+            self.reduced = true;
             return 0;
         }
         if &*self.tables.links[self.last_link as usize] == address {
@@ -261,6 +277,7 @@ impl ProjectedTablesBuilder {
             None if self.tables.links.len() >= MAX_LINKS
                 || self.link_bytes + address.len() > PROJECTED_LINK_BYTES =>
             {
+                self.reduced = true;
                 return 0;
             }
             None => {
@@ -285,6 +302,7 @@ impl ProjectedTablesBuilder {
             Some(index) => *index,
             // The last place is for hidden text, the first for all other.
             None if self.tables.styles.len() >= MAX_STYLES - 1 => {
+                self.reduced = true;
                 let hidden = LinkedStyle {
                     style: ProjectedStyle {
                         flags: style.style.flags & PROJECTED_INVISIBLE,
@@ -362,6 +380,7 @@ mod tests {
             ),
             (3, 2, 2)
         );
+        assert!(![cells[0], plain, blank].iter().any(|cell| cell.reduced));
     }
 
     #[test]
@@ -392,6 +411,11 @@ mod tests {
             .count();
         assert_eq!(linked, PROJECTED_LINK_BYTES / address(0).len());
         assert_eq!(tables.link(&cells[0]), address(0));
+        assert!(
+            cells
+                .iter()
+                .all(|cell| cell.reduced == tables.link(cell).is_empty())
+        );
     }
 
     #[test]
@@ -409,6 +433,11 @@ mod tests {
         assert_eq!(whole, PROJECTED_LONG_TEXT_BYTES / marked(0, 500).len());
         assert_eq!(tables.text(&cells[0]), marked(0, 500));
         assert_eq!(tables.text(&cells[1_999]), "e");
+        assert!(
+            cells
+                .iter()
+                .all(|cell| cell.reduced == (tables.text(cell) == "e"))
+        );
     }
 
     #[test]
@@ -439,6 +468,11 @@ mod tests {
         assert_eq!(tables.text(&cells[0]), "一");
         assert_eq!(again, cells[0]);
         assert_eq!(tables.text(cells.last().unwrap()), REPLACEMENT);
+        assert!(cells.last().unwrap().reduced && marked.reduced);
+        assert!(
+            !ascii.reduced && !again.reduced,
+            "nothing of these is missing"
+        );
     }
 
     #[test]
@@ -462,6 +496,7 @@ mod tests {
         assert_eq!(tables.style_count(), MAX_STYLES);
         assert_eq!(tables.style(&hidden).flags, PROJECTED_INVISIBLE);
         assert_eq!(*tables.style(&shown), ProjectedStyle::default());
+        assert!(hidden.reduced && shown.reduced);
     }
 
     #[test]
@@ -473,11 +508,14 @@ mod tests {
             colored(3),
             &"a".repeat(MAX_LINK_BYTES + 1),
         );
+        let link = builder.cell("x", 1, colored(3), &"a".repeat(MAX_LINK_BYTES + 1));
         let tables = builder.finish();
 
         assert_eq!(tables.text(&cell), "e");
         assert_eq!(*tables.style(&cell), colored(3));
         assert_eq!(tables.link(&cell), "");
+        assert_eq!(tables.text(&link), "x");
+        assert!(cell.reduced && link.reduced);
     }
 
     /// Two such screens (the current rows and the oldest ones the Host keeps)

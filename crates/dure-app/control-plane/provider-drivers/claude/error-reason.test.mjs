@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { errorReason } from "./error-reason.mjs";
+import { errorDetail, errorReason } from "./error-reason.mjs";
 
 test("errorReason surfaces adapter reasons and sanitizes unexpected messages", () => {
 	// Adapter failures (agent-sdk-query) must reach the runtime journal as
@@ -20,4 +20,14 @@ test("errorReason surfaces adapter reasons and sanitizes unexpected messages", (
 		"internal_error_cannot_read_properties_of_undefined_reading_x",
 	);
 	assert.equal(errorReason({ message: 42 }), "internal_error");
+});
+
+test("the runtime's own failures keep their reason and their words", () => {
+	const error = new Error("dure_claude_runtime_provision_no_room");
+	error.detail = "Claude's chat runtime needs 308 MB\nin this host's home.";
+
+	assert.equal(errorReason(error), "runtime_provision_no_room");
+	assert.equal(errorDetail(error), "Claude's chat runtime needs 308 MB in this host's home.");
+	assert.equal(errorDetail(Object.assign(new Error("x"), { detail: "y".repeat(600) })).length, 512);
+	assert.equal(errorDetail(new Error("x")), null);
 });

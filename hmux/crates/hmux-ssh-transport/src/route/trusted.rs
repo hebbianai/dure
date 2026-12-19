@@ -234,9 +234,9 @@ fn accepted_in_dure(
 
 /// Whether Dure's file holds keys for `known_host` that the person's own files
 /// stand in for now: a key of theirs is filed under the same name, once
-/// revoked keys are taken out. Such a line is retired, never to fill a gap
-/// again when theirs goes.
-pub fn superseded_in_dure(known_host: &KnownHost) -> Result<bool, Untrusted> {
+/// revoked keys are taken out. Such a line is retired
+/// ([`super::AcceptedKeys::retire_superseded`]).
+pub(super) fn superseded_in_dure(known_host: &KnownHost) -> Result<bool, Untrusted> {
     let Some(file) = known_host
         .accepted_in_dure
         .as_ref()
