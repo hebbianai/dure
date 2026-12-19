@@ -1111,7 +1111,7 @@ mod tests {
             );
 
         let ticket = recovery.begin_recovery(&current.profile).unwrap();
-        assert_eq!(requests.recv().await.unwrap(), ticket);
+        assert_eq!(requests.recv().await.unwrap().ticket, ticket);
         recovery.complete_for_test(&ticket, next.profile);
 
         assert!(recovery.wait_for_recovery(&ticket).await.is_ok());

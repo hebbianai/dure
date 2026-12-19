@@ -37,8 +37,6 @@ jobs:
         # Rust toolchain. Every lockfile is audited before the job fails. An
         # advisory is ignored only per lockfile, by id, with the reason it does
         # not reach the shipped product or cannot be fixed yet:
-        # - RUSTSEC-2023-0071: rsa (Marvin timing attack) reaches the SSH
-        #   transport through russh and ssh-key; no patched rsa release exists.
         # - RUSTSEC-2026-0194, RUSTSEC-2026-0195: quick-xml under plist, which
         #   tauri uses for the app's own bundled property lists; no plist
         #   release on quick-xml 0.41 exists yet.
@@ -51,22 +49,40 @@ jobs:
         #   release, which admits the patched 0.39 (SQLite 3.54), tracked in
         #   issue 442.
         # Each failed audit is recorded for the last step.
+        #
+        # Every audit fetches the advisory database from GitHub. A failed fetch
+        # says nothing about the packages, so that audit runs again, at most
+        # three times in the whole step. `--no-fetch` after one good fetch would
+        # also leave out the list of yanked packages.
         run: |
           status=0
+          retries=3
+          log="$RUNNER_TEMP/cargo-audit.log"
+          attempt() {
+            local result=0
+            cargo-audit audit --file "$@" > "$log" 2>&1 || result=$?
+            cat "$log"
+            return "$result"
+          }
+          fetch_again() {
+            [ "$retries" -gt 0 ] && grep -q "couldn't fetch advisory database" "$log" || return 1
+            retries=$((retries - 1))
+            echo "The advisory database could not be fetched; trying again in 10 s."
+            sleep 10
+          }
           audit() {
-            local lock="$1"
-            shift
-            echo "::group::cargo audit $lock"
-            cargo-audit audit --file "$lock" "$@" || { status=1; echo "cargo $lock" >> "$RUNNER_TEMP/failed-audits"; }
+            echo "::group::cargo audit $1"
+            until attempt "$@"; do
+              fetch_again || { status=1; echo "cargo $1" >> "$RUNNER_TEMP/failed-audits"; break; }
+            done
             echo "::endgroup::"
           }
           audit src-tauri/Cargo.lock \
-            --ignore RUSTSEC-2023-0071 \
             --ignore RUSTSEC-2026-0194 --ignore RUSTSEC-2026-0195 \
             --ignore RUSTSEC-2026-0459
           audit crates/dure-app/Cargo.lock --ignore RUSTSEC-2026-0459
-          audit hmux/Cargo.lock --ignore RUSTSEC-2023-0071
-          audit mobile/src-tauri/Cargo.lock --ignore RUSTSEC-2023-0071
+          audit hmux/Cargo.lock
+          audit mobile/src-tauri/Cargo.lock
           exit "$status"
       - name: Audit the shipped npm packages
         # Also reports when a Cargo lockfile failed above.

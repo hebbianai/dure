@@ -161,6 +161,8 @@ export const workspace: Record<string, string> = {
 	"workspace.backendRelease.lacksFix": "Dure {minimum} 有一项 {backend} 缺少的修复。",
 	"workspace.backendRelease.replaced": "{backend} 已在其主机上被替换。要在这里使用，请重新固定。",
 	"workspace.backendRelease.action": "点击查看你的后端。",
+	"workspace.previousBackend.label": "旧后端仍在运行",
+	"workspace.previousBackend.detail": "旧的 Dure 后端仍在这台计算机上运行，因此此应用的后端无法接管。",
 	"workspace.paneDrop.insertRow": "作为行插入",
 	"workspace.rehost.success": "已在当前 Hmux 构建上重新托管",
 	"workspace.paneInfo.description": "当前窗格的位置、会话和连接状态。",
