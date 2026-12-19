@@ -121,12 +121,14 @@ pub(super) enum Limit {
     /// A folder's trust: a home's `untrusted` counts, any other answer is the
     /// account's own.
     Trust,
+    /// No limit, but the home's all the same, as Dure writes to it.
+    Dures,
 }
 
 impl Limit {
     fn is_stricter(self, account: &Value, home: Option<&Value>) -> bool {
         match self {
-            Self::Unordered | Self::Trust => false,
+            Self::Unordered | Self::Trust | Self::Dures => false,
             Self::Ordered(groups) => {
                 let rank = |value: &Value| {
                     let value = value.as_str()?;
@@ -221,8 +223,10 @@ impl Rules {
         place: &mut Vec<String>,
         value: &'a D,
     ) -> Vec<(Vec<String>, &'a D)> {
-        if self.limit(place).is_some() {
-            return vec![(place.clone(), value)];
+        match self.limit(place) {
+            Some(Limit::Dures) => return Vec::new(),
+            Some(_) => return vec![(place.clone(), value)],
+            None => {}
         }
         let mut limits = Vec::new();
         for (name, value) in value.entries().unwrap_or_default() {
@@ -482,7 +486,7 @@ fn codex_limit_at(place: &[String]) -> Option<Limit> {
     match place[..] {
         ["projects", _, "trust_level"] => Some(Limit::Trust),
         // Dure puts its own program there at each launch.
-        ["notify"] => Some(Limit::Unordered),
+        ["notify"] => Some(Limit::Dures),
         // Any other setting of the sandbox, and how it is set up on Windows.
         ["sandbox_workspace_write", name] | ["profiles", _, "sandbox_workspace_write", name]
             if !CODEX_CONFIG.limits.iter().any(|(limit, _)| *limit == name) =>

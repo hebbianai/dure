@@ -984,7 +984,8 @@ fn dure_says_once_that_an_account_started_with_its_old_files() {
     let account = Account::new("codex");
     std::fs::write(account.shared("config.toml"), "model = 'home'\n").unwrap();
     let own = account.own("config.toml");
-    let change = |model: &str| std::fs::write(&own, format!("model = '{model}'\n")).unwrap();
+    // Something that can't stay, so there is something to write.
+    let change = |name: &str| save(&own, &format!("default_permissions = '{name}'\n"));
     let refused = || {
         let fault = FaultInjection {
             disk: DiskFault(Some(WriteStep::Publish)),
