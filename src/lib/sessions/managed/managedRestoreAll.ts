@@ -2,10 +2,10 @@ import {
 	observeManagedRebootRecovery,
 	type RebootRecoveryProgress,
 	recoverRebootStaleManagedAgent,
-} from "@/lib/sessions/managed/automaticManagedRehostService";
-import { runExclusiveOfAutomaticManagedRehost } from "@/lib/sessions/managed/automaticManagedRehostRuntime";
+} from "@/lib/sessions/managed/automaticManagedRebootRecoveryService";
 import { managedAgentWorktreeRecovery } from "@/lib/sessions/managed/managedAgentWorktreeRecovery";
 import type { AutomaticManagedRebootRecoveryCandidate } from "@/lib/sessions/managed/managedRebootRecovery";
+import { runExclusiveOfRebootRecovery } from "@/lib/sessions/managed/managedRebootRecoveryTurn";
 import {
 	agentEntry,
 	beginRestoreAll,
@@ -29,7 +29,7 @@ export interface RestoreAllDependencies {
 	inspectWorktree: (
 		agentId: string,
 	) => Promise<TerminalAttachWorktreeStatus | undefined>;
-	exclusive: typeof runExclusiveOfAutomaticManagedRehost;
+	exclusive: typeof runExclusiveOfRebootRecovery;
 }
 
 const defaultDependencies: RestoreAllDependencies = {
@@ -46,7 +46,7 @@ const defaultDependencies: RestoreAllDependencies = {
 			? managedAgentWorktreeRecovery(agent, project)?.inspect()
 			: undefined;
 	},
-	exclusive: runExclusiveOfAutomaticManagedRehost,
+	exclusive: runExclusiveOfRebootRecovery,
 };
 
 async function restoreAll(
