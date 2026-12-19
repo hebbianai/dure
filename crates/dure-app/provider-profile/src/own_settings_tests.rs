@@ -121,6 +121,12 @@ fn an_empty_table_stays_where_one_was_written() {
 const LIMITS: &[(&str, &[&str])] = &[
     ("approval_policy", &["\"untrusted\"", "\"on-request\""]),
     ("allow_symlinked_codex_home", &["false", "true"]),
+    ("allow_login_shell", &["false", "true"]),
+    (
+        "web_search",
+        &["\"disabled\"", "\"cached\"", "\"indexed\"", "\"live\""],
+    ),
+    ("profiles.work.web_search", &["\"disabled\"", "\"live\""]),
     ("apps.mail.tools.send.enabled", &["false", "true"]),
     (
         "apps.mail.links.one.approvals_reviewer",
@@ -260,6 +266,13 @@ fn a_limit_without_an_order_is_always_the_homes() {
         ),
         ("approval_policy", "\"on-request\"", "\"never\""),
         ("hooks.PermissionRequest", "[1]", "[2]"),
+        ("hooks.Stop", "[1]", "[2]"),
+        ("features.hooks", "true", "false"),
+        ("features.credential_masking", "true", "false"),
+        ("features.standalone_web_search", "true", "false"),
+        ("tools.web_search.allowed_domains", "[\"a\"]", "[\"b\"]"),
+        ("shell_environment_policy.inherit", "\"core\"", "\"all\""),
+        ("shell_environment_policy.set.A", "\"1\"", "\"2\""),
         ("features.browser_use_full_cdp_access", "true", "false"),
         ("features.use_legacy_landlock", "true", "false"),
         ("features.prefer_mxc", "true", "false"),
@@ -461,7 +474,6 @@ fn a_chosen_name_says_nothing() {
     for kept in [
         "[projects.approval_policy]\ntrust_level = \"trusted\"\n",
         "[agents.auto_review]\ndescription = \"mine\"\n",
-        "[shell_environment_policy.set]\npermissions = \"mine\"\n",
     ] {
         assert_eq!(one(Some(""), "", kept), kept.trim());
     }
@@ -486,10 +498,6 @@ fn a_chosen_name_says_nothing() {
 /// Codex refuses a file with both of these, or with half of one.
 #[test]
 fn a_mix_codex_refuses_is_never_written() {
-    let account = "[shell_environment_policy]\nexclude = [\"A\"]\n";
-    let home = "[shell_environment_policy.filters]\nA = \"exclude\"\n";
-    assert_eq!(one(Some(""), home, account), account.trim());
-
     let exporter = |token: &str| {
         format!(
             "[otel.exporter.otlp-http]\nendpoint = \"a\"\n\n[otel.exporter.otlp-http.headers]\ntoken = \"{token}\"\n"
@@ -519,13 +527,12 @@ fn what_a_setting_names_comes_along() {
 }
 
 #[test]
-fn each_events_hooks_are_one_value() {
+fn hooks_are_the_homes() {
     let parse = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
-    let last = parse(r#"{"hooks":{"Stop":[{"hooks":[1]}],"PreToolUse":[2]}}"#);
-    let home = parse(r#"{"hooks":{"Stop":[{"hooks":[1]}],"PreToolUse":[3]}}"#);
-    let account = parse(r#"{"hooks":{"Stop":[{"hooks":[1]},4],"PreToolUse":[2]}}"#);
-    assert_eq!(
-        CODEX_HOOKS.merge(&home, &account, Some(&digests(&last))),
-        parse(r#"{"hooks":{"Stop":[{"hooks":[1]},4],"PreToolUse":[3]}}"#)
-    );
+    let last = parse(r#"{"hooks":{"Stop":[1]}}"#);
+    let home = parse(r#"{"hooks":{"Stop":[2]}}"#);
+    let account = parse(r#"{"hooks":{"Stop":[1],"PreToolUse":[3]},"mine":1}"#);
+    for last in [Some(digests(&last)), None] {
+        assert_eq!(CODEX_HOOKS.merge(&home, &account, last.as_ref()), home);
+    }
 }

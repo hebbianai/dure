@@ -326,26 +326,40 @@ fn an_account_follows_the_home_after_a_launch_that_was_cut_off() {
     }
 }
 
+/// Hooks follow the home, and what was set in the account is kept. What Codex
+/// saves about hooks stays in the account.
 #[test]
-fn hooks_set_in_the_account_stay_there() {
+fn hooks_set_in_the_account_go_and_are_kept() {
+    for (name, home, own) in [
+        (
+            "hooks.json",
+            r#"{"hooks":{"Stop":[1]}}"#,
+            r#"{"hooks":{"Stop":[1],"PreToolUse":[2]}}"#,
+        ),
+        (
+            "config.toml",
+            "[[hooks.Stop]]\nhooks = []\n",
+            "[[hooks.Stop]]\nhooks = []\n\n[[hooks.PreToolUse]]\nhooks = []\n",
+        ),
+    ] {
+        let account = Account::new("codex");
+        std::fs::write(account.shared(name), home).unwrap();
+        account.launch_without_notify();
+        std::fs::write(account.own(name), own).unwrap();
+        account.launch_without_notify();
+        assert_eq!(std::fs::read_to_string(account.own(name)).unwrap(), home);
+        let kept = account.kept(name);
+        assert_eq!(std::fs::read_to_string(&kept[0]).unwrap(), own, "{name}");
+    }
+
     let account = Account::new("codex");
-    let hooks = |path: PathBuf| -> serde_json::Value {
-        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
-    };
-    std::fs::write(account.shared("hooks.json"), r#"{"hooks":{"Stop":[1]}}"#).unwrap();
+    std::fs::write(account.shared("config.toml"), "model = 'fixture'\n").unwrap();
     account.launch();
-    std::fs::write(
-        account.own("hooks.json"),
-        r#"{"hooks":{"Stop":[1],"PreToolUse":[2]}}"#,
-    )
-    .unwrap();
-    std::fs::write(account.shared("hooks.json"), r#"{"hooks":{"Stop":[3]}}"#).unwrap();
+    let state = "[hooks.state.'/fixture/hooks.json:stop:0:0']\nenabled = false\n";
+    save(&account.own("config.toml"), state);
     account.launch();
-    assert_eq!(
-        hooks(account.own("hooks.json")),
-        serde_json::json!({"hooks": {"Stop": [3], "PreToolUse": [2]}})
-    );
-    assert!(account.kept("hooks.json").is_empty());
+    assert!(has(&account.own("config.toml"), state));
+    assert!(account.kept("config.toml").is_empty());
 }
 
 #[test]
@@ -581,7 +595,7 @@ fn every_settings_file_of_both_providers_is_kept() {
             "codex",
             "hooks.json",
             r#"{"hooks":{}}"#,
-            r#"{"hooks":{"Stop":[]}"#,
+            r#"{"hooks":{"Stop":[1]}}"#,
         ),
         ("claude", "CLAUDE.md", "Be brief.\n", "Be thorough.\n"),
         (

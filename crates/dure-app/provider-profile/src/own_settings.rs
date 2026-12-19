@@ -161,7 +161,7 @@ enum Limit {
     /// A folder's trust: a home's `untrusted` counts, any other answer is the
     /// account's own.
     Trust,
-    /// No limit, but the home's all the same, as Dure writes to it.
+    /// No limit, but the home's all the same, as Dure adds to it.
     Dures,
 }
 
@@ -640,7 +640,6 @@ pub(super) const CODEX_CONFIG: Rules = Rules {
         &["otel", "exporter"],
         &["otel", "metrics_exporter"],
         &["otel", "trace_exporter"],
-        &["shell_environment_policy"],
         &["tui", "presets", "*"],
         &["tui", "status_line_provider"],
     ],
@@ -675,8 +674,6 @@ pub(super) const CODEX_CONFIG: Rules = Rules {
         &["profiles"],
         &["projects"],
         &["responses_api_metadata"],
-        &["shell_environment_policy", "filters"],
-        &["shell_environment_policy", "set"],
         &["tui", "default_cloud_environments"],
         &["tui", "default_cloud_environments", "*"],
         &["tui", "default_hosts"],
@@ -709,7 +706,14 @@ pub(super) const CODEX_CONFIG: Rules = Rules {
                 &["danger-full-access"],
             ]),
         ),
+        (
+            "web_search",
+            Limit::Ordered(&[&["disabled"], &["cached"], &["indexed"], &["live"]]),
+        ),
+        ("allow_login_shell", Limit::Switch(false)),
         ("allow_symlinked_codex_home", Limit::Switch(false)),
+        // Which of a person's variables a command can read.
+        ("shell_environment_policy", Limit::Unordered),
         ("default_permissions", Limit::Unordered),
         ("permissions", Limit::Unordered),
         ("auto_review", Limit::Unordered),
@@ -720,6 +724,10 @@ pub(super) const CODEX_CONFIG: Rules = Rules {
     limits_at: &[
         (&["projects", "*", "trust_level"], Limit::Trust),
         (&["notify"], Limit::Dures),
+        // What Codex saves about them stays in its account. Dure adds that.
+        (&["hooks", "state"], Limit::Dures),
+        (&["hooks", "*"], Limit::Unordered),
+        (&["tools", "web_search"], Limit::Unordered),
         (
             &["sandbox_workspace_write", "network_access"],
             Limit::Switch(false),
@@ -751,18 +759,22 @@ pub(super) const CODEX_CONFIG: Rules = Rules {
             &["plugins", "*", "apps", "*", "tools", "*", "enabled"],
             Limit::Switch(false),
         ),
-        ANSWERING_HOOKS,
     ],
     limiting_features: &[
         "approval",
+        "credential_masking",
         "elicitation",
         "full_cdp",
         "guardian",
+        "hooks",
         "landlock",
         "mxc",
         "network_proxy",
         "permission",
+        "remote_control",
         "sandbox",
+        "untrusted",
+        "web_search",
     ],
     dures: &["mcp_servers", "dure-orchestration"],
     references: &[
@@ -780,15 +792,12 @@ pub(super) const CODEX_CONFIG: Rules = Rules {
     folders: Some("projects"),
 };
 
-/// Programs that can answer Codex's question in a person's place.
-const ANSWERING_HOOKS: (Pattern, Limit) = (&["hooks", "PermissionRequest"], Limit::Unordered);
-
-/// Codex's `hooks.json`: each event's list is one value.
+/// Codex's `hooks.json`: the home's, whatever is in it.
 pub(super) const CODEX_HOOKS: Rules = Rules {
     whole: &[],
     chosen: &[],
     limits: &[],
-    limits_at: &[ANSWERING_HOOKS],
+    limits_at: &[(&["*"], Limit::Unordered)],
     limiting_features: &[],
     dures: &[],
     references: &[],
