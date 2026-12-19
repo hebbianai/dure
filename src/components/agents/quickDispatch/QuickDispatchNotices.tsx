@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { Alert } from "@/components/ui/alert";
 import { DureLoader } from "@/components/ui/dure-loader";
 import { ShortcutKeys } from "@/components/ui/kbd";
+import { WholeWords } from "@/components/ui/whole-words";
 import {
 	newestStart,
 	quickDispatchNotices,
@@ -68,14 +69,16 @@ export function QuickDispatchNotices({ dialogOpen }: { dialogOpen: boolean }) {
 						<span className="flex items-start gap-2">
 							<DureLoader decorative className="shrink-0 text-muted-foreground" />
 							<span className="min-w-0">
-								{startingText(notice.worktree, hostName(notice.hostId))}
+								<WholeWords text={startingText(notice.worktree, hostName(notice.hostId))} />
 								{notice.mayDownloadClaude && (
 									<span className="block text-muted-foreground">
-										{t(
-											notice.hostId === null
-												? "agents.quickDispatch.progress.firstClaudeChat"
-												: "agents.quickDispatch.progress.firstClaudeChatThere",
-										)}
+										<WholeWords
+											text={t(
+												notice.hostId === null
+													? "agents.quickDispatch.progress.firstClaudeChat"
+													: "agents.quickDispatch.progress.firstClaudeChatThere",
+											)}
+										/>
 									</span>
 								)}
 							</span>
@@ -93,7 +96,9 @@ export function QuickDispatchNotices({ dialogOpen }: { dialogOpen: boolean }) {
 							onClick: () => setHidden((ids) => new Set(ids).add(notice.intentId)),
 						}}
 					>
-						{notice.message}
+						<span>
+							<WholeWords text={notice.message} />
+						</span>
 						{notice.retry && (
 							<span className="flex flex-wrap items-center gap-1.5 text-muted-foreground">
 								{t("agents.quickDispatch.failedRetryHint")}
