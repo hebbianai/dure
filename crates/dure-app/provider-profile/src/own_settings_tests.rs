@@ -913,7 +913,7 @@ fn an_entry_claude_refuses_never_joins_the_homes() {
         ),
         (
             "sandbox.credentials.envVars",
-            json!({"name": "A", "mode": "mask"}),
+            json!({"name": "A", "mode": "deny"}),
         ),
     ] {
         let (none, account) = (json!({}), at(place, json!([entry])));
@@ -921,6 +921,17 @@ fn an_entry_claude_refuses_never_joins_the_homes() {
         let known = answers["entriesTaken"].as_array().unwrap();
         assert!(known.contains(&json!([place, entry])) || place.starts_with("permissions"));
     }
+}
+
+/// `mask` hides less than `deny`, so an account doesn't put it beside one.
+#[test]
+fn a_milder_entry_of_the_account_does_not_join_the_homes() {
+    let home = json!({"sandbox": {"credentials": {"files": [{"path": "/a", "mode": "deny"}]}}});
+    let mut account = home.clone();
+    let files = &mut account["sandbox"]["credentials"]["files"];
+    let milder = json!({"path": "/a", "mode": "mask"});
+    files.as_array_mut().unwrap().push(milder);
+    assert_eq!(claude(Some(&home), &home, &account), home);
 }
 
 /// One Dure doesn't know may be one Claude does, with another shape.

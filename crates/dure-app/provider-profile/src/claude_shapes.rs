@@ -81,14 +81,16 @@ pub(super) fn shape_at(place: &[String]) -> Option<&'static Shape> {
     within.iter().try_fold(shape, |shape, name| shape.of(name))
 }
 
-/// An entry of `sandbox.credentials.files` and of its `envVars`.
+/// An entry of `sandbox.credentials.files` and of its `envVars`. Claude takes
+/// the mode `mask` as well, but an account's must not stand beside a `deny` of
+/// the home for the same thing.
 pub(super) const HIDDEN_FILE: Shape = Shape::Fields(&[
     ("path", true, Shape::FilledText),
-    ("mode", true, Shape::OneOf(&["deny", "mask"])),
+    ("mode", true, Shape::OneOf(&["deny"])),
 ]);
 pub(super) const HIDDEN_VARIABLE: Shape = Shape::Fields(&[
     ("name", true, Shape::FilledText),
-    ("mode", true, Shape::OneOf(&["deny", "mask"])),
+    ("mode", true, Shape::OneOf(&["deny"])),
 ]);
 
 const PLUGIN_OPTION: Shape =
