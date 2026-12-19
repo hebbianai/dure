@@ -273,6 +273,187 @@ async fn consent_holds_only_where_the_profile_pointed() {
     assert_eq!(listed(&state).await["consents"][0]["holds"], true);
 }
 
+/// `profile` as a pin writes it for a backend of the Dure home at `home`
+/// that serves as `generation`: at that generation's own socket.
+fn pinned(mut profile: Value, home: &str, generation: &str) -> Value {
+    let socket = generation_socket_path(Path::new(home), generation);
+    profile["transport"]["endpoint"] = json!({ "kind": "unix_socket", "path": socket });
+    profile["expected"]["generation"] = json!(generation);
+    profile["expected"]["capabilities"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("backend.transport.ssh_gateway"));
+    profile
+}
+
+/// An update starts a new generation of a backend, at a socket of its own
+/// name, and the profile is pinned to that. Consent given before it
+/// still holds, a relay's too, the same records as they were sealed. Only
+/// that name may differ: at another Dure home, or with another host key, the
+/// backend is another place, and what the person turned off stays off.
+#[tokio::test]
+async fn consents_and_relays_outlive_an_update_of_their_backends() {
+    const HOME_A: &str = "/tmp/d.1000/b.aaaaaaaaaaaaaaaa";
+    const HOME_B: &str = "/tmp/d.1000/b.bbbbbbbbbbbbbbbb";
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    let paths = profiles_on_two_hosts(&state);
+    let a = |home: &str| {
+        pinned(
+            remote_profile("remote-a", false),
+            home,
+            &random_generation().unwrap(),
+        )
+    };
+    let b = || {
+        let mut profile = remote_profile("remote-b", false);
+        profile["transport"]["host"] = json!(GPU);
+        pinned(profile, HOME_B, &random_generation().unwrap())
+    };
+    let pin = |a: Value, b: Value| {
+        let local = local_profile(&state.home.join("backend.sock"));
+        replace_catalog_profiles(&state.home, vec![local, a, b]);
+    };
+    let held = [("remote-a>remote-b".to_owned(), true)];
+    let lapsed = [("remote-a>remote-b".to_owned(), false)];
+
+    let (first, b_first) = (a(HOME_A), b());
+    pin(first.clone(), b_first.clone());
+    give(&state, put("remote-a", Some(HOST))).await.unwrap();
+    give(&state, put("remote-b", Some(GPU))).await.unwrap();
+    give_relay(&state, "remote-a", "remote-b", Some(GPU))
+        .await
+        .unwrap();
+    let given = listed(&state).await;
+
+    // A is updated, then B.
+    let updated = a(HOME_A);
+    assert_ne!(
+        updated["transport"]["endpoint"],
+        first["transport"]["endpoint"]
+    );
+    pin(updated.clone(), b_first);
+    assert!(holds(&state, "remote-a").await && holds(&state, "remote-b").await);
+    assert_eq!(relays(&state).await, held);
+    let b_updated = b();
+    pin(updated.clone(), b_updated.clone());
+    assert!(holds(&state, "remote-a").await && holds(&state, "remote-b").await);
+    assert_eq!(relays(&state).await, held);
+    let after = listed(&state).await;
+    for (kind, record) in [("consents", "consent"), ("relays", "relay")] {
+        for (before, now) in given[kind]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(after[kind].as_array().unwrap())
+        {
+            assert_eq!(before[record], now[record]);
+        }
+    }
+
+    // The same updates at another Dure home there, or with another key.
+    pin(a("/tmp/d.1000/b.cccccccccccccccc"), b_updated.clone());
+    assert!(!holds(&state, "remote-a").await);
+    assert_eq!(relays(&state).await, lapsed);
+    pin(updated.clone(), b_updated.clone());
+    assert!(holds(&state, "remote-a").await);
+    std::fs::write(&paths["__KNOWN_HOSTS_A__"], b"another-host-key\n").unwrap();
+    pin(a(HOME_A), b_updated.clone());
+    assert!(!holds(&state, "remote-a").await);
+    assert_eq!(relays(&state).await, lapsed);
+    std::fs::write(&paths["__KNOWN_HOSTS_A__"], b"fixture-material\n").unwrap();
+    assert!(holds(&state, "remote-a").await);
+
+    // Turned off, then updated: still off.
+    link_request(
+        &state,
+        "client_link.consent.remove",
+        json!({ "schemaVersion": 1, "profileId": "remote-a" }),
+    )
+    .await
+    .unwrap();
+    pin(a(HOME_A), b_updated);
+    assert!(!holds(&state, "remote-a").await);
+    assert!(holds(&state, "remote-b").await);
+    assert!(relays(&state).await.is_empty());
+}
+
+/// While one of two profiles of a server still pins the backend from before
+/// an update, their sockets differ, and they are one backend all the same:
+/// a second consent is refused while the first holds, and replaces one that
+/// lapsed, so the two never hold side by side.
+#[tokio::test]
+async fn a_second_profile_pinned_before_an_update_is_still_the_same_backend() {
+    const HOME: &str = "/tmp/d.1000/b.aaaaaaaaaaaaaaaa";
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    profiles(&state);
+    let (first, updated) = (random_generation().unwrap(), random_generation().unwrap());
+    let at = |id: &str, host: &str, generation: &str| {
+        let mut profile = remote_profile(id, false);
+        profile["transport"]["host"] = json!(host);
+        profile["trust"]["reference"] = json!("known-hosts-profile:remote-a");
+        pinned(profile, HOME, generation)
+    };
+    let pin = |a: Value, b: Value| {
+        let local = local_profile(&state.home.join("backend.sock"));
+        replace_catalog_profiles(&state.home, vec![local, a, b]);
+    };
+    let mut same = at("remote-b", HOST, &updated);
+    same["expected"]["backendId"] = json!("backend-remote-a");
+    pin(at("remote-a", HOST, &first), same.clone());
+    give(&state, put("remote-a", Some(HOST))).await.unwrap();
+    assert_eq!(
+        refused(give(&state, put("remote-b", Some(HOST))).await),
+        "client_link_consent_same_backend"
+    );
+
+    // A's profile points elsewhere for now, so its consent lapses and B's is
+    // taken. Pointed back, A's doesn't hold beside it.
+    pin(
+        at("remote-a", "elsewhere.example.test", &first),
+        same.clone(),
+    );
+    give(&state, put("remote-b", Some(HOST))).await.unwrap();
+    pin(at("remote-a", HOST, &updated), same);
+    assert!(holds(&state, "remote-b").await);
+    assert!(!holds(&state, "remote-a").await);
+}
+
+/// Two servers can answer at one address, behind two jump hosts, with one
+/// account and Dure home each, so their sockets share a folder's name. Their
+/// host keys tell them apart: both consents and the relay between them hold,
+/// before and after either is updated.
+#[tokio::test]
+async fn two_servers_at_one_address_stay_two_backends() {
+    const HOME: &str = "/tmp/d.1000/b.aaaaaaaaaaaaaaaa";
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    let paths = profiles_on_two_hosts(&state);
+    std::fs::write(&paths["__KNOWN_HOSTS_B__"], b"another-server\n").unwrap();
+    let pin = || {
+        let local = local_profile(&state.home.join("backend.sock"));
+        let remote = |id| {
+            let mut profile = remote_profile(id, false);
+            // Every backend names itself alike.
+            profile["expected"]["backendId"] = json!("dure-local");
+            pinned(profile, HOME, &random_generation().unwrap())
+        };
+        replace_catalog_profiles(
+            &state.home,
+            vec![local, remote("remote-a"), remote("remote-b")],
+        );
+    };
+    pin();
+    give(&state, put("remote-a", Some(HOST))).await.unwrap();
+    give(&state, put("remote-b", Some(HOST))).await.unwrap();
+    give_relay(&state, "remote-a", "remote-b", Some(HOST))
+        .await
+        .unwrap();
+    let held = [("remote-a>remote-b".to_owned(), true)];
+    assert_eq!(relays(&state).await, held);
+    pin();
+    assert!(holds(&state, "remote-a").await && holds(&state, "remote-b").await);
+    assert_eq!(relays(&state).await, held);
+}
+
 /// How this backend asks is the platform's, whoever is at the screen and
 /// however it was started: a Mac always asks at the prompt, takes no typed
 /// host and honours no terminal's consent.
@@ -2657,11 +2838,12 @@ fn removals_directory(home: &Path) -> PathBuf {
     path
 }
 
-/// `dure profiles remove` recording `profiles` as taken out, as the CLI
+/// `dure profiles remove` recording `profiles` as taken out now, as the CLI
 /// writes them beside the catalog (#2202): one owner-only file each.
-fn record_removals(home: &Path, profiles: &[&str]) {
+pub(super) fn record_removals(home: &Path, profiles: &[&str]) {
     let directory = removals_directory(home);
-    for (profile, at) in profiles.iter().zip(1_i64..) {
+    let at = clock().unwrap();
+    for profile in profiles {
         let removal = dure_backend_client::profile_removals::ProfileRemoval {
             profile_id: (*profile).to_owned(),
             removed_at_ms: at,

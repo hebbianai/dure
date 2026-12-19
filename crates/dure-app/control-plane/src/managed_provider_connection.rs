@@ -12,6 +12,24 @@ pub(crate) trait ManagedProviderConnection: AgentProviderCommands {
     fn is_connected(&self) -> bool;
     fn begin_idle_drain(&self) -> Pin<Box<dyn Future<Output = bool> + Send + '_>>;
     fn cancel_drain(&self);
+
+    /// Lets go of the provider as a backend that goes away, leaving it
+    /// running for the next backend, and resolves once what reached this
+    /// backend is handled (#2467). `None` for a connection that can't: it
+    /// ends with the backend's process, as before.
+    fn detach(&self) -> Option<Pin<Box<dyn Future<Output = ()> + Send + '_>>> {
+        None
+    }
+
+    /// Whether the connection ended because this backend let go of it.
+    fn detached(&self) -> bool {
+        false
+    }
+
+    /// How many incoming messages reached this backend and aren't handled.
+    fn unhandled(&self) -> u64 {
+        0
+    }
 }
 
 pub(crate) struct AttachedProviderConnection {

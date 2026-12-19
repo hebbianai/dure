@@ -598,8 +598,8 @@
     --status-blocked-foreground: #0a0a0a;
     --status-error: #ef4444;
     --status-done: #3b82f6;
-    --agent-status-breath: 0.14;
-    --agent-status-breath-scale: 2;
+    --agent-status-breath: 0.28;
+    --agent-status-breath-scale: 2.3;
     --agent-status-rest: 55%;
     --vcs-added: #10b981;
     --vcs-deleted: #ef4444;

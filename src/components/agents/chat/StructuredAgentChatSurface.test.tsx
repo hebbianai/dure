@@ -13,6 +13,7 @@ import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionVie
 import type { AgentPendingRequestV1 } from "@/lib/agents/chat/agentConversationContract";
 import { t } from "@/lib/i18n";
 import { useStore } from "@/store";
+import { heldLiveText } from "@/test/chatLiveTextFixture";
 
 function pending(requestId: string): AgentPendingRequestV1 {
 	return {
@@ -65,7 +66,6 @@ function session(
 				updatedAtMs: 1,
 			},
 			rows: [],
-			liveText: [],
 			pendingRequests,
 			activeTurn: null,
 			recovery: null,
@@ -74,6 +74,7 @@ function session(
 			finalCursor: { epoch: "timeline-1", sequence: 0 },
 			hasMore: false,
 		},
+		liveText: heldLiveText(),
 		retryConnection: vi.fn(),
 		loadOlder: vi.fn(async () => {}),
 		readProviderHistory: vi.fn(async () => null),

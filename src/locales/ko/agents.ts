@@ -417,6 +417,7 @@ export const agents: Record<string, string> = {
 	"agents.add.startFailed": "에이전트를 시작하지 못했습니다: {error}",
 	"agents.add.remoteLoginRequired": "{host}에서 {account} 계정으로 로그인한 뒤 기존 Agent pane을 시작하세요. Worktree와 설정은 유지됩니다.",
 	"agents.hostBackend.unreachable": "{host}의 Dure 백엔드에 연결할 수 없습니다. 설정 → 백엔드에서 상태를 볼 수 있습니다.",
+	"agents.hostBackend.gone": "{host} 호스트에 Dure 백엔드가 더 이상 없습니다. 설정 → 백엔드에서 다시 설정하세요.",
 	"agents.hostBackend.replaced": "{host}에서 지금 다른 백엔드가 실행 중입니다. 설정 → 백엔드에서 다시 고정한 뒤 다시 시도하세요.",
 	"agents.hostBackend.outdated": "{host}의 Dure 백엔드가 오래되어 이 에이전트를 시작할 수 없습니다. 설정 → 백엔드에서 업데이트한 뒤 다시 시도하세요.",
 	"agents.hostBackend.moved": "{host} 호스트의 백엔드가 예전 주소로 설정되어 있습니다. 설정 → 백엔드에서 다시 설정하세요.",

@@ -418,6 +418,7 @@ export const agents: Record<string, string> = {
 	"agents.add.startFailed": "无法启动代理：{error}",
 	"agents.add.remoteLoginRequired": "在 {host} 上以 {account} 登录，然后启动现有的 Agent 面板。Worktree 和设置会保留。",
 	"agents.hostBackend.unreachable": "无法连接 {host} 上的 Dure 后端。可在“设置”→“后端”中查看其状态。",
+	"agents.hostBackend.gone": "{host} 上已没有 Dure 后端。请在设置 → 后端中重新设置。",
 	"agents.hostBackend.replaced": "{host} 上现在运行的是另一个后端。请在“设置”→“后端”中重新固定它，然后重试。",
 	"agents.hostBackend.outdated": "{host} 上的 Dure 后端版本过旧，无法启动此 Agent。请在“设置”→“后端”中更新它，然后重试。",
 	"agents.hostBackend.moved": "{host} 的后端是按之前的地址设置的。请在设置 → 后端中重新设置。",

@@ -486,6 +486,7 @@ pub(crate) async fn keep(state: Arc<ServiceState>) {
     // A backend staged to replace another serves before it is the
     // authority; it links as soon as it is.
     state.wait_for_mutation_authority().await;
+    super::forget_missing_profiles(&state).await;
     let links = Arc::clone(&state.client_links);
     let mut running: HashMap<(String, String), Running> = HashMap::new();
     let mut fresh = true;
@@ -1085,7 +1086,8 @@ impl ProfileLink {
         let selected = selected_profile(home, config, Some(profile_id))
             .map_err(|_| LinkFailure::Unreachable)?;
         // Only where the consent was given for: the host, port and user, the
-        // endpoint dialed there, the backend expected, the key pinned.
+        // endpoint dialed there, or a later generation's in the same folder,
+        // the backend expected, the key pinned.
         if !super::pointed(&selected).is_some_and(|(destination, pin)| holds(&destination, &pin)) {
             return Err(LinkFailure::Moved);
         }

@@ -346,6 +346,9 @@ export interface AgentTimelinePageV1 {
 	hasMore: boolean;
 }
 
+/** A page without the text its running turn is still writing. */
+export type AgentTimelineSettledPageV1 = Omit<AgentTimelinePageV1, "liveText">;
+
 export interface AgentQueuedInputV1 {
 	clientMessageId: string;
 	sequence: number;

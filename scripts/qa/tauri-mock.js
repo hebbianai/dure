@@ -119,6 +119,9 @@
             "hmux.terminal-state-binary-v1",
           ],
         };
+      // The page is the whole window here: what moves in front moves here.
+      case "plugin:window|is_focused":
+        return document.hasFocus();
       case "home_dir":
         return "/Users/dure";
       case "control_plane_census":

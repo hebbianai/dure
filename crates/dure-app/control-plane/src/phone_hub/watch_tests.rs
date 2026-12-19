@@ -237,6 +237,7 @@ impl Watched {
             language: PushLanguage::En,
         };
         takes_alerts(&registry, &device, subscription);
+        self.hosts.state.phone_hub.sees_its_phones();
         device.device_id
     }
 

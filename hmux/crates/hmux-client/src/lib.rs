@@ -68,7 +68,7 @@ mod report_agent_state;
 #[cfg(feature = "local-runtime")]
 mod runtime_broker;
 mod session;
-#[cfg(all(unix, feature = "local-runtime"))]
+#[cfg(all(feature = "local-runtime", any(unix, windows)))]
 pub mod session_files;
 /// CLI capability for resolving staged file paths through the session's SSH route.
 pub const SESSION_FILE_ROUTE_CAPABILITY: &str = "session_file_route_v1";

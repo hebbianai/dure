@@ -418,6 +418,7 @@ export const agents: Record<string, string> = {
 	"agents.add.startFailed": "エージェントを開始できませんでした：{error}",
 	"agents.add.remoteLoginRequired": "{host} で {account} としてログインした後、既存の Agent ペインを開始してください。Worktree と設定は保持されます。",
 	"agents.hostBackend.unreachable": "{host} の Dure バックエンドに接続できません。状態は「設定」→「バックエンド」で確認できます。",
+	"agents.hostBackend.gone": "{host} には Dure バックエンドがもうありません。設定 → バックエンドで設定し直してください。",
 	"agents.hostBackend.replaced": "{host} では現在別のバックエンドが動作しています。「設定」→「バックエンド」で固定し直してから、もう一度お試しください。",
 	"agents.hostBackend.outdated": "{host} の Dure バックエンドは古いため、このエージェントを開始できません。「設定」→「バックエンド」で更新してから、もう一度お試しください。",
 	"agents.hostBackend.moved": "{host} のバックエンドは以前のアドレスで設定されています。設定 → バックエンドで設定し直してください。",

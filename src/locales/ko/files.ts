@@ -13,4 +13,6 @@ export const files: Record<string, string> = {
 		"컴퓨터가 너무 바빠 이 터미널에서 실행 중인 프로그램을 확인하지 못해 붙여넣지 않았습니다. 파일을 다시 붙여넣으세요.",
 	"files.transfer.sshRouteUnsupported":
 		"이 SSH 명령의 옵션은 파일 붙여넣기에서 안전하게 재사용할 수 없습니다. Dure의 SSH 연결로 대상 서버를 여세요.",
+	"files.transfer.sshTransferUnsupported":
+		"파일을 서버로 보내지 못했습니다. Windows용 Dure는 SSH를 실행 중인 터미널에서 아직 파일을 보낼 수 없으니, scp 등 다른 방법으로 서버에 복사하세요.",
 };

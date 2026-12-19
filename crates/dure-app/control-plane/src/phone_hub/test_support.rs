@@ -182,6 +182,24 @@ impl Phone {
         )
     }
 
+    /// What this phone reads as the hub lets it go without a word.
+    pub(crate) async fn refused(&self) -> String {
+        self.blocking(|phone| {
+            let Err(heard) = phone.greet("token", HubRequest::Catalog) else {
+                panic!("the hub let the phone in");
+            };
+            heard
+        })
+        .await
+    }
+
+    /// The same phone, holding `token`.
+    pub(crate) fn holding(&self, token: &str) -> Self {
+        let mut phone = self.clone();
+        phone.0["token"] = json!(token);
+        phone
+    }
+
     pub(crate) async fn catalog(&self) -> HubCatalog {
         self.blocking(|phone| {
             dure_hub_protocol::catalog::read(&mut phone.connect(HubRequest::Catalog)).unwrap()

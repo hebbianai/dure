@@ -1,6 +1,6 @@
 import type {
-	AgentTimelinePageV1,
 	AgentTimelineRowV1,
+	AgentTimelineSettledPageV1,
 } from "@/lib/agents/chat/agentConversationContract";
 import { nativeAgentChatPage } from "@/lib/agents/chat/nativeAgentChat";
 import type { ProviderConversationActivity } from "@/lib/ipc/conversations";
@@ -73,7 +73,7 @@ function showsNoConversation(row: AgentTimelineRowV1): boolean {
  * window or compaction boundary after rows that show the conversation is no
  * start: paging back from it would show those rows again. */
 export function providerHistoryAnchors(
-	page: AgentTimelinePageV1,
+	page: AgentTimelineSettledPageV1,
 ): ProviderHistoryAnchor[] {
 	const anchors: ProviderHistoryAnchor[] = [];
 	page.rows.forEach((row, index) => {
@@ -113,10 +113,9 @@ export function providerHistoryAnchors(
  * Any provider's history pages here: the backend that owns the session reads
  * them, from the provider's transcript or, for a provider that keeps none
  * (OpenCode), through its runtime, at the places its boundaries name. */
-export function chatPageWithProviderHistory(
-	page: AgentTimelinePageV1,
-	loaded: ReadonlyMap<string, ProviderHistoryPages>,
-): AgentTimelinePageV1 {
+export function chatPageWithProviderHistory<
+	Page extends AgentTimelineSettledPageV1,
+>(page: Page, loaded: ReadonlyMap<string, ProviderHistoryPages>): Page {
 	const provider = page.binding.providerId;
 	const conversationId = page.binding.providerConversationRef;
 	if (!conversationId) return page;
@@ -161,7 +160,7 @@ export function chatPageWithProviderHistory(
  * boundary, so they never share a turn, an item or a place in the timeline
  * with another anchor's. */
 function loadedRows(
-	page: AgentTimelinePageV1,
+	page: AgentTimelineSettledPageV1,
 	source: ProviderTranscriptSource,
 	anchor: ProviderHistoryAnchor,
 	pages: ProviderHistoryPages,

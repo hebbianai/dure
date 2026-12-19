@@ -911,7 +911,7 @@ async fn ssh_child_failure_is_typed_as_auth_or_transport_failure() {
 }
 
 /// What one request over an SSH child that exits with `status` fails with.
-async fn ended_ssh_code(endpoint: ProfileEndpoint, status: &str) -> String {
+async fn ended_ssh(endpoint: ProfileEndpoint, status: &str) -> DureBackendTransportError {
     let temporary = tempfile::Builder::new()
         .prefix("dure-persistent-ssh-ended-")
         .tempdir_in("/tmp")
@@ -939,7 +939,11 @@ async fn ended_ssh_code(endpoint: ProfileEndpoint, status: &str) -> String {
         .unwrap();
     let error = connection.exchange(b"{}\n", deadline).await.unwrap_err();
     connection.close().await;
-    error.code
+    error
+}
+
+async fn ended_ssh_code(endpoint: ProfileEndpoint, status: &str) -> String {
+    ended_ssh(endpoint, status).await.code
 }
 
 #[tokio::test]
@@ -966,6 +970,26 @@ async fn the_gateway_status_for_a_replaced_backend_names_it() {
         ended_ssh_code(forwarded, &replaced).await,
         "backend_transport_ssh_failed"
     );
+}
+
+#[tokio::test]
+async fn a_login_shell_that_found_no_gateway_says_so_on_the_same_failure() {
+    let gateway = || ProfileEndpoint::UnixSocket {
+        path: "/srv/dure/backend/control-plane.sock".into(),
+    };
+    let missing = ended_ssh(gateway(), "127").await;
+    assert_eq!(missing.code, "backend_transport_ssh_failed");
+    assert_eq!(missing.details, Some(json!({ "gateway": "notFound" })));
+    // ssh's own failure, a command that can't run, and a forwarded endpoint,
+    // where no gateway runs, say nothing of it.
+    for status in ["1", "126", "255"] {
+        assert_eq!(ended_ssh(gateway(), status).await.details, None, "{status}");
+    }
+    let forwarded = ProfileEndpoint::Tcp {
+        host: "127.0.0.1".into(),
+        port: 4681,
+    };
+    assert_eq!(ended_ssh(forwarded, "127").await.details, None);
 }
 
 #[test]

@@ -97,17 +97,26 @@ it("does not return staged paths when the SSH route cannot be established", asyn
 		}),
 	).rejects.toThrow("session_file_ssh_config_unavailable");
 });
-it("explains a busy process census instead of its internal error", async () => {
-	mocks.route.mockRejectedValue(
+it.each([
+	[
 		"session_file_process_unavailable: bounded process table sampling failed at process_exit",
-	);
+		"files.transfer.processUnavailable",
+	],
+	["session_file_ssh_changed", "files.transfer.sessionChanged"],
+	["session_file_ssh_options_unsupported", "files.transfer.sshRouteUnsupported"],
+	[
+		"session_file_ssh_transfer_unsupported",
+		"files.transfer.sshTransferUnsupported",
+	],
+])("explains the route's refusal %s instead of its code", async (code, message) => {
+	mocks.route.mockRejectedValue(code);
 	await expect(
 		saveSessionFiles(undefined, files, {
 			sessionId: "shell",
 			workspaceId: "workspace",
 			terminalEpoch: "epoch",
 		}),
-	).rejects.toThrow(t("files.transfer.processUnavailable"));
+	).rejects.toThrow(t(message));
 });
 it("pins uploaded bytes to the existing trusted SSH authority", async () => {
 	await expect(saveSessionFiles(host.id, files)).resolves.toEqual([

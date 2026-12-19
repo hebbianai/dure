@@ -107,6 +107,7 @@ const MESSAGES = Object.freeze({
     "handles it; nothing was removed",
   backend_profiles_removals_unwritable:
     "Dure couldn't record the removal in backend-profile-removals.d; nothing was removed",
+  backend_profiles_repin_gone: "Dure isn't installed on that host any more",
   backend_profiles_repin_other_backend:
     "that host now runs another backend than the one this profile pins",
   backend_profiles_repin_other_install:
@@ -144,6 +145,9 @@ const NEXT_STEPS = Object.freeze({
     "with DURE_HOME set to this CLI's folder",
   backend_profiles_add_password_auth: "Register it with a key file or an SSH agent",
   backend_profiles_add_ssh_failed: "Check its key, SSH agent and network, then retry",
+  backend_profiles_repin_gone:
+    "Nothing was written. Set it up again with `dure backend install` with the same ID and --host, " +
+    "or take the profile out with `dure profiles remove`",
   backend_profiles_repin_other_backend:
     "If you trust it, add this profile again with `dure profiles add` with the same ID and --host",
   backend_profiles_repin_other_install: REPIN_BY_PERSON,

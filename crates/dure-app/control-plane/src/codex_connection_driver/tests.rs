@@ -182,3 +182,114 @@ async fn abandoned_queued_handshake_preserves_provider_and_next_ui_connection() 
         assert!(error.is_cancelled());
     }
 }
+
+/// A backend that lets go of the driver's connection loses no word of an
+/// answer that streams on (#2467): what the driver sent before it took the
+/// backend's Close reaches that backend, and the driver keeps the rest for
+/// the next one, which gets each word once. A backend that ended without
+/// letting go lost the words in flight to it.
+#[tokio::test]
+async fn a_backend_that_lets_go_loses_no_word_between_it_and_the_next() {
+    use crate::json_rpc_socket_client::{ConnectionEnd, JsonRpcSocketClient};
+
+    const WORDS: usize = 2000;
+    let directory = tempfile::tempdir().unwrap();
+    let upstream_path = directory.path().join("upstream.sock");
+    let endpoint = directory.path().join("app.sock");
+    let listener = bind_endpoint(&upstream_path).unwrap();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut socket = accept_async_with_config(stream, Some(websocket_configuration()))
+            .await
+            .unwrap();
+        while let Some(Ok(message)) = socket.next().await {
+            let message = message_json(message).unwrap();
+            let Some(id) = message.get("id") else {
+                continue;
+            };
+            let start = message["method"] == "fixture/start";
+            let result = if start {
+                json!({})
+            } else {
+                json!({"userAgent": "structured-driver-fixture"})
+            };
+            socket
+                .send(Message::Text(
+                    json!({"id": id, "result": result}).to_string().into(),
+                ))
+                .await
+                .unwrap();
+            if start {
+                break;
+            }
+        }
+        for index in 1..=WORDS {
+            let delta = json!({"method": "item/agentMessage/delta", "params": {"delta": index}});
+            socket
+                .send(Message::Text(delta.to_string().into()))
+                .await
+                .unwrap();
+        }
+        std::future::pending::<()>().await;
+    });
+    let mut child = Command::new("/bin/cat")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let input = child.stdin.take().unwrap();
+    let options = DriverOptions {
+        endpoint: endpoint.clone(),
+        upstream: upstream_path,
+        executable: PathBuf::from("/bin/cat"),
+        arguments: Vec::new(),
+    };
+    let driver = tokio::spawn(async move { run_driver(&options, &mut child).await });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !endpoint.exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let initialized = async |endpoint: &Path| {
+        let (client, incoming) = JsonRpcSocketClient::connect(endpoint).await.unwrap();
+        client.request("initialize", json!({})).await.unwrap();
+        client.notify("initialized", json!({})).await.unwrap();
+        (client, incoming)
+    };
+
+    let (first, mut incoming) = initialized(&endpoint).await;
+    first.request("fixture/start", json!({})).await.unwrap();
+    let mut words = Vec::new();
+    while words.len() < 100 {
+        words.push(incoming.recv().await.unwrap().params["delta"].clone());
+    }
+    first.detach();
+    while let Some(event) = incoming.recv().await {
+        words.push(event.params["delta"].clone());
+    }
+    assert_eq!(first.ended().await, ConnectionEnd::Detached);
+    assert!(
+        words.len() < WORDS,
+        "the answer must still stream at the hand-over"
+    );
+
+    let (next, mut incoming) = initialized(&endpoint).await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while words.last() != Some(&json!(WORDS)) {
+            words.push(incoming.recv().await.unwrap().params["delta"].clone());
+        }
+    })
+    .await
+    .expect("the next backend gets the rest of the answer");
+    assert_eq!(
+        words,
+        (1..=WORDS).map(|index| json!(index)).collect::<Vec<_>>()
+    );
+    drop((next, incoming));
+    drop(input);
+    driver.abort();
+    server.abort();
+}
