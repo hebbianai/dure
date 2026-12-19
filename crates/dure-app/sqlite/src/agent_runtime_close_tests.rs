@@ -1115,7 +1115,7 @@ async fn schema_thirty_seven_migrates_close_uniqueness_to_selection_generation()
 /// migration nor replay may infer it from a turn the parent heard earlier.
 #[tokio::test]
 async fn closes_migrated_from_before_resting_turns_have_no_evidence() {
-    for version in [84, 85] {
+    for version in [84, 85, 86] {
         verify_migrated_closes(version).await;
     }
 }

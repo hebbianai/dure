@@ -620,6 +620,9 @@ pub struct TerminalReplay {
     pending_turn_completion: Option<PendingTurnCompletion>,
     accepted_turn_completions: causal_reports::RecentTurns,
     report_causality: Option<crate::local_protocol::AgentStateReportCausality>,
+    /// The sequence of the last report that said the provider's own turn
+    /// works, not only its background work; see `turn_work_reported_since`.
+    turn_work_reported_at: Option<u64>,
     /// See `submitted_over_completed_turn`.
     submitted_over_turn: Option<causal_reports::SubmittedOverTurn>,
     /// A prompt was submitted and no turn began since that would run it. A
@@ -1052,6 +1055,7 @@ impl TerminalReplay {
             pending_turn_completion: None,
             accepted_turn_completions: Default::default(),
             report_causality: None,
+            turn_work_reported_at: None,
             submitted_over_turn: None,
             prompt_unread: false,
             prompts_queued: false,
@@ -1125,6 +1129,7 @@ impl TerminalReplay {
             pending_turn_completion: None,
             accepted_turn_completions: Default::default(),
             report_causality: None,
+            turn_work_reported_at: None,
             submitted_over_turn: None,
             prompt_unread: false,
             prompts_queued: false,
@@ -2109,7 +2114,7 @@ impl TerminalReplay {
     /// revision-fenced so refreshed observations and every later typed state
     /// win without spawning stale timer mutations. The same poll raises a
     /// person-wait once it is due: a dialog the program has reported open
-    /// for its grace, or prompts unsent text has held for theirs (see
+    /// for its grace, or prompts the person's input has held for theirs (see
     /// `person_wait`).
     pub fn expire_agent_runtime_state(
         &mut self,
@@ -2140,7 +2145,7 @@ impl TerminalReplay {
         // program took off the line; the program back at its empty prompt
         // may end a person's hold on the keys after their Enter, and the wait
         // of an Enter that started no turn. A dialog the program reports open,
-        // or prompts unsent text holds, is raised once its grace is up. A
+        // or prompts the person's input holds, is raised once its grace is up. A
         // prompt the provider dropped at its limit leaves the agent there.
         self.read_person_line(now);
         self.end_counted_draft_gone_from_line(now);
@@ -2270,6 +2275,7 @@ impl TerminalReplay {
         let previous_pending_turn_completion = self.pending_turn_completion.clone();
         let previous_accepted_turn_completions = self.accepted_turn_completions.clone();
         let previous_report_causality = self.report_causality.clone();
+        let previous_turn_work_reported_at = self.turn_work_reported_at;
         let previous_submitted_over_turn = self.submitted_over_turn.clone();
         let previous_prompt_unread = self.prompt_unread;
         let previous_prompts_queued = self.prompts_queued;
@@ -2309,6 +2315,7 @@ impl TerminalReplay {
             self.pending_turn_completion = previous_pending_turn_completion;
             self.accepted_turn_completions = previous_accepted_turn_completions;
             self.report_causality = previous_report_causality;
+            self.turn_work_reported_at = previous_turn_work_reported_at;
             self.submitted_over_turn = previous_submitted_over_turn;
             self.prompt_unread = previous_prompt_unread;
             self.prompts_queued = previous_prompts_queued;
@@ -2530,6 +2537,7 @@ impl TerminalReplay {
                 .as_ref()
                 .is_none_or(|current| current.lifecycle != AgentRuntimeLifecycle::Running);
         self.person_enter_follows(&observation, turn_completed, acknowledges_input);
+        self.release_unheld_prompts();
         // A program's status describes the agent that reported it, as the
         // prompt it drew is its own.
         if observation.lifecycle == AgentRuntimeLifecycle::Exited {
@@ -2557,7 +2565,7 @@ impl TerminalReplay {
             scheduled_only: observation.scheduled_only,
             approval_request,
             question_request,
-            held_prompts: self.held_prompts_projection(observation.lifecycle),
+            held_prompts: self.held_prompts_projection(observation.lifecycle, now),
             turn_failure,
             startup_gate,
             // Providers never give one; see `terminal_dialog`.

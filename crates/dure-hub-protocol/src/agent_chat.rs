@@ -30,8 +30,9 @@
 //! What the person is asked crosses while it waits, because it cannot be
 //! answered unseen: a question with its choices, and a permission request with
 //! what it asks to run ([`AgentChatPendingKind::Permission`]), bounded, as a
-//! terminal agent's does, and the files it changes ([`AgentChatFile`]).
-//! Neither goes into a push payload or a log, and nothing of it stays once it
+//! terminal agent's does, and the files it changes ([`AgentChatFile`]), or a
+//! connector to reconnect ([`AgentChatPendingKind::Reconnect`]).
+//! None goes into a push payload or a log, and nothing of it stays once it
 //! is answered.
 //!
 //! # Being told of a change
@@ -155,6 +156,10 @@ pub enum AgentChatAnswer {
     /// The answer to each question, by the question's id: the chosen labels
     /// joined with ", ", or the person's own words.
     Question { answers: BTreeMap<String, String> },
+    /// The person reconnected the connector, as they say, or declined to. Only
+    /// for an [`AgentChatPendingKind::Reconnect`], so a desktop that predates
+    /// it is never sent one.
+    Reconnect { reconnected: bool },
 }
 
 /// Dure's notice a message is, in the terms the phone words itself: what
@@ -549,6 +554,17 @@ pub enum AgentChatPendingKind {
     Question {
         questions: Vec<AgentChatQuestion>,
     },
+    /// The provider asks the person to reconnect a connector on a page of its
+    /// own. A phone that predates it reads [`Self::Unknown`].
+    Reconnect {
+        connector: String,
+        /// Why it is needed, in the provider's words.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+        /// The page, whole, from outside Dure. A phone shows its host and
+        /// opens it only on `https` and when the person asks to.
+        url: String,
+    },
     /// A kind of request a later build sends. Answer it on the desktop.
     #[serde(other)]
     Unknown,
@@ -581,6 +597,16 @@ impl fmt::Debug for AgentChatPendingKind {
             Self::Question { questions } => formatter
                 .debug_struct("Question")
                 .field("questions", questions)
+                .finish(),
+            Self::Reconnect {
+                connector,
+                message,
+                url,
+            } => formatter
+                .debug_struct("Reconnect")
+                .field("connector", connector)
+                .field("message_len", &message.as_ref().map(String::len))
+                .field("url_len", &url.len())
                 .finish(),
             Self::Unknown => formatter.write_str("Unknown"),
         }
@@ -1234,6 +1260,39 @@ mod tests {
         };
         assert_eq!((count, hooks.len()), (70, MAX_AGENT_CHAT_SKIPPED_HOOKS));
         assert_eq!(hooks[0].event.len(), MAX_AGENT_CHAT_LABEL_BYTES);
+    }
+
+    /// A phone that predates it reads the kind as `Unknown`, as below.
+    #[test]
+    fn a_connector_to_reconnect_crosses_with_its_page() {
+        let pending = AgentChatPending {
+            request_id: "request-1".into(),
+            kind: AgentChatPendingKind::Reconnect {
+                connector: "GitHub".into(),
+                message: Some("Reconnect GitHub on ChatGPT.".into()),
+                url: "https://chatgpt.com/apps/github/connector_1".into(),
+            },
+        };
+        let wire = serde_json::json!({
+            "request_id": "request-1", "kind": "reconnect", "connector": "GitHub",
+            "message": "Reconnect GitHub on ChatGPT.",
+            "url": "https://chatgpt.com/apps/github/connector_1",
+        });
+        assert_eq!(serde_json::to_value(&pending).expect("encodes"), wire);
+        assert_eq!(
+            serde_json::from_value::<AgentChatPending>(wire).expect("reads"),
+            pending
+        );
+        let logged = format!("{pending:?}");
+        assert!(logged.contains("message_len") && !logged.contains("on ChatGPT"));
+        assert!(!logged.contains("chatgpt.com"));
+        let answer = AgentChatAnswer::Reconnect { reconnected: true };
+        let wire = serde_json::json!({ "kind": "reconnect", "reconnected": true });
+        assert_eq!(serde_json::to_value(&answer).expect("encodes"), wire);
+        assert_eq!(
+            serde_json::from_value::<AgentChatAnswer>(wire).expect("reads"),
+            answer
+        );
     }
 
     /// A row or request kind a later build adds does not break the answer.

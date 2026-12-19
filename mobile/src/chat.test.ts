@@ -185,7 +185,7 @@ describe("attentionNotice", () => {
   it("names what the agent raised in its terminal, with the messages unsent text holds", () => {
     expect(
       attentionNotice(runtime({ attention: "input_required", inputReason: "terminal_dialog" })),
-    ).toEqual({ kind: "asking" });
+    ).toEqual({ kind: "dialog" });
     expect(
       attentionNotice(
         runtime({ attention: "input_required", inputReason: "held_prompts", heldPrompts: { count: 624 } }),

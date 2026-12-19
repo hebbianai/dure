@@ -22,6 +22,9 @@ mod inbox_digest;
 #[path = "interaction_vertical_slice/remote_senders.rs"]
 mod remote_senders;
 
+#[path = "interaction_vertical_slice/channel_origins.rs"]
+mod channel_origins;
+
 #[path = "interaction_vertical_slice/inbox_selection.rs"]
 mod inbox_selection;
 

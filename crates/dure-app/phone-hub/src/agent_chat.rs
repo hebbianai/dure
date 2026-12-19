@@ -22,7 +22,7 @@
 //!   projection above stays the only thing that crosses.
 
 use super::agent_chat_delivery::{InputIds, Outcome, PressIds, recorded, settle};
-use super::agent_chat_request::takes_phone_allow;
+use super::agent_chat_request::{permission_for_phone, reconnect_for_phone, takes_phone_allow};
 use super::conversation::BoxRoute;
 use super::host::ChatAgents;
 use super::permission::{Asks, PhonePermission};
@@ -376,6 +376,13 @@ struct Bound {
     binding: AgentInteractionBindingV1,
 }
 
+/// The only operations a chat can ask for without write permission.
+enum ChatRead {
+    Inspect,
+    Timeline,
+    InspectInput,
+}
+
 impl Asked<'_> {
     /// What is left of the wait. Nothing new is started once it is over.
     fn within(&self) -> Result<Duration, BackendFailure> {
@@ -400,31 +407,22 @@ impl Asked<'_> {
         };
         let permission = self.permission.filter(|permission| permission.holds());
         let asks = Asks::Writes(permission.ok_or_else(ended)?);
-        self.call_from(profile_id, operation, body, origin, asks)
+        self.chats
+            .backend
+            .request(profile_id, operation, body, self.within()?, origin, asks)
     }
 
     /// A read.
-    fn call(
-        &self,
-        profile_id: &str,
-        operation: &str,
-        body: Value,
-    ) -> Result<Value, BackendFailure> {
-        self.call_from(profile_id, operation, body, None, Asks::Reads)
-    }
-
-    fn call_from(
-        &self,
-        profile_id: &str,
-        operation: &str,
-        body: Value,
-        origin: Option<AgentInputOriginV1>,
-        asks: Asks<'_>,
-    ) -> Result<Value, BackendFailure> {
+    fn call(&self, profile_id: &str, read: ChatRead, body: Value) -> Result<Value, BackendFailure> {
+        let operation = match read {
+            ChatRead::Inspect => "agent_conversation.inspect",
+            ChatRead::Timeline => "agent_conversation.read",
+            ChatRead::InspectInput => "agent_conversation.inspect_input",
+        };
         let within = self.within()?;
         self.chats
             .backend
-            .request(profile_id, operation, body, within, origin, asks)
+            .request(profile_id, operation, body, within, None, Asks::Reads)
     }
 
     fn bound(&self, agent_id: &str) -> Result<Bound, Refusal> {
@@ -443,7 +441,7 @@ impl Asked<'_> {
         let result = self
             .call(
                 &agent.backend_profile_id,
-                "agent_conversation.inspect",
+                ChatRead::Inspect,
                 json!({ "schemaVersion": 1, "agentId": agent.agent_id }),
             )
             .map_err(read_refusal)?;
@@ -478,7 +476,7 @@ impl Asked<'_> {
         let result = self
             .call(
                 &bound.profile_id,
-                "agent_conversation.read",
+                ChatRead::Timeline,
                 json!({
                     "schemaVersion": 1,
                     "interactionSessionId": bound.binding.interaction_session_id,
@@ -510,7 +508,7 @@ impl Asked<'_> {
     fn kept(&self, bound: &Bound, sent: &InputIds) -> Result<Option<Outcome>, BackendFailure> {
         let result = self.call(
             &bound.profile_id,
-            "agent_conversation.inspect_input",
+            ChatRead::InspectInput,
             json!({
                 "schemaVersion": 1,
                 "interactionSessionId": bound.binding.interaction_session_id,
@@ -819,6 +817,11 @@ fn provider_answer(
             }
             Ok(json!({ "answers": answers }))
         }
+        (AgentPendingRequestKindV1::Question, AgentChatAnswer::Reconnect { reconnected })
+            if reconnect_for_phone(&pending.request.payload).is_some() =>
+        {
+            Ok(json!({ "decision": if *reconnected { "allow" } else { "deny" } }))
+        }
         _ => invalid("The answer does not fit the request"),
     }
 }
@@ -1063,12 +1066,10 @@ pub(super) fn text_field(value: Option<&Value>) -> Option<String> {
 fn pending_for_phone(provider_id: &str, pending: &AgentPendingRequestV1) -> AgentChatPending {
     let payload = &pending.request.payload;
     let kind = match pending.request.kind {
-        AgentPendingRequestKindV1::Permission => {
-            super::agent_chat_request::permission_for_phone(provider_id, payload)
-        }
+        AgentPendingRequestKindV1::Permission => permission_for_phone(provider_id, payload),
         AgentPendingRequestKindV1::Question => match questions(payload) {
             Some(questions) => AgentChatPendingKind::Question { questions },
-            None => AgentChatPendingKind::Unknown,
+            None => reconnect_for_phone(payload).unwrap_or(AgentChatPendingKind::Unknown),
         },
     };
     AgentChatPending {

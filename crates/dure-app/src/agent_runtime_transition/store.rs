@@ -70,6 +70,14 @@ pub trait AgentRuntimeTransitionStore: Send + Sync {
         intent: &'a AgentRuntimeTransitionIntentV1,
     ) -> DomainStoreFuture<'a, AgentRuntimeTransitionRecordV1>;
 
+    /// As `admit_deferred_agent_runtime_transition`, for a hibernation whose
+    /// recorded stop also grants its wake
+    /// ([`AgentRuntimeDeferredTargetV1::WakeAfterStop`]).
+    fn admit_agent_runtime_transition_waking_after_stop<'a>(
+        &'a self,
+        intent: &'a AgentRuntimeTransitionIntentV1,
+    ) -> DomainStoreFuture<'a, AgentRuntimeTransitionRecordV1>;
+
     fn authorize_agent_runtime_transition_wake<'a>(
         &'a self,
         request: &'a AgentRuntimeTransitionWakeRequestV1,

@@ -22,6 +22,16 @@ describe("HTML preview documents", () => {
 		expect(hasRenderedView({ kind: "binary", name: "report.html" })).toBe(false);
 	});
 
+	it("reads no image on another share", async () => {
+		const page =
+			'<img src="\\\\server\\share\\x.png"><img src="/%5Cserver/share/x.png"><img src="file://server/share/x.png">';
+		const readImage = vi.fn(async () => undefined);
+		await buildHtmlPreview(page, "C:\\out\\report.html", readImage);
+		expect(readImage).not.toHaveBeenCalled();
+		await buildHtmlPreview(page, "\\\\server\\share\\report.html", readImage);
+		expect(readImage).toHaveBeenCalledWith("\\\\server\\share\\x.png");
+	});
+
 	it("inlines images beside the page and keeps URLs and missing files as written", async () => {
 		const readImage = vi.fn(async (path: string) =>
 			path === "/work/out/chart.png" ? "data:image/png;base64,AAAA" : undefined,
