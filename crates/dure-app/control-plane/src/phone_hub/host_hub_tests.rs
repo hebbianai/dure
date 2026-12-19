@@ -3,7 +3,6 @@
 //! while a phone is paired or may pair.
 
 use super::*;
-use crate::phone_hub::notices::{PhoneNotice, PhonePart, Sender};
 use dure_hub_protocol::redemption::KnownAs;
 
 /// A copy of `dure_home`'s hub home, in a Dure home of its own.
@@ -317,22 +316,20 @@ async fn a_hosts_own_hub_keeps_the_relay_its_phones_reach() {
     service.shutdown().await;
 }
 
-/// No screen tells a full Host's own hub the person's alert rules or the
-/// agents they muted, so a computer does, and they hold across a restart.
-/// An app's home takes them from its screen alone.
+/// No screen tells a full Host's own hub the person's alert rules, so a
+/// computer does, and they hold across a restart. An app's home takes them from
+/// its screen alone.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_hosts_own_hub_takes_the_persons_choices_from_a_computer() {
-    let choices = |muted: &[&str]| {
-        json!({
-            "schemaVersion": 1, "managedAgentDone": true, "agentMessages": true, "muted": muted,
-        })
-    };
+async fn a_hosts_own_hub_takes_the_persons_rules_from_a_computer() {
+    let rules = json!({
+        "schemaVersion": 1, "managedAgentDone": true, "agentMessages": true,
+    });
     let relay = relay();
     let app_home = tempfile::tempdir().unwrap();
     let app = hosting(app_home.path()).await;
     turn_on(&app, &relay).await;
     assert_eq!(
-        refused(&app, ALERT_RULES, choices(&["agent-1"])).await,
+        refused(&app, ALERT_RULES, rules.clone()).await,
         CHOICES_FROM_SCREEN
     );
     app.shutdown().await;
@@ -340,12 +337,8 @@ async fn a_hosts_own_hub_takes_the_persons_choices_from_a_computer() {
     let dure_home = tempfile::tempdir().unwrap();
     let service = hosting(dure_home.path()).await;
     turn_on_host(&service, &relay).await;
-    assert_eq!(
-        refused(&service, ALERT_RULES, choices(&["not an id"])).await,
-        "phone_hub_request_invalid"
-    );
     // Told before there is a phone, as by a computer that sets the hub up.
-    operation(&service, ALERT_RULES, choices(&["agent-1"])).await;
+    operation(&service, ALERT_RULES, rules).await;
     let code = draw(&service).await;
     Phone::redeeming(&code, "Pixel").await.unwrap();
     service.shutdown().await;
@@ -359,33 +352,6 @@ async fn a_hosts_own_hub_takes_the_persons_choices_from_a_computer() {
             agent_messages: true,
         }
     );
-    assert!(alerting.muted("session-1", "agent-1"));
-    assert!(!alerting.muted("session-2", "agent-2"));
-    // An agent's notice is held as the watch's alerts are.
-    let from = |agent: &str| Sender {
-        agent_id: AgentIdV1::new(agent).unwrap(),
-        key: format!("session-of-{agent}"),
-        name: "Builder".into(),
-        project: None,
-        provider: None,
-    };
-    let notice = |sender: &Sender| {
-        restarted.notice_to_phones(PhoneNotice {
-            id: "notice-1",
-            text: "Done",
-            server: None,
-            key: Some(&sender.key),
-            sender: Some(sender),
-            told_by_host: &[],
-        })
-    };
-    assert_eq!(notice(&from("agent-1")), PhonePart::NotSent("muted"));
-    assert_eq!(
-        notice(&from("agent-2")),
-        PhonePart::NotSent("no_push_service")
-    );
-    operation(&restarted, ALERT_RULES, choices(&[])).await;
-    assert!(!alerting.muted("session-1", "agent-1"));
     restarted.shutdown().await;
 }
 

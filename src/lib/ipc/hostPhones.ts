@@ -7,7 +7,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
 	CodeWithdrawal,
-	HostAlertChoices,
+	HubAlertRules,
 	PairedDevice,
 	PairingOffer,
 } from "@/lib/ipc/system";
@@ -32,7 +32,7 @@ export const hubHostPairingOffer = (
 	profileId: string,
 	deviceLabel: string,
 	hostLabel: string,
-	choices: HostAlertChoices,
+	choices: HubAlertRules,
 ) =>
 	invoke<PairingOffer>("hub_host_pairing_offer", {
 		profileId,
