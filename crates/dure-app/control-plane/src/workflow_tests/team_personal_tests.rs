@@ -3,8 +3,9 @@
 //! and nobody else.
 
 use dure_team::conversation::{Range, Visibility};
-use dure_team::host::{Command, Query};
-use dure_team::id::{AgentRef, ClientId, PrincipalId, ResourceId};
+use dure_team::home::{HomeChange, Origin, TeamOrigin, Turn};
+use dure_team::host::{Command, Query, Refusal};
+use dure_team::id::{AgentRef, ClientId, DeliveryId, PrincipalId, ResourceId, TurnId};
 use std::sync::Weak;
 
 use super::native_session_lookup_tests::seed_native_owner;
@@ -241,6 +242,44 @@ async fn an_agent_of_this_backend_posts_and_its_person_reads_it() {
     // The agent reads its channel too, as itself.
     let read = query(&state, Some("agent-lead"), &latest(&conversation)).await;
     assert_eq!(read.unwrap()["answer"]["with"]["messages"], json!(messages));
+}
+
+/// What an agent works for comes from this backend's own record of its
+/// turn, as the home of its agents. With none it posts as itself. A turn its
+/// home says is for a delivery the host never gave it is refused: no turn
+/// started with that delivery, so nothing is done in its sender's name.
+#[tokio::test]
+async fn an_agent_works_for_what_its_home_records_its_turn_is_for() {
+    let (_root, state) = turned_on().await;
+    known_agent(&state, "agent-lead", "project-one").await;
+    let conversation = notes(&state).await;
+    add(&state, "agent-lead", &conversation).await;
+    let first = post(&conversation, "the tests pass", "c-lead-1");
+    let posted = command(&state, Some("agent-lead"), &first).await.unwrap();
+    assert_eq!(posted["reply"]["reply"], "posted", "{posted}");
+
+    let (opened, _) = crate::phone_hub::personal_ops::opened_at_home(&state).await;
+    let origin = TeamOrigin {
+        organization: opened.organization.clone(),
+        requester: opened.person.clone(),
+        through: Vec::new(),
+        by_owner: true,
+        conversation: conversation.clone(),
+        thread: 1,
+        delivery: DeliveryId::new("dlv-never").unwrap(),
+    };
+    let turn = Turn::Running {
+        origin: Origin::Team(origin),
+        turn: TurnId::new("turn-1").unwrap(),
+    };
+    let agent = AgentRef::new("agent-lead").unwrap();
+    opened
+        .keep_at_home(vec![HomeChange::SetTurn { agent, turn }])
+        .await;
+    let second = post(&conversation, "and the build", "c-lead-2");
+    let refused = command(&state, Some("agent-lead"), &second).await.unwrap();
+    let unknown = serde_json::to_value(Refusal::UnknownDelivery).unwrap();
+    assert_eq!(refused["refused"], unknown, "{refused}");
 }
 
 /// Only an agent this backend runs comes in, and only once its person adds
