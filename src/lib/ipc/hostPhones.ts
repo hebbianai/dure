@@ -44,7 +44,7 @@ export const hubHostPairingOffer = (
 
 /** Take back a code drawn on the server, unless a phone has used it. */
 export const hubHostCodeWithdraw = (profileId: string, deviceId: string) =>
-	invoke<CodeWithdrawal["outcome"]>("hub_host_code_withdraw", {
+	invoke<CodeWithdrawal>("hub_host_code_withdraw", {
 		profileId,
 		deviceId,
 	});

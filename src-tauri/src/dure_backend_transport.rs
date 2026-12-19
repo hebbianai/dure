@@ -541,6 +541,17 @@ pub(super) fn app_root() -> Result<PathBuf, DureBackendTransportError> {
         })
 }
 
+/// Whether the app still has the profile `profile_id`. Also while the list can't
+/// be read: that says nothing of one profile.
+pub(crate) fn knows_profile(profile_id: &str) -> bool {
+    app_root()
+        .and_then(|root| read_catalog(&root))
+        .map_or(true, |catalog| {
+            let mut profiles = catalog.profiles.iter();
+            profiles.any(|profile| profile.id() == profile_id)
+        })
+}
+
 /// Saved connection names, the computer each backend runs on with the app SSH
 /// Host it is the backend of, the update another computer made that its
 /// profile followed, and what it lacks of what this app asks for;
@@ -1100,7 +1111,7 @@ mod tests {
             );
 
         let ticket = recovery.begin_recovery(&current.profile).unwrap();
-        assert_eq!(requests.recv().await.unwrap(), ticket);
+        assert_eq!(requests.recv().await.unwrap().ticket, ticket);
         recovery.complete_for_test(&ticket, next.profile);
 
         assert!(recovery.wait_for_recovery(&ticket).await.is_ok());

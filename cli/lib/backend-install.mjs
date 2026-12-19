@@ -14,6 +14,7 @@ import {
   hostLingering,
   hostReadiness,
   hostReadinessScript,
+  hostReleaseCleanup,
   hostRollbackScript,
   hostSteps,
   installSpace,
@@ -33,6 +34,7 @@ import {
 } from "./backend-profile-add.mjs";
 import { describeSshFailure } from "./backend-ssh-dial.mjs";
 import { SSH_STDIN_SHELL } from "./backend-transport.mjs";
+import { releaseCleanupLines } from "./backend-releases-command.mjs";
 import { debDataArchive, debInstalledSizeFromHead, debInstalledSizeKiB } from "./deb-archive.mjs";
 import { LINGERING_FIX_COMMAND } from "./host-lingering.mjs";
 import {
@@ -66,9 +68,10 @@ import {
 // 4. Install it the way a source install does (`dure install --global`, then
 //    `dure backend activate`), keeping the global commands it replaces. If
 //    that fails, or the backend now running is not this build, put them back.
-// 5. Pin the profile; only then set the host up to start the backend when it
-//    boots, prefetch the Claude chat runtime and ask the host's `dure doctor`
-//    what is not ready yet, which cannot fail the install.
+// 5. Pin the profile; only then have the host move its approved integrations to
+//    this release and remove the releases nothing uses any more, set it up to
+//    start the backend when it boots, prefetch the Claude chat runtime and ask
+//    its `dure doctor` what is not ready yet. None of it can fail the install.
 //
 // One computer at a time: the host holds a lock while it installs. A release
 // older than the one installed or running there is refused.
@@ -412,21 +415,24 @@ async function installOnHost(run, file, data, token, { root, allowDowngrade, ...
   return build;
 }
 
-/** What the host still misses. A connection that ends here, or is refused
- * before it dials, leaves the install in place, so it is reported as an
- * unfinished check. */
-async function readHostReadiness(run, token) {
+/** What the host removed and still misses. A connection that ends here, or is
+ * refused before it dials, leaves the install in place, so it is reported as
+ * an unfinished check. */
+async function finishOnHost(run, token) {
+  const unfinished = (incomplete) => ({ checked: false, missing: [], incomplete });
   let exchange;
   try {
     exchange = await runScript(run, hostReadinessScript(token), READINESS_DEADLINE_MS);
   } catch (error) {
-    return { checked: false, missing: [], incomplete: error?.code ?? "unavailable" };
+    return { cleanup: null, readiness: unfinished(error?.code ?? "unavailable") };
   }
-  const missing =
-    exchange?.kind === "success" ? hostReadiness(hostSteps(exchange.stdout).steps) : null;
-  return missing === null
-    ? { checked: false, missing: [], incomplete: exchange?.kind ?? "unavailable" }
-    : { checked: true, missing };
+  const { steps } = hostSteps(exchange?.stdout ?? Buffer.alloc(0));
+  const missing = exchange?.kind === "success" ? hostReadiness(steps) : null;
+  return {
+    cleanup: hostReleaseCleanup(steps),
+    readiness:
+      missing === null ? unfinished(exchange?.kind ?? "unavailable") : { checked: true, missing },
+  };
 }
 
 /**
@@ -482,11 +488,13 @@ async function installRelease(
   }
 }
 
-/** Pin the backend now running, then ask what the host still misses. */
+/** Pin the backend now running, then have the host remove the releases it no
+ * longer uses and say what it still misses. */
 async function reportInstall(kind, host, { assessed, asset, build, token }, { packageVersion, onProgress }) {
   onProgress({ stage: "connect" });
   const added = await host.pin();
   onProgress({ stage: "check" });
+  const { cleanup, readiness } = await finishOnHost(host.run, token);
   return {
     schemaVersion: 1,
     apiVersion: API_VERSION,
@@ -496,7 +504,8 @@ async function reportInstall(kind, host, { assessed, asset, build, token }, { pa
     release: { version: packageVersion, package: asset.name, sha256: asset.sha256 },
     previousRelease: assessed.runningVersion ?? assessed.installedVersion,
     cli: { buildId: build.buildId },
-    readiness: await readHostReadiness(host.run, token),
+    cleanup,
+    readiness,
     replaced: added.replaced,
     profile: added.profile,
   };
@@ -681,6 +690,7 @@ export function formatBackendInstallReport(report) {
     `${report.replaced ? "Refreshed" : "Added"} backend profile ${id}`,
     ...hostLinkLines(report),
     `  backend: ${expected.backendId}@${expected.generation}`,
+    ...(report.cleanup === null ? [] : releaseCleanupLines(report.cleanup, { there: true })),
     ...readinessLines(report.readiness, host, update ? "update" : "install"),
     `Use it with --backend ${id}, for example: dure runs list --backend ${id}`,
     providerSignInNext(id),

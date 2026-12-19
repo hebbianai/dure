@@ -4,7 +4,7 @@
 //!
 //! One JSON line per event: the time, the Dure release, the backend's
 //! generation, the event's name and its fields. What an event may hold is
-//! decided by [`event`], which takes no text from anywhere.
+//! decided by [`event`], which takes no text from run time.
 //!
 //! - [`record`] never waits. A thread of its own writes; when it falls behind
 //!   or the disk refuses a line, the events it lost are counted, and the count
@@ -69,8 +69,10 @@ pub fn install(backend_root: &Path) -> Result<(), ControlPlaneError> {
 
     let previous_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        // The place alone. A message can carry anything.
-        record(event::backend_panicked(info.location().map(Into::into)));
+        record(event::backend_panicked(
+            info.location().map(Into::into),
+            event::FixedMessage::of(info),
+        ));
         previous_hook(info);
     }));
     Ok(())

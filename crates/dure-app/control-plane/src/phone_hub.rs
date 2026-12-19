@@ -93,7 +93,7 @@ use dure_phone_hub::agent_chat::BackendAgentChats;
 use dure_phone_hub::agent_read::AgentReads;
 use dure_phone_hub::alerts::{AgentFacts, Alert, AlertRules, Producer, Raised};
 use dure_phone_hub::conversation::LocalConversations;
-use dure_phone_hub::devices::DeviceRegistry;
+use dure_phone_hub::devices::{DeviceRegistry, REMOVAL_UNSAVED};
 use dure_phone_hub::host::{
     AgentRecovery, ChatAgents, LocalBox, THIS_BOX_ID, UnplacedAgents, this_box_label,
 };
@@ -417,6 +417,9 @@ impl Hosting {
     /// Remove the phones `whom` names, with the codes drawn for them. Each is cut
     /// off at once, and the link stays for it to come back and hear so
     /// ([`LAST_WORDS`]). Whether there was anything to remove.
+    ///
+    /// Fails with [`REMOVAL_UNSAVED`] when all that is done and the list could
+    /// not be saved.
     fn remove_phones(&mut self, whom: Whom<'_>) -> Result<bool, BackendDispatchError> {
         let registry = &hosted(self)?.registry;
         let revoked = self
@@ -436,6 +439,9 @@ impl Hosting {
         }
         if revoked.any() && self.link.status().running {
             self.last_words_until = Some(Instant::now() + LAST_WORDS);
+        }
+        if !hosted(self)?.registry.is_saved() {
+            return Err(BackendDispatchError::from(REMOVAL_UNSAVED));
         }
         Ok(revoked.any())
     }
@@ -460,7 +466,7 @@ impl Hosting {
                 if !kept_file::is_own_folder(&home.directory()).unwrap_or(false) {
                     return;
                 }
-                DeviceRegistry::new(&home.directory()).recorded()
+                home.devices.recorded()
             }
             HomeState::Hosted(identity) => identity.registry.recorded(),
         };

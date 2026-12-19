@@ -419,9 +419,12 @@ function installOutput({ running = `${INSTALL_ROOT}/versions/${BUILD_ID}/bin/dur
 }
 
 function readinessOutput({
+  releases = [],
   boot = ["system=running", "Linger=yes", "UnitFileState=enabled", "ActiveState=active"],
 } = {}) {
   return [
+    `${STEP} releases`,
+    ...releases,
     `${STEP} boot`,
     ...boot,
     `${STEP} prepare`,
@@ -656,6 +659,59 @@ describe("dure backend install", () => {
     // With the instance and release it pinned, for an automatic re-pin.
     expect(hostLinks()).toEqual([{ profileId: "vm-1", hostId: HOST.id, generation: GENERATION, instanceId: INSTANCE, release: VERSION }]);
     expect(readdirSync(temporaryRoot)).toEqual([]);
+  });
+
+  it("says which older releases the host removed, and why another stays", async () => {
+    const cleanup = {
+      kind: "dure.releases.cleanup",
+      integrations: [{ provider: "claude", state: "needs_approval", command: "dure integration update\u001b[2J --global" }],
+      removed: [{ id: "0.2.1+a", version: "0.2.1", bytes: 262 * 1024 * 1024 }],
+      kept: [
+        { id: "0.2.2+b", version: "0.2.2", uses: [{ use: "process", by: [7] }] },
+        { id: BUILD_ID, version: VERSION, uses: [{ use: "current", by: ["/x"] }] },
+      ],
+      changed: [],
+      unrecognized: [],
+      unfinished: [],
+      unknown: null,
+    };
+    const { run } = machine(
+      linuxHost({ readiness: () => success(readinessOutput({ releases: [JSON.stringify(cleanup)] })) }),
+    );
+
+    const report = await run();
+
+    expect(report.cleanup).toMatchObject({ removed: [{ version: "0.2.1" }], unknown: null });
+    expect(report.readiness.checked).toBe(true);
+    expect(formatBackendInstallReport(report).split("\n")).toEqual(
+      expect.arrayContaining([
+        "Claude's Dure integration there stays on its older release: it was changed, or this release asks for more. To approve this one: dure integration update [2J --global",
+        "Removed 1 older Dure release there, 262 MiB: 0.2.1",
+        "Dure 0.2.2 stays there, used by 1 running process",
+      ]),
+    );
+  });
+
+  it("goes on when the host's cleanup fails, and says it did not finish", async () => {
+    for (const [releases, said] of [
+      [['{"kind":"dure.releases.error","error":{"code":"releases_not_current","message":"another release is installed"}}'], "another release is installed"],
+      [["/bin/sh: killed"], "/bin/sh: killed"],
+      [['{"kind":"dure.releases.cleanup","integrations":[null],"removed":[7],"kept":[{"uses":[null]}],"unknown":"nothing readable"}'], null],
+    ]) {
+      const { run, profiles } = machine(
+        linuxHost({ readiness: () => success(readinessOutput({ releases })) }),
+      );
+
+      const report = await run();
+
+      expect(profiles()).toEqual(["other", "vm-1"]);
+      expect(report.readiness.checked).toBe(true);
+      expect(formatBackendInstallReport(report)).toContain(
+        said === null
+          ? "No older Dure release was removed there: nothing readable"
+          : `The cleanup of older Dure releases there did not finish: ${said}`,
+      );
+    }
   });
 
   it("says whether the host starts its backend again, and what to run when it does not", async () => {

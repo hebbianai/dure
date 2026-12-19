@@ -351,7 +351,7 @@ pub struct DeviceToken {
     /// from before it drops it when it rewrites the list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub known_as: Option<KnownAs>,
-    /// The Hosts this phone takes alerts from by itself, as it last said
+    /// The Hosts this phone is paired with by itself, as it last said
     /// (`held_hosts.rs` in the protocol, #2247). A build from before it drops
     /// it when it rewrites the list: until the phone says it again, each of
     /// their alerts comes twice.

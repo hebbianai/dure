@@ -27,8 +27,6 @@ mod device_backup;
 pub mod device_identity;
 pub mod device_key;
 pub mod device_reset;
-/// Run by the iOS push sync; tested everywhere.
-#[cfg(any(target_os = "ios", test))]
 mod held_hosts;
 pub mod hub_client;
 pub mod hub_conversation;
