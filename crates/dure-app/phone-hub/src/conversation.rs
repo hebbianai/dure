@@ -44,6 +44,7 @@
 use super::allow::{Asked, takes_allow};
 use super::attached_pictures::AttachedPictures;
 use super::host::{InboxWakes, LocalBox, RecordedConversations};
+use super::permission::{self, PhonePermission};
 use super::record_images::{RecordImages, RecordKey};
 use super::session_route::{ROUTES_FILES, route_files};
 use super::watched_rows;
@@ -275,12 +276,17 @@ pub struct ApprovalAnswerRequest {
     pub shown: Option<AllowShown>,
 }
 
-/// The side that reads and writes this desktop's agent sessions.
+/// The side that reads and writes this desktop's agent sessions. What writes asks its
+/// permission right before each write.
 pub trait ConversationSink: Send + Sync {
     fn transcript(&self, request: TranscriptRequest) -> HubConversationTranscriptResult;
-    fn prompt(&self, request: PromptRequest) -> HubAgentPromptResult;
+    fn prompt(&self, request: PromptRequest, permission: &PhonePermission) -> HubAgentPromptResult;
     fn background_work(&self, request: SessionRequest) -> HubAgentBackgroundWorkResult;
-    fn approval_answer(&self, request: ApprovalAnswerRequest) -> HubAgentPromptResult;
+    fn approval_answer(
+        &self,
+        request: ApprovalAnswerRequest,
+        permission: &PhonePermission,
+    ) -> HubAgentPromptResult;
     fn image(&self, request: ImageRequest) -> HubConversationImageResult;
     /// One picture a person attached to a message as a file: the `index`th
     /// reference line of the person's message at `record`. A side that names
@@ -314,6 +320,7 @@ pub fn answer_approval(
     sink: Option<&dyn ConversationSink>,
     route: BoxRoute,
     request: ApprovalAnswerRequest,
+    permission: &PhonePermission,
 ) -> HubAgentPromptResult {
     let sink = match admit(route, sink, &request.workspace_id, &request.session_id) {
         Ok(sink) => sink,
@@ -328,7 +335,7 @@ pub fn answer_approval(
             "The answer does not name a valid process, approval or choice",
         );
     }
-    sink.approval_answer(request)
+    sink.approval_answer(request, permission)
 }
 
 fn attention_changed() -> HubAgentPromptResult {
@@ -463,9 +470,10 @@ pub fn answer_prompt(
     sink: Option<&dyn ConversationSink>,
     route: BoxRoute,
     request: PromptRequest,
+    permission: &PhonePermission,
 ) -> HubAgentPromptResult {
     match checked_prompt(sink, route, request, false) {
-        Ok((sink, request)) => sink.prompt(request),
+        Ok((sink, request)) => sink.prompt(request, permission),
         Err(refusal) => refusal,
     }
 }
@@ -635,16 +643,32 @@ pub fn prompt_target(
 fn delivered_text(
     catalog: &LocalSessionCatalog,
     request: &PromptRequest,
+    permission: &PhonePermission,
 ) -> Result<String, HubAgentPromptResult> {
-    if request.attachments.is_empty() {
-        return Ok(request.text.clone());
-    }
+    let text = if request.attachments.is_empty() {
+        request.text.clone()
+    } else {
+        with_attachments(catalog, request, permission)?
+    };
+    // The last look before it is typed. The pictures may have taken a while.
+    permission.to_write().map_err(|_| not_paired())?;
+    Ok(text)
+}
+
+/// The prompt's words with the pictures beside them, named where the session's program
+/// reads them.
+fn with_attachments(
+    catalog: &LocalSessionCatalog,
+    request: &PromptRequest,
+    permission: &PhonePermission,
+) -> Result<String, HubAgentPromptResult> {
     let routed = route_files(
         catalog,
         &request.workspace_id,
         &request.session_id,
         &request.expected_terminal_epoch,
         request.attachments.clone(),
+        permission,
     )
     .map_err(|not_routed| match not_routed {
         NotRouted::Changed => identity_changed(),
@@ -659,6 +683,11 @@ fn delivered_text(
             &routed,
         ),
     )
+}
+
+/// The phone was removed before its prompt could go.
+fn not_paired() -> HubAgentPromptResult {
+    HubAgentPromptResult::refused(ConversationRefusal::Unavailable, permission::ENDED)
 }
 
 fn identity_changed() -> HubAgentPromptResult {
@@ -827,7 +856,12 @@ fn may_answer(
     request: &ApprovalAnswerRequest,
     choice: AgentApprovalChoice,
     pending: &AgentApprovalRequest,
+    permission: &PhonePermission,
 ) -> bool {
+    // A removed phone answers nothing, not even no.
+    if !permission.holds() {
+        return false;
+    }
     let scope = match choice {
         AgentApprovalChoice::Deny => return true,
         AgentApprovalChoice::Approve => ALLOW_ONCE,
@@ -1194,7 +1228,11 @@ impl ConversationSink for LocalConversations {
         }
     }
 
-    fn approval_answer(&self, request: ApprovalAnswerRequest) -> HubAgentPromptResult {
+    fn approval_answer(
+        &self,
+        request: ApprovalAnswerRequest,
+        permission: &PhonePermission,
+    ) -> HubAgentPromptResult {
         let (catalog, descriptor, fence) = match self.exact_session(
             &request.workspace_id,
             &request.session_id,
@@ -1239,7 +1277,8 @@ impl ConversationSink for LocalConversations {
             always_rule,
             keys,
             PROMPT_TIMEOUT,
-            |pending| may_answer(&request, choice, pending),
+            // The last look before the keys go to the session.
+            |pending| may_answer(&request, choice, pending, permission),
         ) {
             Ok(receipt) => HubAgentPromptResult::written(
                 fence.terminal_epoch,
@@ -1251,7 +1290,7 @@ impl ConversationSink for LocalConversations {
         }
     }
 
-    fn prompt(&self, request: PromptRequest) -> HubAgentPromptResult {
+    fn prompt(&self, request: PromptRequest, permission: &PhonePermission) -> HubAgentPromptResult {
         let (catalog, descriptor, fence) = match self.exact_session(
             &request.workspace_id,
             &request.session_id,
@@ -1283,7 +1322,7 @@ impl ConversationSink for LocalConversations {
         };
         // Where the session's program reads the pictures, once the prompt can
         // go: an SSH hop in its terminal gets its own copy.
-        let text = match delivered_text(&catalog, &request) {
+        let text = match delivered_text(&catalog, &request, permission) {
             Ok(text) => text,
             Err(refusal) => {
                 let _ = surface.detach();
@@ -1400,7 +1439,7 @@ mod tests {
             )
         }
 
-        fn prompt(&self, request: PromptRequest) -> HubAgentPromptResult {
+        fn prompt(&self, request: PromptRequest, _: &PhonePermission) -> HubAgentPromptResult {
             self.prompts.lock().unwrap().push(request);
             HubAgentPromptResult::written("terminal-1", "7")
         }
@@ -1410,7 +1449,11 @@ mod tests {
             hub_background_work(shell_list(), NOW)
         }
 
-        fn approval_answer(&self, request: ApprovalAnswerRequest) -> HubAgentPromptResult {
+        fn approval_answer(
+            &self,
+            request: ApprovalAnswerRequest,
+            _: &PhonePermission,
+        ) -> HubAgentPromptResult {
             self.answers.lock().unwrap().push(request);
             HubAgentPromptResult::written("terminal-1", "9")
         }
@@ -1501,13 +1544,17 @@ mod tests {
             fn transcript(&self, _: TranscriptRequest) -> HubConversationTranscriptResult {
                 unreachable!()
             }
-            fn prompt(&self, _: PromptRequest) -> HubAgentPromptResult {
+            fn prompt(&self, _: PromptRequest, _: &PhonePermission) -> HubAgentPromptResult {
                 unreachable!()
             }
             fn background_work(&self, _: SessionRequest) -> HubAgentBackgroundWorkResult {
                 unreachable!()
             }
-            fn approval_answer(&self, _: ApprovalAnswerRequest) -> HubAgentPromptResult {
+            fn approval_answer(
+                &self,
+                _: ApprovalAnswerRequest,
+                _: &PhonePermission,
+            ) -> HubAgentPromptResult {
                 unreachable!()
             }
             fn image(&self, _: ImageRequest) -> HubConversationImageResult {
@@ -1588,25 +1635,57 @@ mod tests {
             };
             let choice = AgentApprovalChoice::parse(choice).unwrap();
             assert_eq!(
-                may_answer(&request, choice, pending),
+                may_answer(&request, choice, pending, &PhonePermission::always()),
                 taken,
                 "{pending:?} {choice:?} {shown:?}"
             );
+            let removed = PhonePermission::given_while(|| false);
+            assert!(!may_answer(&request, choice, pending, &removed));
         }
+    }
+
+    /// Nothing is typed for a phone that was removed, also where that happened while its
+    /// prompt was made ready.
+    #[test]
+    fn a_removed_phones_prompt_is_not_typed() {
+        let root = tempfile::tempdir().unwrap();
+        let catalog = LocalSessionCatalog::new(root.path());
+        let request = prompt_request();
+        let ready = |permission: &PhonePermission| delivered_text(&catalog, &request, permission);
+        assert_eq!(ready(&PhonePermission::always()).unwrap(), request.text);
+        let removed = ready(&PhonePermission::given_while(|| false)).unwrap_err();
+        assert_eq!(removed.detail.as_deref(), Some(permission::ENDED));
     }
 
     #[test]
     fn an_approval_answer_is_routed_and_checked_like_a_prompt() {
         let sink = Recorder::default();
         assert_eq!(
-            answer_approval(Some(&sink), BoxRoute::Remote, answer_request("approve")).code,
+            answer_approval(
+                Some(&sink),
+                BoxRoute::Remote,
+                answer_request("approve"),
+                &PhonePermission::always()
+            )
+            .code,
             Some(ConversationRefusal::RemoteUnsupported)
         );
         assert_eq!(
-            answer_approval(Some(&sink), BoxRoute::Local, answer_request("maybe")).code,
+            answer_approval(
+                Some(&sink),
+                BoxRoute::Local,
+                answer_request("maybe"),
+                &PhonePermission::always()
+            )
+            .code,
             Some(ConversationRefusal::InvalidRequest)
         );
-        let written = answer_approval(Some(&sink), BoxRoute::Local, answer_request("deny"));
+        let written = answer_approval(
+            Some(&sink),
+            BoxRoute::Local,
+            answer_request("deny"),
+            &PhonePermission::always(),
+        );
         assert_eq!(written.state, AgentPromptState::WrittenToPty);
         assert_eq!(*sink.answers.lock().unwrap(), vec![answer_request("deny")]);
     }
@@ -1826,7 +1905,12 @@ mod tests {
     fn a_remote_session_is_refused_before_the_desktop_hears_of_it() {
         let sink = Recorder::default();
         let read = answer_transcript(Some(&sink), BoxRoute::Remote, read_request());
-        let prompt = answer_prompt(Some(&sink), BoxRoute::Remote, prompt_request());
+        let prompt = answer_prompt(
+            Some(&sink),
+            BoxRoute::Remote,
+            prompt_request(),
+            &PhonePermission::always(),
+        );
         assert_eq!(read.code, Some(ConversationRefusal::RemoteUnsupported));
         assert_eq!(prompt.state, AgentPromptState::Refused);
         assert_eq!(prompt.code, Some(ConversationRefusal::RemoteUnsupported));
@@ -1847,7 +1931,12 @@ mod tests {
     #[test]
     fn a_hub_without_the_service_says_so() {
         let read = answer_transcript(None, BoxRoute::Local, read_request());
-        let prompt = answer_prompt(None, BoxRoute::Local, prompt_request());
+        let prompt = answer_prompt(
+            None,
+            BoxRoute::Local,
+            prompt_request(),
+            &PhonePermission::always(),
+        );
         assert_eq!(read.code, Some(ConversationRefusal::Unavailable));
         assert_eq!(prompt.code, Some(ConversationRefusal::Unavailable));
     }
@@ -1857,7 +1946,12 @@ mod tests {
     #[test]
     fn a_local_request_reaches_the_desktop_with_its_workspace() {
         let sink = Recorder::default();
-        let prompt = answer_prompt(Some(&sink), BoxRoute::Local, prompt_request());
+        let prompt = answer_prompt(
+            Some(&sink),
+            BoxRoute::Local,
+            prompt_request(),
+            &PhonePermission::always(),
+        );
         assert_eq!(prompt.state, AgentPromptState::WrittenToPty);
         assert_eq!(sink.prompts.lock().unwrap().as_slice(), [prompt_request()]);
         let _ = answer_transcript(Some(&sink), BoxRoute::Local, read_request());
@@ -1900,7 +1994,12 @@ mod tests {
                 ..prompt_request()
             },
         ] {
-            let result = answer_prompt(Some(&sink), BoxRoute::Local, request);
+            let result = answer_prompt(
+                Some(&sink),
+                BoxRoute::Local,
+                request,
+                &PhonePermission::always(),
+            );
             assert_eq!(result.code, Some(ConversationRefusal::InvalidRequest));
         }
         assert!(sink.prompts.lock().unwrap().is_empty());
@@ -1918,6 +2017,7 @@ mod tests {
                 text: "x".repeat(MAX_AGENT_PROMPT_BYTES + 1),
                 ..prompt_request()
             },
+            &crate::permission::PhonePermission::always(),
         );
         assert_eq!(result.code, Some(ConversationRefusal::InvalidRequest));
         assert!(
@@ -2375,6 +2475,7 @@ mod tests {
                 text: "first\r\nsecond\rthird".into(),
                 ..prompt_request()
             },
+            &crate::permission::PhonePermission::always(),
         );
         assert_eq!(sink.prompts.lock().unwrap()[0].text, "first\nsecond\nthird");
     }

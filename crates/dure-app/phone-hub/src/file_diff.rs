@@ -16,6 +16,7 @@
 //! 하는 일은 배달과 대기뿐이다.
 
 use super::roundtrip::{Deliver, deliver_or};
+use crate::permission::PhonePermission;
 use dure_hub_protocol::HubFileDiffResult;
 use serde::Serialize;
 
@@ -35,8 +36,12 @@ pub type FileDiffSink = dyn Deliver<FileDiffRequest, HubFileDiffResult>;
 
 /// 같은 화면이 답한다 — 어느 워크트리인지 아는 것은 화면뿐이다. 경로가
 /// 그 워크트리의 목록에 실제로 있는지도 거기서 확인한다.
-pub fn answer(sink: Option<&FileDiffSink>, request: FileDiffRequest) -> HubFileDiffResult {
-    deliver_or(sink, request, |request| {
+pub fn answer(
+    sink: Option<&FileDiffSink>,
+    request: FileDiffRequest,
+    permission: &PhonePermission,
+) -> HubFileDiffResult {
+    deliver_or(sink, request, permission, |request| {
         HubFileDiffResult::refused(request.path, "This desktop cannot read patches")
     })
 }

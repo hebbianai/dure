@@ -8,10 +8,11 @@ use crate::host::remote_box_tests::{
     rows_of, sessions_reaching,
 };
 use crate::host::{
-    ChatAgents, LOCAL_PROFILE, ListedBox, ListedChats, RemoteBoxes as _, RemoteGateway, StillAsked,
+    ChatAgents, LOCAL_PROFILE, ListedBox, ListedChats, RemoteBoxes as _, RemoteGateway,
 };
 use crate::layout::RemoteHost;
 use crate::layout::{ChatAgent, LayoutState, SidebarLayout};
+use crate::permission::{Asks, PhonePermission};
 use crate::screen_link::chats::{self, ChatsByProfile};
 use crate::screen_link::remote_boxes::{ScreenBoxes, answer_attach};
 use crate::server::{CatalogSource as _, LocalSessions};
@@ -69,7 +70,7 @@ impl Answers for Desktop {
 
     fn answer(&self, serves: &str, stream: UnixStream) {
         match serves {
-            wire::REMOTE_ATTACH => answer_attach(stream, |host_id, writable, within| {
+            wire::REMOTE_ATTACH => answer_attach(stream, |host_id, writable, within, _| {
                 assert!(writable && within > Duration::from_secs(10), "{within:?}");
                 if host_id != REMOTE_BOX {
                     return Err("no route to the box".to_string());
@@ -297,7 +298,7 @@ fn a_box_the_screen_cannot_open_or_without_a_screen_is_refused_with_the_reason()
     let refusal = |host_id: &str| {
         let host = layout.remote_host(host_id).unwrap();
         boxes
-            .gateway(&host, true, &StillAsked::always())
+            .gateway(&host, true, &PhonePermission::always())
             .err()
             .expect("refused")
     };
@@ -326,8 +327,21 @@ impl ChatBackend for Backend {
         body: Value,
         within: Duration,
         origin: Option<AgentInputOriginV1>,
+        asks: Asks<'_>,
     ) -> Result<Value, BackendFailure> {
         assert!(within <= PATIENCE);
+        if operation == "slow" {
+            // As one that waits for its backend, and asks again before it goes there.
+            self.asked.lock().unwrap().push("slow".into());
+            let until = Instant::now() + PATIENCE;
+            while asks.may_go_on() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        if !asks.may_go_on() {
+            self.asked.lock().unwrap().push("given up".into());
+            return Err(BackendFailure::deadline_exceeded());
+        }
         self.origins.lock().unwrap().push(origin);
         let mut asked = self.asked.lock().unwrap();
         asked.push(format!("{profile_id} {operation}"));
@@ -450,6 +464,7 @@ fn a_request_goes_to_the_backend_the_agent_is_on() {
             json!({ "text": "hi" }),
             PATIENCE,
             None,
+            Asks::Reads,
         )
     };
 
@@ -484,7 +499,7 @@ fn a_phones_mark_crosses_the_screen_only_with_its_chat_request() {
     let person = Some(AgentInputOriginV1::Person);
     for origin in [person, None] {
         chats
-            .request("remote", "send", json!({}), PATIENCE, origin)
+            .request("remote", "send", json!({}), PATIENCE, origin, Asks::Reads)
             .unwrap();
     }
     let _watch = chats.subscribe("remote", json!({}), PATIENCE).unwrap();
@@ -493,7 +508,14 @@ fn a_phones_mark_crosses_the_screen_only_with_its_chat_request() {
     assert_eq!(reached.chats.watched(), 1);
 
     chats
-        .request(LOCAL_PROFILE, "send", json!({}), PATIENCE, person)
+        .request(
+            LOCAL_PROFILE,
+            "send",
+            json!({}),
+            PATIENCE,
+            person,
+            Asks::Reads,
+        )
         .unwrap();
     assert_eq!(*own.origins.lock().unwrap(), [person]);
 }
@@ -506,7 +528,8 @@ fn a_request_the_screen_took_and_lost_is_not_called_undone() {
     let (_own, chats, _) = chats(&hub);
     let (mut control, _) = hub.control_serving("stable", "g-1", wire::CHAT_REQUEST);
     std::thread::scope(|scope| {
-        let sent = scope.spawn(|| chats.request("remote", "send", Value::Null, PATIENCE, None));
+        let sent = scope
+            .spawn(|| chats.request("remote", "send", Value::Null, PATIENCE, None, Asks::Reads));
         let stream_id = loop {
             match frame::read(&mut control, wire::MAX_CONTROL_BYTES).unwrap() {
                 wire::ToScreen::Open { stream_id, .. } => break stream_id,
@@ -587,7 +610,7 @@ impl Answers for PastingDesktop {
         assert_eq!(serves, wire::REMOTE_PASTE);
         crate::screen_link::remote_boxes::answer_paste(
             stream,
-            |host_id, target, image, picture, within| {
+            |host_id, target, image, picture, within, _| {
                 assert_eq!(image.bytes, picture.len() as u64);
                 assert!(within > Duration::from_secs(10), "{within:?}");
                 self.pasted.lock().unwrap().push((
@@ -636,6 +659,7 @@ fn pasted_into(
         &image,
         picture,
         std::time::Instant::now() + crate::roundtrip::ROUND_TRIP_DEADLINE,
+        &crate::permission::PhonePermission::always(),
     )
 }
 
@@ -763,7 +787,7 @@ impl crate::host::RemoteBoxes for OwnWay {
         &self,
         host: &RemoteHost,
         _writable: bool,
-        _: &crate::host::StillAsked,
+        _: &crate::permission::PhonePermission,
     ) -> Result<RemoteGateway, String> {
         Err(format!("the hub's own way to {}", host.id))
     }
@@ -803,7 +827,7 @@ fn the_hub_reaches_a_box_itself_only_without_a_screen() {
     assert!(listed().is_ok());
     assert_eq!(asked(), [at(Some(2222))]);
     let own = boxes
-        .gateway(&host, false, &StillAsked::always())
+        .gateway(&host, false, &PhonePermission::always())
         .err()
         .unwrap();
     assert_eq!(own, format!("the hub's own way to {REMOTE_BOX}"));
@@ -841,7 +865,7 @@ impl crate::host::RemoteBoxes for Asleep {
         &self,
         host: &RemoteHost,
         _writable: bool,
-        _: &crate::host::StillAsked,
+        _: &crate::permission::PhonePermission,
     ) -> Result<RemoteGateway, String> {
         if self.opens.load(std::sync::atomic::Ordering::Relaxed) {
             let (ours, _theirs) = std::os::unix::net::UnixStream::pair().unwrap();
@@ -886,7 +910,7 @@ fn stopping_the_hub_waits_for_no_box() {
     was_asked.recv().unwrap();
     let dialing = {
         let (boxes, host) = (Arc::clone(&boxes), host("b"));
-        std::thread::spawn(move || boxes.gateway(&host, true, &StillAsked::always()).err())
+        std::thread::spawn(move || boxes.gateway(&host, true, &PhonePermission::always()).err())
     };
     was_asked.recv_timeout(Duration::from_millis(200)).ok();
     let held = reach.hold();
@@ -902,7 +926,7 @@ fn stopping_the_hub_waits_for_no_box() {
         .opens
         .store(true, std::sync::atomic::Ordering::Relaxed);
     let open = boxes
-        .gateway(&host("c"), true, &StillAsked::always())
+        .gateway(&host("c"), true, &PhonePermission::always())
         .unwrap();
     assert!(was_asked.try_recv().is_err(), "it goes on");
     reach.close();
@@ -911,7 +935,9 @@ fn stopping_the_hub_waits_for_no_box() {
         .expect("interrupted");
     drop(open);
     assert_eq!(
-        boxes.gateway(&host("c"), true, &StillAsked::always()).err(),
+        boxes
+            .gateway(&host("c"), true, &PhonePermission::always())
+            .err(),
         stopping
     );
 }
@@ -949,4 +975,45 @@ fn an_answer_from_before_the_screen_is_forgotten() {
     }
     way.fails.store(true, std::sync::atomic::Ordering::Relaxed);
     assert!(list().is_err(), "the box is asked anew");
+}
+
+/// What a phone writes to a chat through the app waits there for the agent's backend.
+/// Once the phone is removed the app sees it, and nothing is handed on.
+#[test]
+fn a_chat_write_through_the_app_ends_with_its_phone() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let hub = Hub::hosting();
+    let (own, chats, _) = chats(&hub);
+    let (desktop, reached) = desktop();
+    let (_screen, _) = hub.attach(desktop);
+    let paired = Arc::new(AtomicBool::new(true));
+    let still = Arc::clone(&paired);
+    let permission = PhonePermission::given_while(move || still.load(Ordering::SeqCst));
+    let send = |operation: &str| {
+        let body = json!({ "text": "hi" });
+        chats.request(
+            "remote",
+            operation,
+            body,
+            PATIENCE,
+            None,
+            Asks::Writes(&permission),
+        )
+    };
+    std::thread::scope(|scope| {
+        let answer = scope.spawn(|| send("slow"));
+        until("the app has it", || reached.chats.asked() == ["slow"]);
+        paired.store(false, Ordering::SeqCst);
+        assert!(answer.join().unwrap().is_err());
+        // `asked` empties what it tells.
+        until("the app gives it up", || {
+            reached.chats.asked() == ["given up"]
+        });
+    });
+    assert_eq!(
+        send("send").unwrap_err(),
+        BackendFailure::screen_unreachable()
+    );
+    assert!(reached.chats.asked().is_empty(), "it is not asked at all");
+    assert!(own.asked().is_empty());
 }

@@ -131,7 +131,7 @@ impl Answers for Screen {
 
 /// Answer one question of kind `T` with `answer`, telling `asked` what came.
 fn reply<T: ScreenKind>(stream: UnixStream, asked: &Sender<Asked>, answer: T) {
-    screen::answer_round_trip::<T>(stream, |question, within| {
+    screen::answer_round_trip::<T>(stream, |question, within, _| {
         let _ = asked.send((T::PREFIX.to_string(), question, within));
         answer
     });
@@ -315,10 +315,10 @@ fn a_servers_paste_does_not_hold_up_a_change_list_asked_meanwhile() {
         ],
         answer: Box::new(move |serves, stream| {
             if serves == HubGitStatusResult::PREFIX {
-                screen::answer_round_trip(stream, |_, _| git_status());
+                screen::answer_round_trip(stream, |_, _, _| git_status());
                 return;
             }
-            answer_paste(stream, |_, _, _, picture, _| {
+            answer_paste(stream, |_, _, _, picture, _, _| {
                 picture_came.lock().unwrap().send(picture.len()).unwrap();
                 released
                     .lock()
@@ -351,7 +351,14 @@ fn a_servers_paste_does_not_hold_up_a_change_list_asked_meanwhile() {
     let pasted = std::thread::scope(|scope| {
         let pasting = scope.spawn(|| {
             let until = Instant::now() + crate::roundtrip::ROUND_TRIP_DEADLINE;
-            boxes.paste(&host, &target, &image, &picture, until)
+            boxes.paste(
+                &host,
+                &target,
+                &image,
+                &picture,
+                until,
+                &crate::permission::PhonePermission::always(),
+            )
         });
         assert_eq!(
             came.recv_timeout(Duration::from_secs(10)).unwrap(),
@@ -379,7 +386,7 @@ fn a_kind_the_screen_does_not_answer_is_undeliverable_at_once() {
     let linked = Linked::new();
     let _attachment = linked.attach(Screen {
         serves: vec![HubGitStatusResult::PREFIX.into()],
-        answer: Box::new(|_, stream| screen::answer_round_trip(stream, |_, _| git_status())),
+        answer: Box::new(|_, stream| screen::answer_round_trip(stream, |_, _, _| git_status())),
     });
     let started = Instant::now();
     assert_eq!(

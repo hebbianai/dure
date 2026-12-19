@@ -34,7 +34,7 @@ impl<A> Screen<A> {
 }
 
 impl<Q: Serialize, A: Clone + Send + Sync> Deliver<Q, A> for Screen<A> {
-    fn deliver(&self, request: Q) -> A {
+    fn deliver(&self, request: Q, _: &crate::permission::PhonePermission) -> A {
         self.heard
             .lock()
             .unwrap()

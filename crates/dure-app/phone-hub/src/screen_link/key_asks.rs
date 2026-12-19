@@ -8,6 +8,7 @@
 use super::hub::{HubLink, Unanswered};
 use super::screen::read_question;
 use super::wire::{self, SshKeyAnswerRequest};
+use crate::permission::{Asks, PhonePermission};
 use crate::roundtrip::ROUND_TRIP_DEADLINE;
 use crate::ssh_key_asks::KeyAnswers;
 use dure_hub_protocol::frame;
@@ -34,10 +35,11 @@ impl ScreenKeyAnswers {
 }
 
 impl KeyAnswers for ScreenKeyAnswers {
-    fn answer(&self, answer: &SshKeyAnswer) -> HubSshKeyAnswerResult {
+    fn answer(&self, answer: &SshKeyAnswer, permission: &PhonePermission) -> HubSshKeyAnswerResult {
         let asked = self.link.ask(
             wire::SSH_KEY_ANSWER,
             Instant::now() + ROUND_TRIP_DEADLINE,
+            Asks::Writes(permission),
             |within_ms| {
                 let request = SshKeyAnswerRequest {
                     answer: answer.clone(),
@@ -61,11 +63,15 @@ impl KeyAnswers for ScreenKeyAnswers {
 
 /// Answer one phone's answer with `answer`, which checks it against the
 /// current ask.
-pub fn answer_key(stream: UnixStream, answer: impl FnOnce(&SshKeyAnswer) -> HubSshKeyAnswerResult) {
+pub fn answer_key(
+    stream: UnixStream,
+    answer: impl FnOnce(&SshKeyAnswer, &PhonePermission) -> HubSshKeyAnswerResult,
+) {
     let Some((request, mut stream)) = read_question::<SshKeyAnswerRequest>(stream) else {
         return;
     };
-    if let Ok(framed) = ssh_key_ask::encode(&answer(&request.answer)) {
+    let permission = stream.permission();
+    if let Ok(framed) = ssh_key_ask::encode(&answer(&request.answer, &permission)) {
         let _ = stream.write_all(&framed);
     }
 }

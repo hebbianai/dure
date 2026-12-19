@@ -1,0 +1,548 @@
+//! Every kind of request a phone sends, and whether it writes. A kind that does has
+//! an example here, which goes through the real hub twice: as a paired phone's, where
+//! it writes, and as one whose permission ended as its request came, where nothing is
+//! written.
+
+use super::*;
+use crate::agent_chat::{AgentChatSink, ChatAction, ChatChanges};
+use crate::agent_mute::AgentMutes;
+use crate::agent_read::{AgentReads, Marks};
+use crate::conversation::{
+    ApprovalAnswerRequest, ConversationSink, ImageRequest, PromptRequest, Refusal, SessionRequest,
+    TranscriptRequest,
+};
+use crate::host::remote_box_tests::{RowsOnly, sessions_reaching};
+use crate::roundtrip::Deliver;
+use crate::server::HubServices;
+use crate::session_file::{PasteTarget, SessionPastes};
+use crate::ssh_key_asks::{KeyAnswers, KeyAskState, KeyAsks};
+use crate::test_hub::{BOX_ID, TestHub};
+use dure_hub_protocol::agent_chat::{
+    AgentChatAnswer, AgentChatRefusal, HubAgentChatActionResult, HubAgentChatTimelineResult,
+};
+use dure_hub_protocol::agent_read::HubAgentReadResult;
+use dure_hub_protocol::agent_setting::{AgentSetting, HubAgentSettingResult};
+use dure_hub_protocol::background_work::HubAgentBackgroundWorkResult;
+use dure_hub_protocol::conversation::{
+    ConversationRefusal, HubAgentPromptResult, HubConversationImageResult,
+    HubConversationTranscriptResult,
+};
+use dure_hub_protocol::hello::{HubRequest, SourceControlAction};
+use dure_hub_protocol::prompt_image::test_pictures::png;
+use dure_hub_protocol::prompt_image::{PromptImageHeader, PromptImageType, write_image};
+use dure_hub_protocol::session_account::HubSessionAccountResult;
+use dure_hub_protocol::session_file::SessionFileResult;
+use dure_hub_protocol::ssh_key_ask::{
+    HubSshKeyAnswerResult, HubSshKeyAsk, SshKeyAnswer, SshKeyAnswerOutcome,
+};
+use dure_hub_protocol::start_agent::HubStartAgentResult;
+use dure_hub_protocol::watch::Changes;
+use dure_hub_protocol::{HubFileDiffResult, HubGitStatusResult};
+use std::io::{Read as _, Write as _};
+use std::sync::Mutex;
+use std::time::Duration;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Does {
+    Read,
+    /// It needs a [`PhonePermission`], and has an example below.
+    Write,
+    /// A terminal, whose every frame asks: `remote_box_tests` and `attach.rs`.
+    WriteFrames,
+    /// It changes only the phone's own entry of the phone list, and finds it there
+    /// again under the list's lock (`devices.rs`).
+    ChangeItsEntry,
+    /// It is never a paired phone's.
+    NotAPhones,
+}
+
+/// What each kind does. A new kind does not compile until it says so here.
+macro_rules! kinds {
+    ($($kind:ident => $does:ident,)*) => {
+        fn kind(request: &HubRequest) -> &'static str {
+            match request { $(HubRequest::$kind { .. } => stringify!($kind),)* }
+        }
+        const KINDS: &[(&str, Does)] = &[$((stringify!($kind), Does::$does),)*];
+    };
+}
+
+kinds! {
+    UpdatePushSubscriptionV1 => ChangeItsEntry,
+    UpdatePushSubscriptionV2 => ChangeItsEntry,
+    HeldHostsV1 => ChangeItsEntry,
+    StageSessionFileV1 => Write,
+    StageSessionFileV2 => Write,
+    Catalog => Read,
+    Attach => WriteFrames,
+    GitStatus => Read,
+    FileDiff => Read,
+    CommitDetail => Read,
+    CreatePullRequest => Write,
+    SetReviewers => Write,
+    SourceControlWrite => Write,
+    LaunchOffer => Read,
+    BrowseFolder => Read,
+    CreateFolder => Write,
+    StartAgent => Write,
+    StartAgentInFolder => Write,
+    SessionAccountsV1 => Read,
+    SwitchSessionAccountV1 => Write,
+    ConversationTranscriptV1 => Read,
+    ConversationImageV1 => Read,
+    ConversationAttachmentV1 => Read,
+    AgentPromptV1 => Write,
+    AgentPromptV2 => Write,
+    AgentBackgroundWorkV1 => Read,
+    ConversationWatchV1 => Read,
+    AgentChatTimelineV1 => Read,
+    AgentChatSendV1 => Write,
+    AgentChatInterruptV1 => Write,
+    AgentChatAnswerV1 => Write,
+    AgentChatWatchV1 => Read,
+    AgentApprovalAnswerV1 => Write,
+    SshKeyAnswerV1 => Write,
+    SetAgentSettingV1 => Write,
+    MarkAgentReadV1 => Write,
+    NoticeV1 => Read,
+    RedeemOfferV1 => NotAPhones,
+    TeamQueryV1 => NotAPhones,
+    TeamCommandV1 => NotAPhones,
+    TeamWatchV1 => NotAPhones,
+    TeamJoinV1 => NotAPhones,
+    Unsupported => NotAPhones,
+}
+
+/// Every side that writes for a phone. It writes as the real ones do, only with the
+/// permission, and keeps what it wrote.
+#[derive(Default)]
+struct Sides(Mutex<Vec<String>>);
+
+impl Sides {
+    fn write(&self, what: impl Into<String>, permission: &PhonePermission) {
+        if permission.holds() {
+            self.0.lock().unwrap().push(what.into());
+        }
+    }
+
+    fn written(&self) -> Vec<String> {
+        std::mem::take(&mut self.0.lock().unwrap())
+    }
+}
+
+macro_rules! asks_the_screen {
+    ($($request:ty => $reply:ty, $answer:expr;)*) => {$(
+        impl Deliver<$request, $reply> for Sides {
+            fn deliver(&self, request: $request, permission: &PhonePermission) -> $reply {
+                self.write(format!("{request:?}"), permission);
+                $answer
+            }
+        }
+    )*};
+}
+
+asks_the_screen! {
+    crate::git_status::GitStatusRequest => HubGitStatusResult, HubGitStatusResult::refused("no");
+    crate::file_diff::FileDiffRequest => HubFileDiffResult, HubFileDiffResult::refused("a".to_string(), "no");
+    crate::start_agent::StartAgentRequest => HubStartAgentResult, HubStartAgentResult::refused_with_code("no", "no");
+    crate::session_account::SessionAccountRequest => HubSessionAccountResult, HubSessionAccountResult::refused("no", "no");
+    crate::agent_setting::AgentSettingRequest => HubAgentSettingResult, HubAgentSettingResult::applied();
+}
+
+impl ConversationSink for Sides {
+    fn transcript(&self, _: TranscriptRequest) -> HubConversationTranscriptResult {
+        unreachable!("no example reads")
+    }
+
+    fn prompt(&self, request: PromptRequest, permission: &PhonePermission) -> HubAgentPromptResult {
+        self.write(request.text, permission);
+        HubAgentPromptResult::refused(ConversationRefusal::Unavailable, "no")
+    }
+
+    fn background_work(&self, _: SessionRequest) -> HubAgentBackgroundWorkResult {
+        unreachable!("no example reads")
+    }
+
+    fn approval_answer(
+        &self,
+        request: ApprovalAnswerRequest,
+        permission: &PhonePermission,
+    ) -> HubAgentPromptResult {
+        self.write(request.choice, permission);
+        HubAgentPromptResult::refused(ConversationRefusal::Unavailable, "no")
+    }
+
+    fn image(&self, _: ImageRequest) -> HubConversationImageResult {
+        unreachable!("no example reads")
+    }
+
+    fn watch(&self, _: SessionRequest) -> Result<Box<dyn Changes>, Refusal> {
+        unreachable!("no example reads")
+    }
+}
+
+impl AgentChatSink for Sides {
+    fn timeline(&self, _: &str, _: Option<u64>, _: Option<u32>) -> HubAgentChatTimelineResult {
+        unreachable!("no example reads")
+    }
+
+    fn act(
+        &self,
+        _: &str,
+        action_id: &str,
+        _: ChatAction<'_>,
+        permission: &PhonePermission,
+    ) -> HubAgentChatActionResult {
+        self.write(action_id, permission);
+        HubAgentChatActionResult::done(None)
+    }
+
+    fn watch(&self, _: &str) -> Result<ChatChanges, (AgentChatRefusal, String)> {
+        unreachable!("no example reads")
+    }
+}
+
+impl KeyAnswers for Sides {
+    fn answer(&self, answer: &SshKeyAnswer, permission: &PhonePermission) -> HubSshKeyAnswerResult {
+        self.write(answer.fingerprint.clone(), permission);
+        HubSshKeyAnswerResult::new(SshKeyAnswerOutcome::Stale)
+    }
+}
+
+impl AgentReads for Sides {
+    fn mark(
+        &self,
+        agent_id: &str,
+        _: &str,
+        read_through: u64,
+        _: Duration,
+        permission: &PhonePermission,
+    ) -> HubAgentReadResult {
+        self.write(agent_id, permission);
+        HubAgentReadResult::applied(read_through)
+    }
+
+    fn marks(&self, _: &[String], _: Duration) -> Option<Marks> {
+        None
+    }
+}
+
+/// This box's backend, which holds the mute of `own` (`agent_mute.rs`).
+impl AgentMutes for Sides {
+    fn held(&self, _: &str) -> Option<bool> {
+        None
+    }
+
+    fn set(
+        &self,
+        agent_id: &str,
+        _: bool,
+        _: Duration,
+        permission: &PhonePermission,
+    ) -> Option<HubAgentSettingResult> {
+        (agent_id == OWN).then(|| {
+            self.write(agent_id, permission);
+            HubAgentSettingResult::applied()
+        })
+    }
+}
+
+/// The agent whose mute this box's backend holds. Any other's is the screen's.
+const OWN: &str = "own";
+
+impl SessionPastes for Sides {
+    fn paste(
+        &self,
+        target: &PasteTarget,
+        _: PromptImageType,
+        _: &[u8],
+        permission: &PhonePermission,
+    ) -> SessionFileResult {
+        self.write(target.session_id.clone(), permission);
+        SessionFileResult::Saved { path: "/a".into() }
+    }
+}
+
+fn key_answer() -> SshKeyAnswer {
+    SshKeyAnswer {
+        host_id: "host".into(),
+        name: "build.example".into(),
+        fingerprint: "SHA256:key".into(),
+        since: "1".into(),
+        accept: true,
+    }
+}
+
+/// One request of each kind that writes, with what follows its greeting. A kind that
+/// one of two sides writes for has an example for each.
+fn examples(home: &std::path::Path) -> Vec<(HubRequest, Vec<u8>)> {
+    let id = |name: &str| name.to_string();
+    let picture = png(8, 8);
+    let image = PromptImageHeader {
+        media_type: "image/png".into(),
+        bytes: picture.len() as u64,
+    };
+    let mut framed = Vec::new();
+    write_image(&mut framed, &picture).unwrap();
+    let older = crate::session_file::older_paste("picture.png", &picture);
+    let home = home.to_string_lossy().into_owned();
+    let with = |request: HubRequest, body: &[u8]| (request, body.to_vec());
+    let launch = (id("kind"), id("action"));
+    vec![
+        with(
+            HubRequest::StageSessionFileV1 {
+                session_id: id("standalone_abc"),
+            },
+            &older,
+        ),
+        with(
+            HubRequest::StageSessionFileV2 {
+                box_id: BOX_ID.into(),
+                workspace_id: id("workspace"),
+                session_id: id("session"),
+                expected_terminal_epoch: id("terminal"),
+                image: image.clone(),
+            },
+            &framed,
+        ),
+        with(
+            HubRequest::CreatePullRequest {
+                session_id: id("session"),
+                title: id("title"),
+                body: id("body"),
+                draft: false,
+            },
+            &[],
+        ),
+        with(
+            HubRequest::SetReviewers {
+                session_id: id("session"),
+                action_id: id("action"),
+                number: 1,
+                add: vec![id("someone")],
+                remove: Vec::new(),
+            },
+            &[],
+        ),
+        with(
+            HubRequest::SourceControlWrite {
+                session_id: id("session"),
+                action_id: id("action"),
+                action: SourceControlAction::Push,
+            },
+            &[],
+        ),
+        with(
+            HubRequest::CreateFolder {
+                parent: home.clone(),
+                name: id("made"),
+            },
+            &[],
+        ),
+        with(
+            HubRequest::StartAgent {
+                target_id: id("target"),
+                kind_id: launch.0.clone(),
+                action_id: launch.1.clone(),
+                use_worktree: true,
+                branch: None,
+            },
+            &[],
+        ),
+        with(
+            HubRequest::StartAgentInFolder {
+                target_id: id("target"),
+                folder_path: home,
+                kind_id: launch.0,
+                action_id: launch.1,
+                use_worktree: true,
+                branch: None,
+            },
+            &[],
+        ),
+        with(
+            HubRequest::SwitchSessionAccountV1 {
+                session_id: id("session"),
+                action_id: id("action"),
+                account_id: None,
+                confirm_restart: true,
+            },
+            &[],
+        ),
+        with(
+            HubRequest::AgentPromptV1 {
+                box_id: BOX_ID.into(),
+                workspace_id: id("workspace"),
+                session_id: id("session"),
+                text: id("a prompt"),
+                expected_terminal_epoch: id("terminal"),
+                expected_conversation_id: None,
+            },
+            &[],
+        ),
+        with(
+            HubRequest::AgentPromptV2 {
+                box_id: BOX_ID.into(),
+                workspace_id: id("workspace"),
+                session_id: id("session"),
+                text: id("a prompt"),
+                expected_terminal_epoch: id("terminal"),
+                expected_conversation_id: None,
+                images: vec![image],
+            },
+            &framed,
+        ),
+        with(
+            HubRequest::AgentChatSendV1 {
+                box_id: BOX_ID.into(),
+                agent_id: id("agent"),
+                action_id: id("press-1"),
+                text: id("a message"),
+            },
+            &[],
+        ),
+        with(
+            HubRequest::AgentChatInterruptV1 {
+                box_id: BOX_ID.into(),
+                agent_id: id("agent"),
+                action_id: id("press-2"),
+                turn_id: id("turn"),
+            },
+            &[],
+        ),
+        with(
+            HubRequest::AgentChatAnswerV1 {
+                box_id: BOX_ID.into(),
+                agent_id: id("agent"),
+                action_id: id("press-3"),
+                request_id: id("request"),
+                answer: AgentChatAnswer::Permission {
+                    allow: true,
+                    shown: None,
+                },
+            },
+            &[],
+        ),
+        with(
+            HubRequest::AgentApprovalAnswerV1 {
+                box_id: BOX_ID.into(),
+                workspace_id: id("workspace"),
+                session_id: id("session"),
+                expected_terminal_epoch: id("terminal"),
+                attention_id: id("attention"),
+                choice: id("approve"),
+                shown: None,
+            },
+            &[],
+        ),
+        with(
+            HubRequest::SshKeyAnswerV1 {
+                answer: key_answer(),
+            },
+            &[],
+        ),
+        with(
+            HubRequest::SetAgentSettingV1 {
+                agent_id: id("agent"),
+                setting: AgentSetting::NotificationsMuted { muted: true },
+            },
+            &[],
+        ),
+        with(
+            HubRequest::SetAgentSettingV1 {
+                agent_id: id(OWN),
+                setting: AgentSetting::NotificationsMuted { muted: true },
+            },
+            &[],
+        ),
+        with(
+            HubRequest::MarkAgentReadV1 {
+                agent_id: id("agent"),
+                terminal_epoch: id("terminal"),
+                read_through: 1,
+            },
+            &[],
+        ),
+    ]
+}
+
+/// No kind that writes is without an example, so none can be added without the test
+/// below seeing it.
+#[test]
+fn every_kind_that_writes_has_an_example() {
+    let home = tempfile::tempdir().unwrap();
+    let mut shown: Vec<_> = examples(home.path())
+        .iter()
+        .map(|(it, _)| kind(it))
+        .collect();
+    let writes = KINDS.iter().filter(|(_, does)| *does == Does::Write);
+    let mut writes: Vec<_> = writes.map(|(kind, _)| *kind).collect();
+    shown.sort_unstable();
+    shown.dedup();
+    writes.sort_unstable();
+    assert_eq!(shown, writes);
+}
+
+#[test]
+fn what_a_phone_asks_for_is_written_only_while_it_is_paired() {
+    let home = tempfile::tempdir().unwrap();
+    let sides = Arc::new(Sides::default());
+    let asked = Arc::new(KeyAskState::default());
+    let key = key_answer();
+    asked.set(vec![HubSshKeyAsk {
+        host_id: key.host_id,
+        host_label: None,
+        name: key.name,
+        key_type: "ssh-ed25519".into(),
+        fingerprint: key.fingerprint,
+        since: key.since,
+        asked_by: None,
+        plain: true,
+    }]);
+    let mut sessions = sessions_reaching(Arc::new(RowsOnly));
+    sessions.local = Arc::new(crate::session_file::OneSession("standalone_abc"));
+    let hub = TestHub::start(|services| {
+        let services = HubServices {
+            source: Arc::new(sessions),
+            conversations: Some(sides.clone()),
+            ..services
+        };
+        services
+            .asking_keys(KeyAsks::new(asked, sides.clone()))
+            .browsing_folders_in(home.path().to_path_buf())
+            .saving_attachments_in(home.path().join("attachments"))
+            .launching(sides.clone(), Arc::default())
+            .reporting_status(sides.clone())
+            .switching_accounts(sides.clone())
+            .marking_reads(sides.clone())
+            .changing_agent_settings(sides.clone())
+            .holding_mutes(sides.clone())
+            .serving_agent_chats(sides.clone())
+            .saving_pastes_with(sides.clone(), Arc::default())
+    });
+    let made = home.path().join("made");
+    let ask = |(request, body): (HubRequest, Vec<u8>)| {
+        let mut phone = hub.ask(request);
+        // One that ended may be gone before it has sent all.
+        let _ = phone.write_all(&body).and_then(|()| phone.flush());
+        let _ = phone.read_to_end(&mut Vec::new());
+        let folder = std::fs::remove_dir(&made).is_ok();
+        let mut written = sides.written();
+        written.extend(folder.then(|| "made".to_string()));
+        written
+    };
+    for example in examples(home.path()) {
+        let kind = kind(&example.0);
+        assert_eq!(ask(example).len(), 1, "{kind} of a paired phone");
+    }
+    hub.connections().permit_nothing(true);
+    for example in examples(home.path()) {
+        let kind = kind(&example.0);
+        assert_eq!(
+            ask(example),
+            Vec::<String>::new(),
+            "{kind} of a removed phone"
+        );
+    }
+    let saved = std::fs::read_dir(home.path().join("attachments"));
+    assert_eq!(saved.map_or(0, Iterator::count), 0, "its pictures are gone");
+}

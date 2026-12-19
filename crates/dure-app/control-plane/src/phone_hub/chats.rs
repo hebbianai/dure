@@ -168,6 +168,7 @@ impl ChatBackend for BackendChats {
         body: Value,
         within: Duration,
         origin: Option<dure_app::AgentInputOriginV1>,
+        asks: dure_phone_hub::permission::Asks<'_>,
     ) -> Result<Value, BackendFailure> {
         let backend = self.backend()?;
         let permit = backend
@@ -186,6 +187,12 @@ impl ChatBackend for BackendChats {
                 .unwrap_or(Err(AgentConversationApiErrorV1::RequestInvalid))
                 .map_err(agent_conversation_api_error)
         });
+        if !asks.may_go_on() {
+            return Err(BackendFailure {
+                code: "phone_not_paired".into(),
+                message: dure_phone_hub::permission::ENDED.into(),
+            });
+        }
         let outcome = self.runtime.block_on(request_execution::execute(
             policy,
             permit,
