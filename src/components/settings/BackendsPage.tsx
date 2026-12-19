@@ -24,6 +24,7 @@ import {
 	RunDetails,
 	type StepsLink,
 	StepLine,
+	WaitingLine,
 } from "@/components/settings/BackendRowLine";
 import { BackendSetupDialog } from "@/components/settings/BackendSetupDialog";
 import { PageTitle } from "@/components/settings/PageTitle";
