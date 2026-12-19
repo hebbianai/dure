@@ -587,7 +587,13 @@ fn message(opened: &Opened, mention: &Mention, author: &Author, sender_read: boo
         from: Some(InteractionSender::from_origin(SenderOrigin::Channel(
             origin,
         ))),
-        hearing: Hearing::OwnTurn,
+        // What the person wrote is theirs, as their typing is: it lifts a
+        // pause of theirs. An agent's post is not.
+        hearing: if matches!(author, Author::Person) && item.by_owner {
+            Hearing::PersonsTurn
+        } else {
+            Hearing::OwnTurn
+        },
         chat_notice: false,
     }
 }
