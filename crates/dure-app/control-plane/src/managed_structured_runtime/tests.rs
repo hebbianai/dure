@@ -1,6 +1,7 @@
 use super::*;
 use crate::codex_timeline_bridge::CodexTimelineBridge;
 use crate::fixture_executable::write_fixture_executable;
+use crate::hmux_session_inspection::AgentBusyReason;
 use crate::json_rpc_socket_client::JsonRpcSocketClient;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -270,8 +271,10 @@ async fn a_missing_codex_executable_never_recreates_a_missing_exact_descriptor()
         "failed attach must preserve the exact selected binding"
     );
 
+    // The probe keeps the source and says what stopped it, not "busy" (#2662).
     let error = manager.stop_binding(&binding, true).await.unwrap_err();
-    assert_eq!(error.kind, ErrorKind::SourceBusy, "{error:?}");
+    assert_eq!(error.kind, ErrorKind::RuntimeUnavailable, "{error:?}");
+    assert_eq!(error.code, "managed_provider_recovery_pending");
     assert!(error.retains_source());
     assert_eq!(
         fs::read_to_string(hmux_runtime.with_extension("calls")).unwrap(),
@@ -1036,7 +1039,7 @@ async fn a_live_chat_runtime_hosts_only_its_exact_session_generation() {
         descriptor: live_descriptor(&session.session_id, &session.workspace_id),
         files: runtime_files(&manager.configuration, &binding).unwrap(),
         settings,
-        bridge,
+        bridge: Arc::clone(&bridge) as Arc<dyn ManagedProviderConnection>,
     })));
     manager
         .slots
@@ -1044,7 +1047,28 @@ async fn a_live_chat_runtime_hosts_only_its_exact_session_generation() {
         .await
         .insert(binding.interaction_session_id.clone(), Arc::clone(&slot));
 
-    assert_eq!(manager.hosted_binding(&session).await, Some(binding));
+    // What the live provider is doing reaches an idle-only transition before
+    // admission, so it refuses a running turn with its reason (#2662).
+    assert_eq!(
+        manager.source_activity(&binding).await,
+        Some(AgentActivityEvidence::default())
+    );
+    bridge
+        .hydrate_active_turn(Some(&serde_json::json!({
+            "id": "provider-turn-running",
+            "status": "inProgress",
+            "items": [],
+        })))
+        .await
+        .unwrap();
+    let activity = manager.source_activity(&binding).await.unwrap();
+    assert_eq!(activity.busy_reason(), Some(AgentBusyReason::Working));
+    assert_eq!(manager.source_activity(&replaced).await, None);
+
+    assert_eq!(
+        manager.hosted_binding(&session).await,
+        Some(binding.clone())
+    );
     let mut successor = session.clone();
     successor.terminal_epoch = "terminal-successor".into();
     assert_eq!(manager.hosted_binding(&successor).await, None);
@@ -1057,6 +1081,7 @@ async fn a_live_chat_runtime_hosts_only_its_exact_session_generation() {
         None,
         "a slot busy launching or stopping cannot say"
     );
+    assert_eq!(manager.source_activity(&binding).await, None);
     drop(busy);
     server.await.unwrap();
 }
@@ -1659,6 +1684,8 @@ async fn settle_history(
         .unwrap()
 }
 
+/// A stop whose idle check could not run keeps the source, and says what
+/// stopped the check rather than calling the source busy (#2662).
 #[test]
 fn failed_idle_probe_always_retains_the_selected_source() {
     for kind in [
@@ -1666,17 +1693,13 @@ fn failed_idle_probe_always_retains_the_selected_source() {
         ErrorKind::RuntimeUnavailable,
         ErrorKind::StopFailed,
         ErrorKind::CredentialUnavailable,
+        ErrorKind::CredentialStale,
     ] {
-        let error = source_retaining_stop_probe_error(Error::new(kind, "probe_failed"));
-        assert_eq!(error.kind, ErrorKind::SourceBusy);
+        let error = Error::new(kind, "probe_failed").retaining_source();
+        assert_eq!(error.kind, kind);
+        assert_eq!(error.code, "probe_failed");
         assert!(error.retains_source());
     }
-    let stale = source_retaining_stop_probe_error(Error::new(
-        ErrorKind::CredentialStale,
-        "credential_stale",
-    ));
-    assert_eq!(stale.kind, ErrorKind::CredentialStale);
-    assert!(stale.retains_source());
 }
 
 #[derive(Clone)]

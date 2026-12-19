@@ -17,7 +17,7 @@ import { accountsToShare, SHARE_CONVERSATIONS_FLAG, sharingLines, sharingParked,
   staysBehindLines } from "./account-conversation-sharing.mjs";
 import { isSharingRefusal, SHARING_NOT_AGREED } from "./contracts/conversation-sharing-refusal.mjs";
 import { PROVIDERS } from "./contracts/provider-catalog.mjs";
-import { callerIsSource, isSourceBusyRefusal, refusalLabel, retryWhileSourceBusy,
+import { callerIsSource, isSourceBusyRefusal, isSourceRetained, refusalLabel, retryWhileSourceBusy,
   withSourceBusyGuidance } from "./runtime-source-busy.mjs";
 
 /** Prepare an exact invocation of the existing UI/backend transition for the
@@ -90,18 +90,22 @@ export async function collectRunAccountSwitch({
   if (unsupported) return failure(unsupported.code, unsupported.message);
   // Read before the switch, which makes it a login an Agent ran on.
   const accountAgentRan = profile?.agentRan;
-  const requestId = randomUUID();
   const target = mode === "native_cli" ? "terminal" : "chat";
   const sharesConversations = accountsToShare({ profiles, target: account,
     sourceAccount: closed ? undefined : source.executionProfile?.reference_id ?? null,
     labelOf: (one) => registeredAccountLabel(profiles, one) });
   // A provider's one-time notices are dialogs in its terminal.
   const firstAgent = target === "terminal" && typeof accountAgentRan === "boolean" ? { accountAgentRan } : {};
-  const start = ["runtime", "switch", run.agentId, target, "--account", account,
-    ...(credentialGeneration ? ["--credential-generation", credentialGeneration] : []),
-    "--expected-revision", String(sourceRevision), ...(onlyIfEnded ? ["--only-if-ended"] : []),
-    ...(sharesConversations.length ? [SHARE_CONVERSATIONS_FLAG] : []),
-    "--idempotency-key", requestId, "--backend", backend.profile.id, "--json"];
+  // The exact command of one switch request; only it repeats that request.
+  const request = (id) => {
+    const start = ["runtime", "switch", run.agentId, target, "--account", account,
+      ...(credentialGeneration ? ["--credential-generation", credentialGeneration] : []),
+      "--expected-revision", String(sourceRevision), ...(onlyIfEnded ? ["--only-if-ended"] : []),
+      ...(sharesConversations.length ? [SHARE_CONVERSATIONS_FLAG] : []),
+      "--idempotency-key", id, "--backend", backend.profile.id, "--json"];
+    return { requestId: id, start, retry: [...start] };
+  };
+  let requestId = randomUUID();
   const left = source?.executionProfile?.reference_id;
   const names = await serversStaying({ providerId: run.providerId, from: left,
     to: profile?.referenceId, backend, requestBackend });
@@ -110,7 +114,7 @@ export async function collectRunAccountSwitch({
     account: leftProfile ? registeredAccountLabel(profiles, leftProfile) : left } } : {};
   const prepared = { ...base, account, ...(accountLabel ? { accountLabel } : {}), ...firstAgent, ...staying, target,
     ...(sharesConversations.length ? { sharesConversations } : {}), ok: true, state: "preview", continuation: {
-    requestId, start, retry: [...start],
+    ...request(requestId),
     status: statusCommand(run.agentId, backend),
   } };
   if (confirmRestart && sharesConversations.length && !shareConversations) {
@@ -136,12 +140,18 @@ export async function collectRunAccountSwitch({
   // may change its runtime. So before each later try the runtime is read
   // again, and the try goes only to the selection it shows.
   let conversation = recorded;
-  const send = () => collectAgentRuntimeCommand({
-    args: ["switch", run.agentId, target], account, credentialGeneration,
-    expectedRevision: sourceRevision, requestId, onlyIfEnded,
-    shareConversations: sharesConversations.length > 0, agreementChecked: true,
-    resolveBackend: async () => backend, requestBackend,
-  });
+  const send = async () => {
+    const report = await collectAgentRuntimeCommand({
+      args: ["switch", run.agentId, target], account, credentialGeneration,
+      expectedRevision: sourceRevision, requestId, onlyIfEnded,
+      shareConversations: sharesConversations.length > 0, agreementChecked: true,
+      resolveBackend: async () => backend, requestBackend,
+    });
+    // A kept source ended this request and changed nothing: a later try
+    // is a new request.
+    if (isSourceRetained(report.error)) requestId = randomUUID();
+    return report;
+  };
   // A report for a try that sent nothing; it ends the wait as refused.
   const unsent = (error) => ({ ok: false, unsent: true, error });
   const observeSource = async () => {
@@ -166,10 +176,11 @@ export async function collectRunAccountSwitch({
   const { waited } = tried;
   const report = tried.report ?? unsent({ code: "account_switch_interrupted",
     message: "Interrupted before the switch was sent. Nothing was stopped or switched." });
-  const applied = { ...prepared, ...undone, ...(waited ? { waited } : {}) };
-  // Busy is refused before admission: nothing changed, and the same retry
-  // command remains valid once the session is idle.
-  if (report.unsent || isSourceBusyRefusal(report.error)) {
+  const applied = { ...prepared, ...undone, ...(waited ? { waited } : {}),
+    continuation: { ...prepared.continuation, ...request(requestId) } };
+  // A busy source or a kept one changed nothing, so the switch can be named
+  // again (#2662).
+  if (report.unsent || isSourceBusyRefusal(report.error) || isSourceRetained(report.error)) {
     return { ...applied, ok: false, state: "refused", execution: "refused",
       error: withSourceBusyGuidance(report.error, run.providerId, mode) };
   }
@@ -192,7 +203,7 @@ export async function collectRunAccountSwitch({
         ? `The old session stopped, but the accounts could not share the conversation${reason}, so nothing is running now. `
         : `The provider did not start on the new account${reason}, so nothing is running now. `) +
         "Resume restarts this Agent on its previous account with the same conversation; switch again once it runs." },
-      continuation: { ...prepared.continuation, resume: resumeCommand(run.agentId, backend) } };
+      continuation: { ...applied.continuation, resume: resumeCommand(run.agentId, backend) } };
   }
   // The backend admitted the switch, but Hmux could not confirm that the old
   // session stopped. The switch waits for it, and the backend retries on its
@@ -280,9 +291,10 @@ const NEXT_STEPS = {
     `Apply and agree: ${switchCommandLine(reference, account, ...sharingFlag(report))}`],
   not_shared: (report, reference, account) => ["Nothing was stopped or switched.",
     `Once that is resolved: ${switchCommandLine(reference, account, ...sharingFlag(report))}`],
-  refused: (report, reference, account) => [
-    `Retry once the session is idle: ${switchCommandLine(reference, account, ...sharingFlag(report))}`,
-    `Or wait and switch as soon as it is idle: ${switchCommandLine(reference, account, ...sharingFlag(report), "--when-idle")}`],
+  refused: (report, reference, account) => isSourceRetained(report.error) && !isSourceBusyRefusal(report.error)
+    ? [`Try again: ${switchCommandLine(reference, account, ...sharingFlag(report))}`]
+    : [`Retry once the session is idle: ${switchCommandLine(reference, account, ...sharingFlag(report))}`,
+      `Or wait and switch as soon as it is idle: ${switchCommandLine(reference, account, ...sharingFlag(report), "--when-idle")}`],
   waiting: (report) => [`Status: ${dureCommandLine(report.continuation.status)}`,
     "Running the switch again is not needed.", ...formatTurnNotResent(report.lastTurnFailure)],
   unconfirmed: (report, reference) => [

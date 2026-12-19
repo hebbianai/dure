@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::agent_runtime_projection::AgentRuntimeSourceSnapshotV1;
-use crate::agent_runtime_stop_boundary::{SOURCE_RETAINED_CODE, SourceStopFailure};
+use crate::agent_runtime_stop_boundary::{SourceStopFailure, source_retained};
 use crate::hmux_session_inspection::{
     AgentBusyReason, HmuxSessionInspection, HmuxSessionInspectionFailure,
 };
@@ -23,7 +23,8 @@ use crate::provider_credential_profile::{
     PreparedProviderCredentialLaunchV1, ProviderCredentialProfileErrorV1,
 };
 use crate::structured_provider_runtime::{
-    StructuredProviderOpenRequestV1, StructuredProviderRuntimeErrorV1,
+    StructuredProviderOpenRequestV1, StructuredProviderRuntimeErrorKindV1,
+    StructuredProviderRuntimeErrorV1,
 };
 
 use super::{
@@ -57,6 +58,7 @@ use admission::{load_or_admit, validate_replay};
 use replacement::corrected_successor_intent;
 use source_background_work::{
     only_scheduled_prompts, refuse_busy_structured_source, source_busy_refusal,
+    structured_source_busy_reason,
 };
 pub(crate) use workspace::{
     RuntimeWorkspaceError, WORKSPACE_UNAVAILABLE, is_workspace_unavailable, runtime_workspace,
@@ -237,7 +239,9 @@ impl SourceObservationFailure {
 pub(super) enum TransitionDriveOutcome {
     Committed(Box<AgentRuntimeTransitionApplyReceiptV1>),
     Deferred,
-    SourceRetained,
+    /// The stop kept the source as it was; when it said why, the reason a
+    /// client explains (a busy source's reason, or the stop's own code).
+    SourceRetained(Option<String>),
     RepairRequired,
     Superseded,
 }
@@ -346,7 +350,7 @@ fn drive_outcome(
         TransitionDriveOutcome::Deferred => Err(super::BackendDispatchError::terminal(
             "agent_runtime_target_deferred",
         )),
-        TransitionDriveOutcome::SourceRetained => Err(source_retained_error()),
+        TransitionDriveOutcome::SourceRetained(reason) => Err(source_retained(reason)),
         TransitionDriveOutcome::RepairRequired => Err(repair_required_error()),
         TransitionDriveOutcome::Superseded => Err(superseded_error()),
     }
@@ -553,12 +557,8 @@ async fn observe_replayed_repair(
         | AgentRuntimeTransitionStateV1::TargetStarted => Err(
             super::BackendDispatchError::terminal("agent_runtime_repair_in_progress"),
         ),
-        AgentRuntimeTransitionStateV1::SourceRetained => Err(source_retained_error()),
+        AgentRuntimeTransitionStateV1::SourceRetained => Err(source_retained(None)),
     }
-}
-
-fn source_retained_error() -> super::BackendDispatchError {
-    super::BackendDispatchError::terminal(SOURCE_RETAINED_CODE)
 }
 
 fn repair_required_error() -> super::BackendDispatchError {
@@ -800,10 +800,16 @@ async fn stop_structured_source(
         .ok_or_else(|| {
             SourceStopFailure::Failed("agent_runtime_structured_profile_unavailable".into())
         })?;
-    runtime
-        .stop_replacement_source(transition)
-        .await
-        .map_err(structured_stop_failure)?;
+    if let Err(error) = runtime.stop_replacement_source(transition).await {
+        let busy = match (&error.kind, &transition.intent.source_authority) {
+            (
+                StructuredProviderRuntimeErrorKindV1::SourceBusy,
+                AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding },
+            ) => structured_source_busy_reason(state, &transition.intent.source, binding).await,
+            _ => None,
+        };
+        return Err(structured_stop_failure(error, busy));
+    }
     advance(
         state,
         transition,
@@ -813,12 +819,25 @@ async fn stop_structured_source(
     .map_err(SourceStopFailure::from)
 }
 
-fn structured_stop_failure(error: StructuredProviderRuntimeErrorV1) -> SourceStopFailure {
-    if error.retains_source() {
-        SourceStopFailure::SourceRetained
-    } else {
-        SourceStopFailure::Failed(error.code)
+/// A structured stop that kept its source says why (#2662). A busy source
+/// names what its provider reports doing, as a refusal before admission
+/// does, so a client can wait for it, or that it hasn't said it is idle;
+/// any other cause names the stop's code.
+fn structured_stop_failure(
+    error: StructuredProviderRuntimeErrorV1,
+    busy: Option<AgentBusyReason>,
+) -> SourceStopFailure {
+    if !error.retains_source() {
+        return SourceStopFailure::Failed(error.code);
     }
+    let reason = match error.kind {
+        StructuredProviderRuntimeErrorKindV1::SourceBusy => busy
+            .unwrap_or(AgentBusyReason::StateUnavailable)
+            .code()
+            .to_owned(),
+        _ => error.code,
+    };
+    SourceStopFailure::SourceRetained(Some(reason))
 }
 
 async fn start_target(
@@ -1561,9 +1580,42 @@ mod tests {
                 StructuredProviderRuntimeErrorKindV1::RuntimeConflict,
                 "provider_runtime_conflict",
             ),
+            None,
         );
 
-        assert!(matches!(failure, SourceStopFailure::SourceRetained));
+        assert!(matches!(
+            failure,
+            SourceStopFailure::SourceRetained(Some(reason)) if reason == "provider_runtime_conflict"
+        ));
+    }
+
+    /// A stop that found its source busy names what keeps it busy, the
+    /// reason a refusal before admission gives, so a client can wait (#2662).
+    #[test]
+    fn a_busy_structured_stop_names_what_keeps_the_source_busy() {
+        let busy = || {
+            crate::structured_provider_runtime::StructuredProviderRuntimeErrorV1::new(
+                StructuredProviderRuntimeErrorKindV1::SourceBusy,
+                "managed_provider_source_busy",
+            )
+        };
+        for (reported, reason) in [
+            (
+                Some(AgentBusyReason::AttentionRequired),
+                "agent_attention_required",
+            ),
+            (
+                Some(AgentBusyReason::BackgroundWork),
+                "agent_background_work",
+            ),
+            // The provider refused as busy, and its host can't say why.
+            (None, "agent_state_unavailable"),
+        ] {
+            assert!(matches!(
+                structured_stop_failure(busy(), reported),
+                SourceStopFailure::SourceRetained(Some(code)) if code == reason
+            ));
+        }
     }
 
     #[test]
@@ -1589,17 +1641,6 @@ mod tests {
                 replacement_authority: AgentRuntimeReplacementAuthorityUpdateV1::PreserveExisting,
                 ..
             }
-        ));
-    }
-
-    #[test]
-    fn retained_attempt_is_terminal_for_transport_replay() {
-        let error = source_retained_error();
-
-        assert_eq!(error.code, SOURCE_RETAINED_CODE);
-        assert!(matches!(
-            error.disposition,
-            super::super::BackendFailureDispositionV1::Terminal
         ));
     }
 
