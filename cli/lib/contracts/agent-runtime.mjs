@@ -233,6 +233,11 @@ export function sameAgentRuntimeFence(left, right) {
     left.providerEpoch === right.providerEpoch;
 }
 
+/** A runtime change that ends with the same Agent running again: one request
+ * that stops it and starts it (`wake_after_stop`, as Update agents asks), or
+ * a wake granted after a stop (`requested`). */
+const RESTARTS = new Set(["wake_after_stop", "requested"]);
+
 /** What an unfinished runtime change waits for, by its stage. */
 const TRANSITION_WAITS_FOR = {
   admitted: "waiting to stop this Agent's old session",
@@ -254,6 +259,9 @@ export function agentRuntimeSourceUnavailableReason(value) {
     case "transitioning":
       if (agentRuntimeRepairTarget(value)) {
         return `A runtime change, such as an account switch, did not start its provider (operation ${value.operationId}), so nothing is running. Preview restarting this Agent as it was before that change with dure runs resume ${value.agentId}.`;
+      }
+      if (RESTARTS.has(value.deferredTarget?.state)) {
+        return `This Agent is restarting (operation ${value.operationId}) and goes on by itself. Try again in a few seconds; dure runtime get ${value.agentId} shows when it runs.`;
       }
       return TRANSITION_WAITS_FOR[value.stage] && !record(value.deferredTarget)
         ? `A runtime change (operation ${value.operationId}) is ${TRANSITION_WAITS_FOR[value.stage]}. Dure goes on with it by itself; dure runtime get ${value.agentId} shows when it is done.`

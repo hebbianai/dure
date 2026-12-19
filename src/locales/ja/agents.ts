@@ -722,6 +722,7 @@ export const agents: Record<string, string> = {
 	"agents.update.waitLine": "待機中のエージェントは、Dure が開いている間、手が空いたときに更新されます。それまではそのまま動き続けます。",
 	"agents.update.doneLine": "すべて Dure {version} で動いています。",
 	"agents.update.cannotRestart": "Dure はこのエージェントを再起動できません。",
+	"agents.update.paneUpdating": "{version} に更新しています…",
 	"agents.update.stoppedLine": "{name} で更新が止まりました。ほかのエージェントはそのまま動き続けます。",
 	"agents.update.changing": "このエージェントの別の変更が終わるのを待っています",
 	"agents.update.settings.title": "エージェント",

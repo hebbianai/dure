@@ -721,6 +721,7 @@ export const agents: Record<string, string> = {
 	"agents.update.waitLine": "Les agents en attente sont mis à jour quand ils sont au repos, tant que Dure est ouvert. D’ici là, ils continuent tels quels.",
 	"agents.update.doneLine": "Ils utilisent tous Dure {version} maintenant.",
 	"agents.update.cannotRestart": "Dure ne peut pas redémarrer cet agent.",
+	"agents.update.paneUpdating": "Mise à jour vers {version}…",
 	"agents.update.stoppedLine": "La mise à jour s’est arrêtée à {name}. Les autres agents continuent comme avant.",
 	"agents.update.changing": "Attend la fin d’une autre modification de cet agent",
 	"agents.update.settings.title": "Agents",

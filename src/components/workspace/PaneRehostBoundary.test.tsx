@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { PaneRehostBoundary } from "./PaneRehostBoundary";
 import { StructuredTerminalRecoveryStatus } from "@/components/terminal/structured/StructuredTerminalRecoveryStatus";
@@ -42,6 +43,81 @@ it("keeps the pane mounted, blocks stale input, and restores it after Rehost", (
 	expect(view.getByRole("textbox")).toBe(input);
 	expect((input as HTMLTextAreaElement).value).toBe("retained draft");
 	expect(view.queryByRole("status")).toBeNull();
+});
+
+it("covers the pane in the words of a replacement it didn't ask for, while that runs", () => {
+	const view = render(
+		<PaneRehostBoundary
+			paneId="agent:update"
+			replacement="Updating to 0.2.150…"
+		>
+			<textarea defaultValue="retained draft" />
+		</PaneRehostBoundary>,
+	);
+	const input = view.container.querySelector("textarea")!;
+	const status = screen.getByRole("status").textContent;
+	expect(status).toContain("Updating to 0.2.150…");
+	expect(status).not.toContain(t("workspace.rehost.progress"));
+	expect(input.closest("[inert]")).not.toBeNull();
+	expect(input.closest("[data-replaced]")).not.toBeNull();
+
+	view.rerender(
+		<PaneRehostBoundary paneId="agent:update">
+			<textarea defaultValue="retained draft" />
+		</PaneRehostBoundary>,
+	);
+	expect(view.queryByRole("status")).toBeNull();
+	expect(view.getByRole("textbox")).toBe(input);
+	expect(input.closest("[inert]")).toBeNull();
+	expect(input.value).toBe("retained draft");
+});
+
+/** The pane with its draft focused, the caret in it, and then covered: the
+ * browser takes the focus off what turns inert. */
+function coveredWithCaret(outside?: ReactNode) {
+	const pane = (replacement?: string) => (
+		<>
+			<PaneRehostBoundary paneId="agent:focus" replacement={replacement}>
+				<textarea defaultValue="retained draft" />
+			</PaneRehostBoundary>
+			{outside}
+		</>
+	);
+	const view = render(pane());
+	const input = view.container.querySelector("textarea")!;
+	input.focus();
+	input.setSelectionRange(3, 7);
+	view.rerender(pane("Updating to 0.2.150…"));
+	expect(input.closest("[inert]")).not.toBeNull();
+	input.blur();
+	input.setSelectionRange(0, 0);
+	return { view, input, uncover: () => view.rerender(pane()) };
+}
+
+it("gives the focus and the caret back when the cover goes", () => {
+	const { input, uncover } = coveredWithCaret();
+	expect(document.activeElement).toBe(document.body);
+
+	uncover();
+
+	expect(document.activeElement).toBe(input);
+	expect([input.selectionStart, input.selectionEnd]).toEqual([3, 7]);
+});
+
+it("leaves the focus where the person put it while the pane was covered", () => {
+	const elsewhere = coveredWithCaret(<input aria-label="Elsewhere" />);
+	const other = elsewhere.view.getByRole("textbox", { name: "Elsewhere" });
+	other.focus();
+	elsewhere.uncover();
+	expect(document.activeElement).toBe(other);
+	cleanup();
+
+	const pressed = coveredWithCaret(<button type="button">Elsewhere</button>);
+	fireEvent.pointerDown(
+		pressed.view.getByRole("button", { name: "Elsewhere" }),
+	);
+	pressed.uncover();
+	expect(document.activeElement).toBe(document.body);
 });
 
 it("leaves content that speaks for itself in view, and only blocks its input", () => {

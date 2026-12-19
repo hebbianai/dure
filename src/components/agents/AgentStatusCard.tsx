@@ -6,6 +6,7 @@ import {
 	type AgentRowPlacement,
 	useAgentRowFacts,
 } from "@/components/agents/useAgentRowFacts";
+import { useAgentUpdatingTo } from "@/components/agents/useAgentUpdate";
 import { useAgentAttentionPlacement } from "@/components/agents/useNextUp";
 import { StatusCardMessage } from "@/components/common/StatusCardMessage";
 import { Button } from "@/components/ui/button";
@@ -73,6 +74,8 @@ export function AgentStatusCard({
 				)
 		: undefined;
 	const rehosting = usePaneActionPending(paneId, "rehost");
+	const updatingTo = useAgentUpdatingTo(agent.id);
+	const replacing = rehosting || updatingTo !== null;
 	const usual = (
 		<div className={cn("flex flex-col items-start gap-1", REACH_OUT)}>
 			{openLargeWindow && (
@@ -105,11 +108,17 @@ export function AgentStatusCard({
 			{/* In line with the inside of the row. The narrowest cards give that
 			 * room to the words, so fewer of them break. */}
 			<div className="flex flex-col gap-2 px-3 @max-[150px]:px-0">
-				{rehosting && (
-					<StatusCardMessage text={t("workspace.rehost.progress")} />
+				{replacing && (
+					<StatusCardMessage
+						text={
+							rehosting || updatingTo === null
+								? t("workspace.rehost.progress")
+								: t("agents.update.paneUpdating", { version: updatingTo })
+						}
+					/>
 				)}
 				{/* Kept while it is refreshed: the message says why when that fails. */}
-				<div hidden={rehosting}>{message ? message(usual) : usual}</div>
+				<div hidden={replacing}>{message ? message(usual) : usual}</div>
 				{children && (
 					<div
 						className={cn(

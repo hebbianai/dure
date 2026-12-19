@@ -27,6 +27,21 @@ export function useInstalledDureVersion(): string | null {
 	);
 }
 
+/** The release Update agents restarts `agentId` on, while its old session
+ * has ended and the new one hasn't taken over: its pane says so then, not
+ * that the agent ended. Before the backend stops it the agent runs as it
+ * was, and one the backend refuses never ends, so neither shows it. */
+export function useAgentUpdatingTo(agentId: string): string | null {
+	const restarting = useSyncExternalStore(subscribeAgentUpdateRun, () =>
+		getAgentUpdateRun().rows.some(
+			(row) => row.agentId === agentId && row.state.kind === "updating",
+		),
+	);
+	const ended = useStore((state) => state.agentActivity[agentId] === "exited");
+	const version = useInstalledDureVersion();
+	return restarting && ended ? version : null;
+}
+
 /** This computer's terminal agents whose Host runs an older Dure than the
  * installed one, by name; none until that is known. */
 export function useOlderAgents(): AgentUpdateCandidate[] {

@@ -1,4 +1,5 @@
 import { useAgentConversationHistoryActionLease } from "@/components/agents/AgentConversationHistoryControl";
+import { useAgentUpdatingTo } from "@/components/agents/useAgentUpdate";
 import { PanelStatus } from "@/components/common/PanelStatus";
 import type { AgentPanelDockProps } from "@/components/panels/agentPanelContract";
 import { NativeAgentPanel } from "@/components/panels/NativeAgentPanel";
@@ -21,12 +22,21 @@ export function AgentPanel(props: AgentPanelDockProps) {
 	const historyActionLease = useAgentConversationHistoryActionLease();
 	const statusCard = usePaneStatusCard<HTMLDivElement>();
 	const { agent } = controller;
+	const updatingTo = useAgentUpdatingTo(agentId ?? "");
 	useFollowConversationInPane(agent, props);
 	if (!agent) {
 		return <PanelStatus>{t("common.unavailable")}</PanelStatus>;
 	}
 	return (
-		<PaneRehostBoundary paneId={props.api.id} contentSpeaks={statusCard.shown}>
+		<PaneRehostBoundary
+			paneId={props.api.id}
+			contentSpeaks={statusCard.shown}
+			replacement={
+				updatingTo === null
+					? undefined
+					: t("agents.update.paneUpdating", { version: updatingTo })
+			}
+		>
 			<div ref={statusCard.ref} className="h-full min-h-0">
 				{/* A pane can come to show another Agent; nothing one Agent's view
 				    holds belongs to the next. */}
