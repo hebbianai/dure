@@ -17,7 +17,10 @@ import { QuickDispatchNotices } from "./QuickDispatchNotices";
 const mocks = vi.hoisted(() => ({
 	downloads: new Map<string, { receivedBytes: number; totalBytes?: number } | null>(),
 }));
-vi.mock("@/lib/agents/quickDispatch/startWait", () => ({ useStartDownloads: () => mocks.downloads }));
+vi.mock("@/lib/agents/quickDispatch/startWait", async (original) => ({
+	...(await original<object>()),
+	useStartDownloads: () => mocks.downloads,
+}));
 
 const HOST = "build-box-with-a-rather-long-name.example.internal";
 const request = (over: Partial<NewQuickDispatchIntent> = {}): NewQuickDispatchIntent => ({
@@ -133,9 +136,24 @@ describe("QuickDispatchNotices", () => {
 		rerender(<QuickDispatchNotices dialogOpen={false} />);
 		expect(line()).toEqual([t("agents.quickDispatch.progress.startingOn", { host: HOST })]);
 
-		// Several starts are one line, without the details of any.
-		await act(() => beginQuickDispatchIntent(request()));
-		expect(line()).toEqual([t("agents.quickDispatch.progress.startingMany", { count: 2 })]);
+	});
+
+	it("says the download of several starts when they wait for the same one", async () => {
+		const many = (count: number) => t("agents.quickDispatch.progress.startingMany", { count });
+		const download = { receivedBytes: 120 * 1024 ** 2, totalBytes: 291 * 1024 ** 2 };
+		for (let start = 0; start < 2; start++) {
+			mocks.downloads.set((await beginQuickDispatchIntent(request({ remoteTarget }))).intentId, download);
+		}
+		const { rerender } = render(<QuickDispatchNotices dialogOpen={false} />);
+		expect(line()).toEqual([
+			`${many(2)}${t("agents.quickDispatch.progress.downloadingClaude")}${t("agents.quickDispatch.progress.downloaded", { received: 120, total: 291 })}`,
+		]);
+
+		// One on another computer waits for a download of its own.
+		const here = await act(() => beginQuickDispatchIntent(request()));
+		mocks.downloads.set(here.intentId, download);
+		rerender(<QuickDispatchNotices dialogOpen={false} />);
+		expect(line()).toEqual([many(3)]);
 	});
 
 	it("shows a start that another window wrote, and takes no notice of other keys", async () => {

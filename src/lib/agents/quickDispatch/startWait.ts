@@ -10,7 +10,7 @@ import { canonicalAddAgentRunIdempotencyKey } from "@/lib/ipc/dureAgentRun";
 import { createDureBackendRequester, dureBackendCapabilityMissing } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 
-import { SLOW_START_MS } from "./quickDispatchNotice";
+import { type QuickDispatchStart, SLOW_START_MS } from "./quickDispatchNotice";
 
 /** Claude's chat runtime, which is downloaded once on each computer. */
 export interface StartDownload {
@@ -45,6 +45,19 @@ export function startDownload(status: unknown): StartDownload | null {
 	return isBytes(totalBytes) && totalBytes >= receivedBytes && totalBytes > 0
 		? { receivedBytes, totalBytes }
 		: { receivedBytes };
+}
+
+/** The sentence after "Starting the agent…": what it downloads, or what it may
+ *  have to. Null once it has downloaded, and for a start that takes no longer
+ *  than any other. */
+export function startDetail(start: QuickDispatchStart, download: StartDownload | null | undefined): string | null {
+	if (download) return t("agents.quickDispatch.progress.downloadingClaude");
+	if (download === null || !start.mayDownloadClaude) return null;
+	return t(
+		start.host === null
+			? "agents.quickDispatch.progress.firstClaudeChat"
+			: "agents.quickDispatch.progress.firstClaudeChatThere",
+	);
 }
 
 let downloads: ReadonlyMap<string, StartDownload | null> = new Map();

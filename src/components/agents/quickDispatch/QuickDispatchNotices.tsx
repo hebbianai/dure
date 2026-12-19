@@ -9,7 +9,7 @@ import {
 	quickDispatchFailures,
 	quickDispatchStarts,
 } from "@/lib/agents/quickDispatch/quickDispatchNotice";
-import { type StartDownload, useStartDownloads } from "@/lib/agents/quickDispatch/startWait";
+import { type StartDownload, startDetail, useStartDownloads } from "@/lib/agents/quickDispatch/startWait";
 import { useQuickDispatchIntents } from "@/lib/agents/quickDispatch/useQuickDispatchIntents";
 import { t } from "@/lib/i18n";
 import { useShortcutKeys } from "@/lib/settings/catalogShortcuts";
@@ -34,41 +34,25 @@ const megabytes = (bytes: number) => Math.round(bytes / 1024 ** 2);
  *  is under it stays usable. */
 const CLOSE_ONLY = "[&_button]:pointer-events-auto";
 
-/** What a start may wait for, or what it downloads now; nothing more once it
- *  has downloaded. The numbers move on screen only: a screen reader hears that
- *  a download began, and its end with the start's. */
+/** What takes a start long, under its line. The numbers move on screen only: a
+ *  screen reader hears that a download began, and its end with the start's. */
 function StartDetail({ start, download }: { start: QuickDispatchStart; download?: StartDownload | null }) {
-	if (download === null) return null;
-	if (download) {
-		const { receivedBytes, totalBytes } = download;
-		return (
-			<span className="block text-muted-foreground">
-				<WholeWords text={t("agents.quickDispatch.progress.downloadingClaude")} />
-				{totalBytes !== undefined && (
-					<span aria-hidden className="block tabular-nums">
-						{t("agents.quickDispatch.progress.downloaded", {
-							received: megabytes(receivedBytes),
-							total: megabytes(totalBytes),
-						})}
-					</span>
-				)}
-			</span>
-		);
-	}
-	if (!start.mayDownloadClaude) return null;
+	const detail = startDetail(start, download);
+	if (detail === null) return null;
 	return (
 		<span className="block text-muted-foreground">
-			<WholeWords
-				text={t(
-					start.host === null
-						? "agents.quickDispatch.progress.firstClaudeChat"
-						: "agents.quickDispatch.progress.firstClaudeChatThere",
-				)}
-			/>
+			<WholeWords text={detail} />
+			{download?.totalBytes !== undefined && (
+				<span aria-hidden className="block tabular-nums">
+					{t("agents.quickDispatch.progress.downloaded", {
+						received: megabytes(download.receivedBytes),
+						total: megabytes(download.totalBytes),
+					})}
+				</span>
+			)}
 		</span>
 	);
 }
-
 
 /** The line at the top of the content about agents that New agent is starting.
  *  It stands from the request until the agent is there or the start has
@@ -100,6 +84,11 @@ export function QuickDispatchNotices({ dialogOpen }: { dialogOpen: boolean }) {
 
 	if (starts.length + failures.length === 0) return null;
 	const only = starts.length === 1 ? starts[0] : null;
+	// Chats that start on one computer wait for the same download.
+	const together = starts.every(
+		({ intentId, host }) => downloads.get(intentId) && host?.id === starts[0].host?.id,
+	);
+	const detailed = only ?? (together ? starts[0] : undefined);
 	return (
 		// Below every dialog (z-50): a click on it must not count as one outside.
 		<div className="pointer-events-none absolute inset-x-4 top-4 z-40 flex flex-col items-center gap-2">
@@ -152,7 +141,7 @@ export function QuickDispatchNotices({ dialogOpen }: { dialogOpen: boolean }) {
 										: t("agents.quickDispatch.progress.startingMany", { count: starts.length })
 								}
 							/>
-							{only && <StartDetail start={only} download={downloads.get(only.intentId)} />}
+							{detailed && <StartDetail start={detailed} download={downloads.get(detailed.intentId)} />}
 						</span>
 					</span>
 				</Alert>

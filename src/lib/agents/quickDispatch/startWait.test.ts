@@ -3,7 +3,8 @@ import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
-import { startDownload, useStartDownloads, watchStartDownload } from "./startWait";
+import { t } from "@/lib/i18n";
+import { startDetail, startDownload, useStartDownloads, watchStartDownload } from "./startWait";
 
 const MB = 1024 ** 2;
 const waiting = (fields: object) => ({ schemaVersion: 1, receipt: {}, waitingFor: { kind: "claude_chat_runtime", ...fields } });
@@ -33,6 +34,17 @@ describe("startDownload", () => {
 		]) {
 			expect(startDownload(status)).toBeNull();
 		}
+	});
+});
+
+describe("startDetail", () => {
+	it("says the download, what may be downloaded, or nothing once it was", () => {
+		const start = { intentId: "qd_1", host: null, worktree: false, mayDownloadClaude: true };
+		const says = (download?: { receivedBytes: number } | null) => startDetail(start, download);
+		expect(says({ receivedBytes: 0 })).toBe(t("agents.quickDispatch.progress.downloadingClaude"));
+		expect(says()).toBe(t("agents.quickDispatch.progress.firstClaudeChat"));
+		expect(says(null)).toBeNull();
+		expect(startDetail({ ...start, mayDownloadClaude: false }, undefined)).toBeNull();
 	});
 });
 
