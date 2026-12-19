@@ -106,6 +106,7 @@
   margin: 0;
   color: var(--muted-foreground);
   font: 400 calc(13 * var(--type))/1.385 var(--font-ui);
+  overflow-wrap: anywhere;
 }
 
 /* The files a request changes: what happens to each beside its path, which
@@ -187,6 +188,11 @@
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
+
+/* Three answers, the main one on top. */
+.agent-chat__card-actions--column {
+  flex-direction: column;
 }
 
 .agent-chat__options {

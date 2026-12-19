@@ -40,8 +40,9 @@ export function canAnswerQuestions(presentation) {
 export function pendingMessage(entry, attempts) {
   const { presentation, key } = entry;
   const isPermission = presentation.kind === "permission";
-  const { questions } = presentation;
+  const { questions, reconnect } = presentation;
   let body = pendingRequestText(presentation);
+  if (reconnect) body = drawn(body);
   if (isPermission) {
     const characters = Array.from(permissionText(presentation));
     body = characters.length > MAX_REQUEST_CHARACTERS ? `${characters.slice(0, MAX_REQUEST_CHARACTERS).join("")}…` : characters.join("");
@@ -52,7 +53,8 @@ export function pendingMessage(entry, attempts) {
   if (entry.completion) {
     const actor = delivered ? delivered.message.userName ?? delivered.message.userId : undefined;
     const answer = entry.completion.answer;
-    if (answer.decision) {
+    if (reconnect && answer.decision === "allow") status.push(drawn(`Answered: ${reconnect.connector} is reconnected.`));
+    else if (answer.decision) {
       const decision = answer.decision === "allow" ? "allowed" : "declined";
       status.push(actor ? `${actor} ${decision} this request.` : `This request was ${decision}.`);
     }
@@ -68,6 +70,7 @@ export function pendingMessage(entry, attempts) {
     status.push(`The answer from ${actor} could not be delivered.${entry.resolved || delivered ? "" : " You can answer again."}`);
   } else if (!delivered && !entry.completion && entry.resolved) status.push("This request is no longer pending.");
   const open = !entry.resolved && !delivered && !entry.completion;
+  if (open && reconnect) status.push("Open this conversation in Dure to reconnect it.");
   if (open && isPermission && !canAllow(presentation)) status.push("This may not be the whole request. To allow it, answer in Dure.");
   const text = [body, ...status, !entry.resolved && !delivered && !isPermission && questions?.some((question) => question.isSecret) ? "Sensitive answers cannot be collected here. You can decline this request." : undefined].filter(Boolean).join("\n\n");
   const blocks = sections(text, open);

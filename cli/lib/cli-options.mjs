@@ -106,6 +106,7 @@ export function parseOpts(args) {
     else if (a === "--timezone") opts.timezone = args[++i];
     else if (a === "--expected-revision") opts.expectedRevision = args[++i];
     else if (a === "--only-if-ended") opts.onlyIfEnded = true;
+    else if (a === "--wake-after-stop") opts.wakeAfterStop = true;
     else if (a === "--expected-operation-id") opts.expectedOperationId = args[++i] ?? "";
     else if (a === "--disabled") opts.disabled = true;
     else if (a === "--enabled") opts.enabled = true;

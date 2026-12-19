@@ -31,6 +31,16 @@ export function defaultAgentRunName(providerId, idempotencyKey) {
   return `${provider}-${suffix}`;
 }
 
+// Neither pre-launch question can start a Run. Even when the window took
+// the question, a timeout leaves the CLI free to consult the backend.
+function launchQueryUnavailable(error) {
+  return isAppConnectionError(error) || launchQueryTimedOut(error);
+}
+
+function launchQueryTimedOut(error) {
+  return error instanceof AppControlClientError && error.code === "frontend_timeout";
+}
+
 /**
  * Resolve a new Run's interface through the app's existing preference authority.
  * An undefined result leaves no pin, so the backend starts the provider's
@@ -56,7 +66,7 @@ export async function resolveAgentRunInteractionPreference(
   try {
     preference = await requestClient({ descriptor, path: "/agent/launch-preference" });
   } catch (error) {
-    if (isAppConnectionError(error)) return background();
+    if (launchQueryUnavailable(error)) return background();
     throw error;
   }
   if (
@@ -148,16 +158,26 @@ export async function resolveAgentRunAccount({ descriptor, providerId, backendPr
       // An app that answers decides, except that the backend may have an
       // explicit account the app does not list.
       const unlisted = account !== undefined && error?.code === "agent_launch_account_unavailable";
-      if (!unlisted && !isAppConnectionError(error)) throw error;
+      if (!unlisted && !launchQueryUnavailable(error)) throw error;
       appError = error;
     }
   }
-  if (!backend?.profile) throw appError;
-  if (account !== undefined) return resolveRegisteredRunAccount({ providerId, account, backend, requestBackend, appError });
-  const selected = await resolveAppSelectedAccount({ providerId, appChannel: descriptor.channel, backend,
-    resolveAppBackend, requestBackend });
-  if (!selected) throw appError;
-  return selected;
+  try {
+    if (!backend?.profile) throw appError;
+    if (account !== undefined) {
+      return await resolveRegisteredRunAccount({ providerId, account, backend, requestBackend, appError });
+    }
+    const selected = await resolveAppSelectedAccount({ providerId, appChannel: descriptor.channel, backend,
+      resolveAppBackend, requestBackend });
+    if (!selected) throw appError;
+    return selected;
+  } catch (error) {
+    if (!launchQueryTimedOut(appError)) throw error;
+    const reason = error === appError
+      ? "The backend could not confirm the Run account. Nothing was started."
+      : error.message;
+    throw new AppControlClientError(error.code, `The Dure app did not answer in time. ${reason}`, { cause: error });
+  }
 }
 
 /** runs switch-account launches any account registered on the backend, so a
@@ -178,7 +198,7 @@ async function resolveRegisteredRunAccount({ providerId, account, backend, reque
       credential_generation: profile.credentialGeneration };
   }
   // The app may list an account the backend does not, so its outage stays the cause.
-  if (isAppConnectionError(appError)) throw appError;
+  if (launchQueryUnavailable(appError)) throw appError;
   throw new AppControlClientError("agent_launch_account_unavailable", registeredAccountUnavailableMessage({
     providerId, account, profiles, backendId: backend.profile.id }));
 }

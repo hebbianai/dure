@@ -5200,6 +5200,7 @@ async fn hibernate_and_discard_do_not_bypass_source_fences_after_hmux_replacemen
             schema_version: 1,
             agent_id: agent_id.clone(),
             expected_source_revision: 1,
+            wake_after_stop: false,
             expected_idle: Some(agent_runtime_transition_apply::deferred::ObservedIdleV1 {
                 source_authority: AgentRuntimeBindingAuthorityV1::NativeCli {
                     authority: source_authority.clone(),
