@@ -23,9 +23,12 @@ on:
     paths:
       - .github/workflows/linux-desktop.yml
       - .github/workflows/linux-desktop-build.yml
+      - scripts/build-linux-backend.mjs
       - scripts/install-dure-cli.mjs
       - scripts/lib/packaged-node.mjs
+      - scripts/lib/dure-cli-bundle-environment.mjs
       - scripts/lib/gzip-tar.mjs
+      - scripts/lib/linux-glibc.mjs
       - scripts/linux-desktop-supply.mjs
       - scripts/linux-release-packages.mjs
       # The smoke installs the fake Claude and starts a managed agent from it,
@@ -34,6 +37,7 @@ on:
       - scripts/qa/linux-package-smoke.sh
       - scripts/stage-dure-cli.mjs
       - scripts/stage-hmux-runtime.sh
+      - scripts/zig-linux-gnu-*.sh
       - src-tauri/tauri.linux.conf.json
 
 permissions:

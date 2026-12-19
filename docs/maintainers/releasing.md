@@ -514,7 +514,11 @@ How the packages are made:
    runners stage that supply, build the packages with the beta updater
    configuration and start each AppImage under a virtual display. The build
    also stages the Dure CLI payload (CLI, its Node runtime, the control-plane
-   backend, the Claude process relay and Hmux), and
+   backend, the Claude process relay and Hmux). That backend also runs on
+   servers older than the runner: `scripts/build-linux-backend.mjs` compiles it
+   for glibc 2.28 with a pinned Zig, downloaded from ziglang.org and cached, and
+   the packages are refused when one of the payload's programs needs a newer
+   one. Then
    `linux-release-packages.mjs finish` adds it to both packages at
    `usr/lib/Dure/resources/dure-cli`. It also writes that payload alone as
    the backend payload `Dure_backend_X.Y.Z_linux_<arch>.tar.gz`, which
@@ -523,7 +527,7 @@ How the packages are made:
    requires the app to install
    that CLI and start its backend, run a command and `dure ls` in a terminal
    pane, and start a managed agent there with the repository's QA fake
-   provider as `claude`. Ubuntu 22.04 sets the glibc 2.35 floor.
+   provider as `claude`. Ubuntu 22.04 sets the desktop app's glibc 2.35 floor.
    None of these jobs receive credentials.
 2. `linux-sign` runs in the `macos-release` environment. On the self-hosted
    group it runs on the `dure-release` signing host, like `build`, so the

@@ -343,7 +343,7 @@ that landed just as they changed is taken away again, so that profile pins no ke
 it is added again. The app goes over the profiles' copies again after it stops trusting
 a key, so a copy written on its earlier answer loses the key too.
 
-On a Linux SSH host (x86_64 or ARM64, 64-bit userland, glibc 2.34 or later),
+On a Linux SSH host (x86_64 or ARM64, 64-bit userland, glibc 2.28 or later),
 `dure backend install ID --host APP_SSH_HOST_ID` sets that backend up first. It
 reads the host without changing it and refuses another system, musl or an older
 glibc, a 32-bit userland, too little free space, or a newer installed release

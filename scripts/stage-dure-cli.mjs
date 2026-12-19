@@ -6,6 +6,8 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { buildLinuxBackend } from "./build-linux-backend.mjs";
+import { dureCliBundleEnvironment } from "./lib/dure-cli-bundle-environment.mjs";
 import { packagedNodeProblem } from "./lib/packaged-node.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -29,26 +31,15 @@ mkdirSync(resources, { recursive: true });
 const temporary = mkdtempSync(join(resources, ".dure-cli-stage-"));
 const destination = join(resources, "dure-cli");
 try {
-  const environment = { ...process.env };
-  delete environment.CARGO_BUILD_TARGET;
-  for (const key of Object.keys(environment)) {
-    if (/^(DURE_CLI_|HEBBIAN_IDE_CLI_|DURE_HMUX_|HMUX_BUILD_ID$|DURE_CONTROL_PLANE_BIN$|DURE_CLAUDE_PROCESS_RELAY_BIN$)/.test(key)) {
-      delete environment[key];
-    }
-  }
+  // The Linux backend also runs on servers older than this computer.
+  const backend = process.platform === "linux" ? join(temporary, "backend") : undefined;
+  if (backend) await buildLinuxBackend({ output: backend, root });
   execFileSync(process.execPath, [
     join(root, "scripts", "install-dure-cli.mjs"), "--bundle", join(temporary, "payload"),
   ], {
     cwd: root,
     stdio: "inherit",
-    env: {
-      ...environment,
-      DURE_APP_CHANNEL: "stable",
-      DURE_CLI_SOURCE_REVISION: revision,
-      DURE_HMUX_BIN: join(root, "src-tauri", "binaries", `hmux-${target}`),
-      DURE_HMUX_RUNTIME_BIN: join(root, "src-tauri", "binaries", `hmux-runtime-${target}`),
-      DURE_HMUX_BUILD_ID: `release-${revision}`,
-    },
+    env: dureCliBundleEnvironment({ environment: process.env, root, revision, target, backend }),
   });
   // Only this generated resource directory belongs to this staging operation.
   if (existsSync(destination)) rmSync(destination, { recursive: true });

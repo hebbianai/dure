@@ -757,7 +757,7 @@ describe("dure backend install", () => {
 
   it.each([
     ["musl libc", { libc: "musl libc (x86_64)" }, "musl libc"],
-    ["glibc older than the control plane needs", { libc: "glibc 2.31" }, "glibc 2.31; Dure needs 2.34"],
+    ["glibc older than the control plane needs", { libc: "glibc 2.17" }, "glibc 2.17; Dure needs 2.28"],
     ["a 32-bit userland on a 64-bit kernel", { machine: "aarch64", longBit: "32" }, "32-bit userland"],
   ])("refuses %s before downloading, and names the source build", async (_name, facts, detail) => {
     const host = linuxHost({ facts: factsOutput(facts) });

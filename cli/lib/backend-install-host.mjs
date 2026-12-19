@@ -60,10 +60,10 @@ const MAX_PATH_CHARS = 4_096;
 const CONTROL = /[\u0000-\u001f\u007f-\u009f‎‏‪-‮⁦-⁩]/g;
 const CONTROL_BUT_LINES = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f‎‏‪-‮⁦-⁩]/g;
 
-/** The newest glibc symbol the Linux packages' native executables need:
- * GLIBC_2.34 for the control plane and the Claude process relay (Node needs
- * 2.28; Hmux is static). They build on Ubuntu 22.04, which has 2.35. */
-const MINIMUM_GLIBC = Object.freeze([2, 34]);
+/** The oldest glibc the backend's native programs start with: Node needs it,
+ * scripts/build-linux-backend.mjs ties the control plane and the Claude
+ * process relay to it, and Hmux is static. Packaging refuses anything newer. */
+export const MINIMUM_GLIBC = Object.freeze([2, 28]);
 
 /** `uname -m` values, by the architecture names release packages use. */
 const LINUX_ARCHITECTURES = Object.freeze({

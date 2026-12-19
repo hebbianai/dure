@@ -538,8 +538,9 @@ checkout helper from a macOS ARM64 host. There, in a clean checkout, run
 directory to the Linux host, check out the same commit cleanly and run
 `DURE_LINUX_SUPPLY_DIR=<directory> pnpm app:linux:build`. It checks the
 supply's receipt and digests, stages the static sidecars, stages the Dure CLI
-payload (a release build of the control-plane backend plus the Node binary that
-runs the build), builds the AppImage and Debian packages, adds the CLI payload
+payload (a release build of the control-plane backend, compiled with a pinned
+Zig that it downloads so that the backend starts with glibc 2.28, plus the Node
+binary that runs the build), builds the AppImage and Debian packages, adds the CLI payload
 to both and restores the static executables that the AppImage tooling rewrites.
 It does not install them. The packaged desktop executable is `dure-desktop`;
 `dure` is the CLI the app installs into `~/.local/share/hebbian-ide-cli` on its first start, and `dure install --global` from there adds it to `~/.local/bin`. `pnpm app:linux:verify` still

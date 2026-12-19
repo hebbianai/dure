@@ -33,7 +33,8 @@ pub(super) fn lower_current_thread() {
         const IOPRIO_WHO_PROCESS: libc::c_long = 1;
         const IOPRIO_CLASS_IDLE: libc::c_long = 3;
         const IOPRIO_CLASS_SHIFT: libc::c_long = 13;
-        let thread = libc::gettid();
+        // Not `gettid()`, which glibc has only since 2.30.
+        let thread = libc::syscall(libc::SYS_gettid) as libc::pid_t;
         libc::setpriority(libc::PRIO_PROCESS as _, thread as libc::id_t, 19);
         libc::syscall(
             libc::SYS_ioprio_set,
@@ -51,7 +52,12 @@ mod tests {
     #[test]
     fn work_runs_lowered_and_the_caller_keeps_its_priority() {
         // SAFETY: reads the calling thread's nice value.
-        let nice = || unsafe { libc::getpriority(libc::PRIO_PROCESS as _, libc::gettid() as _) };
+        let nice = || unsafe {
+            libc::getpriority(
+                libc::PRIO_PROCESS as _,
+                libc::syscall(libc::SYS_gettid) as _,
+            )
+        };
         let before = nice();
         assert_eq!(in_background(nice), 19);
         assert_eq!(nice(), before);

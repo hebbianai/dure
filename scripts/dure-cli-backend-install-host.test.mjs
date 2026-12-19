@@ -106,7 +106,7 @@ describe("what the host says about itself", () => {
   });
 
   it("reads glibc from getconf or from ldd, and refuses below the control plane's minimum", () => {
-    for (const libc of ["glibc 2.34", "ldd (Ubuntu GLIBC 2.39-0ubuntu8.9) 2.39", "ldd (GNU libc) 2.35"]) {
+    for (const libc of ["glibc 2.28", "ldd (Ubuntu GLIBC 2.39-0ubuntu8.9) 2.39", "ldd (GNU libc) 2.35"]) {
       expect(assessHost(linux({ libc }), { packageVersion: VERSION })).toEqual({
         arch: "x86_64",
         installedVersion: null,
@@ -115,9 +115,9 @@ describe("what the host says about itself", () => {
         stopsAtLogout: false,
       });
     }
-    expect(assessHost(linux({ libc: "glibc 2.33" }), { packageVersion: VERSION }).refusal).toEqual({
+    expect(assessHost(linux({ libc: "glibc 2.27" }), { packageVersion: VERSION }).refusal).toEqual({
       code: "backend_install_libc_unsupported",
-      detail: "that host has glibc 2.33; Dure needs 2.34 or later",
+      detail: "that host has glibc 2.27; Dure needs 2.28 or later",
     });
     expect(assessHost(linux({ libc: "" }), { packageVersion: VERSION }).refusal.detail).toBe(
       "that host's C library is unknown",

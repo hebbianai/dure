@@ -132,6 +132,13 @@ jobs:
           mkdir "$RUNNER_TEMP/linux-supply"
           tar -C "$RUNNER_TEMP/linux-supply" -xzf "$RUNNER_TEMP/linux-supply-archive/linux-supply.tar.gz"
           node scripts/linux-desktop-supply.mjs stage "$RUNNER_TEMP/linux-supply"
+      - name: Restore the pinned Zig that builds the backend
+        # scripts/build-linux-backend.mjs hash-checks it on every run; the
+        # cache only saves the download.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/dure-build
+          key: dure-linux-backend-zig-${{ runner.arch }}-${{ hashFiles('scripts/build-linux-backend.mjs') }}
       - name: Build the AppImage and Debian packages
         env:
           DURE_TELEMETRY_KEY: ${{ inputs.telemetry && vars.DURE_TELEMETRY_KEY || '' }}

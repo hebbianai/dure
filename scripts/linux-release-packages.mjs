@@ -39,8 +39,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { MINIMUM_GLIBC } from "../cli/lib/backend-install-host.mjs";
 import { LINUX_UPDATER_PACKAGES } from "./lib/beta-release-metadata.mjs";
 import { writeGzipTar } from "./lib/gzip-tar.mjs";
+import { requireGlibcAtMost } from "./lib/linux-glibc.mjs";
 import {
   LINUX_BACKEND_PAYLOAD_ROOT,
   LINUX_BACKEND_PAYLOADS,
@@ -392,6 +394,10 @@ export async function finishBackendPayload({ root = process.cwd(), bundleRoot, a
 export async function finishLinuxPackages({ root = process.cwd(), bundleRoot, arch }) {
   assertArchitecture(arch);
   const cli = stagedDureCli(root, arch);
+  // `dure backend install` promises every server with this glibc that they start.
+  for (const name of DURE_CLI_EXECUTABLES) {
+    requireGlibcAtMost(path.join(cli.payload, "current/bin", name), MINIMUM_GLIBC);
+  }
   const appImage = finishAppImage({ root, bundleRoot, arch, cli });
   const deb = finishDeb({ root, bundleRoot, arch, cli });
   const backendPayload = await finishBackendPayload({ root, bundleRoot, arch, cli });
