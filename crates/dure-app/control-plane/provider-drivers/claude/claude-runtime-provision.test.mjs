@@ -249,32 +249,63 @@ test("a program of the right size with other contents is refused", () =>
 		assert.deepEqual(fs.readdirSync(configuration.runtimeRoot), []);
 	}));
 
-test("what a killed download left goes; one that may still run and everything else stays", () =>
+/** The number of a process that has ended. */
+const endedProcess = () => spawnSync(process.execPath, ["--version"]).pid;
+
+test("what a killed download left goes, and nothing else does", () =>
 	withFixture(async ({ archive, configuration, root }) => {
 		const { runtimeRoot } = configuration;
-		const hourAgo = new Date(Date.now() - 60 * 60 * 1000);
-		const folder = (at, name, age) => {
-			fs.mkdirSync(path.join(at, name), { mode: 0o700 });
-			fs.writeFileSync(path.join(at, name, "claude-source"), "half of it");
-			if (age) fs.utimesSync(path.join(at, name), age, age);
+		const gone = endedProcess();
+		const folder = (at, name, { age = 60 } = {}) => {
+			const made = path.join(at, name);
+			fs.mkdirSync(made, { mode: 0o700 });
+			fs.writeFileSync(path.join(made, "claude-source"), "half of it");
+			const when = new Date(Date.now() - age * 60 * 1000);
+			fs.utimesSync(made, when, when);
 		};
-		folder(runtimeRoot, ".provision-killed", hourAgo);
-		folder(runtimeRoot, ".provision-running");
-		folder(runtimeRoot, "something-else", hourAgo);
-		folder(root, "elsewhere", hourAgo);
-		fs.symlinkSync(path.join(root, "elsewhere"), path.join(runtimeRoot, ".provision-link"));
+		const stays = [
+			`.provision-${process.pid}-owners`, // its process still runs, however long the computer slept
+			".provision-unowned", // an earlier release's, which doesn't say whose it is
+			`.provision-${gone}-toolong7`,
+			"something-else",
+		];
+		folder(runtimeRoot, `.provision-${gone}-killed`);
+		folder(runtimeRoot, `.provision-${gone}-young1`, { age: 9 });
+		for (const name of stays) folder(runtimeRoot, name);
+		folder(root, "elsewhere");
+		const link = path.join(runtimeRoot, `.provision-${gone}-linked`);
+		fs.symlinkSync(path.join(root, "elsewhere"), link);
+		const hourAgo = new Date(Date.now() - 60 * 60 * 1000);
+		fs.lutimesSync(link, hourAgo, hourAgo);
 
 		await ensureClaudeRuntimeArtifact(configuration, {
 			fetchRequest: async () => new Response(archive, { status: 200 }),
 		});
 
-		assert.deepEqual(fs.readdirSync(runtimeRoot).sort(), [
-			".provision-link",
-			".provision-running",
-			"sdk-0.3.234",
-			"something-else",
-		]);
+		assert.deepEqual(
+			fs.readdirSync(runtimeRoot).sort(),
+			[...stays, `.provision-${gone}-young1`, `.provision-${gone}-linked`, "sdk-0.3.234"].sort(),
+		);
 		assert.deepEqual(fs.readdirSync(path.join(root, "elsewhere")), ["claude-source"]);
+	}));
+
+test("a leftover that can't be removed doesn't stop the download", (t) =>
+	withFixture(async ({ archive, configuration }) => {
+		const leftover = path.join(configuration.runtimeRoot, `.provision-${endedProcess()}-killed`);
+		fs.mkdirSync(leftover, { mode: 0o700 });
+		const hourAgo = new Date(Date.now() - 60 * 60 * 1000);
+		fs.utimesSync(leftover, hourAgo, hourAgo);
+		const remove = fs.rmSync;
+		t.mock.method(fs, "rmSync", (target, options) => {
+			if (target === leftover) throw Object.assign(new Error("busy"), { code: "EBUSY" });
+			return remove(target, options);
+		});
+
+		await ensureClaudeRuntimeArtifact(configuration, {
+			fetchRequest: async () => new Response(archive, { status: 200 }),
+		});
+
+		assert.ok(fs.existsSync(leftover));
 	}));
 
 test("a file system that doesn't say how much is free is tried", () =>

@@ -15,7 +15,9 @@ const PROVISION = "DURE_CLAUDE_RUNTIME_PROVISION";
 /** What checking the program before it is installed may write beside it. */
 const ROOM_MARGIN_BYTES = 16 * 1024 * 1024;
 const FULL = new Set(["ENOSPC", "EDQUOT"]);
-const STAGING = ".provision-";
+/** A download's folder, named with the process that makes it. */
+const stagingPrefix = () => `.provision-${process.pid}-`;
+const STAGING = /^\.provision-(\d{1,10})-[A-Za-z0-9]{6}$/u;
 
 const megabytes = (bytes) => Math.ceil(bytes / (1024 * 1024));
 
@@ -96,11 +98,11 @@ async function requestArchive(url, fetchRequest, stopped) {
 
 /** Writes the archive's `entry` to `target` while the archive arrives. The
  * download ends once tar has ended or the program can't be written, also when
- * the network has stalled by then; `stop` tells the request. */
-async function unpackExecutable({ archive, entry, executableSize, maximumBytes, stop, target }) {
+ * the network has stalled by then. */
+async function unpackExecutable({ archive, entry, executableSize, maximumBytes, target }) {
 	let failure;
-	/** `chunks` while they are at most `limit` bytes. The first of these to fail
-	 * is why the whole failed: what the pipes say after it only follows. */
+	/** `chunks` while they are at most `limit` bytes. The first failure is why the
+	 * whole failed: what the pipes say after it only follows. */
 	async function* atMost(chunks, limit, tooMany, lost) {
 		let bytes = 0;
 		try {
@@ -110,7 +112,7 @@ async function unpackExecutable({ archive, entry, executableSize, maximumBytes, 
 				yield chunk;
 			}
 		} catch (cause) {
-			if (!stop.signal.aborted) failure ??= lost(cause);
+			failure ??= lost(cause);
 			throw cause;
 		}
 	}
@@ -134,7 +136,6 @@ async function unpackExecutable({ archive, entry, executableSize, maximumBytes, 
 	receiving.catch(() => {});
 	writing.catch(() => child.kill());
 	const [written, exit] = await Promise.allSettled([writing, exited]);
-	stop.abort();
 	const full = within(written.reason, isFull);
 	if (full ?? failure) throw full ?? failure;
 	// tar's exit and the program's size and digest decide.
@@ -147,19 +148,39 @@ async function unpackExecutable({ archive, entry, executableSize, maximumBytes, 
 	fs.chmodSync(target, 0o500);
 }
 
-/** Removes what a download left that was killed. One that still runs is younger
- * than its own time limit; twice that leaves it time to check the program. */
+/** Whether process `pid` still runs, or may. */
+function mayRun(pid) {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (error) {
+		return error?.code !== "ESRCH";
+	}
+}
+
+/** Removes what downloads left whose process is gone: only folders of this
+ * account with a download's own name, which says whose it was. Two containers
+ * can share a home and not see each other's processes, so a young one stays
+ * too. Whatever goes wrong here never stops the new download. */
 function removeLeftovers(runtimeRoot) {
 	const before = Date.now() - 2 * DOWNLOAD_TIMEOUT_MS;
-	for (const entry of fs.readdirSync(runtimeRoot, { withFileTypes: true })) {
-		if (!entry.isDirectory() || !entry.name.startsWith(STAGING)) continue;
-		const leftover = path.join(runtimeRoot, entry.name);
+	let names = [];
+	try {
+		names = fs.readdirSync(runtimeRoot);
+	} catch {
+		// Making this download's own folder shows what is wrong.
+	}
+	for (const name of names) {
+		const owner = STAGING.exec(name)?.[1];
+		if (owner === undefined) continue;
+		const leftover = path.join(runtimeRoot, name);
 		try {
-			if (fs.lstatSync(leftover).mtimeMs < before) {
-				fs.rmSync(leftover, { force: true, recursive: true });
-			}
+			const stat = fs.lstatSync(leftover);
+			if (!stat.isDirectory() || stat.uid !== process.geteuid?.()) continue;
+			if (stat.mtimeMs >= before || mayRun(Number(owner))) continue;
+			fs.rmSync(leftover, { force: true, recursive: true });
 		} catch {
-			// Another download may have removed it; otherwise it stays.
+			// It stays, and the next download tries again.
 		}
 	}
 }
@@ -208,7 +229,7 @@ async function provisionedArtifact(configuration, dependencies) {
 		if (staging !== undefined) fs.rmSync(staging, { force: true, recursive: true });
 	};
 	try {
-		staging = fs.mkdtempSync(path.join(runtimeRoot, STAGING));
+		staging = fs.mkdtempSync(path.join(runtimeRoot, stagingPrefix()));
 		fs.chmodSync(staging, 0o700);
 		const sourceExecutable = path.join(staging, "claude-source");
 		await unpackExecutable({
@@ -220,7 +241,6 @@ async function provisionedArtifact(configuration, dependencies) {
 			entry: `package/${runtimeSource.binary}`,
 			executableSize: runtimeSource.executableSize,
 			maximumBytes: runtimeSource.executableSize + 1024 * 1024,
-			stop,
 			target: sourceExecutable,
 		});
 		return await installClaudeRuntimeArtifact({
