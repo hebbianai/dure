@@ -385,6 +385,23 @@ impl SessionHost {
         Ok(())
     }
 
+    /// What the terminal's programs mean by the status they report; see
+    /// `TerminalReplay::interpret_program_status`.
+    pub fn interpret_program_status(
+        &mut self,
+        expected_fence: &SessionFence,
+        interpret: crate::terminal_replay::ProgramStatusInterpreter,
+    ) -> Result<(), SessionHostError> {
+        let ProviderEpoch::Running { replay, .. } = &mut self.current else {
+            return Err(SessionHostError::SessionExited);
+        };
+        expected_fence
+            .ensure_matches(replay.fence())
+            .map_err(|_| SessionHostError::FenceMismatch)?;
+        replay.interpret_program_status(interpret);
+        Ok(())
+    }
+
     /// The provider's own state says its launch's first-run question is
     /// still unanswered, and what `ends` it in this terminal; see
     /// `TerminalReplay::expect_first_run_prompt`.

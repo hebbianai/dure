@@ -47,6 +47,10 @@
 //!   its attention. The end of a turn ends it too, unless the program still
 //!   reports a dialog open (see `provider_prompt`).
 //!
+//! A program can report more than is so. What each report means is then its
+//! adapter's to say (`ProgramStatusInterpreter`), and the records hold that,
+//! so every place above reads the same.
+//!
 //! When the Host sees an agent start, it keeps only the records that agent
 //! can call its own (see `attribution`).
 mod attribution;
@@ -83,8 +87,14 @@ const FILTERS: &[OscFilter] = &[
     },
 ];
 
+/// What a program means by the status it reports, from an adapter that knows
+/// the program. Some report a state that says more than is so, such as
+/// `blocked` while their own prompt is up and free.
+pub type ProgramStatusInterpreter = fn(ProgramStatusProjection) -> ProgramStatusProjection;
+
 pub(super) struct ProgramStatus {
     scanner: OscScanner,
+    interpret: ProgramStatusInterpreter,
     records: ProgramStatusRecords,
     /// The dialog the root record reports open, while it does.
     open_dialog: Option<OpenDialog>,
@@ -120,6 +130,7 @@ impl Default for ProgramStatus {
     fn default() -> Self {
         Self {
             scanner: OscScanner::new(FILTERS),
+            interpret: std::convert::identity,
             records: ProgramStatusRecords::default(),
             open_dialog: None,
             busy_reports: 0,
@@ -142,6 +153,7 @@ impl ProgramStatus {
     pub(super) fn ingest(&mut self, bytes: &[u8], now: Instant) -> ProgramStatusIngest {
         let Self {
             scanner,
+            interpret,
             records,
             open_dialog,
             busy_reports,
@@ -181,7 +193,7 @@ impl ProgramStatus {
                     }
                     Some(ProgramStatusCommand::Query) | None => {}
                     Some(ProgramStatusCommand::Report { id, record }) => {
-                        let report = records.report(id, record);
+                        let report = records.report(id, interpret(record));
                         changed(records, report);
                     }
                     Some(ProgramStatusCommand::Clear { id }) => {
@@ -224,6 +236,12 @@ impl ProgramStatus {
     /// `blocked`) so far.
     pub(super) fn busy_reports(&self) -> u64 {
         self.busy_reports
+    }
+
+    /// What the program means is what `interpret` says of each report from
+    /// now on.
+    pub(super) fn interpret_with(&mut self, interpret: ProgramStatusInterpreter) {
+        self.interpret = interpret;
     }
 
     /// The terminal's provider is the agent itself, its first and only

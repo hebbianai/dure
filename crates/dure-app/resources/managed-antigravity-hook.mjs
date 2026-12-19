@@ -19,6 +19,58 @@ function terminationName(reason) {
   return typeof reason === "string" && /^[A-Z][A-Z\d_]{0,63}$/u.test(reason) ? reason : `not a name (${typeof reason})`;
 }
 
+/** How much of a transcript's end is read: far more than the steps between
+ * an artifact and the end of its turn. */
+const TRANSCRIPT_TAIL_BYTES = 1024 * 1024;
+
+function transcriptTail(transcriptPath) {
+  if (!isAbsolute(transcriptPath)) throw new TypeError("the transcript's path is not absolute");
+  const file = fs.openSync(transcriptPath, "r");
+  try {
+    const stat = fs.fstatSync(file);
+    if (!stat.isFile()) throw new TypeError("the transcript is not a file");
+    const tail = Buffer.alloc(Math.min(stat.size, TRANSCRIPT_TAIL_BYTES));
+    const length = fs.readSync(file, tail, 0, tail.length, stat.size - tail.length);
+    return tail.subarray(0, length).toString("utf8");
+  } finally {
+    fs.closeSync(file);
+  }
+}
+
+function transcriptStep(line) {
+  try {
+    return JSON.parse(line);
+  } catch {
+    // Cut by the tail's start, or still being written.
+  }
+}
+
+/** Whether the turn that ends now asks the person to approve what it wrote.
+ * agy (1.6.1) tells the terminal "Approve plan" after every turn that wrote
+ * an artifact, a note to keep as much as a plan (#2652), and the Host takes
+ * that for a finished turn. Only the tool call says which it was, with
+ * `RequestFeedback`. The transcript has one step on each line, and a turn
+ * starts with the person's own step: a message, or the review they sent. */
+function asksForApproval(transcriptPath) {
+  for (const line of transcriptTail(transcriptPath).split("\n").reverse()) {
+    const step = transcriptStep(line);
+    if (step?.type === "USER_INPUT") return false;
+    if (step?.tool_calls?.some((call) => call?.args?.ArtifactMetadata?.RequestFeedback === true)) return true;
+  }
+  return false;
+}
+
+/** What a turn that ended leaves for the person. */
+function attentionAfterTurn(input, note) {
+  if (input.terminationReason === "ERROR") return "error";
+  try {
+    return asksForApproval(input.transcriptPath) ? "approval_required" : "none";
+  } catch (error) {
+    note(`Dure Antigravity lifecycle: the turn's transcript could not be read (${error?.code ?? error?.name})`);
+    return "none";
+  }
+}
+
 /** What an agy hook event says about the agent's turn. agy (1.5.30) sends
  * every event `conversationId` and, for a subagent, the `rootConversationId`
  * of the conversation that started it. `Stop` ends the execution loop with a
@@ -26,7 +78,8 @@ function terminationName(reason) {
  * still runs. A turn that ended in `ERROR` is an error the Host keeps, which
  * Dure reads beside the account's usage to tell a used-up quota (#1925). A
  * reason Dure does not know is noted by its name alone, so a later version
- * can read a quota stop from agy itself. */
+ * can read a quota stop from agy itself. A turn that asks for an artifact's
+ * approval waits for it, until the agent's next turn. */
 export function normalizeAntigravityReport(input, environment, note = (line) => process.stderr.write(`${line}\n`)) {
   const fence = Object.fromEntries(fenceKeys.map((key) => [key, environment[`HMUX_${key.toUpperCase()}`]]));
   if (fenceKeys.some((key) => typeof fence[key] !== "string" || !fence[key])) return;
@@ -44,7 +97,7 @@ export function normalizeAntigravityReport(input, environment, note = (line) => 
       if (input.fullyIdle !== true) return;
       activity = "waiting";
       completed = input.terminationReason === "NO_TOOL_CALL";
-      if (input.terminationReason === "ERROR") attention = "error";
+      attention = attentionAfterTurn(input, note);
       if (!knownTerminations.has(input.terminationReason)) {
         note(`Dure Antigravity lifecycle: a turn ended with a terminationReason Dure does not know: ${terminationName(input.terminationReason)}`);
       }

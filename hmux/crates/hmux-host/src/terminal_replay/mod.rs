@@ -77,6 +77,7 @@ pub use held_brief::FreshPromptHold;
 use held_prompts::HeldAgentPrompts;
 pub use held_prompts::{AgentPromptKey, HeldAgentPrompt, HeldMessages};
 pub use process_load::ProcessLoadObservation;
+pub use program_status::ProgramStatusInterpreter;
 pub use provider_prompt::{ALWAYS_RULE_SETTLE, APPROVAL_ANSWER_DELAY};
 use provider_prompt::{AlwaysRule, AnswerableSince, AskedRequest, ProviderPrompt};
 use reported_prompt::PromptRequest;
@@ -1478,6 +1479,13 @@ impl TerminalReplay {
     /// program, so every program status reported here is that agent's.
     pub fn observe_direct_agent_launch(&mut self) {
         self.program_status.direct_launch();
+    }
+
+    /// Reads what the terminal's programs report about themselves from now on
+    /// as `interpret` says they mean it. The Host's records, and so all it
+    /// decides and publishes from them, hold that.
+    pub fn interpret_program_status(&mut self, interpret: ProgramStatusInterpreter) {
+        self.program_status.interpret_with(interpret);
     }
 
     #[must_use]

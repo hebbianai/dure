@@ -1,7 +1,9 @@
 //! Terminal-reported program status (OSC 7501, Program Status Protocol 0.3).
 //!
 //! A program running in the terminal describes itself; the Host enforces the
-//! protocol's framing, limits and record lifetime and nothing more. This is
+//! protocol's framing, limits and record lifetime, and reads a report as the
+//! program's adapter says it is meant: a `blocked` that holds no keys is
+//! published as the finished turn it is, with its message. This is
 //! presentation the program wrote to its own terminal, not a Host-owned fact:
 //! it never changes agent lifecycle, source or completed turns, and clients
 //! show it only alongside the terminal it came from. Agent prompt admission

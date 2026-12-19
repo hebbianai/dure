@@ -22,10 +22,19 @@ import { handleMcpRequest } from "../../cli/lib/orchestration-mcp-server.mjs";
 const fence = Object.fromEntries(["WORKSPACE_ID", "SESSION_ID", "RUNNER_PRINCIPAL", "RUNNER_INSTANCE",
   "CHANNEL_EPOCH", "HOST_INSTANCE_ID", "TERMINAL_EPOCH"].map((key) => [`HMUX_${key}`, `fixture-${key}`]));
 const conversationId = "549a466f-1b1a-4923-93fb-2d0ab52d9a51";
+const transcripts = fs.mkdtempSync(path.join(os.tmpdir(), "dure-agy-transcripts-"));
+process.on("exit", () => fs.rmSync(transcripts, { recursive: true, force: true }));
+/** A transcript as agy keeps it: one step on each line. */
+function transcript(name, ...steps) {
+  const file = path.join(transcripts, `${name}.jsonl`);
+  fs.writeFileSync(file, steps.map((step) => `${typeof step === "string" ? step : JSON.stringify(step)}\n`).join(""));
+  return file;
+}
+const emptyTranscript = transcript("empty");
 // The fields agy (1.5.30) gives every hook event, then the event's own.
 const event = (hookEventName, fields = {}) => ({ conversationId, rootConversationId: conversationId,
   workspacePaths: ["/fixture/project"], cwd: "/fixture/project", modelName: "gemini-4-neon",
-  transcriptPath: `/fixture/brain/${conversationId}/.system_generated/logs/transcript.jsonl`,
+  transcriptPath: emptyTranscript,
   lastUserInput: "fixture prompt", hookEventName, ...fields });
 const resources = fileURLToPath(new URL("../../crates/dure-app/resources/", import.meta.url));
 const cliScriptPath = fileURLToPath(new URL("../../cli/dure.mjs", import.meta.url));
@@ -770,6 +779,61 @@ test("a turn works from its first model call and ends at a fully idle stop", () 
   ]);
   // Background work it started still runs: the turn has not ended.
   assert.equal(normalizeAntigravityReport(event("Stop", { terminationReason: "NO_TOOL_CALL", fullyIdle: false }), fence), undefined);
+});
+
+/** The steps of agy 1.6.1's transcript that tell a plan from a note, as
+ * recorded from it signed in (#2652). */
+const asked = (text) => ({ source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE",
+  content: `<USER_REQUEST>\n${text}\n</USER_REQUEST>` });
+const wrote = (RequestFeedback, name = "write_file") => ({ source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE",
+  tool_calls: [{ name, args: { ArtifactMetadata: { RequestFeedback, Summary: "A fixture", UserFacing: true }, Content: "# Fixture" } }] });
+const edited = { source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE",
+  tool_calls: [{ name: "write_file", args: { Content: "fixture", Overwrite: true, Path: "/fixture/project/hello.txt" } }] };
+const created = { source: "MODEL", type: "GENERIC", status: "DONE", content: "Created file." };
+const answered = { source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", content: "Done." };
+const ended = (transcriptPath, note, fields = {}) => normalizeAntigravityReport(event("Stop",
+  { terminationReason: "NO_TOOL_CALL", fullyIdle: true, transcriptPath, ...fields }), fence, note).report;
+
+test("a turn that asks for an artifact's approval ends waiting for it, and a note it wrote does not", () => {
+  const plan = [asked("Plan it"), wrote(true), created, answered];
+  for (const [name, attention, ...steps] of [
+    ["a note", "none", asked("Write a note"), wrote(false), created, answered],
+    ["a plan", "approval_required", ...plan],
+    ["a revised plan", "approval_required", asked("/plan it"), wrote(true), created, wrote(true, "edit_file"), created, answered],
+    ["a plan beside a note", "approval_required", asked("Both"), wrote(true), created, wrote(false), created, answered],
+    // The review the person sends is a turn of its own, and so is a reply.
+    ["an approved plan", "none", ...plan, asked("[Approved] implementation_plan.md"), edited, created, answered],
+    ["no artifact", "none", asked("Hello"), answered],
+  ]) {
+    const report = ended(transcript(name, ...steps), assert.fail);
+    assert.deepEqual([report.activity, report.turn_completed, report.attention], ["waiting", true, attention], name);
+  }
+  // However the turn that asked was cut short, and an error stays one.
+  for (const [terminationReason, attention] of [["USER_CANCELED", "approval_required"], ["ERROR", "error"]]) {
+    assert.equal(ended(transcript("cut short", ...plan), assert.fail, { terminationReason }).attention, attention);
+  }
+});
+
+test("a long transcript is read from its end", () => {
+  const long = asked("x".repeat(2 * 1024 * 1024));
+  assert.equal(ended(transcript("long", long, answered, asked("Plan it"), wrote(true), created, answered), assert.fail)
+    .attention, "approval_required");
+  assert.equal(ended(transcript("longer", wrote(true), long, answered), assert.fail).attention, "none");
+});
+
+test("a transcript that can't be read still ends the turn, and says so by the failure's name", () => {
+  const notes = [];
+  for (const transcriptPath of [path.join(transcripts, "absent.jsonl"), transcripts, "relative.jsonl", undefined]) {
+    const report = ended(transcriptPath, (line) => notes.push(line));
+    assert.deepEqual([report.activity, report.turn_completed, report.attention], ["waiting", true, "none"]);
+  }
+  assert.equal(notes.length, 4);
+  for (const line of notes) {
+    assert.match(line, /^Dure Antigravity lifecycle: the turn's transcript could not be read \([A-Z]\w+\)$/u);
+  }
+  // A step that is not one, such as a line still being written, says nothing.
+  assert.equal(ended(transcript("torn", asked("Plan it"), wrote(true), "null", '{"type":"PLANNER_RESP'), assert.fail)
+    .attention, "approval_required");
 });
 
 test("a subagent, an unknown event or an unfenced terminal reports nothing", () => {
