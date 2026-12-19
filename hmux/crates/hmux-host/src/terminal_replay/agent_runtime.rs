@@ -150,6 +150,13 @@ impl AgentStateReportObservation {
         }
     }
 
+    /// The report only names the turn that the conversation this session
+    /// resumed had ended with (`program_status::open_review`): no turn ended
+    /// here.
+    pub(super) fn names_resumed_turn(&self) -> bool {
+        self.turn_completion_id.is_some() && !self.turn_completed
+    }
+
     /// The report ends the foreground's turn, whether or not background work
     /// it started runs on (`work_left_by_turn`).
     pub(super) fn ends_foreground_turn(&self) -> bool {
@@ -610,6 +617,9 @@ impl TerminalReplay {
             }
         } else {
             self.input_before_provider_report = true;
+            // Until then only a resume's launch names a turn, and what the
+            // program shows may be the input's doing from now on.
+            self.program_status.forget_turn();
         }
     }
 
@@ -1188,6 +1198,7 @@ impl TerminalReplay {
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         let now = Instant::now();
         self.person_answered_dialog(now);
+        self.program_status.forget_turn();
         let provider_reports_turns = self.pending_turn_completion.is_some()
             || self.agent_runtime_state.as_ref().is_some_and(|state| {
                 matches!(

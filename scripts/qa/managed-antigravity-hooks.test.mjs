@@ -16,6 +16,8 @@ import {
   enrollAntigravityLaunch,
   enrollAntigravitySession,
   normalizeAntigravityReport,
+  reportResumedTurn,
+  resumedTurnReport,
 } from "../../crates/dure-app/resources/managed-antigravity-hook.mjs";
 import { handleMcpRequest } from "../../cli/lib/orchestration-mcp-server.mjs";
 
@@ -312,7 +314,7 @@ if (attempts <= Number(process.env.FIXTURE_FAILURES ?? 0)) { process.stderr.writ
     DURE_ANTIGRAVITY_HOOK_V2_PATH: hook, DURE_ANTIGRAVITY_ORCHESTRATION: JSON.stringify(selected) };
   // Its input stays open, as a terminal's does: the launch must not wait on it.
   const enroll = (env) => new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [hook, "--enroll-launch"], { env, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(process.execPath, [hook, "--launched", "", ""], { env, stdio: ["pipe", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (chunk) => { stdout += chunk; });
@@ -820,6 +822,7 @@ test("a turn that asks for an artifact's approval ends waiting for it, and only 
     // What the turn wrote is not known whole, so it may have been a plan.
     ["an artifact without its word", "none", false, asked("Write a note"), wrote(false), wrote(undefined), answered],
     ["a step that can't be read", "none", false, asked("Write a note"), '{"type":"PLANNER_RESP', wrote(false), answered],
+    ["a turn without its last word", "none", false, asked("Write a note"), wrote(false), created],
     ["a turn without its start", "none", false, wrote(false), created, answered],
     // agy takes a file in its artifact folder for an artifact, whatever the call says of it.
     ["a plan edited without its word, and a note", "none", false, ...plan, asked("Change it, and write a note"),
@@ -869,6 +872,63 @@ test("a transcript that can't be read still ends the turn, and says so by the fa
   // A step that is not one, such as a line still being written, says nothing.
   assert.equal(ended(transcript("torn", asked("Plan it"), wrote(true), "null", '{"type":"PLANNER_RESP'), assert.fail)
     .attention, "approval_required");
+});
+
+test("a launch that resumes a conversation names its last turn only when that asked for nothing", async (t) => {
+  const { root, home } = scratch(t, "dure-agy-resume-");
+  const account = path.join(root, "account", ".gemini");
+  const keep = (folder, ...steps) => {
+    const logs = path.join(folder, "antigravity-cli", "brain", conversationId, ".system_generated", "logs");
+    fs.mkdirSync(logs, { recursive: true });
+    fs.writeFileSync(path.join(logs, "transcript_full.jsonl"), steps.map((step) => `${JSON.stringify(step)}\n`).join(""));
+  };
+  const environment = { HOME: home, ...fence };
+  const note = [asked("Write a note"), wrote(false), created, answered];
+  const plan = [asked("Plan it"), wrote(true), created, answered];
+  const named = (id = conversationId, folder = "", env = environment) => resumedTurnReport(id, folder, env);
+  keep(path.join(home, ".gemini"), ...note);
+  const { request_id, turn_completion_id, ...report } = named().report;
+  assert.ok(request_id && turn_completion_id);
+  // Nobody who waits for a finished turn may wake, and it is no news of the agent.
+  assert.deepEqual(report, { identity_only: false, activity: "waiting", attention: "none", turn_completed: false });
+  // The folder agy runs on decides: a Dure account's, else the person's own.
+  assert.throws(() => named(conversationId, account), { code: "ENOENT" });
+  keep(account, ...note);
+  assert.ok(named(conversationId, account));
+  for (const [name, ...steps] of [
+    ["an open plan", ...plan],
+    ["a plan, then a question about it", ...plan, asked("How long?"), answered],
+    ["a turn cut off before its end", asked("Both"), wrote(false), created],
+    ["a message without its turn", ...note, asked("And now?")],
+    ["nothing"],
+  ]) {
+    keep(account, ...steps);
+    assert.equal(named(conversationId, account), undefined, name);
+  }
+  assert.equal(named(""), undefined, "a launch that resumes none");
+  assert.equal(named("../elsewhere"), undefined);
+  assert.equal(named(conversationId, "", { HOME: home }), undefined, "outside a Host's terminal");
+
+  // It reports as agy starts and once more, while the conversation still ends so.
+  const run = async (send, steps = [], folder = "") => {
+    const slept = [];
+    await reportResumedTurn(conversationId, folder, environment, send, undefined, async (ms) => { slept.push(ms); steps.shift()?.(); });
+    return slept;
+  };
+  const sent = [];
+  const deliver = async (request) => { sent.push(request.report.turn_completed); };
+  assert.deepEqual(await run(deliver), [0, 5_000]);
+  assert.deepEqual(sent, [false, false]);
+  await run(deliver, [() => {}, () => keep(path.join(home, ".gemini"), ...note, asked("Go on"))]);
+  assert.equal(sent.length, 3, "a new turn began in between");
+  await run(deliver, [], path.join(root, "gone"));
+  assert.equal(sent.length, 3, "a conversation that can't be read");
+  // An older Host refuses such a report each time, and the launch goes on:
+  // the agent stays as agy shows it.
+  keep(path.join(home, ".gemini"), ...note);
+  let tries = 0;
+  assert.deepEqual(await run(async () => { tries += 1; throw new Error("Provider Host report was refused"); }), [0, 5_000]);
+  assert.equal(tries, 2);
 });
 
 test("a subagent, an unknown event or an unfenced terminal reports nothing", () => {

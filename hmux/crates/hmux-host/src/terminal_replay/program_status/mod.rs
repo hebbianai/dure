@@ -259,7 +259,6 @@ impl ProgramStatus {
     /// removed. A dialog the agent kept stays dated from its report; one that
     /// was removed is no longer open.
     pub(super) fn agent_started(&mut self, now: Instant) -> bool {
-        self.open_reviews.forget_turn();
         let removed = self.records.keep_for_starting_agent(now);
         // A dialog that closes here was an earlier command's, not one the
         // agent closed.
@@ -322,7 +321,7 @@ impl ProgramStatus {
     /// The agent exited and took its status along. Returns whether any
     /// record was removed.
     pub(super) fn clear(&mut self) -> bool {
-        self.open_reviews.forget_turn();
+        self.forget_turn();
         self.open_dialog = None;
         self.records.clear_all()
     }

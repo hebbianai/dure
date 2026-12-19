@@ -12,33 +12,64 @@
 //! That report has to name the turn (`turn_completion_id`). The adapter of a
 //! program with open reviews names only a turn it knows to ask for nothing:
 //! one that could not tell a plan from a note, or of a version that never
-//! looked, reports a plain end, which frees nothing. Where no named end comes, as
-//! from an agent whose hooks are not Dure's, the review holds the keys until
-//! the program reports something else.
+//! looked, reports a plain end, which frees nothing. Where no named end comes,
+//! as from an agent whose hooks are not Dure's, the review holds the keys
+//! until the program reports something else.
+//!
+//! A plan is open until the person's next message after its turn ended: that
+//! is the program's own rule, and the turn the message starts has a name of
+//! its own.
+//!
+//! The name is of no use once the program works again, the agent exits, or the
+//! person presses Enter, which may open another conversation.
+//!
+//! A program that resumes a conversation reports its review again while no
+//! hook runs. The launch then names the turn the conversation had ended with,
+//! without a completed turn, since none ran here. That frees only what the
+//! resume itself shows: once, before any input and before the provider's own
+//! first report. The launch may speak before the Host has seen the program it
+//! starts. It says nothing of the agent otherwise, and no reader of the Host's
+//! state hears of it.
 use super::report::RecordId;
 use super::{ProgramStatus, follow_blocked};
 use crate::local_protocol::{
-    AgentRuntimeAttention, AgentRuntimeStateProjection, ProgramStatusProjection, ProgramStatusState,
+    AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle,
+    AgentRuntimeStateProjection, ProgramStatusProjection, ProgramStatusState,
 };
-use crate::terminal_replay::{AgentStateReportObservation, TerminalReplay, TerminalReplayError};
+use crate::terminal_replay::{
+    AgentStateReportFold, AgentStateReportObservation, TerminalReplay, TerminalReplayError,
+};
 use std::time::Instant;
 
 /// Whether a program's status only says that it left a review open, from an
 /// adapter that knows the program.
 pub type OpenReviewCheck = fn(&ProgramStatusProjection) -> bool;
 
+/// A turn the provider named: it ended, and asks the person for nothing.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum NamedTurn {
+    /// The latest one here. Every review until the next turn is its own.
+    Ended,
+    /// The one a resumed conversation had ended with. Only the review the
+    /// resume shows is its own.
+    Resumed,
+}
+
 pub(super) struct OpenReviews {
     is_one: OpenReviewCheck,
-    /// Since the program last said it works, the provider's latest report
-    /// names a turn that ended and asks for nothing.
-    turn_asks_nothing: bool,
+    /// The turn that left the review the program shows, as far as the
+    /// provider has named it.
+    named: Option<NamedTurn>,
+    /// The review a resume shows was freed, so a later one is another.
+    resume_freed: bool,
 }
 
 impl Default for OpenReviews {
     fn default() -> Self {
         Self {
             is_one: |_| false,
-            turn_asks_nothing: false,
+            named: None,
+            resume_freed: false,
         }
     }
 }
@@ -52,16 +83,19 @@ impl OpenReviews {
         self.read(status)
     }
 
-    /// The program works, or another one runs: no report so far speaks of
-    /// the turn it is in.
+    /// No report so far speaks of what the program shows from now on.
     pub(super) fn forget_turn(&mut self) {
-        self.turn_asks_nothing = false;
+        self.named = None;
     }
 
     /// What `status` comes to, as far as the provider has said.
-    fn read(&self, status: ProgramStatusProjection) -> ProgramStatusProjection {
-        if !(self.turn_asks_nothing && (self.is_one)(&status)) {
+    fn read(&mut self, status: ProgramStatusProjection) -> ProgramStatusProjection {
+        let Some(turn) = self.named.filter(|_| (self.is_one)(&status)) else {
             return status;
+        };
+        if turn == NamedTurn::Resumed {
+            self.named = None;
+            self.resume_freed = true;
         }
         ProgramStatusProjection {
             state: ProgramStatusState::Done,
@@ -72,10 +106,15 @@ impl OpenReviews {
 }
 
 impl ProgramStatus {
-    /// Takes the provider's word on the turn. Returns whether that made a
-    /// review the program had reported the turn's end.
-    fn provider_reported(&mut self, turn_asks_nothing: bool, now: Instant) -> bool {
-        self.open_reviews.turn_asks_nothing = turn_asks_nothing;
+    /// Whatever the provider said of a turn is past.
+    pub(in crate::terminal_replay) fn forget_turn(&mut self) {
+        self.open_reviews.forget_turn();
+    }
+
+    /// Takes the turn the provider's report names, if any. Returns whether
+    /// that made a review the program had reported the turn's end.
+    fn hear_of_turn(&mut self, named: Option<NamedTurn>, now: Instant) -> bool {
+        self.open_reviews.named = named;
         let Some(root) = self.records.root() else {
             return false;
         };
@@ -104,14 +143,52 @@ impl TerminalReplay {
         report: &AgentStateReportObservation,
         now: Instant,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
-        let turn_asks_nothing =
+        let named =
             report.turn_completion_id.is_some() && report.attention == AgentRuntimeAttention::None;
-        if !self
-            .program_status
-            .provider_reported(turn_asks_nothing, now)
-        {
+        self.hear_of_turn(named.then_some(NamedTurn::Ended), now)
+    }
+
+    fn hear_of_turn(
+        &mut self,
+        named: Option<NamedTurn>,
+        now: Instant,
+    ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
+        if !self.program_status.hear_of_turn(named, now) {
             return Ok(None);
         }
         self.program_status_changed(true, now)
+    }
+
+    /// Takes a report that names the turn a resumed conversation had ended
+    /// with (`AgentStateReportObservation::names_resumed_turn`).
+    pub(in crate::terminal_replay) fn follow_resumed_turn(
+        &mut self,
+        report: &AgentStateReportObservation,
+        now: Instant,
+    ) -> Result<AgentStateReportFold, TerminalReplayError> {
+        if report.activity != AgentRuntimeActivity::Waiting
+            || report.attention != AgentRuntimeAttention::None
+            || report.background_work
+            || report.causality.is_some()
+        {
+            return Err(TerminalReplayError::InvalidAgentRuntimeState);
+        }
+        if self
+            .agent_runtime_state
+            .as_ref()
+            .is_some_and(|current| current.lifecycle == AgentRuntimeLifecycle::Exited)
+        {
+            return Ok(AgentStateReportFold::DroppedExited);
+        }
+        if self.provider_reported
+            || self.input_before_provider_report
+            || self.program_status.open_reviews.resume_freed
+        {
+            return Ok(AgentStateReportFold::NoOp);
+        }
+        Ok(match self.hear_of_turn(Some(NamedTurn::Resumed), now)? {
+            Some(projection) => AgentStateReportFold::Applied(Box::new(projection)),
+            None => AgentStateReportFold::NoOp,
+        })
     }
 }

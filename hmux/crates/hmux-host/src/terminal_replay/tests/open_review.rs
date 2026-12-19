@@ -12,6 +12,8 @@ use crate::local_protocol::{AgentInputReason, ProgramStatusState};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const PROVIDER: &str = "antigravity";
+/// What agy sends as it starts, before it reports anything.
+const PROBE: &[u8] = b"\x1b]7501;?\x07";
 const WORKING: &[u8] = b"\x1b]7501;state=working:app=antigravity\x07";
 /// "Approve plan".
 const REVIEW: &[u8] =
@@ -37,12 +39,29 @@ fn message() -> AgentPromptTarget {
     }
 }
 
-/// The Host of a running agent whose adapter knows its reviews, the program
-/// at work on a turn.
-fn started() -> TerminalReplay {
+/// The Host of an agent whose adapter knows its reviews, while its launch
+/// starts it: the Host has not seen the program yet.
+fn launching() -> TerminalReplay {
     let mut replay = replay_with_limits(TerminalReplayLimits::default());
-    replay.observe_direct_agent_launch();
+    replay
+        .observe_agent_identity(
+            AgentIdentityObservation::process_inspection(None)
+                .current_until(Instant::now() + Duration::from_secs(2)),
+        )
+        .unwrap();
     replay.recognize_open_reviews(|status| status.message.as_deref() == Some("Approve plan"));
+    replay
+        .observe_provider_conversation_identity(ProviderConversationIdentityObservation::new(
+            PROVIDER,
+            "conversation-1",
+            ProviderConversationIdentitySource::ProviderEvent,
+        ))
+        .unwrap();
+    replay
+}
+
+/// An inspection of the terminal's processes finds the agent.
+fn is_seen(replay: &mut TerminalReplay) {
     replay
         .observe_agent_runtime_state(AgentRuntimeObservation::new(
             AgentRuntimeLifecycle::Running,
@@ -51,13 +70,19 @@ fn started() -> TerminalReplay {
             AgentRuntimeStateSource::ProcessLifecycle,
         ))
         .unwrap();
+}
+
+/// The same once the Host has seen the program, which has said nothing yet.
+fn launched() -> TerminalReplay {
+    let mut replay = launching();
+    replay.ingest_output(PROBE).unwrap();
+    is_seen(&mut replay);
     replay
-        .observe_provider_conversation_identity(ProviderConversationIdentityObservation::new(
-            PROVIDER,
-            "conversation-1",
-            ProviderConversationIdentitySource::ProviderEvent,
-        ))
-        .unwrap();
+}
+
+/// The same with the program at work on a turn.
+fn started() -> TerminalReplay {
+    let mut replay = launched();
     replay.ingest_output(WORKING).unwrap();
     replay
 }
@@ -207,18 +232,12 @@ fn a_review_no_report_explains_holds_every_write() {
         .ingest_output(b"\x1b]7501;state=done:app=antigravity\x07")
         .unwrap();
     end_of_the_last_turn.ingest_output(WORKING).unwrap();
-    let mut end_of_the_agent_before = working();
-    reports_end(&mut end_of_the_agent_before, AgentRuntimeAttention::None);
-    end_of_the_agent_before
-        .program_status
-        .agent_started(Instant::now());
     for replay in [
         &mut never_reported,
         &mut end_lost,
         &mut unnamed_end,
         &mut unnamed_late_end,
         &mut end_before_a_queued_turn,
-        &mut end_of_the_agent_before,
         &mut end_of_the_last_turn,
     ] {
         replay.ingest_output(REVIEW).unwrap();
@@ -228,11 +247,21 @@ fn a_review_no_report_explains_holds_every_write() {
         assert_eq!(status.state, ProgramStatusState::Blocked);
         assert!(holds_guarded_writes(replay));
     }
+    // Nor of the next program, once the agent has exited.
+    let mut end_of_the_agent_before = working();
+    reports_end(&mut end_of_the_agent_before, AgentRuntimeAttention::None);
+    end_of_the_agent_before
+        .observe_agent_runtime_state(AgentRuntimeObservation::exited())
+        .unwrap();
+    end_of_the_agent_before.ingest_output(REVIEW).unwrap();
+    assert!(holds_guarded_writes(&end_of_the_agent_before));
     assert_eq!(shows(&mut never_reported), AT_A_DIALOG);
     assert_eq!(shows(&mut end_of_the_last_turn), AT_A_DIALOG);
 }
 
-/// Its other dialogs hold the keys after such a turn too.
+/// Its other dialogs hold the keys after such a turn too. A review it repeats
+/// before its next turn, as agy repeats a status once the conversation has a
+/// title, is still that turn's.
 #[test]
 fn a_dialog_the_same_program_reports_still_waits_for_the_person() {
     let mut replay = working();
@@ -241,9 +270,168 @@ fn a_dialog_the_same_program_reports_still_waits_for_the_person() {
         (DIALOG, AT_A_DIALOG),
         (REVIEW, AT_ITS_PROMPT),
         (DIALOG, AT_A_DIALOG),
+        (REVIEW, AT_ITS_PROMPT),
     ] {
         replay.ingest_output(status).unwrap();
         assert_eq!(shows(&mut replay), shown);
         assert_eq!(holds_guarded_writes(&replay), shown == AT_A_DIALOG);
+    }
+}
+
+/// The person's Enter may have opened another conversation.
+#[test]
+fn a_named_end_is_of_no_use_after_the_persons_next_enter() {
+    let mut replay = working();
+    reports_end(&mut replay, AgentRuntimeAttention::None);
+    settled(&mut replay);
+    enters(&mut replay);
+    replay.ingest_output(REVIEW).unwrap();
+    assert!(holds_guarded_writes(&replay));
+}
+
+fn enters(replay: &mut TerminalReplay) {
+    replay
+        .record_controller_submit(
+            super::super::agent_runtime::SubmitWrite::OrdinaryEnter,
+            super::super::agent_runtime::ProgramStatusRead::Settled,
+        )
+        .unwrap();
+}
+
+/// What the launch of a resumed conversation reports of its last turn.
+fn resumed_turn() -> AgentStateReportObservation {
+    AgentStateReportObservation {
+        turn_completion_id: Some("turn-before".into()),
+        ..state_report(
+            AgentRuntimeActivity::Waiting,
+            AgentRuntimeAttention::None,
+            false,
+        )
+    }
+}
+
+fn names_resumed_turn(replay: &mut TerminalReplay) {
+    replay.apply_agent_state_report(resumed_turn()).unwrap();
+}
+
+/// agy says "Approve plan" again as it loads a conversation whose last turn
+/// left an artifact (#2652), half a second after it starts. No hook runs.
+#[test]
+fn a_resumed_note_is_free() {
+    type Step = fn(&mut TerminalReplay);
+    let starts: Step = |replay| drop(replay.ingest_output(PROBE).unwrap());
+    let review: Step = |replay| drop(replay.ingest_output(REVIEW).unwrap());
+    let works: Step = |replay| drop(replay.ingest_output(WORKING).unwrap());
+    for steps in [
+        vec![starts, is_seen as Step, names_resumed_turn, review],
+        vec![starts, is_seen, review, names_resumed_turn],
+        // The launch speaks before its program runs, and the Host sees that
+        // program only at its next inspection.
+        vec![names_resumed_turn, starts, is_seen, review],
+        vec![names_resumed_turn, starts, review, is_seen],
+        vec![starts, review, names_resumed_turn, is_seen],
+        // One that works while it loads, and the launch's second report.
+        vec![
+            names_resumed_turn,
+            starts,
+            is_seen,
+            works,
+            review,
+            names_resumed_turn,
+        ],
+    ] {
+        let mut replay = launching();
+        for step in steps {
+            step(&mut replay);
+        }
+        let state = settled(&mut replay);
+        assert_eq!((state.attention, state.input_reason), AT_ITS_PROMPT);
+        assert!(!holds_guarded_writes(&replay));
+        // In all else it is a resumed agent like one that only says `idle`:
+        // agents' messages wait for its own first report.
+        let mut idle = launched();
+        idle.ingest_output(b"\x1b]7501;state=idle:app=antigravity\x07")
+            .unwrap();
+        settled(&mut idle);
+        assert_eq!(
+            replay.agent_prompt_admission(&message()),
+            idle.agent_prompt_admission(&message())
+        );
+        assert_eq!(
+            replay.is_semantically_quiescent(),
+            idle.is_semantically_quiescent()
+        );
+        // Nobody who waits for a finished turn hears of one, and nobody
+        // hears the turn's name.
+        assert_eq!(state.turn_completed_count, 0);
+        let served = serde_json::to_string(&state).unwrap();
+        assert!(!served.contains("turn-before"), "{served}");
+    }
+}
+
+#[test]
+fn a_resumed_open_plan_stays_blocked() {
+    let mut replay = launched();
+    replay.ingest_output(REVIEW).unwrap();
+    assert!(holds_guarded_writes(&replay));
+    assert_eq!(shows(&mut replay), AT_A_DIALOG);
+}
+
+/// Its word is on what the resume itself shows: once, before any input and
+/// before the agent's own hooks say anything.
+#[test]
+fn a_resumed_turn_speaks_for_nothing_later() {
+    let mut a_later_review = launched();
+    names_resumed_turn(&mut a_later_review);
+    a_later_review.ingest_output(REVIEW).unwrap();
+    assert!(!holds_guarded_writes(&a_later_review));
+    a_later_review.ingest_output(DIALOG).unwrap();
+
+    let mut after_input = launched();
+    names_resumed_turn(&mut after_input);
+    after_input.record_controller_input();
+
+    let mut after_an_enter = launched();
+    enters(&mut after_an_enter);
+
+    let mut after_a_turn = launched();
+    reports_work(&mut after_a_turn);
+
+    for replay in [
+        &mut a_later_review,
+        &mut after_input,
+        &mut after_an_enter,
+        &mut after_a_turn,
+    ] {
+        replay.ingest_output(REVIEW).unwrap();
+        assert!(holds_guarded_writes(replay));
+        names_resumed_turn(replay);
+        assert!(holds_guarded_writes(replay));
+    }
+}
+
+/// It says nothing of what the agent does now, so a wake still waits for the
+/// agent's own first report.
+#[test]
+fn a_resumed_turn_is_no_report_of_the_agent() {
+    let mut replay = launched();
+    let before = replay.agent_runtime_state().cloned();
+    names_resumed_turn(&mut replay);
+    assert_eq!(replay.agent_runtime_state().cloned(), before);
+    assert!(!replay.provider_reported);
+    for contradictory in [
+        AgentStateReportObservation {
+            activity: AgentRuntimeActivity::Working,
+            ..resumed_turn()
+        },
+        AgentStateReportObservation {
+            attention: AgentRuntimeAttention::ApprovalRequired,
+            ..resumed_turn()
+        },
+    ] {
+        assert!(matches!(
+            replay.apply_agent_state_report(contradictory),
+            Err(TerminalReplayError::InvalidAgentRuntimeState)
+        ));
     }
 }

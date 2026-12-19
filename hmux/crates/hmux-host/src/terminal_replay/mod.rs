@@ -1761,8 +1761,8 @@ impl TerminalReplay {
         if !self.agent_state_report_observation_matches(report.expected_observation.as_ref()) {
             return Ok(AgentStateReportFold::NoOp);
         }
-        if report.turn_completion_id.is_some() && !report.turn_completed {
-            return Err(TerminalReplayError::InvalidAgentRuntimeState);
+        if report.names_resumed_turn() {
+            return self.follow_resumed_turn(&report, now);
         }
         self.provider_reported_past_first_run_prompt();
         if (report.attention != AgentRuntimeAttention::None
@@ -2237,9 +2237,6 @@ impl TerminalReplay {
                     .flatten(),
                 false,
             ));
-        }
-        if report.turn_completion_id.is_some() && !report.turn_completed {
-            return Err(TerminalReplayError::InvalidAgentRuntimeState);
         }
         if report
             .turn_completion_id

@@ -1,8 +1,9 @@
-import { reportManagedHook } from "./managed-hook-report.mjs";
+import { reportManagedHook, sendManagedReport } from "./managed-hook-report.mjs";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
-import { basename, isAbsolute } from "node:path";
+import os from "node:os";
+import { basename, isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const runtime = "__DURE_HMUX_RUNTIME_EXECUTABLE__";
@@ -65,13 +66,16 @@ const mayWriteArtifact = (call, folder) => call?.name !== "read_file" && JSON.st
  * A turn starts with the person's own step: a message, or the review they
  * sent. One sent while the agent still worked is in the middle of its turn,
  * so a turn starts only where the one before had ended. "nothing" takes the
- * whole turn, an artifact, and each one's own word: anything missed could be
- * a plan the person has not seen. */
+ * whole turn up to the model's last word, an artifact, and each one's own
+ * word: anything missed could be a plan the person has not seen.
+ *
+ * A plan is open until the person's next message after its turn ended, as agy
+ * has it: after a plain question about an open plan it reports `done`. */
 function askedOfArtifacts({ transcriptPath, artifactDirectoryPath }) {
   const folder = typeof artifactDirectoryPath === "string" ? basename(artifactDirectoryPath) : "";
   const lines = lastLines(transcriptPath);
   let wrote = false;
-  let known = folder !== "";
+  let known = folder !== "" && endsTurn(stepOn(lines[0]));
   let spoken = false;
   for (const [index, line] of lines.entries()) {
     const step = stepOn(line);
@@ -112,6 +116,17 @@ function endOfTurn(input, note) {
   };
 }
 
+/** The Host's session this process runs in, or undefined outside one. */
+function sessionFence(environment) {
+  const fence = Object.fromEntries(fenceKeys.map((key) => [key, environment[`HMUX_${key.toUpperCase()}`]]));
+  return fenceKeys.every((key) => typeof fence[key] === "string" && fence[key]) ? fence : undefined;
+}
+
+const stateReport = (fence, report) => ({
+  schema: "hmux-managed-agent-state-report-v1", schemaVersion: 1, expectedFence: fence,
+  report: { request_id: randomUUID(), identity_only: false, ...report },
+});
+
 /** What an agy hook event says about the agent's turn. agy (1.5.30) sends
  * every event `conversationId` and, for a subagent, the `rootConversationId`
  * of the conversation that started it. `Stop` ends the execution loop with a
@@ -122,8 +137,8 @@ function endOfTurn(input, note) {
  * can read a quota stop from agy itself. A turn that asks for an artifact's
  * approval waits for it, until the agent's next turn. */
 export function normalizeAntigravityReport(input, environment, note = (line) => process.stderr.write(`${line}\n`)) {
-  const fence = Object.fromEntries(fenceKeys.map((key) => [key, environment[`HMUX_${key.toUpperCase()}`]]));
-  if (fenceKeys.some((key) => typeof fence[key] !== "string" || !fence[key])) return;
+  const fence = sessionFence(environment);
+  if (!fence) return;
   if (!input || typeof input.conversationId !== "string" || !conversationIdPattern.test(input.conversationId)) return;
   // A subagent runs in the same terminal; only the root conversation is the agent's.
   if (input.rootConversationId !== undefined && input.rootConversationId !== input.conversationId) return;
@@ -142,13 +157,50 @@ export function normalizeAntigravityReport(input, environment, note = (line) => 
     default:
       return;
   }
-  return {
-    schema: "hmux-managed-agent-state-report-v1", schemaVersion: 1, expectedFence: fence,
-    report: {
-      request_id: randomUUID(), identity_only: false, ...outcome,
-      conversation_identity: { provider_id: "antigravity", conversation_id: input.conversationId },
-    },
-  };
+  return stateReport(fence, {
+    ...outcome, conversation_identity: { provider_id: "antigravity", conversation_id: input.conversationId },
+  });
+}
+
+/** What a launch that resumes `conversationId` reports of the turn the
+ * conversation had ended with, or undefined; throws when that can't be read.
+ * agy (1.6.1) says "Approve plan" again as it loads a conversation whose last
+ * turn wrote an artifact, half a second after it starts, and fires no hook
+ * until the next turn. So the launch names that turn, by the same rule, when
+ * it asked for nothing. No turn completed in this session, and the report
+ * says so: nobody waiting for one wakes. `folder` is the one the launcher has
+ * agy use, or empty for its own. */
+export function resumedTurnReport(conversationId, folder, environment) {
+  const fence = sessionFence(environment);
+  if (!fence || !conversationIdPattern.test(conversationId ?? "")) return;
+  const home = folder || join(environment.HOME || os.homedir(), ".gemini");
+  const artifactDirectoryPath = join(home, "antigravity-cli", "brain", conversationId);
+  const transcriptPath = join(artifactDirectoryPath, ".system_generated", "logs", "transcript_full.jsonl");
+  if (askedOfArtifacts({ transcriptPath, artifactDirectoryPath }) !== "nothing") return;
+  return stateReport(fence, { activity: "waiting", attention: "none", turn_completed: false, turn_completion_id: randomUUID() });
+}
+
+/** When a resuming launch reports: as agy starts, and once more when a long
+ * conversation has had time to load, since a status agy sends meanwhile may
+ * have the Host forget the first. The Host takes one, and only before any
+ * input and before agy's own hooks. */
+const RESUMED_TURN_WAITS_MS = Object.freeze([0, 5_000]);
+
+/** Report the resumed turn, until it is past. Whatever fails, a conversation
+ * that can't be read or a Host that refuses the report, leaves the agent as
+ * agy shows it. */
+export async function reportResumedTurn(conversationId, folder, environment,
+  send = (report) => sendManagedReport(runtime, report), waits = RESUMED_TURN_WAITS_MS, sleep = wait) {
+  for (const ms of waits) {
+    await sleep(ms);
+    try {
+      const report = resumedTurnReport(conversationId, folder, environment);
+      if (!report) return;
+      await send(report);
+    } catch {
+      // Its launcher discards what this process prints.
+    }
+  }
 }
 
 /** The orchestration commands Dure's launcher selected for this launch
@@ -215,10 +267,12 @@ export async function enrollAntigravitySession(input, environment, run = runLife
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href) {
-  if (process.argv[2] === "--enroll-launch") {
+  if (process.argv[2] === "--launched") {
     // Ctrl-C while agy starts is for agy: the inbox still opens. agy's exit
     // still ends this process (hang-up), and the attempts are bounded.
     process.on("SIGINT", () => {});
+    const [conversationId, folder] = process.argv.slice(3);
+    const resumed = reportResumedTurn(conversationId, folder, process.env);
     // From the launcher, beside agy: no hook input, and none of the
     // lifecycle's output, which carries the Session's capabilities. Run by
     // hand, it says in one line when the inbox did not open.
@@ -228,6 +282,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process
       process.stderr.write("Dure Antigravity launch: this session's inbox did not open.\n");
       process.exitCode = 1;
     }
+    await resumed;
   } else {
     await reportManagedHook(runtime, normalizeAntigravityReport, "Antigravity", enrollAntigravitySession);
   }
