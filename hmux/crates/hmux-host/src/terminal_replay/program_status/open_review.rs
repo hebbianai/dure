@@ -9,9 +9,10 @@
 //! the turn ended and asks for nothing. Then the review is that turn's end,
 //! and the program's record says `done`, for every reader of it.
 //!
-//! That report has to name the turn (`turn_completion_id`). An adapter that
-//! could not tell a plan from a note, or of a version that never looked,
-//! reports a plain end, which frees nothing. Where no named end comes, as
+//! That report has to name the turn (`turn_completion_id`). The adapter of a
+//! program with open reviews names only a turn it knows to ask for nothing:
+//! one that could not tell a plan from a note, or of a version that never
+//! looked, reports a plain end, which frees nothing. Where no named end comes, as
 //! from an agent whose hooks are not Dure's, the review holds the keys until
 //! the program reports something else.
 use super::report::RecordId;
@@ -28,7 +29,7 @@ pub type OpenReviewCheck = fn(&ProgramStatusProjection) -> bool;
 
 pub(super) struct OpenReviews {
     is_one: OpenReviewCheck,
-    /// Since the program last began to work, the provider's latest report
+    /// Since the program last said it works, the provider's latest report
     /// names a turn that ended and asks for nothing.
     turn_asks_nothing: bool,
 }
@@ -43,8 +44,22 @@ impl Default for OpenReviews {
 }
 
 impl OpenReviews {
+    /// What the program's own `status` comes to as it is reported.
+    pub(super) fn reported(&mut self, status: ProgramStatusProjection) -> ProgramStatusProjection {
+        if status.state == ProgramStatusState::Working {
+            self.forget_turn();
+        }
+        self.read(status)
+    }
+
+    /// The program works, or another one runs: no report so far speaks of
+    /// the turn it is in.
+    pub(super) fn forget_turn(&mut self) {
+        self.turn_asks_nothing = false;
+    }
+
     /// What `status` comes to, as far as the provider has said.
-    pub(super) fn read(&self, status: ProgramStatusProjection) -> ProgramStatusProjection {
+    fn read(&self, status: ProgramStatusProjection) -> ProgramStatusProjection {
         if !(self.turn_asks_nothing && (self.is_one)(&status)) {
             return status;
         }
@@ -53,11 +68,6 @@ impl OpenReviews {
             blocked_kind: None,
             ..status
         }
-    }
-
-    /// The program began to work: no report so far speaks of that turn.
-    pub(super) fn turn_began(&mut self) {
-        self.turn_asks_nothing = false;
     }
 }
 

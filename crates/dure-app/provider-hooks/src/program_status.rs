@@ -8,9 +8,9 @@
 //!
 //! agy does (1.6.1). When a turn that wrote an artifact ends, it reports
 //! `blocked` with kind `permission` and "Approve plan" until the next message,
-//! though its prompt is up and takes that message (#2652). It never says so
-//! while a dialog of its own holds the keys: a tool's approval, a question, a
-//! sign-in and a folder to trust all come first and have words of their own.
+//! though its prompt is up and takes that message (#2652). The dialogs it
+//! reports, a tool's approval, a question, a sign-in and a folder to trust,
+//! come first and have words of their own.
 //!
 //! The words are the same for a plan that waits for the person's approval and
 //! for a note they may look at. agy's hook adapter reads which it was

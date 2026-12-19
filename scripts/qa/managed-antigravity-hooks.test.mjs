@@ -34,7 +34,7 @@ const emptyTranscript = transcript("empty");
 // The fields agy (1.5.30) gives every hook event, then the event's own.
 const event = (hookEventName, fields = {}) => ({ conversationId, rootConversationId: conversationId,
   workspacePaths: ["/fixture/project"], cwd: "/fixture/project", modelName: "gemini-4-neon",
-  transcriptPath: emptyTranscript,
+  transcriptPath: emptyTranscript, artifactDirectoryPath: `/fixture/brain/${conversationId}`,
   lastUserInput: "fixture prompt", hookEventName, ...fields });
 const resources = fileURLToPath(new URL("../../crates/dure-app/resources/", import.meta.url));
 const cliScriptPath = fileURLToPath(new URL("../../cli/dure.mjs", import.meta.url));
@@ -787,8 +787,9 @@ const asked = (text) => ({ source: "USER_EXPLICIT", type: "USER_INPUT", status: 
   content: `<USER_REQUEST>\n${text}\n</USER_REQUEST>` });
 const wrote = (RequestFeedback, name = "write_file") => ({ source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE",
   tool_calls: [{ name, args: { ArtifactMetadata: { RequestFeedback, Summary: "A fixture", UserFacing: true }, Content: "# Fixture" } }] });
-const edited = { source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE",
-  tool_calls: [{ name: "write_file", args: { Content: "fixture", Overwrite: true, Path: "/fixture/project/hello.txt" } }] };
+const called = (name, args) => ({ source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [{ name, args }] });
+const edited = called("write_file", { Content: "fixture", Overwrite: true, Path: "/fixture/project/hello.txt" });
+const planFile = `/fixture/brain/${conversationId}/implementation_plan.md`;
 const created = { source: "MODEL", type: "GENERIC", status: "DONE", content: "Created file." };
 const answered = { source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", content: "Done." };
 const ended = (transcriptPath, note, fields = {}) => normalizeAntigravityReport(event("Stop",
@@ -813,17 +814,32 @@ test("a turn that asks for an artifact's approval ends waiting for it, and only 
     // The review the person sends is a turn of its own, and so is a reply.
     ["an approved plan", "none", false, ...plan, asked("[Approved] implementation_plan.md"), edited, created, answered],
     ["a note after a plan's turn", "none", true, ...plan, ...note],
+    ["a note beside other work", "none", true, asked("Both"), edited, created, called("read_file", { Path: planFile }), created,
+      wrote(false), created, answered],
     ["no artifact", "none", false, asked("Hello"), answered],
     // What the turn wrote is not known whole, so it may have been a plan.
     ["an artifact without its word", "none", false, asked("Write a note"), wrote(false), wrote(undefined), answered],
     ["a step that can't be read", "none", false, asked("Write a note"), '{"type":"PLANNER_RESP', wrote(false), answered],
     ["a turn without its start", "none", false, wrote(false), created, answered],
+    // agy takes a file in its artifact folder for an artifact, whatever the call says of it.
+    ["a plan edited without its word, and a note", "none", false, ...plan, asked("Change it, and write a note"),
+      called("edit_file", { Path: planFile, Target: "a", Replacement: "b" }), created, wrote(false), created, answered],
+    ["a plan written without its word, and a note", "none", false, asked("Both"),
+      called("write_file", { Path: planFile, Content: "# Plan" }), created, wrote(false), created, answered],
+    ["a plan a command wrote, and a note", "none", false, asked("Both"),
+      called("run_command", { CommandLine: `cp draft.md ~/brain/${conversationId}/plan.md` }), created, wrote(false), created, answered],
+    // A message sent while the agent works does not start a turn.
+    ["a plan, a message in its turn, and a note", "none", false, asked("Plan it"), wrote(true), created,
+      asked("And a note"), wrote(false), created, answered],
+    ["a note, a message in its turn, and a note", "none", true, asked("Write a note"), wrote(false), created,
+      asked("And another"), wrote(false), created, answered],
   ]) {
     assert.deepEqual(left(ended(transcript(name, ...steps), assert.fail)), [attention, named], name);
   }
   // Each end has a name of its own: the Host drops one it has seen.
   const file = transcript("the same note", ...note);
   assert.notEqual(ended(file, assert.fail).turn_completion_id, ended(file, assert.fail).turn_completion_id);
+  assert.deepEqual(left(ended(file, assert.fail, { artifactDirectoryPath: undefined })), ["none", false]);
   // The Host takes a name only with a completed turn.
   assert.equal(ended(file, assert.fail, { terminationReason: "USER_CANCELED" }).turn_completion_id, undefined);
   // However the turn that asked was cut short, and an error stays one.
@@ -833,7 +849,7 @@ test("a turn that asks for an artifact's approval ends waiting for it, and only 
 });
 
 test("a long transcript is read from its end", () => {
-  const long = asked("x".repeat(2 * 1024 * 1024));
+  const long = asked("x".repeat(17 * 1024 * 1024));
   assert.deepEqual(left(ended(transcript("long", long, answered, asked("Plan it"), wrote(true), created, answered), assert.fail)),
     ["approval_required", false]);
   // The plan is out of reach: the end names no turn, so the Host frees nothing.

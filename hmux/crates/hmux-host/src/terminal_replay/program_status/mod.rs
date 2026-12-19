@@ -68,7 +68,7 @@ use crate::local_protocol::{
 pub use open_review::OpenReviewCheck;
 use open_review::OpenReviews;
 use records::ProgramStatusRecords;
-use report::ProgramStatusCommand;
+use report::{ProgramStatusCommand, RecordId};
 use std::time::Instant;
 
 const PROGRAM_STATUS: usize = 0;
@@ -191,11 +191,13 @@ impl ProgramStatus {
                     }
                     Some(ProgramStatusCommand::Query) | None => {}
                     Some(ProgramStatusCommand::Report { id, record }) => {
-                        let worked = records.root_state() == Some(ProgramStatusState::Working);
-                        let report = records.report(id, open_reviews.read(record));
-                        if !worked && records.root_state() == Some(ProgramStatusState::Working) {
-                            open_reviews.turn_began();
-                        }
+                        // Only the root record speaks of the agent's turn.
+                        let record = if id == RecordId::root() {
+                            open_reviews.reported(record)
+                        } else {
+                            record
+                        };
+                        let report = records.report(id, record);
                         changed(records, report);
                     }
                     Some(ProgramStatusCommand::Clear { id }) => {
@@ -257,6 +259,7 @@ impl ProgramStatus {
     /// removed. A dialog the agent kept stays dated from its report; one that
     /// was removed is no longer open.
     pub(super) fn agent_started(&mut self, now: Instant) -> bool {
+        self.open_reviews.forget_turn();
         let removed = self.records.keep_for_starting_agent(now);
         // A dialog that closes here was an earlier command's, not one the
         // agent closed.
@@ -319,6 +322,7 @@ impl ProgramStatus {
     /// The agent exited and took its status along. Returns whether any
     /// record was removed.
     pub(super) fn clear(&mut self) -> bool {
+        self.open_reviews.forget_turn();
         self.open_dialog = None;
         self.records.clear_all()
     }

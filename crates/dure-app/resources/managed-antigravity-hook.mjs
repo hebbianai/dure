@@ -2,7 +2,7 @@ import { reportManagedHook } from "./managed-hook-report.mjs";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
-import { isAbsolute } from "node:path";
+import { basename, isAbsolute } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const runtime = "__DURE_HMUX_RUNTIME_EXECUTABLE__";
@@ -19,11 +19,12 @@ function terminationName(reason) {
   return typeof reason === "string" && /^[A-Z][A-Z\d_]{0,63}$/u.test(reason) ? reason : `not a name (${typeof reason})`;
 }
 
-/** How much of a transcript's end is read: far more than the steps between
- * an artifact and the end of its turn. */
-const TRANSCRIPT_TAIL_BYTES = 1024 * 1024;
+/** How much of a transcript's end is read: a turn with much tool output fits. */
+const TRANSCRIPT_TAIL_BYTES = 16 * 1024 * 1024;
 
-function transcriptTail(transcriptPath) {
+/** The lines at a transcript's end, the last first, one step on each. Where
+ * the tail starts in the middle of the file, an empty one stands for the rest. */
+function lastLines(transcriptPath) {
   if (!isAbsolute(transcriptPath)) throw new TypeError("the transcript's path is not absolute");
   const file = fs.openSync(transcriptPath, "r");
   try {
@@ -31,40 +32,61 @@ function transcriptTail(transcriptPath) {
     if (!stat.isFile()) throw new TypeError("the transcript is not a file");
     const tail = Buffer.alloc(Math.min(stat.size, TRANSCRIPT_TAIL_BYTES));
     const length = fs.readSync(file, tail, 0, tail.length, stat.size - tail.length);
-    return tail.subarray(0, length).toString("utf8");
+    const lines = tail.subarray(0, length).toString("utf8").split("\n").filter(Boolean).reverse();
+    return tail.length < stat.size ? [...lines, ""] : lines;
   } finally {
     fs.closeSync(file);
   }
 }
 
+/** The step on a line, or undefined for one that was cut or is still being
+ * written. */
+function stepOn(line) {
+  try {
+    return JSON.parse(line) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The model's last word of a turn: an answer that calls no tool. */
+const endsTurn = (step) => step?.type === "PLANNER_RESPONSE" && !step.tool_calls?.length;
+
+/** Whether a call may have written an artifact without saying what it asks:
+ * it names the conversation's artifact folder, and agy counts by the path. */
+const mayWriteArtifact = (call, folder) => call?.name !== "read_file" && JSON.stringify(call?.args ?? {}).includes(folder);
+
 /** What the turn that ends now asks of the person for the artifacts it wrote:
  * "approval" of one, "nothing" for any, or undefined when that is not known.
  * agy (1.6.1) tells the terminal "Approve plan" after every turn that wrote
  * an artifact, a note to keep as much as a plan (#2652). Only the tool calls
- * say which it was, with `RequestFeedback`. The transcript has one step on
- * each line, and a turn starts with the person's own step: a message, or the
- * review they sent. "nothing" takes the whole turn, with an artifact and
- * each one's own word: anything missed could be a plan. */
-function askedOfArtifacts(transcriptPath) {
+ * say which it was, with `RequestFeedback`.
+ *
+ * A turn starts with the person's own step: a message, or the review they
+ * sent. One sent while the agent still worked is in the middle of its turn,
+ * so a turn starts only where the one before had ended. "nothing" takes the
+ * whole turn, an artifact, and each one's own word: anything missed could be
+ * a plan the person has not seen. */
+function askedOfArtifacts({ transcriptPath, artifactDirectoryPath }) {
+  const folder = typeof artifactDirectoryPath === "string" ? basename(artifactDirectoryPath) : "";
+  const lines = lastLines(transcriptPath);
   let wrote = false;
-  let unknown = false;
-  for (const line of transcriptTail(transcriptPath).split("\n").reverse()) {
-    if (line === "") continue;
-    let step;
-    try {
-      step = JSON.parse(line);
-    } catch {
-      // Cut by the tail's start, or still being written.
-      unknown = true;
+  let known = folder !== "";
+  let spoken = false;
+  for (const [index, line] of lines.entries()) {
+    const step = stepOn(line);
+    if (step?.type === "USER_INPUT") {
+      spoken = true;
+      if (index + 1 === lines.length || endsTurn(stepOn(lines[index + 1]))) return wrote && known ? "nothing" : undefined;
       continue;
     }
-    if (step?.type === "USER_INPUT") return wrote && !unknown ? "nothing" : undefined;
+    if (!step) known = false;
     for (const call of step?.tool_calls ?? []) {
-      const artifact = call?.args?.ArtifactMetadata;
-      if (!artifact) continue;
-      if (artifact.RequestFeedback === true) return "approval";
-      wrote = true;
-      unknown ||= artifact.RequestFeedback !== false;
+      const asks = call?.args?.ArtifactMetadata?.RequestFeedback;
+      // Before a message in the middle of the turn, a plan may be answered.
+      if (asks === true) return spoken ? undefined : "approval";
+      if (asks === false) wrote = true;
+      else if (call?.args?.ArtifactMetadata || mayWriteArtifact(call, folder)) known = false;
     }
   }
   return undefined;
@@ -79,7 +101,7 @@ function endOfTurn(input, note) {
   if (input.terminationReason === "ERROR") return { attention: "error", turn_completed: completed };
   let asked;
   try {
-    asked = askedOfArtifacts(input.transcriptPath);
+    asked = askedOfArtifacts(input);
   } catch (error) {
     note(`Dure Antigravity lifecycle: the turn's transcript could not be read (${error?.code ?? error?.name})`);
   }

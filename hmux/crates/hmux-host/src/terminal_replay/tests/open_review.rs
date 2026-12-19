@@ -196,18 +196,29 @@ fn a_review_no_report_explains_holds_every_write() {
         .unwrap();
     unnamed_late_end.ingest_output(REVIEW).unwrap();
     unnamed_late_end.apply_agent_state_report(unnamed).unwrap();
-    // The last turn's end says nothing of the turn the program began since.
+    // The last turn's end says nothing of the turn the program is in since,
+    // also when it goes from one to the next without another status.
+    let mut end_before_a_queued_turn = working();
+    reports_end(&mut end_before_a_queued_turn, AgentRuntimeAttention::None);
+    end_before_a_queued_turn.ingest_output(WORKING).unwrap();
     let mut end_of_the_last_turn = working();
     reports_end(&mut end_of_the_last_turn, AgentRuntimeAttention::None);
     end_of_the_last_turn
         .ingest_output(b"\x1b]7501;state=done:app=antigravity\x07")
         .unwrap();
     end_of_the_last_turn.ingest_output(WORKING).unwrap();
+    let mut end_of_the_agent_before = working();
+    reports_end(&mut end_of_the_agent_before, AgentRuntimeAttention::None);
+    end_of_the_agent_before
+        .program_status
+        .agent_started(Instant::now());
     for replay in [
         &mut never_reported,
         &mut end_lost,
         &mut unnamed_end,
         &mut unnamed_late_end,
+        &mut end_before_a_queued_turn,
+        &mut end_of_the_agent_before,
         &mut end_of_the_last_turn,
     ] {
         replay.ingest_output(REVIEW).unwrap();
