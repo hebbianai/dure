@@ -218,6 +218,23 @@ The label goes away when the pull request closes. In [a few
 cases](ci-switches.md#the-label-for-urgent-pull-requests), such
 as a fork or a conflict, a maintainer does both by hand.
 
+Put an urgent fix next in line in the merge queue, or any other pull request that
+can't wait:
+
+```sh
+node scripts/enqueue-pull-request.mjs <number> --next
+```
+
+It goes in front of the entries that wait and behind those being checked, so its
+own checks start when the first of these is done, less than half an hour later as
+a rule. Place several one after another; the last one then stands first.
+
+**Don't let it jump to the front of the queue.** GitHub then starts the checks of
+every entry again that was being checked. Taking out an entry that is being
+checked does the same to those behind it, so do it only when that entry must not
+reach `main`. A release is made from a commit on `main`, so nothing has to be
+held back for one.
+
 ## Dependabot pull requests
 
 Dependabot pull requests skip the Windows desktop installer when they open or

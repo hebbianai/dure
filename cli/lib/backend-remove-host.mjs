@@ -117,7 +117,7 @@ if [ -n "\${XDG_DATA_HOME:-}" ]; then
   if present "$XDG_DATA_HOME" && ! folder "$XDG_DATA_HOME"; then
     unread '$XDG_DATA_HOME'
   elif present "$XDG_DATA_HOME/io.hebbian.ade"; then
-    echo 'app=$XDG_DATA_HOME/io.hebbian.ade'
+    printf 'app=%s/io.hebbian.ade\\n' "$XDG_DATA_HOME"
   fi
 fi
 mentions() {
@@ -191,16 +191,19 @@ export function parseInstalledReleases(stdout) {
     // The first releases with a list didn't say these yet.
     if (!listed.leftovers || listed.releases.some(({ changed }) => typeof changed !== "boolean")) return null;
     const leftovers = listed.leftovers.map(listedRelease);
+    // Set aside by a cleanup, but whole. The releases before it was done so
+    // didn't list any.
+    const whole = [...releases, ...(listed.waiting ?? []).map(listedRelease)];
     const goes = ({ stays }) => stays === null;
     return {
-      releases: releases.filter(goes).map(({ name, bytes, uses }) => ({
+      releases: whole.filter(goes).map(({ name, bytes, uses }) => ({
         name,
         bytes,
         /** How many programs run from it now; one that still does then keeps it. */
         processes: uses.find(({ use }) => use === "process")?.by.length ?? 0,
       })),
       leftovers: leftovers.filter(goes).map(({ name, bytes }) => ({ name, bytes })),
-      keptReleases: [...releases, ...leftovers]
+      keptReleases: [...whole, ...leftovers]
         .filter((release) => !goes(release))
         .map(({ name, bytes, stays }) => ({ name, bytes, ...stays })),
       unknownReleases: listed.unrecognized.map((name) => hostText(String(name))),

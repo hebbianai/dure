@@ -77,7 +77,7 @@ export const BACKEND_COMMANDS = Object.freeze({
       name: "releases",
       usage: ["dure backend releases [prune [--yes]] [--json]"],
       summary: [
-        "List the Dure releases installed on this Linux computer and why each",
+        "List the Dure releases installed on this computer and why each",
         "stays; prune --yes moves approved integrations to this release, then",
         "removes the unused ones",
       ],

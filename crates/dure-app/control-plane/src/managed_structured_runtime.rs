@@ -525,7 +525,17 @@ where
             .ok_or_else(invalid)?;
         let workspace = target_workspace.unwrap_or(&workspace);
         workspace.validate().map_err(|_| invalid())?;
-        let cwd = exact_directory(Path::new(&workspace.root_path))?;
+        // A stop goes by the recorded process: a folder that is gone since
+        // doesn't keep it running. Only a launch needs the folder (#2639).
+        let cwd = match exact_directory(Path::new(&workspace.root_path)) {
+            Err(_)
+                if mode == ManagedLaunchMode::RecoverExistingForStop
+                    && !Path::new(&workspace.root_path).exists() =>
+            {
+                PathBuf::from(&workspace.root_path)
+            }
+            cwd => cwd?,
+        };
         if target_workspace.is_some() && cwd.to_str() != Some(workspace.root_path.as_str()) {
             return Err(conflict());
         }
@@ -562,6 +572,7 @@ where
             return Err(conflict());
         }
         let files = runtime_files(&self.configuration, &binding)?;
+        let mut started = true;
         let (created, prepared_credential) = match mode {
             ManagedLaunchMode::Ensure | ManagedLaunchMode::TransitionEnsure => {
                 let prepared = match prepared_credential {
@@ -598,6 +609,7 @@ where
                         {
                             return Err(source_busy());
                         }
+                        started = false;
                         let prepared = match prepared_credential {
                             Some(prepared) => prepared.clone(),
                             None => {
@@ -738,6 +750,9 @@ where
             bridge: Arc::clone(&bridge),
         });
         drop(active);
+        if started {
+            Arc::clone(&bridge).provider_started();
+        }
         self.watch_connection(Arc::clone(&slot), binding.clone(), bridge, handler);
         Ok(ManagedLaunchOutcome::Ready(Box::new(binding)))
     }

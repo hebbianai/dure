@@ -91,6 +91,7 @@ export interface ViewportFrameRecordOptions {
 	readonly activeBuffer?: BufferId;
 	readonly hasMoreBefore?: boolean;
 	readonly hasMoreAfter?: boolean;
+	readonly contentReduced?: boolean;
 	readonly followTail?: boolean;
 	/** Explicit undefined models an unknown distance; omission keeps the default. */
 	readonly rowsFromTail?: bigint;
@@ -227,6 +228,7 @@ export function viewportFrameRecord(
 				followTail,
 				hasMoreBefore: options.hasMoreBefore ?? false,
 				hasMoreAfter: options.hasMoreAfter ?? false,
+				contentReduced: options.contentReduced ?? false,
 				appliedIntentSeq: options.appliedIntentSeq ?? 0n,
 				anchorStatus: followTail
 					? ViewportAnchorStatus.FOLLOW_TAIL

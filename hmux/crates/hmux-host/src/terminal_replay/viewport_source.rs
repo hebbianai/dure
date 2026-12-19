@@ -96,6 +96,8 @@ pub(super) trait ViewportSource: Send {
 pub(super) struct BoundedViewportRows {
     pub rows: Vec<TerminalRow>,
     pub tables: TerminalTables,
+    /// The rows show less than the terminal holds.
+    pub content_reduced: bool,
     pub visited_rows: usize,
     pub has_more_before: bool,
     pub has_more_after: bool,
