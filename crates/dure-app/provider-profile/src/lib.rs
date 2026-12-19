@@ -1729,7 +1729,7 @@ fn refresh_spawn_files(
                 continue;
             }
             let own = account_directory.join(name);
-            let is_merged = policy.canonical_directory_name == ".codex" && *name == "hooks.json";
+            let is_merged = policy.settings_files.iter().any(|file| file.name == *name);
             if is_merged && read_settings_file(&own).is_err() {
                 // It is replaced below, as if the account had none.
                 let home = read_settings_file(&source)?;

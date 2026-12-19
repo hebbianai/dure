@@ -1,7 +1,8 @@
 //! Each group of settings, changed in the home, in the account, in both,
 //! removed in either, and with nothing known of the last launch.
 
-use super::own_settings::{CODEX_CONFIG, CODEX_HOOKS, digests};
+use super::own_settings::{CLAUDE_SETTINGS, CODEX_CONFIG, CODEX_HOOKS, digests};
+use serde_json::{Value, json};
 
 /// What an account gets: what the home had at the last launch (none: not
 /// known), what it has now, and what the account has.
@@ -534,5 +535,262 @@ fn hooks_are_the_homes() {
     let account = parse(r#"{"hooks":{"Stop":[1],"PreToolUse":[3]},"mine":1}"#);
     for last in [Some(digests(&last)), None] {
         assert_eq!(CODEX_HOOKS.merge(&home, &account, last.as_ref()), home);
+    }
+}
+
+/// What a Claude account gets: the home's settings at the last launch, its own
+/// now, and the account's.
+fn claude(last: Option<&Value>, home: &Value, account: &Value) -> Value {
+    CLAUDE_SETTINGS.merge(home, account, last.map(digests).as_ref())
+}
+
+/// `value` at `place` of an otherwise empty file, and no setting for null.
+fn at(place: &str, value: Value) -> Value {
+    if value.is_null() {
+        return json!({});
+    }
+    place
+        .rsplit('.')
+        .fold(value, |value, name| json!({ name: value }))
+}
+
+#[test]
+fn claudes_limits_follow_the_home_and_only_a_stricter_one_stays() {
+    for (place, strict, loose) in [
+        (
+            "permissions.defaultMode",
+            json!("plan"),
+            json!("acceptEdits"),
+        ),
+        (
+            "permissions.defaultMode",
+            json!("dontAsk"),
+            json!("bypassPermissions"),
+        ),
+        (
+            "permissions.blockWritesOutsideWorkingDirectories",
+            json!(true),
+            json!(false),
+        ),
+        ("sandbox.enabled", json!(true), json!(false)),
+        (
+            "sandbox.autoAllowBashIfSandboxed",
+            json!(false),
+            json!(true),
+        ),
+        (
+            "sandbox.allowUnsandboxedCommands",
+            json!(false),
+            json!(true),
+        ),
+        ("enableAllProjectMcpServers", json!(false), json!(true)),
+        ("skipWebFetchPreflight", json!(false), json!(true)),
+        ("useAutoModeDuringPlan", json!(false), json!(true)),
+        ("disableRemoteControl", json!(true), json!(false)),
+        ("enableArtifact", json!(false), json!(true)),
+    ] {
+        let [none, strict, loose] = [Value::Null, strict, loose].map(|value| at(place, value));
+        for (case, last, home, account, wanted) in [
+            (
+                "tightened in the home",
+                Some(&loose),
+                &strict,
+                &loose,
+                &strict,
+            ),
+            (
+                "loosened in the home",
+                Some(&strict),
+                &loose,
+                &strict,
+                &loose,
+            ),
+            (
+                "tightened in the account",
+                Some(&loose),
+                &loose,
+                &strict,
+                &strict,
+            ),
+            (
+                "loosened in the account",
+                Some(&strict),
+                &strict,
+                &loose,
+                &strict,
+            ),
+            (
+                "loosened in the account alone",
+                Some(&none),
+                &none,
+                &loose,
+                &none,
+            ),
+            (
+                "tightened in the account alone",
+                Some(&none),
+                &none,
+                &strict,
+                &strict,
+            ),
+            ("removed in the home", Some(&loose), &none, &loose, &none),
+            (
+                "removed in the account",
+                Some(&strict),
+                &strict,
+                &none,
+                &strict,
+            ),
+            ("nothing known", None, &strict, &loose, &strict),
+        ] {
+            let merged = claude(last, home, account);
+            assert_eq!(merged, *wanted, "{place}: {case}");
+        }
+    }
+}
+
+/// One Dure doesn't know under `permissions` and `sandbox` is one of them, and
+/// so is whatever skips a permission prompt.
+#[test]
+fn what_dure_cannot_rank_of_claude_is_the_homes() {
+    for (place, one, other) in [
+        ("permissions.later", json!(1), json!(2)),
+        ("permissions.defaultMode", json!("auto"), json!("default")),
+        ("sandbox.later", json!(1), json!(2)),
+        ("sandbox.network.later", json!(1), json!(2)),
+        ("autoMode.allow", json!(["a"]), json!(["b"])),
+        ("allowedMcpServers", json!([1]), json!([2])),
+        ("askUserQuestionTimeout", json!("60s"), json!("never")),
+        (
+            "skipDangerousModePermissionPrompt",
+            json!(true),
+            json!(false),
+        ),
+        ("skipLaterPermissionPrompt", json!(true), json!(false)),
+        ("hooks.Stop", json!([1]), json!([2])),
+        ("disableAllHooks", json!(true), json!(false)),
+    ] {
+        let [none, one, other] = [Value::Null, one, other].map(|value| at(place, value));
+        for (home, account) in [(&one, &other), (&other, &one), (&none, &one)] {
+            for last in [Some(home), Some(&none), None] {
+                assert_eq!(claude(last, home, account), *home, "{place}");
+            }
+        }
+    }
+}
+
+/// Rule by rule: what allows something is the home's without what was taken out
+/// in the account, what refuses or asks is the home's and what was added there.
+#[test]
+fn claudes_rules_merge_one_by_one() {
+    for (place, adds) in [
+        ("permissions.allow", false),
+        ("permissions.additionalDirectories", false),
+        ("enabledMcpjsonServers", false),
+        ("sandbox.excludedCommands", false),
+        ("sandbox.network.allowedDomains", false),
+        ("sandbox.filesystem.allowWrite", false),
+        ("permissions.deny", true),
+        ("permissions.ask", true),
+        ("disabledMcpjsonServers", true),
+        ("deniedMcpServers", true),
+        ("sandbox.network.deniedDomains", true),
+        ("sandbox.filesystem.denyRead", true),
+        ("sandbox.credentials.files", true),
+    ] {
+        let list = |entries: &[&str]| at(place, json!(entries));
+        let none = json!({});
+        let last = list(&["a", "b"]);
+        let check = |case: &str, last, home: &Value, account: &Value, wanted: &[&str]| {
+            let merged = claude(last, home, account);
+            assert_eq!(merged, list(wanted), "{place}: {case}");
+        };
+        let last = Some(&last);
+        check(
+            "the same",
+            last,
+            &list(&["a", "b"]),
+            &list(&["a", "b"]),
+            &["a", "b"],
+        );
+        check(
+            "changed in the home",
+            last,
+            &list(&["b", "c"]),
+            &list(&["a", "b"]),
+            &["b", "c"],
+        );
+        if adds {
+            let added = list(&["a", "b", "mine"]);
+            check(
+                "added",
+                last,
+                &list(&["b", "c"]),
+                &added,
+                &["b", "c", "mine"],
+            );
+            check(
+                "taken out",
+                last,
+                &list(&["a", "b"]),
+                &list(&["a"]),
+                &["a", "b"],
+            );
+            check("alone", Some(&none), &none, &list(&["mine"]), &["mine"]);
+            check(
+                "nothing known",
+                None,
+                &list(&["a"]),
+                &list(&["mine"]),
+                &["a", "mine"],
+            );
+        } else {
+            let added = list(&["a", "b", "mine"]);
+            check("added", last, &list(&["a", "b"]), &added, &["a", "b"]);
+            check(
+                "taken out",
+                last,
+                &list(&["a", "b", "c"]),
+                &list(&["a"]),
+                &["a", "c"],
+            );
+            assert_eq!(
+                claude(Some(&none), &none, &list(&["mine"])),
+                none,
+                "{place}"
+            );
+            check(
+                "nothing known",
+                None,
+                &list(&["a"]),
+                &list(&["mine"]),
+                &["a"],
+            );
+        }
+    }
+}
+
+#[test]
+fn a_claude_setting_that_is_no_limit_stays_in_the_account() {
+    for (place, one, other) in [
+        ("model", json!("a"), json!("b")),
+        ("env.TOKEN", json!("a"), json!("b")),
+        ("enabledPlugins.a@b", json!(true), json!(false)),
+        (
+            "statusLine",
+            json!({"type": "command", "command": "a"}),
+            json!({"type": "b"}),
+        ),
+        (
+            "extraKnownMarketplaces.a",
+            json!({"source": {"a": 1}}),
+            json!({"source": {"b": 1}}),
+        ),
+    ] {
+        let [none, one, other] = [Value::Null, one, other].map(|value| at(place, value));
+        assert_eq!(claude(Some(&one), &one, &other), other, "{place}");
+        assert_eq!(claude(Some(&none), &none, &one), one, "{place}");
+        assert_eq!(claude(Some(&one), &other, &one), other, "{place}");
+        assert_eq!(claude(Some(&one), &one, &none), none, "{place}");
     }
 }

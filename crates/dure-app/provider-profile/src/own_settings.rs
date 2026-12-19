@@ -30,6 +30,7 @@ pub(super) trait Document: Clone + PartialEq + Serialize {
     fn table(entries: Vec<(String, Self)>) -> Self;
     fn text(&self) -> Option<String>;
     fn list(&self) -> Option<&Vec<Self>>;
+    fn of_list(list: Vec<Self>) -> Self;
 
     fn entry(&self, name: &str) -> Option<&Self> {
         let entries = self.entries()?;
@@ -63,6 +64,10 @@ impl Document for toml::Value {
     fn list(&self) -> Option<&Vec<Self>> {
         self.as_array()
     }
+
+    fn of_list(list: Vec<Self>) -> Self {
+        Self::Array(list)
+    }
 }
 
 impl Document for Value {
@@ -88,6 +93,45 @@ impl Document for Value {
 
     fn list(&self) -> Option<&Vec<Self>> {
         self.as_array()
+    }
+
+    fn of_list(list: Vec<Self>) -> Self {
+        Self::Array(list)
+    }
+}
+
+/// A file that is one text.
+#[derive(Clone, PartialEq, Serialize)]
+pub(super) struct Text(String);
+
+impl Document for Text {
+    fn read(content: &str) -> Option<Self> {
+        Some(Self(content.into()))
+    }
+
+    fn write(&self) -> Option<String> {
+        Some(self.0.clone())
+    }
+
+    fn entries(&self) -> Option<Vec<(&String, &Self)>> {
+        None
+    }
+
+    /// Never asked for, as nothing in a text is a table.
+    fn table(_: Vec<(String, Self)>) -> Self {
+        Self(String::new())
+    }
+
+    fn text(&self) -> Option<String> {
+        None
+    }
+
+    fn list(&self) -> Option<&Vec<Self>> {
+        None
+    }
+
+    fn of_list(_: Vec<Self>) -> Self {
+        Self(String::new())
     }
 }
 
@@ -127,8 +171,8 @@ pub(super) struct Rules {
     limits: &'static [(&'static str, Limit)],
     /// Limits by their place.
     limits_at: &'static [(Pattern, Limit)],
-    /// Words in the name of a feature that is a limit.
-    limiting_features: &'static [&'static str],
+    /// Words that make an entry of a table a limit.
+    limits_about: &'static [(Pattern, &'static [&'static str])],
     /// A server Dure writes itself, which names a program of its release. Each
     /// of its settings is decided alone, so it follows every update, and it
     /// goes when the home's goes.
@@ -158,11 +202,19 @@ enum Limit {
     Switch(bool),
     /// A list of what is allowed: one that holds nothing beyond the other's.
     Allowed,
+    /// A list of rules that allow something, each for itself: the home's,
+    /// without those that were taken out in the account.
+    Grants,
+    /// A list of rules that refuse or ask, each for itself: the home's, and
+    /// those that were added in the account.
+    Refusals,
     /// A folder's trust: a home's `untrusted` counts, any other answer is the
     /// account's own.
     Trust,
     /// No limit, but the home's all the same, as Dure adds to it.
     Dures,
+    /// A table of limits, each for itself.
+    Each,
 }
 
 impl Limit {
@@ -170,7 +222,6 @@ impl Limit {
     /// isn't there.
     fn is_stricter(self, value: &Value, other: Option<&Value>) -> bool {
         match self {
-            Self::Unordered | Self::Trust | Self::Dures => false,
             Self::Ordered(groups) => {
                 let rank = |value: &Value| {
                     let value = value.as_str()?;
@@ -190,18 +241,19 @@ impl Limit {
                 let lists = value.as_array().zip(other.and_then(Value::as_array));
                 lists.is_some_and(|(value, other)| value.iter().all(|it| other.contains(it)))
             }
+            _ => false,
         }
     }
 
     /// Whether `value` allows more than a setting that isn't there.
     fn is_loose(self, value: &Value) -> bool {
         match self {
-            Self::Unordered | Self::Trust | Self::Dures => false,
             Self::Ordered(groups) => value
                 .as_str()
                 .is_some_and(|value| groups[1..].iter().any(|group| group.contains(&value))),
             Self::Switch(strict) => value.as_bool() == Some(!strict),
             Self::Allowed => value.as_array().is_some_and(|list| !list.is_empty()),
+            _ => false,
         }
     }
 
@@ -222,12 +274,22 @@ impl Limit {
         has == due
             || match (self, has) {
                 (Self::Dures, _) => true,
+                (Self::Grants, has) => is_within(has, due),
+                (Self::Refusals, has) => is_within(due, has),
                 (Self::Trust, Some(has)) => has == "untrusted",
                 (Self::Trust, None) => due.is_some_and(|due| due != "untrusted"),
                 (_, Some(has)) => self.is_stricter(has, due),
                 (_, None) => due.is_some_and(|due| self.is_loosest(due)),
             }
     }
+}
+
+/// Whether every entry of one list is in the other. No list has no entry.
+fn is_within(list: Option<&Value>, other: Option<&Value>) -> bool {
+    let entries = |list: Option<&Value>| list.map_or(Some(Vec::new()), |it| it.as_array().cloned());
+    entries(list)
+        .zip(entries(other))
+        .is_some_and(|(list, other)| list.iter().all(|entry| other.contains(entry)))
 }
 
 /// Where a setting is: its names, and below them the digests of names.
@@ -422,6 +484,11 @@ impl Rules {
         if let Some(limit) = self.limit(Place::of(place)) {
             let of = |value: Option<&D>| value.and_then(|value| serde_json::to_value(value).ok());
             let (home_value, account_value) = (of(home), of(account));
+            if matches!(limit, Limit::Grants | Limit::Refusals)
+                && let Some(merged) = merge_lists(limit, place, home, account, last)
+            {
+                return merged;
+            }
             if matches!(limit, Limit::Trust) {
                 let untrusted = home_value.is_some_and(|value| value == "untrusted");
                 return if untrusted { home } else { own(place) }.cloned();
@@ -561,21 +628,52 @@ impl Rules {
     fn limit(&self, place: Place) -> Option<Limit> {
         let mut at = self.limits_at.iter();
         if let Some((_, limit)) = at.find(|(pattern, _)| place.is(pattern)) {
-            return Some(*limit);
+            return Some(*limit).filter(|limit| !matches!(limit, Limit::Each));
         }
         let table = place.table()?;
         if self.chosen.iter().any(|chosen| table.is(chosen)) {
             return None;
         }
-        if table.is(&["features"])
+        let mut about = self.limits_about.iter();
+        if let Some((_, words)) = about.find(|(pattern, _)| table.is(pattern))
             && let Some(name) = place.names.last().filter(|_| place.digests.is_empty())
-            && self.limiting_features.iter().any(|it| name.contains(it))
+            && words.iter().any(|it| name.contains(it))
         {
             return Some(Limit::Unordered);
         }
         let mut limits = self.limits.iter();
         limits.find_map(|(name, limit)| place.has(place.len() - 1, name).then_some(*limit))
     }
+}
+
+/// A list of limits merged entry by entry. Outer none: one of them is no list.
+fn merge_lists<D: Document>(
+    limit: Limit,
+    place: &[String],
+    home: Option<&D>,
+    account: Option<&D>,
+    last: Last<'_>,
+) -> Option<Option<D>> {
+    let entries = |list: Option<&D>| match list {
+        Some(list) => list.list().cloned(),
+        None => Some(Vec::new()),
+    };
+    let (homes, accounts) = (entries(home)?, entries(account)?);
+    let was_homes = |entry: &D| {
+        let entry = digests_at(&mut place.to_vec(), &D::of_list(vec![entry.clone()]));
+        last.flatten()
+            .and_then(Value::as_array)
+            .is_some_and(|last| entry.as_array().is_some_and(|it| last.contains(&it[0])))
+    };
+    let merged: Vec<D> = if matches!(limit, Limit::Grants) {
+        let stays = |entry: &&D| !was_homes(entry) || accounts.contains(entry);
+        homes.iter().filter(stays).cloned().collect()
+    } else {
+        let added = |entry: &&D| !was_homes(entry) && !homes.contains(entry);
+        let added = accounts.iter().filter(added);
+        homes.iter().chain(added).cloned().collect()
+    };
+    Some((home.is_some() || !merged.is_empty()).then(|| D::of_list(merged)))
 }
 
 fn owned_entries<D: Document>(document: &D) -> Vec<(String, D)> {
@@ -760,22 +858,25 @@ pub(super) const CODEX_CONFIG: Rules = Rules {
             Limit::Switch(false),
         ),
     ],
-    limiting_features: &[
-        "approval",
-        "credential_masking",
-        "elicitation",
-        "full_cdp",
-        "guardian",
-        "hooks",
-        "landlock",
-        "mxc",
-        "network_proxy",
-        "permission",
-        "remote_control",
-        "sandbox",
-        "untrusted",
-        "web_search",
-    ],
+    limits_about: &[(
+        &["features"],
+        &[
+            "approval",
+            "credential_masking",
+            "elicitation",
+            "full_cdp",
+            "guardian",
+            "hooks",
+            "landlock",
+            "mxc",
+            "network_proxy",
+            "permission",
+            "remote_control",
+            "sandbox",
+            "untrusted",
+            "web_search",
+        ],
+    )],
     dures: &["mcp_servers", "dure-orchestration"],
     references: &[
         Reference {
@@ -798,7 +899,115 @@ pub(super) const CODEX_HOOKS: Rules = Rules {
     chosen: &[],
     limits: &[],
     limits_at: &[(&["*"], Limit::Unordered)],
-    limiting_features: &[],
+    limits_about: &[],
+    dures: &[],
+    references: &[],
+    folders: None,
+};
+
+/// Claude's `settings.json` and `settings.local.json`.
+pub(super) const CLAUDE_SETTINGS: Rules = Rules {
+    whole: &[
+        &["extraKnownMarketplaces", "*"],
+        &["fileSuggestion"],
+        &["pluginConfigs", "*"],
+        &["spinnerTipsOverride"],
+        &["spinnerVerbs"],
+        &["statusLine"],
+        &["subagentStatusLine"],
+    ],
+    chosen: &[],
+    limits: &[],
+    limits_at: &[
+        (&["hooks"], Limit::Unordered),
+        (&["disableAllHooks"], Limit::Unordered),
+        (&["allowedHttpHookUrls"], Limit::Unordered),
+        (&["httpHookAllowedEnvVars"], Limit::Unordered),
+        (&["permissions"], Limit::Each),
+        (&["permissions", "allow"], Limit::Grants),
+        (&["permissions", "additionalDirectories"], Limit::Grants),
+        (&["permissions", "ask"], Limit::Refusals),
+        (&["permissions", "deny"], Limit::Refusals),
+        (
+            &["permissions", "defaultMode"],
+            Limit::Ordered(&[
+                &["plan", "dontAsk"],
+                &["default", "manual"],
+                &["acceptEdits"],
+                &["bypassPermissions"],
+            ]),
+        ),
+        (
+            &["permissions", "blockWritesOutsideWorkingDirectories"],
+            Limit::Switch(true),
+        ),
+        (
+            &["permissions", "disableAutoMode"],
+            Limit::Ordered(&[&["disable"]]),
+        ),
+        (
+            &["permissions", "disableBypassPermissionsMode"],
+            Limit::Ordered(&[&["disable"]]),
+        ),
+        // One Dure doesn't know yet counts as a limit, here and below.
+        (&["permissions", "*"], Limit::Unordered),
+        (&["sandbox"], Limit::Each),
+        (&["sandbox", "network"], Limit::Each),
+        (&["sandbox", "filesystem"], Limit::Each),
+        (&["sandbox", "credentials"], Limit::Each),
+        (&["sandbox", "enabled"], Limit::Switch(true)),
+        (&["sandbox", "failIfUnavailable"], Limit::Switch(true)),
+        (
+            &["sandbox", "autoAllowBashIfSandboxed"],
+            Limit::Switch(false),
+        ),
+        (
+            &["sandbox", "allowUnsandboxedCommands"],
+            Limit::Switch(false),
+        ),
+        (&["sandbox", "excludedCommands"], Limit::Grants),
+        (&["sandbox", "network", "allowedDomains"], Limit::Grants),
+        (&["sandbox", "network", "allowUnixSockets"], Limit::Grants),
+        (&["sandbox", "network", "deniedDomains"], Limit::Refusals),
+        (&["sandbox", "filesystem", "allowRead"], Limit::Grants),
+        (&["sandbox", "filesystem", "allowWrite"], Limit::Grants),
+        (&["sandbox", "filesystem", "denyRead"], Limit::Refusals),
+        (&["sandbox", "filesystem", "denyWrite"], Limit::Refusals),
+        (&["sandbox", "credentials", "envVars"], Limit::Refusals),
+        (&["sandbox", "credentials", "files"], Limit::Refusals),
+        (&["sandbox", "*"], Limit::Unordered),
+        (&["sandbox", "*", "*"], Limit::Unordered),
+        (&["autoMode"], Limit::Unordered),
+        (&["useAutoModeDuringPlan"], Limit::Switch(false)),
+        (&["enableAllProjectMcpServers"], Limit::Switch(false)),
+        (&["enabledMcpjsonServers"], Limit::Grants),
+        (&["disabledMcpjsonServers"], Limit::Refusals),
+        (&["allowedMcpServers"], Limit::Unordered),
+        (&["deniedMcpServers"], Limit::Refusals),
+        (&["skipWebFetchPreflight"], Limit::Switch(false)),
+        (&["disableSkillShellExecution"], Limit::Switch(true)),
+        (&["disableRemoteControl"], Limit::Switch(true)),
+        (&["remoteControlAtStartup"], Limit::Switch(false)),
+        (&["disableArtifact"], Limit::Switch(true)),
+        (&["enableArtifact"], Limit::Switch(false)),
+        (&["disableClaudeAiConnectors"], Limit::Switch(true)),
+        // It answers a question that nobody answered.
+        (&["askUserQuestionTimeout"], Limit::Unordered),
+    ],
+    // Such as `skipDangerousModePermissionPrompt`.
+    limits_about: &[(&[], &["PermissionPrompt", "PermissionsPrompt"])],
+    dures: &[],
+    references: &[],
+    folders: None,
+};
+
+/// Claude's `CLAUDE.md`, one text.
+pub(super) const CLAUDE_INSTRUCTIONS: Rules = Rules {
+    whole: &[],
+    chosen: &[],
+    limits: &[],
+    limits_at: &[],
+    limits_about: &[],
     dures: &[],
     references: &[],
     folders: None,
