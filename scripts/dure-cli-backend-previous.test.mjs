@@ -77,7 +77,7 @@ keep running; a Chat reply it was still running stops. It is asked once more fir
 
   it("offers no second end while one is under way", async () => {
     const { out } = await run(runBackendPreviousCommand, ["previous"], { ...HUNG, beingEnded: true });
-    expect(out).toContain("The app or another terminal is ending it already");
+    expect(out).toContain("The app or another terminal is already ending it");
     expect(out).not.toContain("end-previous");
   });
 
@@ -112,7 +112,7 @@ keep running; a Chat reply it was still running stops. It is asked once more fir
   });
 
   it("leaves the rest to the new backend once that is in its place", async () => {
-    const stops = "The new one keeps asking it to stop, and takes over by itself then. If it stays, restarting this computer ends it.";
+    const stops = "The new one keeps asking it to stop, and takes over by itself once it has. If it stays, restarting this computer ends it.";
     expect((await run(runBackendPreviousCommand, ["previous"], { ...HUNG, state: "answers", switched: true })).out)
       .toContain(`It answers. ${stops}`);
     expect(formatEndPrevious({ outcome: "refused", reason: "answers", switched: true })).toBe(`The older backend answers. ${stops}`);
@@ -192,7 +192,7 @@ describe("dure backend end-previous", () => {
       expect(out.trim(), reason).not.toBe("Nothing was ended.");
     }
     expect((await end({ outcome: "refused", reason: "ending" })).out)
-      .toContain("The app or another terminal is ending it already");
+      .toContain("The app or another terminal is already ending it");
     expect((await end({ outcome: "stillRunning" })).code).toBe(1);
     expect(formatEndPrevious({ outcome: "refused", reason: "answers", signal: "SIGTERM" }))
       .toContain("It was sent SIGTERM before that.");

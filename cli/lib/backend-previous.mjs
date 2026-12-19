@@ -42,10 +42,10 @@ const STAGES = Object.freeze({
 });
 
 /** Once the new backend is in its place, it stops the older one itself. */
-const ASKED_BY_THE_NEW_ONE = "The new one keeps asking it to stop, and takes over by itself then.";
+const ASKED_BY_THE_NEW_ONE = "The new one keeps asking it to stop, and takes over by itself once it has.";
 /** The way out of every wait that nothing else here ends. */
 const RESTART = "If it stays, restarting this computer ends it.";
-const ENDING = "The app or another terminal is ending it already, or still asks it. This ended nothing.";
+const ENDING = "The app or another terminal is already ending it, or is asking it once more. Nothing was ended here.";
 const REFUSALS = Object.freeze({
   none: () => "No older backend is in the way. Nothing was ended.",
   starting: () => "A backend is starting on this computer. Nothing was ended; try again shortly.",
