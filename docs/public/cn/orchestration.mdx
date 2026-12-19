@@ -29,6 +29,14 @@ dure integration status --global
 
 在 Codex 的 `config.toml` 中，Dure 只修改自己的服务器，其他各行保持原样。首次修改前，它会在同一文件夹中保留该文件的副本，文件名为 `config.toml.before-dure-` 加日期。
 
+要移除这些条目：
+
+```sh
+dure integration uninstall --global --approve-global-config
+```
+
+该命令也会从每个账户在 `~/.dure/accounts` 中的设置副本里移除这些条目，文件中的其他内容保持不变。如果包含这些条目的文件无法读取或修改，则不会移除任何内容，并会指出该文件。
+
 ## 使用合适的交互
 
 | 交互 | 用途 |

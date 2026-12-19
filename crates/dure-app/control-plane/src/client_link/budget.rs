@@ -296,7 +296,7 @@ impl RelayRecipients {
     ) -> &mut Pair {
         let rates = self.rates;
         forget_paid_back(&mut self.agents, now);
-        let (host, port, user, endpoint) = to.place();
+        let (host, port, user, endpoint) = to.lasting_place();
         self.agents
             .entry((
                 (host.to_owned(), port, user.to_owned(), endpoint.to_owned()),
@@ -461,5 +461,28 @@ mod tests {
             recipients.ready_at(&at("ci.example.test", "dure-local"), &one, start),
             start
         );
+    }
+
+    /// A relay given before B was updated and one given after it name two
+    /// sockets of one Dure home: the agent there has one budget for both.
+    #[test]
+    fn an_agent_on_b_has_one_budget_across_an_update_of_b() {
+        let start = Instant::now();
+        let mut recipients = RelayRecipients::new(Rates::STANDARD);
+        let serving = |generation: &str| ClientLinkDestinationV1 {
+            host: "gpu.example.test".into(),
+            port: 22,
+            user: "dev".into(),
+            endpoint: format!(
+                "unix /tmp/d.1000/b.aaaaaaaaaaaaaaaa/{}",
+                dure_app::generation_socket_name(generation)
+            ),
+            backend_id: "dure-local".into(),
+        };
+        let one = agent("agent-b-1");
+        for _ in 0..6 {
+            recipients.spend(&serving("local-v1-before"), &one, start);
+        }
+        assert!(recipients.ready_at(&serving("local-v1-after"), &one, start) > start);
     }
 }

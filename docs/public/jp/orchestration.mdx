@@ -29,6 +29,14 @@ dure integration status --global
 
 Codex の `config.toml` では Dure 自身のサーバーだけを変更し、ほかの行はそのまま残します。最初に変更する前に、そのファイルのコピーを同じフォルダーに `config.toml.before-dure-` と日付の名前で残します。
 
+項目を取り除くには次を実行します。
+
+```sh
+dure integration uninstall --global --approve-global-config
+```
+
+各アカウントが `~/.dure/accounts` に持つ設定のコピーからも項目を取り除き、ファイルのほかの内容はそのまま残します。項目を含むファイルを読み取れない、または変更できない場合は、何も取り除かずにそのファイルを表示します。
+
 ## 適切なやり取りを選ぶ
 
 | やり取り | 目的 |

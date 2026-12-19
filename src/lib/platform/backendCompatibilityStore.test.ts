@@ -163,6 +163,9 @@ describe("backend compatibility watch", () => {
       kind: "behind",
       version: "0.2.99",
     });
+    // The phone hub is told which server each profile is the backend of.
+    const { profiles } = useBackendCompatibilityStore.getState();
+    expect(profiles.map(({ id }) => id).sort()).toEqual(["build-vm", "local"]);
 
     // The backend was updated; the next pass reads it as current.
     observeBackends.mockResolvedValue([

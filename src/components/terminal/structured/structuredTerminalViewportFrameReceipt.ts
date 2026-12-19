@@ -23,6 +23,7 @@ export function notifyViewportFrame(
 		attachmentId: replica.attachmentId,
 		terminalEpoch: replica.terminalEpoch,
 		throughOutputSeq: replica.throughOutputSeq,
+		contentReduced: frame.frame.contentReduced,
 		inputOutputTiming: timing
 			? {
 					inputBaselineOutputSequence: timing.inputBaselineOutputSequence,

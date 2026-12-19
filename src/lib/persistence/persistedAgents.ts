@@ -68,6 +68,7 @@ export function normalizePersistedAgents(
 			runParent: rawRunParent,
 			managerChoice: rawManagerChoice,
 			notificationsMuted: rawNotificationsMuted,
+			muteHeld: rawMuteHeld,
 			nameSupplied: rawNameSupplied,
 			suggestedName: rawSuggestedName,
 			...persistedAgent
@@ -159,6 +160,7 @@ export function normalizePersistedAgents(
 			...(rawNotificationsMuted === true
 				? { notificationsMuted: true as const }
 				: {}),
+			...(typeof rawMuteHeld === "boolean" ? { muteHeld: rawMuteHeld } : {}),
 			...(rawBinding !== undefined || projectedRuntimeBinding !== undefined
 				? { runtimeBinding: projectedRuntimeBinding }
 				: {}),

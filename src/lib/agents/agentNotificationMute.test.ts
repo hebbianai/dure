@@ -26,7 +26,8 @@ describe("setAgentNotificationsMuted", () => {
 		setAgentNotificationsMuted(agent.id, true);
 
 		const [muted, untouched] = useStore.getState().agents;
-		expect(muted).toEqual({ ...agent, notificationsMuted: true });
+		// On its way to the agent's backend, which holds it.
+		expect(muted).toEqual({ ...agent, notificationsMuted: true, muteHeld: false });
 		expect(agentNotificationsMuted(muted)).toBe(true);
 		expect(untouched).toBe(other);
 	});
@@ -35,7 +36,7 @@ describe("setAgentNotificationsMuted", () => {
 		setAgentNotificationsMuted(agent.id, true);
 		setAgentNotificationsMuted(agent.id, false);
 
-		expect(useStore.getState().agents[0]).toEqual(agent);
+		expect(useStore.getState().agents[0]).toEqual({ ...agent, muteHeld: false });
 		expect(Object.keys(useStore.getState().agents[0])).not.toContain(
 			"notificationsMuted",
 		);

@@ -7,16 +7,41 @@ import {
 import { appHome } from "./backend-profiles.mjs";
 
 // Claude chat Runs need the pinned `claude` executable under
-// <DURE_HOME>/runtimes/claude-code. The backend's Claude host downloads it on
-// the first turn. A host can also download it ahead of time with the payload's
-// own driver code, so a failure shows when the host is set up instead of as
-// that first turn's failure.
+// <DURE_HOME>/runtimes/claude-code, about 290 MiB. The backend's Claude host
+// downloads it when the first Claude chat starts, so a host that never runs one
+// never holds it. A host can also download it ahead of time with the payload's
+// own driver code: an update does where an earlier one is, so the first Claude
+// chat after it doesn't wait for the download.
 
 const RUNTIME_ROOT = ["runtimes", "claude-code"];
 const NOT_PROVISIONED = new Set(["artifact_unavailable", "root_unavailable"]);
 
 function driverModule(payload, name) {
   return import(pathToFileURL(join(dirname(payload.hostEntrypoint), name)).href);
+}
+
+/** Whether this host has any version of the runtime, such as an earlier one. */
+async function hasRuntime({ cliScriptPath, environment }) {
+  try {
+    const payload = resolveBundledClaudeStructuredRuntimePayload({ cliScriptPath });
+    if (payload === null) return false;
+    const { hasClaudeRuntimeArtifact } = await driverModule(payload, "claude-runtime-artifact.mjs");
+    return hasClaudeRuntimeArtifact(join(appHome(environment), ...RUNTIME_ROOT));
+  } catch {
+    // Inspecting the host names what is wrong.
+    return false;
+  }
+}
+
+/** What the runtime needs on this host and what is free there, in bytes. */
+async function runtimeRoom(payload, runtimeRoot) {
+  const [{ pinnedClaudeRuntimeSource }, { claudeRuntimeRoom, lacksRoom }] = await Promise.all([
+    driverModule(payload, "sdk-runtime.mjs"),
+    driverModule(payload, "claude-runtime-provision.mjs"),
+  ]);
+  const { executableSize } = pinnedClaudeRuntimeSource();
+  const room = claudeRuntimeRoom({ executableSize, runtimeRoot });
+  return { ...room, enough: !lacksRoom(room) };
 }
 
 function reasonOf(error) {
@@ -47,18 +72,30 @@ export async function inspectClaudeChatRuntime({ cliScriptPath, environment = pr
     return { state: "current", reason: null, ...versions, target, runtimeRoot };
   } catch (error) {
     const reason = reasonOf(error);
-    return {
-      state: NOT_PROVISIONED.has(reason) ? "not_provisioned" : "unavailable",
-      reason,
-      ...versions,
-      runtimeRoot,
-    };
+    if (!NOT_PROVISIONED.has(reason)) {
+      return { state: "unavailable", reason, ...versions, runtimeRoot };
+    }
+    let room;
+    try {
+      room = await runtimeRoom(payload, runtimeRoot);
+    } catch (unreadable) {
+      return { state: "unavailable", reason: reasonOf(unreadable), ...versions, runtimeRoot };
+    }
+    return { state: "not_provisioned", reason, room, ...versions, runtimeRoot };
   }
 }
 
-/** Download and install the pinned runtime now, then report its state. A failed
- * download keeps its reason; the first chat turn tries again. */
-export async function prepareClaudeChatRuntime({ cliScriptPath, environment = process.env }) {
+/** Download and install the pinned runtime now, then report its state; with
+ * `onlyIfPresent`, only where any version of it is there. A failed download keeps its
+ * reason; the next Claude chat tries again. */
+export async function prepareClaudeChatRuntime({
+  cliScriptPath,
+  environment = process.env,
+  onlyIfPresent = false,
+}) {
+  if (onlyIfPresent && !(await hasRuntime({ cliScriptPath, environment }))) {
+    return inspectClaudeChatRuntime({ cliScriptPath, environment });
+  }
   let attempt = null;
   try {
     const runtime = resolveBundledClaudeStructuredRuntime({
@@ -87,23 +124,49 @@ export async function prepareClaudeChatRuntime({ cliScriptPath, environment = pr
     : { ...inspected, reason: attempt };
 }
 
+const megabytes = (bytes) => `${Math.ceil(bytes / (1024 * 1024))} MB`;
+
+/** Whether the next Claude chat can download the runtime, as far as known. */
+const downloadsItself = ({ reason, room }) => NOT_PROVISIONED.has(reason) && room.enough;
+
+function notProvisionedGuidance({ reason, room }) {
+  if (!room.enough) {
+    return (
+      `Claude chats need it. It takes ${megabytes(room.neededBytes)} in this host's home, where ` +
+      `${megabytes(room.freeBytes)} is free. Once there is room, the next Claude chat downloads it.`
+    );
+  }
+  if (NOT_PROVISIONED.has(reason)) {
+    return (
+      "Not here yet: the first Claude chat on this host downloads it, " +
+      `which takes ${megabytes(room.neededBytes)} in its home.`
+    );
+  }
+  return (
+    `Downloading it here failed (${reason}). The next Claude chat tries again; ` +
+    "run dure backend prepare on this host to download it now."
+  );
+}
+
 const GUIDANCE = Object.freeze({
-  current: () => "Claude chat Runs can start on this host.",
-  not_provisioned: ({ reason }) =>
-    `Claude chat Runs download it on their first turn${
-      NOT_PROVISIONED.has(reason) ? "" : `, and downloading it here failed (${reason})`
-    }. Run dure backend prepare on this host to download it now.`,
-  unavailable: ({ reason }) => `Claude chat Runs cannot start on this host (${reason}).`,
+  current: () => "Claude chats can start on this host.",
+  not_provisioned: notProvisionedGuidance,
+  unavailable: ({ reason }) => `Claude chats cannot start on this host (${reason}).`,
 });
 
-/** `dure doctor`'s entry for the runtime, in its dependency shape. */
+/** `dure doctor`'s entry for the runtime, in its dependency shape. A runtime
+ * that the first Claude chat can still download is nothing to fix. */
 export function claudeChatRuntimeDependency(runtime) {
+  const ok =
+    runtime.state === "current" || (runtime.state === "not_provisioned" && downloadsItself(runtime));
   return {
     id: "claude-chat-runtime",
     label: "Claude chat runtime",
-    ok: runtime.state === "current",
+    ok,
     state: runtime.state,
-    ...(runtime.state === "not_provisioned" ? { fixCommand: "dure backend prepare" } : {}),
+    ...(runtime.state === "not_provisioned" && !ok && runtime.room.enough
+      ? { fixCommand: "dure backend prepare" }
+      : {}),
     guidance: GUIDANCE[runtime.state](runtime),
     details: runtime,
   };

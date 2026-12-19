@@ -46,7 +46,7 @@ async fn real_codex_task_continues_through_the_slack_adapter() {
             "slack-live-qa",
             ManagedProviderExecutable::new(
                 ManagedProviderKind::Codex,
-                Some(required_executable("DURE_CODEX_BIN")),
+                required_executable("DURE_CODEX_BIN"),
             ),
             required_executable("DURE_PROVIDER_LAUNCHER_BIN"),
             required_executable("DURE_HMUX_RUNTIME_BIN"),

@@ -8,7 +8,7 @@ export const settings: Record<string, string> = {
 	"settings.recovery.continueAfterResetDescription": "当没有可用的允许账户且提供方报告了上限的重置时间时，服务器会在重置几分钟后将同一请求继续一次，即使关闭 Dure 也会继续。如果上限仍然生效，对话将等待你处理。",
 	"settings.recovery.server": "服务器",
 	"settings.recovery.provider": "提供商",
-	"settings.recovery.accounts": "选择允许在此服务器上用于自动恢复的账户。",
+	"settings.recovery.accounts": "选择允许在此服务器上用于自动恢复的账户。使用未选择账户的智能体将留在该账户上。",
 	"settings.recovery.empty": "在此服务器上添加账户后，它将显示在这里。",
 	"agents.recovery.exhausted": "没有可用的允许账户。请选择一个账户以继续。",
 	"agents.recovery.heldOtherOrganization": "其他允许的账户属于不同的组织，因此此对话保留在 {account}。请选择一个账户以继续。",

@@ -7,10 +7,9 @@ import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { record } from "./contracts/wire-validation.mjs";
 import { OUTCOME_UNKNOWN, SendFailure } from "./send-failure.mjs";
 
-// Input to a Chat agent through the backend that owns its conversation, for a
-// sender the app does not carry: a backend with no app, or an Agent the app
-// does not list. It follows the conversation's own rules, as the phone hub
-// does: a new turn while none runs, the running turn otherwise, and the
+// Input to a Chat agent through the backend that owns its conversation,
+// whether the app lists the agent or not. Like the phone hub, it uses a
+// new turn while none runs, the running turn otherwise, and the
 // conversation's queue when its provider cannot take input mid-turn, has
 // exited (queued input makes the backend start it again), or a turn started
 // or ended between the read that chose a new turn or the running one and the
@@ -42,9 +41,9 @@ export function conversationRequest({ backend, requestBackend = performBackendPr
 }
 
 /** The input's IDs, the same for every send with the same idempotency key, so
- * a repeated send finds the first one instead of sending it again. A message
- * the conversation queues because its provider would not take it now has IDs
- * of its own: the refused attempt keeps the first ones. */
+ * a repeated send finds the first one instead of sending it again. Only a steer
+ * recorded as failed consumes the first ID without delivering the input.
+ * Keep reading the second ID first for queues written by earlier clients. */
 export function chatInputIds(idempotencyKey) {
   const key = createHash("sha256").update(idempotencyKey).digest("hex").slice(0, 32);
   return {
@@ -75,6 +74,14 @@ export function providerFailure(providerReceipt) {
   return [code, detail].filter(Boolean).join(": ") || "no reason given";
 }
 
+function notSent(code, reason, error) {
+  const refusal = backendRefusalCode(error);
+  const message = BACKEND_ADMISSION_REFUSALS.has(refusal)
+    ? "The backend is busy. Nothing was sent. Run the same command again shortly."
+    : `${reason} (${refusal ?? error?.code ?? "request_failed"}). Nothing was sent.`;
+  return new SendFailure(code, message, { cause: error });
+}
+
 /**
  * Sends `text` as one submitted message to `agentId`'s conversation on
  * `backend`. Returns the input as `dure send` reports it, with a
@@ -101,9 +108,7 @@ export async function sendChatInput({
     try {
       return await call(operation, body, capability);
     } catch (error) {
-      throw new SendFailure("chat_conversation_unreadable",
-        `Could not read the conversation of ${agentId} (${backendRefusalCode(error) ?? error?.code ?? "request_failed"}). ` +
-        "Nothing was sent.", { cause: error });
+      throw notSent("chat_conversation_unreadable", `Could not read the conversation of ${agentId}`, error);
     }
   };
   const binding = (await read(INSPECT, { schemaVersion: 1, agentId }))?.binding;
@@ -120,8 +125,7 @@ export async function sendChatInput({
   const ids = chatInputIds(idempotencyKey);
   const input = (outcome) => {
     if (outcome.refused !== undefined) {
-      throw new SendFailure("chat_input_refused",
-        `The backend refused the message to ${agentId} (${outcome.refused}). Nothing was sent.`);
+      throw notSent("chat_input_refused", `The backend refused the message to ${agentId}`, outcome.error);
     }
     if (outcome.failed) {
       throw new SendFailure("chat_input_failed",
@@ -155,7 +159,17 @@ export async function sendChatInput({
     const found = (await readInput(INSPECT_INPUT, {
       schemaVersion: 1, interactionSessionId, clientMessageId: messageIds.clientMessageId,
     }))?.input;
-    return found ? delivery(found, messageIds) : null;
+    if (!found) return null;
+    // The app broker also rejects a key reused for different text. Check
+    // the recorded input before treating it as a receipt for this send.
+    const intent = found?.receipt?.intent;
+    if (intent?.interactionSessionId !== interactionSessionId || typeof intent.input !== "string" ||
+        intent.clientMessageId !== messageIds.clientMessageId) return { uncertain: true };
+    if (intent.input !== text) {
+      throw new SendFailure("idempotency_conflict",
+        "This key belongs to a different Chat message. Nothing was sent. Check the original message before retrying.");
+    }
+    return delivery(found, messageIds);
   };
   const queuedEarlier = await kept(ids.queued);
   if (queuedEarlier) return input(queuedEarlier);
@@ -166,10 +180,13 @@ export async function sendChatInput({
       clientMessageId: messageIds.clientMessageId, input: text, requestedAtMs: now(),
     };
     try {
-      return delivery({ kind, receipt: (await call(operation, intent))?.receipt }, messageIds);
+      const receipt = (await call(operation, intent))?.receipt;
+      if (receipt?.intent?.interactionSessionId !== interactionSessionId || receipt.intent.input !== text ||
+          receipt.intent.turnId !== turnId) return { uncertain: true };
+      return delivery({ kind, receipt }, messageIds);
     } catch (error) {
       const code = backendRefusalCode(error);
-      if (REFUSALS.has(code) || isTurnBoundaryRefusal(code)) return { refused: code };
+      if (REFUSALS.has(code) || isTurnBoundaryRefusal(code)) return { refused: code, error };
       throw unconfirmed(error);
     }
   };
@@ -188,8 +205,24 @@ export async function sendChatInput({
       ? await write(STEER_TURN, activeTurnId, ids.direct, "turn")
       : await write(START_TURN, ids.direct.turnId, ids.direct, "turn");
   }
+  // The store excludes a turn and a queue entry under the same message ID.
+  // A concurrent retry can win even between our last read and the enqueue.
+  const enqueue = async (messageIds) => {
+    const queued = await write(ENQUEUE_TURN, messageIds.turnId, messageIds, "queued");
+    return queued.refused === "agent_conversation_conflict"
+      ? (await kept(messageIds, readAfterWrite)) ?? queued : queued;
+  };
+  // The turn-boundary rule asks for evidence when the write may have
+  // landed. Otherwise a fresh lookup only checks for a concurrent sender.
+  let observed;
+  const inspect = () => observed ??= kept(ids.direct, readAfterWrite);
   return input(await settleAgentInput(outcome, {
-    kept: () => kept(ids.direct, readAfterWrite),
-    enqueue: () => write(ENQUEUE_TURN, ids.queued.turnId, ids.queued, "queued"),
+    kept: inspect,
+    enqueue: async () => {
+      const recorded = await (observed ?? kept(ids.direct));
+      if (!recorded) return enqueue(ids.direct);
+      // Only a recorded failed steer may use a second ID.
+      return settleAgentInput(recorded, { kept: inspect, enqueue: () => enqueue(ids.queued) });
+    },
   }));
 }

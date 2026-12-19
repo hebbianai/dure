@@ -254,13 +254,11 @@ const DURE_APP_HMUX_PREFIXES = [
   "hmux/crates/hmux-local-platform/",
   "hmux/crates/hmux-runtime-contract/",
   "hmux/crates/hmux-session-protocol/",
+  "hmux/crates/hmux-ssh-transport/",
   "hmux/protocol/",
 ];
-// The desktop and the phone link the same ones, and both dial SSH.
-const HMUX_DESKTOP_AND_MOBILE_PREFIXES = [
-  ...DURE_APP_HMUX_PREFIXES,
-  "hmux/crates/hmux-ssh-transport/",
-];
+// The desktop and the phone link the same ones.
+const HMUX_DESKTOP_AND_MOBILE_PREFIXES = DURE_APP_HMUX_PREFIXES;
 
 // The phone's pairing tests start the real `hmux pair start`, built from this
 // workspace, and hold the bytes it exchanges to the phone's own.

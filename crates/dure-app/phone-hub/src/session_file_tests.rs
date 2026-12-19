@@ -20,6 +20,7 @@ impl SessionPastes for Recorded {
         target: &PasteTarget,
         kind: PromptImageType,
         bytes: &[u8],
+        _: &StillAsked,
     ) -> SessionFileResult {
         self.pastes
             .lock()
@@ -312,12 +313,87 @@ fn a_paste_the_session_does_not_take_leaves_no_folder() {
     let pastes = LocalPastes::new(Arc::new(EmptyBox(tempfile::tempdir().unwrap())));
     let picture = png(64, 64);
     let before = own_paste_folders();
-    let result = pastes.paste(&target(), PromptImageType::Png, &picture);
+    let always = StillAsked::always();
+    let result = pastes.paste(&target(), PromptImageType::Png, &picture, &always);
     assert!(
         refused(&result).contains("could not be given to the session"),
         "{result:?}"
     );
+    assert!(!refused(&result).contains(PHONE_REMOVED), "{result:?}");
     assert_eq!(own_paste_folders(), before);
+
+    // Nor one whose phone was removed: before it is saved, or before the session
+    // gets it.
+    for passes in 0..2 {
+        let asks = std::sync::atomic::AtomicUsize::new(0);
+        let asks = Arc::new(asks);
+        let count = Arc::clone(&asks);
+        let asked = StillAsked::new(move || {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < passes
+        });
+        let result = pastes.paste(&target(), PromptImageType::Png, &picture, &asked);
+        assert!(refused(&result).contains(PHONE_REMOVED), "{result:?}");
+        assert_eq!(asks.load(std::sync::atomic::Ordering::SeqCst), passes + 1);
+        assert_eq!(own_paste_folders(), before);
+    }
+}
+
+const PHONE_REMOVED: &str = "(session_file_phone_removed)";
+
+/// A removed phone's picture is saved nowhere: not here, not on a server, and not for
+/// an older phone.
+#[test]
+fn the_paste_of_a_removed_phone_is_not_saved() {
+    use crate::host::remote_box_tests::REMOTE_BOX;
+    let (pastes, remote) = (
+        Arc::new(Recorded::default()),
+        Arc::new(PastedBox::default()),
+    );
+    let with = listing("local", &pastes, &remote);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let _peer = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let connections = Arc::new(crate::server::LiveConnections::default());
+    let connection = connections
+        .register(&listener.accept().unwrap().0, Duration::from_secs(60))
+        .unwrap();
+    assert!(connection.prove_phone(DEVICE));
+    let picture = png(64, 64);
+    let sent = framed(&picture);
+    let image = header("image/png", &picture);
+    let paste = |box_id: &str, target: &PasteTarget| {
+        let hub = crate::server::ServedHub {
+            connection: Some(&connection),
+            ..with.served()
+        };
+        receive_picture(&mut sent.as_slice(), &hub, box_id, DEVICE, target, &image)
+    };
+    let on_server = PasteTarget {
+        workspace_id: "workspace".into(),
+        session_id: "seated".into(),
+        ..target()
+    };
+    assert!(matches!(
+        paste(BOX_ID, &target()),
+        SessionFileResult::Saved { .. }
+    ));
+    assert!(matches!(
+        paste(REMOTE_BOX, &on_server),
+        SessionFileResult::Saved { .. }
+    ));
+
+    connections.close_device(DEVICE);
+    for result in [paste(BOX_ID, &target()), paste(REMOTE_BOX, &on_server)] {
+        assert!(refused(&result).contains(PHONE_REMOVED), "{result:?}");
+    }
+    let hub = crate::server::ServedHub {
+        connection: Some(&connection),
+        ..with.served()
+    };
+    let older = older_paste("picture.png", &picture);
+    let result = receive_file(&mut older.as_slice(), &hub, DEVICE, "local");
+    assert!(refused(&result).contains(PHONE_REMOVED), "{result:?}");
+    assert_eq!(pastes.pastes.lock().unwrap().len(), 1);
+    assert_eq!(remote.pasted.lock().unwrap().len(), 1);
 }
 
 /// A remote box that records each paste it is handed, as it would save it.
@@ -335,7 +411,12 @@ impl crate::host::RemoteBoxes for PastedBox {
         crate::host::remote_box_tests::rows_of(&host.id).map(Into::into)
     }
 
-    fn gateway(&self, _: &RemoteHost, _: bool) -> Result<crate::host::RemoteGateway, String> {
+    fn gateway(
+        &self,
+        _: &RemoteHost,
+        _: bool,
+        _: &crate::host::StillAsked,
+    ) -> Result<crate::host::RemoteGateway, String> {
         Err("not opened here".into())
     }
 
@@ -519,14 +600,8 @@ fn listing(
     .saving_pastes_with(Arc::clone(pastes) as Arc<dyn SessionPastes>, Arc::default())
 }
 
-/// An older phone's paste of `bytes` as a file called `name`: its answer as
-/// that phone reads it on the wire, and how many bytes were left unread.
-fn paste_file(
-    hub: &crate::server::HubServices,
-    session_id: &str,
-    name: &str,
-    bytes: &[u8],
-) -> (released_phone::Answer, usize) {
+/// What an older phone sends to paste `bytes` as a file called `name`.
+fn older_paste(name: &str, bytes: &[u8]) -> Vec<u8> {
     use base64::Engine as _;
     let mut sent = Vec::new();
     session_file::write_file(
@@ -537,6 +612,18 @@ fn paste_file(
         },
     )
     .unwrap();
+    sent
+}
+
+/// An older phone's paste of `bytes` as a file called `name`: its answer as
+/// that phone reads it on the wire, and how many bytes were left unread.
+fn paste_file(
+    hub: &crate::server::HubServices,
+    session_id: &str,
+    name: &str,
+    bytes: &[u8],
+) -> (released_phone::Answer, usize) {
+    let sent = older_paste(name, bytes);
     let mut stream = sent.as_slice();
     let result = receive_file(&mut stream, &hub.served(), DEVICE, session_id);
     let framed = frame::encode(&result, session_file::MAX_RESULT_BYTES).unwrap();

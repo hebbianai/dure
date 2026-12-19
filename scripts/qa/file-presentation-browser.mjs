@@ -265,7 +265,7 @@ try {
   assert.equal(pdfReceipt.window.reused, true);
   const pdfToken = grant.token;
   assert.notEqual(pdfToken, recordingToken);
-  await page.locator(`object[type="application/pdf"][data="http://127.0.0.1:${mediaPort}/dure-media/${pdfToken}"]`).waitFor();
+  await page.locator(`iframe[title="report.pdf"][src="http://127.0.0.1:${mediaPort}/dure-media/${pdfToken}"]`).waitFor();
   assert.equal(await fetchToken(recordingToken), 404, "the recording's token is revoked");
   await page.screenshot({ path: join(output, "pdf.png") });
 

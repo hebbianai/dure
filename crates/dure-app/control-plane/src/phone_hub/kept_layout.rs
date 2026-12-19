@@ -62,6 +62,9 @@ impl Kept for SidebarLayout {
             desktop_order: file.desktop_order,
             remote_hosts: file.remote_hosts,
             chat_agents: file.chat_agents,
+            // What the app proved holds while it runs, so no file says it.
+            servers: Vec::new(),
+            box_accounts: Vec::new(),
         };
         Ok((layout, true))
     }
@@ -216,7 +219,8 @@ impl KeptLayout {
 mod tests {
     use super::*;
     use crate::private_record;
-    use dure_hub_protocol::catalog::SessionPresentation;
+    use dure_hub_protocol::catalog::{HubBox, SessionPresentation};
+    use dure_hub_protocol::offer::HostMachine;
 
     /// The kept layout of `home`, with a phone paired.
     fn kept_in(home: &Path) -> KeptLayout {
@@ -293,7 +297,8 @@ mod tests {
 
     /// A remote server is kept by its id and name alone, so a phone is still
     /// told it is out of reach. How the screen reaches it (address, user,
-    /// key) is the screen's, and never reaches the file.
+    /// key) is the screen's, and never reaches the file. Nor does the account
+    /// the app proved, which holds only while the app runs (#2247).
     #[test]
     fn a_remote_server_is_kept_by_its_name_alone() {
         let home = home();
@@ -305,6 +310,11 @@ mod tests {
             "auth": "key", "secret_id": "secret-1", "key_path": "/keys/gate",
         }]))
         .unwrap();
+        let account = HostMachine {
+            user: "dev".into(),
+            host_key_fingerprints: vec![dure_hub_protocol::fingerprint::of_der(b"its key")],
+        };
+        layout.box_accounts = vec![HubBox::checked("gate".into(), account).unwrap()];
         kept.publish(layout.clone());
         kept.close();
 
@@ -314,6 +324,7 @@ mod tests {
             file["remote_hosts"],
             serde_json::json!([{ "id": "gate", "name": "Gate" }])
         );
+        assert!(!file.to_string().contains("SHA256:"), "{file}");
         assert_eq!(kept_in(&directory).layout().get(), layout.kept());
     }
 

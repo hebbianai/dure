@@ -17,6 +17,7 @@ import { lstatSync, readFileSync, readdirSync, readlinkSync, realpathSync, statS
 import { basename, dirname, join } from "node:path";
 import { HOST_INSTALL_BACKUP } from "./backend-install-host.mjs";
 import { readIntegrationFolders } from "./integration-folders.mjs";
+import { settingsWithoutDure } from "./orchestration-integration-removal.mjs";
 import {
   orchestrationIntegrationAccountFiles,
   orchestrationIntegrationFiles,
@@ -143,7 +144,8 @@ const filesIn = (directory) =>
 const backendRecord = (dureHome) => join(dureHome, "backend", "control-plane.json");
 
 /** The text sources, in the order a person reads them. Each yields
- * `{ use, by, text }`: what names something, where, and the text it holds. */
+ * `{ use, by, text }`: what names something, where, and the text it holds. What
+ * the text `unless` names as well counts there, not as this use. */
 const SOURCES = Object.freeze([
   function* installedCli({ installRoot, commandDirectory }) {
     const current = linkText(join(installRoot, "current"));
@@ -175,6 +177,17 @@ const SOURCES = Object.freeze([
     }
   },
   function* providerSettings({ homeDirectory, dureHomes }) {
+    // What a person's own entry names goes on without Dure's integration.
+    const rest = new Map(dureHomes.flatMap((dureHome) => [...settingsWithoutDure({ homeDirectory, dureHome })]));
+    const files = function* (use, paths) {
+      for (const path of paths) {
+        const text = textAt(path);
+        if (text === null) continue;
+        const own = rest.get(path)?.(text) ?? "";
+        yield { use: "own_settings", by: path, text: own };
+        yield { use, by: path, text, unless: own };
+      }
+    };
     yield* files("provider_settings", orchestrationIntegrationFiles({ homeDirectory, global: true }));
     for (const dureHome of dureHomes) {
       const accounts = join(dureHome, "accounts");
@@ -248,6 +261,9 @@ function carriedBuilds({ version, folder }, builds) {
  * Why each of `releases` (`{ id, version, folder }`) is in use: a map from its id to
  * `{ use, by }` entries, empty for one nothing names. `by` lists the paths,
  * process ids or Hmux build ids that name it. Reads only.
+ *
+ * The processes come before what they write: one that leaves a record and ends
+ * is then seen in one of the two.
  */
 export function readReleaseUses(store, releases, { machineUse = readMachineUse } = {}) {
   const uses = new Map(releases.map(({ id }) => [id, new Map()]));
@@ -255,11 +271,6 @@ export function readReleaseUses(store, releases, { machineUse = readMachineUse }
     const found = uses.get(id);
     found.set(use, [...(found.get(use) ?? []), by]);
   };
-  for (const source of SOURCES) {
-    for (const { use, by, text } of source(store)) {
-      for (const { id } of releases) if (text.includes(id)) add(id, use, by);
-    }
-  }
   const roots = store.dureHomes
     .map((dureHome) => jsonAt(backendRecord(dureHome))?.hmuxDiscoveryRoot)
     .filter((root) => typeof root === "string");
@@ -268,6 +279,11 @@ export function readReleaseUses(store, releases, { machineUse = readMachineUse }
     releases.map(({ id }) => id),
     [...new Set(roots)],
   );
+  for (const source of SOURCES) {
+    for (const { use, by, text, unless = "" } of source(store)) {
+      for (const { id } of releases) if (text.includes(id) && !unless.includes(id)) add(id, use, by);
+    }
+  }
   for (const { id } of releases) for (const pid of processes[id] ?? []) add(id, "process", pid);
   for (const release of releases) {
     for (const build of carriedBuilds(release, Object.keys(sessions))) add(release.id, "session", build);

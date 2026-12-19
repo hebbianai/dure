@@ -93,6 +93,7 @@ import { commandGroupHelp, commandUsage, formatGroupRows, hasCommand, unknownCom
 import { fileMailboxRefusal, ORCH_COMMANDS } from "./lib/orchestration-commands-help.mjs";
 import { PROVIDER_DEFAULTS_COMMANDS } from "./lib/provider-defaults-commands-help.mjs";
 import { SESSIONS_COMMANDS, sessionsCommandHelp } from "./lib/sessions-commands-help.mjs";
+import { SKILLS_COMMANDS } from "./lib/skills-commands-help.mjs";
 import { SPACES_COMMANDS } from "./lib/spaces-commands-help.mjs";
 import { loopbackFetch } from "./lib/loopback-fetch.mjs";
 import { runPerformanceCommand } from "./lib/performance-report.mjs";
@@ -1885,8 +1886,8 @@ The Run receipt executionProfile identifies the credential reference and generat
 ${RUN_LAUNCH_SELECTION_HELP}
 With --json the receipt starts with summary: agentId, sessionId, workspaceId, panelId,
 spaceId, state (the Run receipt state), presentation (the pane outcome),
-interactionProfile, parent, parentAgent, sendDelivery, startupGate (login, workspace_trust or code_mode: the provider is
-stopped at sign-in, its folder-trust prompt or its one-time Code Mode question) and error (stage, code and detail of the
+interactionProfile, parent, parentAgent, sendDelivery, startupGate (login, workspace_trust, code_mode or hook_review: stopped at
+sign-in, its folder-trust prompt, its one-time Code Mode question or its question about new hooks) and error (stage, code and detail of the
 failure when the Run stopped short); a value the receipt cannot vouch for is null. The full receipt,
 presentation and registration follow unchanged. source.backend carries the backend
 identity, protocol and capabilityCount; --verbose adds its full capabilities list.
@@ -3221,7 +3222,11 @@ function formatSkillsStatusLines(inspection) {
   return lines.length ? lines.join("\n") : "  (none)";
 }
 
-function cmdSkills(sub, opts) {
+function cmdSkills(opts) {
+  const sub = groupSubcommand(SKILLS_COMMANDS, opts.rest, ["get", "list", "path", "status", "install", "update", "remove"]);
+  if (!sub) return;
+  const usage = `Usage: ${commandUsage(SKILLS_COMMANDS, sub)}`;
+  if (opts.rest.length > (["list", "path", "status"].includes(sub) ? 1 : 2)) return skillUsageError(usage);
   const src = skillSrcDir();
   if (sub === "get") {
     // Validate the raw request: the legacy option parser consumes unknown
@@ -3229,7 +3234,7 @@ function cmdSkills(sub, opts) {
     const args = invocationArguments.slice(1).filter((arg) => arg !== "--json");
     const name = args[1];
     if (args.length !== 2 || args[0] !== "get" || !/^[a-z][a-z0-9-]*$/.test(name ?? "")) {
-      skillUsageError("Usage: dure skills get <name> [--json]");
+      skillUsageError(usage);
       return;
     }
     if (!shippedSkillNames(src).includes(name)) {
@@ -3252,7 +3257,7 @@ function cmdSkills(sub, opts) {
       : markdown);
     return;
   }
-  if (sub === "list" || !sub) {
+  if (sub === "list") {
     let names = [];
     try {
       names = readdirSync(src).filter((n) => existsSync(join(src, n, "SKILL.md")));
@@ -3260,8 +3265,8 @@ function cmdSkills(sub, opts) {
     process.stdout.write(
       "Bundled skills:\n" +
         (names.length ? names.map((n) => "  " + n).join("\n") : "  (none)") +
-        "\n\nRead this CLI's guide: dure skills get <name> [--json]\n" +
-        "Install: dure skills install [name] [--global] (omit the name with --global to install every bundled skill)\n" +
+        `\n\nRead this CLI's guide: ${commandUsage(SKILLS_COMMANDS, "get")}\n` +
+        `Install: ${commandUsage(SKILLS_COMMANDS, "install")} (omit the name with --global to install every bundled skill)\n` +
         EXTERNAL_SKILLS.map(
           (skill) =>
             `\nShipped separately:\n  ${skill.name}\n\nInstall: ${skill.install}\n`,
@@ -3370,8 +3375,8 @@ function cmdSkills(sub, opts) {
   }
   if (sub === "update") {
     const explicitName = opts.rest[1];
-    if (!opts.all && !explicitName) {
-      skillUsageError("Usage: dure skills update <name> | --all --global [--provider claude|codex|all]");
+    if (Boolean(opts.all) === Boolean(explicitName)) {
+      skillUsageError(usage);
       return;
     }
     if (!opts.global) {
@@ -3443,7 +3448,7 @@ function cmdSkills(sub, opts) {
   if (sub === "remove") {
     const name = opts.rest[1];
     if (!name) {
-      skillUsageError("Usage: dure skills remove <name> [--provider claude|codex|all]");
+      skillUsageError(usage);
       return;
     }
     // No bundle-membership check: a skill later dropped from the bundle must
@@ -3462,14 +3467,7 @@ function cmdSkills(sub, opts) {
       }
     }
     if (failed) process.exitCode = 1;
-    return;
   }
-  process.stdout.write(
-    "dure skills <get <name> [--json]|status [--json]|list|path|" +
-      "install [name|--all] [--global] [--provider claude|codex|all]|" +
-      "update <name|--all> --global [--provider claude|codex|all]|" +
-      "remove <name> [--provider claude|codex|all]>\n",
-  );
 }
 
 // ---------- computer-use (macOS, osascript 기반 경량 데스크톱 제어) ----------
@@ -3776,14 +3774,7 @@ ${formatGroupRows(ORCH_COMMANDS)}
                                    Move ~/.hebbian to ~/.dure (preview by default).
                                    Refuses while a lock owner is active; after migration,
                                    the old path remains available through a compatibility symlink.
-  dure skills get <name> [--json]  Read the guide bundled with this CLI; no running app required
-  dure skills status [--json]      Show every bundled skill's install state per provider; always the user's real home
-  dure skills install [name] [--global] [--provider claude|codex|all]
-                                      Install a bundled skill; --global widens to ~/.claude and ~/.codex; omit the name with --global to install every bundled skill
-  dure skills update <name|--all> --global [--provider claude|codex|all]
-                                      Re-install outdated/modified/unmanaged skills in the user's real home; leaves current ones alone; --global is required (receipts are per user)
-  dure skills remove <name> [--provider claude|codex|all]
-                                      Remove an installed skill and its receipt; always the user's real home
+${formatGroupRows(SKILLS_COMMANDS)}
   dure computer <sub> ...          Control the macOS desktop (osascript); see computer help
   dure github share <ssh-destination> --repo [HOST/]OWNER/REPO
                                       Share local gh issue reads with a Dure SSH terminal
@@ -4359,7 +4350,7 @@ async function main() {
   if (cmd === "diagnostics") return await cmdDiagnostics(opts);
   if (cmd === "profiles") return await cmdProfiles(opts);
   if (cmd === "integration") return await cmdIntegration(opts.rest[0], opts);
-  if (cmd === "skills") return cmdSkills(opts.rest[0], opts);
+  if (cmd === "skills") return cmdSkills(opts);
   if (cmd === "hmux") return await cmdHmux(opts.rest[0], opts);
   if (cmd === "perf") return await cmdPerf(opts.rest[0], opts);
   if (cmd === "ls" || cmd === "list") return await cmdLs(opts);

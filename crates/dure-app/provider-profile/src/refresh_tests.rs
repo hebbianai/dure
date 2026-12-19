@@ -191,10 +191,8 @@ fn sync_file(source: &Path, destination: &Path) -> Result<bool, String> {
         source,
         destination,
         &mut transaction,
-        &mut FaultInjection {
-            fail_after: None,
-            mutations: 0,
-        },
+        &mut FaultInjection::default(),
+        |_, _| Ok(()),
     )?;
     transaction.commit()?;
     Ok(changed)

@@ -118,6 +118,28 @@ describe("normalizePersistedAgents", () => {
 		expect("runParent" in plain).toBe(false);
 	});
 
+	it("keeps a mute and what the Agent's backend holds of it", () => {
+		const restored = normalizePersistedAgents([
+			// On its way there, muted and lifted.
+			{ ...agent, notificationsMuted: true, muteHeld: false },
+			{ ...agent, id: "agent-2", muteHeld: true },
+			// From before backends held mutes, and one nobody can read.
+			{ ...agent, id: "agent-3", notificationsMuted: true },
+			{ ...agent, id: "agent-4", notificationsMuted: true, muteHeld: "yes" },
+		]);
+		expect(
+			restored.map(({ notificationsMuted, muteHeld }) => [
+				notificationsMuted,
+				muteHeld,
+			]),
+		).toEqual([
+			[true, false],
+			[undefined, true],
+			[true, undefined],
+			[true, undefined],
+		]);
+	});
+
 	it("keeps whether a Run was given its name and drops anything else", () => {
 		const [given, madeUp, malformed, unread] = normalizePersistedAgents([
 			{ ...agent, nameSupplied: true },

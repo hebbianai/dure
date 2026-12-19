@@ -1,18 +1,42 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { Writable } from "node:stream";
 import test from "node:test";
 
 import {
 	claudeRuntimeArtifactDescriptor,
 	claudeRuntimeTarget,
 } from "./claude-runtime-artifact.mjs";
-import { ensureClaudeRuntimeArtifact } from "./claude-runtime-provision.mjs";
+import { claudeRuntimeRoom, ensureClaudeRuntimeArtifact } from "./claude-runtime-provision.mjs";
 
 const TARGET = claudeRuntimeTarget();
+
+/** Runs `body` with a runtime root and the packed runtime, then removes both. */
+async function withFixture(body) {
+	const made = fixture();
+	try {
+		await body(made);
+	} finally {
+		fs.rmSync(made.root, { force: true, recursive: true });
+	}
+}
+
+/** The npm archive of `entries` under `root`'s source folder. */
+function packed(root, entries) {
+	const archive = path.join(root, "runtime.tgz");
+	const result = spawnSync(
+		"/usr/bin/tar",
+		["-czf", archive, "-C", path.join(root, "source"), ...entries],
+		{ encoding: "utf8", shell: false },
+	);
+	assert.equal(result.error, undefined);
+	assert.equal(result.status, 0, result.stderr);
+	return fs.readFileSync(archive);
+}
 
 function fixture() {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-claude-provision-test-"));
@@ -28,16 +52,8 @@ function fixture() {
 		'#!/usr/bin/env node\nif (process.argv[2] === "--version") process.stdout.write("2.1.234 (Claude Code)\\n");\n',
 		{ flag: "wx", mode: 0o700 },
 	);
-	const archive = path.join(root, "runtime.tgz");
-	const packed = spawnSync(
-		"/usr/bin/tar",
-		["-czf", archive, "-C", sourceRoot, "package/claude"],
-		{ encoding: "utf8", shell: false },
-	);
-	assert.equal(packed.error, undefined);
-	assert.equal(packed.status, 0, packed.stderr);
 	return {
-		archive: fs.readFileSync(archive),
+		archive: packed(root, ["package/claude"]),
 		configuration: {
 			claudeCodeVersion: "2.1.234",
 			runtimeRoot,
@@ -90,3 +106,326 @@ test("a missing SDK-pinned Claude runtime is materialized once and then reused",
 		fs.rmSync(root, { force: true, recursive: true });
 	}
 });
+
+test("the program is moved into place, and nothing else stays", (t) =>
+	withFixture(async ({ archive, configuration }) => {
+		t.mock.method(fs, "copyFileSync", () => assert.fail("a second copy takes its own room"));
+		const artifact = await ensureClaudeRuntimeArtifact(configuration, {
+			fetchRequest: async () => new Response(archive, { status: 200 }),
+		});
+
+		const { executablePath } = claudeRuntimeArtifactDescriptor(artifact);
+		assert.deepEqual(
+			fs.readdirSync(configuration.runtimeRoot, { recursive: true }).sort(),
+			[
+				"sdk-0.3.234",
+				"sdk-0.3.234/cli-2.1.234",
+				`sdk-0.3.234/cli-2.1.234/${TARGET}`,
+				`sdk-0.3.234/cli-2.1.234/${TARGET}/claude`,
+				`sdk-0.3.234/cli-2.1.234/${TARGET}/manifest.json`,
+			],
+		);
+		assert.equal(fs.statSync(executablePath).mode & 0o777, 0o500);
+	}));
+
+const MB = 1024 * 1024;
+
+test("a home without room for the program is said so before anything is requested", () =>
+	withFixture(async ({ configuration }) => {
+		await assert.rejects(
+			ensureClaudeRuntimeArtifact(configuration, {
+				fetchRequest: () => assert.fail("nothing may be downloaded"),
+				readRoom: () => ({ freeBytes: 120 * MB, neededBytes: 308 * MB }),
+			}),
+			(error) =>
+				error.reason === "no_room" &&
+				error.detail ===
+					"Claude's chat runtime needs 308 MB in this host's home, and 120 MB is free.",
+		);
+		assert.deepEqual(fs.readdirSync(configuration.runtimeRoot), []);
+	}));
+
+/** Writing the program fails as on a full disk, half of it already there. */
+function fullDisk(t) {
+	const full = () => Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
+	return t.mock.method(fs, "createWriteStream", (target) => {
+		fs.writeFileSync(target, "half of it");
+		return new Writable({ write: (_chunk, _encoding, done) => done(full()) });
+	}).mock;
+}
+
+for (const [what, freeMB, words] of [
+	["a home that fills up meanwhile", 120, "120 MB is free"],
+	["a full quota on a file system with room", 9000, "it is full"],
+]) {
+	test(`${what} is said so, by what is free without this attempt`, (t) =>
+		withFixture(async ({ archive, configuration }) => {
+			const writes = fullDisk(t);
+			const rooms = [];
+			await assert.rejects(
+				ensureClaudeRuntimeArtifact(configuration, {
+					fetchRequest: async () => new Response(archive, { status: 200 }),
+					readRoom() {
+						rooms.push(fs.readdirSync(configuration.runtimeRoot).length);
+						const freeBytes = (rooms.length === 1 ? 9000 : freeMB) * MB;
+						return { freeBytes, neededBytes: 308 * MB };
+					},
+				}),
+				(error) =>
+					error.reason === "no_room" &&
+					error.detail === `Claude's chat runtime needs 308 MB in this host's home, and ${words}.`,
+			);
+			assert.equal(writes.callCount(), 1);
+			assert.deepEqual(rooms, [0, 0]);
+		}));
+}
+
+test("a full disk ends the download at once, also when the network stalls", { timeout: 10_000 }, (t) =>
+	withFixture(async ({ configuration, root }) => {
+		fullDisk(t);
+		withJunk(root);
+		// The program is all there, and the network stalls in what follows it.
+		const archive = packed(root, ["package/claude", "package/junk"]).subarray(0, 512 * 1024);
+		let signal;
+		let sent = false;
+		await assert.rejects(
+			ensureClaudeRuntimeArtifact(configuration, {
+				async fetchRequest(_url, init) {
+					signal = init.signal;
+					return streamed((controller) => {
+						if (sent) return new Promise(() => {});
+						controller.enqueue(new Uint8Array(archive));
+						sent = true;
+					});
+				},
+			}),
+			(error) => error.reason === "no_room",
+		);
+		assert.equal(signal.aborted, true);
+	}));
+
+test("a line that stays silent ends the download, and a slow one doesn't", { timeout: 10_000 }, () =>
+	withFixture(async ({ archive, configuration }) => {
+		const pieces = (last) => {
+			let sent = 0;
+			return streamed(async (controller) => {
+				if (sent === 8) return last(controller);
+				await new Promise((resolve) => setTimeout(resolve, 100));
+				const size = Math.ceil(archive.length / 8);
+				controller.enqueue(new Uint8Array(archive.subarray(sent * size, (sent + 1) * size)));
+				sent += 1;
+			});
+		};
+		const unanswered = (_url, { signal }) =>
+			new Promise((_resolve, reject) => {
+				signal.addEventListener("abort", () => reject(signal.reason));
+			});
+		const hangs = async () => pieces(() => new Promise(() => {}));
+		for (const fetchRequest of [unanswered, hangs]) {
+			await assert.rejects(
+				ensureClaudeRuntimeArtifact(configuration, { fetchRequest, stalledMs: 400 }),
+				(error) => error.reason === "download_failed",
+			);
+			assert.deepEqual(fs.readdirSync(configuration.runtimeRoot), []);
+		}
+
+		// Twice as long as the limit for silence, but something keeps arriving.
+		await ensureClaudeRuntimeArtifact(configuration, {
+			fetchRequest: async () => pieces((controller) => controller.close()),
+			stalledMs: 400,
+		});
+	}));
+
+test("a disk that fills up while the program is installed says so too", (t) =>
+	withFixture(async ({ archive, configuration }) => {
+		const write = fs.writeFileSync;
+		t.mock.method(fs, "writeFileSync", (target, ...rest) => {
+			if (!String(target).endsWith("manifest.json")) return write(target, ...rest);
+			throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
+		});
+		await assert.rejects(
+			ensureClaudeRuntimeArtifact(configuration, {
+				fetchRequest: async () => new Response(archive, { status: 200 }),
+			}),
+			(error) => error.reason === "no_room" && error.detail.includes("in this host's home"),
+		);
+	}));
+
+test("a program that doesn't run here is said so", () =>
+	withFixture(async ({ archive, configuration }) => {
+		configuration.claudeCodeVersion = "2.1.235";
+		await assert.rejects(
+			ensureClaudeRuntimeArtifact(configuration, {
+				fetchRequest: async () => new Response(archive, { status: 200 }),
+			}),
+			(error) =>
+				error.reason === "source_version_mismatch" &&
+				error.detail === "Claude's chat runtime was downloaded, but it doesn't run on this host.",
+		);
+	}));
+
+test("a program of the right size with other contents is refused", () =>
+	withFixture(async ({ configuration, root }) => {
+		const program = path.join(root, "source", "package", "claude");
+		const source = fs.readFileSync(program, "utf8");
+		fs.writeFileSync(program, source.replace("--version", "--Version"));
+		await assert.rejects(
+			ensureClaudeRuntimeArtifact(configuration, {
+				fetchRequest: async () => new Response(packed(root, ["package/claude"]), { status: 200 }),
+			}),
+			(error) =>
+				error.reason === "source_digest_mismatch" &&
+				error.detail ===
+					"Claude's chat runtime could not be installed on this host (source_digest_mismatch).",
+		);
+		assert.deepEqual(fs.readdirSync(configuration.runtimeRoot), []);
+	}));
+
+/** The number of a process that has ended. */
+const endedProcess = () => spawnSync(process.execPath, ["--version"]).pid;
+
+test("what a killed download left goes, and nothing else does", () =>
+	withFixture(async ({ archive, configuration, root }) => {
+		const { runtimeRoot } = configuration;
+		const gone = endedProcess();
+		const folder = (at, name, { age = 61 } = {}) => {
+			const made = path.join(at, name);
+			fs.mkdirSync(made, { mode: 0o700 });
+			fs.writeFileSync(path.join(made, "claude-source"), "half of it");
+			const when = new Date(Date.now() - age * 60 * 1000);
+			fs.utimesSync(made, when, when);
+		};
+		const stays = [
+			`.provision-${process.pid}-owners`, // its process still runs, however long the computer slept
+			".provision-unowned", // an earlier release's, which doesn't say whose it is
+			`.provision-${gone}-toolong7`,
+			"something-else",
+		];
+		folder(runtimeRoot, `.provision-${gone}-killed`);
+		folder(runtimeRoot, `.provision-${gone}-young1`, { age: 59 });
+		for (const name of stays) folder(runtimeRoot, name);
+		folder(root, "elsewhere");
+		const link = path.join(runtimeRoot, `.provision-${gone}-linked`);
+		fs.symlinkSync(path.join(root, "elsewhere"), link);
+		const dayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
+		fs.lutimesSync(link, dayAgo, dayAgo);
+
+		await ensureClaudeRuntimeArtifact(configuration, {
+			fetchRequest: async () => new Response(archive, { status: 200 }),
+		});
+
+		assert.deepEqual(
+			fs.readdirSync(runtimeRoot).sort(),
+			[...stays, `.provision-${gone}-young1`, `.provision-${gone}-linked`, "sdk-0.3.234"].sort(),
+		);
+		assert.deepEqual(fs.readdirSync(path.join(root, "elsewhere")), ["claude-source"]);
+	}));
+
+test("a leftover that can't be removed doesn't stop the download", (t) =>
+	withFixture(async ({ archive, configuration }) => {
+		const leftover = path.join(configuration.runtimeRoot, `.provision-${endedProcess()}-killed`);
+		fs.mkdirSync(leftover, { mode: 0o700 });
+		const dayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
+		fs.utimesSync(leftover, dayAgo, dayAgo);
+		const remove = fs.rmSync;
+		t.mock.method(fs, "rmSync", (target, options) => {
+			if (target === leftover) throw Object.assign(new Error("busy"), { code: "EBUSY" });
+			return remove(target, options);
+		});
+
+		await ensureClaudeRuntimeArtifact(configuration, {
+			fetchRequest: async () => new Response(archive, { status: 200 }),
+		});
+
+		assert.ok(fs.existsSync(leftover));
+	}));
+
+test("a file system that doesn't say how much is free is tried", () =>
+	withFixture(async ({ archive, configuration }) => {
+		await ensureClaudeRuntimeArtifact(configuration, {
+			fetchRequest: async () => new Response(archive, { status: 200 }),
+			readRoom: () => ({ freeBytes: null, neededBytes: 308 * MB }),
+		});
+	}));
+
+test("the room is read where the runtime will be, also before its folder exists", () =>
+	withFixture(async ({ configuration }) => {
+		const { runtimeRoot } = configuration;
+		const there = claudeRuntimeRoom({ executableSize: 5 * MB, runtimeRoot });
+		const missing = claudeRuntimeRoom({
+			executableSize: 5 * MB,
+			runtimeRoot: path.join(runtimeRoot, "not", "yet"),
+		});
+
+		assert.ok(there.freeBytes > 0);
+		assert.ok(there.neededBytes > 5 * MB);
+		assert.equal(missing.neededBytes, there.neededBytes);
+		assert.ok(missing.freeBytes > 0);
+	}));
+
+/** Puts 3 MB that don't compress beside the program. */
+const withJunk = (root) =>
+	fs.writeFileSync(path.join(root, "source", "package", "junk"), randomBytes(3 * 1024 * 1024));
+
+/** A response whose body ends as `pull` says. */
+const streamed = (pull) => new Response(new ReadableStream({ pull }), { status: 200 });
+
+for (const [what, reason, respond] of [
+	["a connection that drops halfway", "download_failed", (archive) => {
+		let sent = false;
+		return streamed((controller) => {
+			if (sent) controller.error(new Error("socket hang up"));
+			else controller.enqueue(new Uint8Array(archive.subarray(0, archive.length / 2)));
+			sent = true;
+		});
+	}],
+	["a registry that refuses", "download_failed", () => new Response("no", { status: 503 })],
+	["an answer that is no archive", "extract_failed", () => new Response("<html>", { status: 200 })],
+	// One tar ends at once, another reads to the end first.
+	["no archive and then a dropped connection", "extract_failed or download_failed", () => {
+		let sent = false;
+		return streamed(async (controller) => {
+			if (sent) {
+				await new Promise((resolve) => setTimeout(resolve, 200));
+				controller.error(new Error("socket hang up"));
+			} else controller.enqueue(new TextEncoder().encode("<html>".repeat(50_000)));
+			sent = true;
+		});
+	}],
+	["an archive cut short", "extract_failed", (archive) =>
+		new Response(archive.subarray(0, archive.length / 2), { status: 200 })],
+	["an archive far larger than the program", "archive_too_large", (_archive, root) => {
+		withJunk(root);
+		return new Response(packed(root, ["package/junk", "package/claude"]), { status: 200 });
+	}],
+]) {
+	test(`${what} ends as ${reason} and leaves nothing behind`, () =>
+		withFixture(async ({ archive, configuration, root }) => {
+			await assert.rejects(
+				ensureClaudeRuntimeArtifact(configuration, {
+					fetchRequest: async () => respond(archive, root),
+				}),
+				(error) =>
+					reason.split(" or ").includes(error.reason) &&
+					error.detail.startsWith("Claude's chat runtime "),
+			);
+			assert.deepEqual(fs.readdirSync(configuration.runtimeRoot), []);
+		}));
+}
+
+for (const [what, executableSize] of [
+	["larger", -1],
+	["smaller", 1],
+]) {
+	test(`a program ${what} than the SDK names is refused`, () =>
+		withFixture(async ({ archive, configuration }) => {
+			configuration.runtimeSource.executableSize += executableSize;
+			await assert.rejects(
+				ensureClaudeRuntimeArtifact(configuration, {
+					fetchRequest: async () => new Response(archive, { status: 200 }),
+				}),
+				(error) => error.reason === "source_size_mismatch",
+			);
+			assert.deepEqual(fs.readdirSync(configuration.runtimeRoot), []);
+		}));
+}

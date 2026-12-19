@@ -67,6 +67,11 @@ pub struct ViewportFrame {
     /// relative to this frame's rows; counts describe the Host's last search.
     #[prost(message, optional, tag = "23")]
     pub find: ::core::option::Option<ViewportFind>,
+    /// This frame leaves out links, colors or parts of long texts, because the
+    /// screen has more of them than a view may carry. Describes this frame only:
+    /// a later frame without it is whole. An older Host never sends it.
+    #[prost(bool, tag = "24")]
+    pub content_reduced: bool,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 #[prost(skip_debug)]

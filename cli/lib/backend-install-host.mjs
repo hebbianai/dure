@@ -237,9 +237,9 @@ const BACKEND_MARGIN_KIB = 64 * 1024;
 
 /** Room to install, by what the release's asset says it unpacks to. A backend
  * payload (`payloadKiB`, its unpacked size) needs room to stage it beside its
- * installed copy, with a margin; the Claude chat runtime the readiness step
- * fetches afterwards is not counted: a host without room for it still gets its
- * backend, and the readiness report names the runtime. A release from before
+ * installed copy, with a margin; the Claude chat runtime is not counted: a host
+ * without room for it still gets its backend, and the readiness report says what
+ * the first Claude chat will need. A release from before
  * the payloads gives its Debian package's installed size (`packageKiB`) and
  * needs twice that, as it always did. Answers `neededKiB`, and a `refusal`
  * when the host's home has less free, or did not say how much. The install
@@ -391,9 +391,9 @@ export function hostLingering(stdout) {
 }
 
 /** After run `token`'s profile is pinned: its backup goes, then the start at
- * boot, the releases nothing uses any more, which makes room for the Claude
- * chat runtime, that runtime, then what is missing. The release just installed
- * removes the others, by its own rules. */
+ * boot, the releases nothing uses any more, the new Claude chat runtime where an
+ * earlier one is, which the freed room helps, then what is missing. The release
+ * just installed removes the others, by its own rules. */
 export function hostReadinessScript(token) {
   return `# dure-backend-install readiness
 ${lockedFor(token, 600)}
@@ -403,7 +403,7 @@ ${BOOT_SERVICE_SCRIPT}
 echo "${STEP_MARKER}releases"
 "$HOME/.local/bin/dure" backend releases prune --yes --json </dev/null 2>&1 9>&-
 echo "${STEP_MARKER}prepare"
-"$HOME/.local/bin/dure" backend prepare --json </dev/null 2>&1 9>&-
+"$HOME/.local/bin/dure" backend prepare --if-present --json </dev/null 2>&1 9>&-
 echo "${STEP_MARKER}check"
 "$HOME/.local/bin/dure" doctor --json </dev/null 2>&1 9>&-
 exit 0
@@ -579,7 +579,7 @@ const NO_CLEANUP = Object.freeze({
 
 /** Every dependency the host still misses, from `dure doctor` with the fresher
  * entry `dure backend prepare` reported in place of doctor's, and the start at
- * boot. */
+ * boot. A chat runtime that the first Claude chat can download isn't missing. */
 export function hostReadiness(steps) {
   const entries = new Map();
   for (const step of ["check", "prepare"]) {

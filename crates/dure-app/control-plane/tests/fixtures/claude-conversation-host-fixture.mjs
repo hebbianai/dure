@@ -10,6 +10,10 @@ import { startSharedClaudeSdkHostServer } from "../../provider-drivers/claude/sh
 
 function queryFactory() {
 	return async ({ binding, emit, signal, terminal }) => {
+		const refusal = binding.env.DURE_FIXTURE_REFUSES;
+		if (refusal !== undefined) {
+			throw Object.assign(new Error("dure_claude_runtime_provision_no_room"), { detail: refusal });
+		}
 		const selected = binding.identity.runtimeGeneration.endsWith("-1");
 		if (
 			binding.permissionMode !== (selected ? "skip_permissions" : "default") ||

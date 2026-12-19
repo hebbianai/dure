@@ -57,6 +57,14 @@ import { HUB_LAUNCH_REASON_ENVIRONMENT } from "./hub-run-records.mjs";
 import { localBackendServiceEnvironment } from "./local-backend-environment.mjs";
 import { LocalBackendError } from "./local-backend-error.mjs";
 import { parseLocalExecutableIdentity } from "./local-backend-executable-identity.mjs";
+import {
+  LOCAL_BACKEND_ID,
+  LOCAL_PROFILE_ID,
+  profileForDescriptor,
+  readPastSwitch,
+  recordsProfile,
+  servedProfile,
+} from "./local-backend-profile.mjs";
 import { readOwnerFile } from "./owner-file-read.mjs";
 import {
   SERVICE_ANSWER_MS,
@@ -76,8 +84,6 @@ import {
 import { predatesWaitReport, RELEASE_AND_WAIT } from "./backend-release.mjs";
 import { currentChannelLauncher } from "./runtime-diagnostics.mjs";
 
-export const LOCAL_PROFILE_ID = "local";
-const LOCAL_BACKEND_ID = "dure-local";
 const DESCRIPTOR_FILE = "control-plane.json";
 const MAX_DESCRIPTOR_BYTES = 16 * 1024;
 const CURRENT_DESCRIPTOR_SCHEMA_VERSION = 5;
@@ -309,29 +315,6 @@ function readDescriptor(root) {
 
 function readCandidateDescriptor(root, generation) {
   return readDescriptorAt(candidateDescriptorPath(root, generation), root);
-}
-
-function profileForDescriptor(descriptor, capabilities = LOCAL_CAPABILITIES) {
-  return {
-    id: LOCAL_PROFILE_ID,
-    default: true,
-    transport: {
-      kind: "local",
-      endpoint: { kind: "unix_socket", path: descriptor.socketPath },
-    },
-    auth: { kind: "peer" },
-    trust: { kind: "local_peer" },
-    expected: {
-      backendId: LOCAL_BACKEND_ID,
-      generation: descriptor.generation,
-      protocol: {
-        minimum: { major: 1, minor: 0 },
-        maximum: { major: 1, minor: 0 },
-      },
-      capabilities: [...capabilities],
-    },
-    deadlineMs: 185_000,
-  };
 }
 
 function catalogSource(profile) {
@@ -919,28 +902,28 @@ function askWhetherItWaits(descriptor) {
   return performBackendProfileRequest(profileForDescriptor(descriptor, []), RELEASE_AND_WAIT, { deadlineMs: SERVICE_ANSWER_MS });
 }
 
-// `descriptor` once its service takes changes: it finishes its replacement by
-// itself, and answers without authority whether it still waits.
+// Returns once the service of `descriptor` takes changes: it finishes its
+// replacement by itself, and answers without authority whether it still waits.
 async function untilTakenOver(descriptor) {
   const deadline = Date.now() + TAKE_OVER_TIMEOUT_MS;
   let waits = false;
   do {
     try {
       const { result } = await askWhetherItWaits(descriptor);
-      if (result?.waitsForPrevious === null) return descriptor;
+      if (result?.waitsForPrevious === null) return;
       waits = Boolean(result?.waitsForPrevious);
       // It waited so long already that a few seconds more change nothing.
       if (result?.waitsForPrevious?.long) break;
     } catch (error) {
       if (!(error instanceof BackendTransportError)) throw error;
       // `waitsForACli` already told one that still waits.
-      if (predatesWaitReport(error)) return descriptor;
+      if (predatesWaitReport(error)) return;
       // It may be busy or only slow. Nothing it didn't say blames the older one.
       waits = false;
     }
     await wait(SERVICE_POLL_MS);
   } while (Date.now() < deadline);
-  return fail("recovering", { previousRunning: waits });
+  fail("recovering", { previousRunning: waits });
 }
 
 // Whether the service waits for a CLI to finish the update that put it in its
@@ -1010,17 +993,18 @@ function observeRecordedInstallation(descriptor, environment) {
   return { controlPlaneIdentity, hmuxIdentity };
 }
 
-// A compatible owner may serve this client's versioned protocol and capabilities.
+// The profile of a compatible owner, which may serve only part of what this
+// client knows (servedProfile); `required` is what the join needs of it.
 // Connection does not activate the caller's payload; an owner that refuses the
 // ping while busy answered, so it is asked again. Explicit updates and
 // unavailable-service recovery retain the exact lifecycle contract below.
-async function joinCompatibleService(descriptor, root, environment) {
+async function joinCompatibleService(descriptor, root, environment, required = []) {
   if (parseLocalExecutableIdentity(descriptor.controlPlaneIdentity) === null) {
     fail("cli_update_required");
   }
   const { hmuxIdentity } = observeRecordedInstallation(descriptor, environment);
   const response = await readPastAdmission(() => performBackendProfileRequest(
-    profileForDescriptor(descriptor), { body: { schemaVersion: 1 }, operation: "backend.ping" }));
+    profileForDescriptor(descriptor, required), { body: { schemaVersion: 1 }, operation: "backend.ping" }));
   if (response.result?.schemaVersion !== 1 || response.result.status !== "ready") {
     fail("local_backend_unavailable");
   }
@@ -1031,7 +1015,7 @@ async function joinCompatibleService(descriptor, root, environment) {
   if (!isDeepStrictEqual(readDescriptor(root), descriptor)) {
     fail("local_backend_descriptor_changed");
   }
-  return descriptor;
+  return servedProfile(descriptor, response.backend);
 }
 
 // A newer service that no longer serves this client's protocol or capabilities
@@ -1043,7 +1027,7 @@ const OUTGROWN_HANDSHAKES = new Set([
 
 async function joinNewerService(descriptor, root, { cliScriptPath, environment }) {
   try {
-    return await joinCompatibleService(descriptor, root, environment);
+    return await joinCompatibleService(descriptor, root, environment, LOCAL_CAPABILITIES);
   } catch (error) {
     if (!(error instanceof BackendTransportError) || !OUTGROWN_HANDSHAKES.has(error.code)) throw error;
     fail("cli_older_than_backend", {
@@ -1052,6 +1036,7 @@ async function joinNewerService(descriptor, root, { cliScriptPath, environment }
   }
 }
 
+/** The profile of the local service, joined, started or put in place. */
 async function ensureService(options) {
   const root = ensureHome(options.environment);
   const existingDescriptor = readDescriptor(root);
@@ -1078,6 +1063,10 @@ async function ensureService(options) {
         error.code !== "backend_transport_unavailable"
       ) {
         throw error;
+      }
+      // One that stopped because another took its place is not restarted.
+      if (!isDeepStrictEqual(readDescriptor(root), existingDescriptor)) {
+        fail("local_backend_descriptor_changed");
       }
     }
   }
@@ -1121,7 +1110,7 @@ async function ensureService(options) {
         hmuxIdentity,
       )
     ) {
-      return existingDescriptor;
+      return profileForDescriptor(existingDescriptor);
     }
     // An owner of this build that does not answer restarts where it is
     // installed; only an activation puts another installation in its place,
@@ -1170,8 +1159,10 @@ async function ensureService(options) {
     if (!staged) fail("recovering");
     const activated = await activateStagedService(
       root, existingDescriptor, staged, replacementIntent, options.environment);
-    options.onSwitch?.(activated);
-    return untilTakenOver(activated);
+    const profile = profileForDescriptor(activated);
+    options.onSwitch?.(profile);
+    await untilTakenOver(activated);
+    return profile;
   }
   const started = startService({
     ...options,
@@ -1188,7 +1179,7 @@ async function ensureService(options) {
     controlPlaneIdentity,
     hmuxIdentity,
   );
-  if (descriptor) return descriptor;
+  if (descriptor) return profileForDescriptor(descriptor);
   fail("recovering");
 }
 
@@ -1214,15 +1205,6 @@ function isCanonicalManagedLocalProfile(profile, environment = process.env) {
   );
 }
 
-function isManagedDefaultLocalProfile(profile, environment = process.env) {
-  return (
-    isCanonicalManagedLocalProfile(profile, environment) &&
-    LOCAL_CAPABILITIES.every((capability) =>
-      profile.expected.capabilities?.includes(capability),
-    )
-  );
-}
-
 /** The managed local backend's profile as its catalog records it, or null.
  * It neither starts nor reconciles the service, so a read that must not start
  * one can use it; a profile the running service has replaced fails its own
@@ -1238,12 +1220,18 @@ export function recordedManagedLocalProfile(environment = process.env) {
     isCanonicalManagedLocalProfile(profile, environment)) ?? null;
 }
 
-export async function loadBackendProfilesWithDefault({
+/** This machine's backend profiles, the managed local one as its service is
+ * now. */
+export function loadBackendProfilesWithDefault(options) {
+  return readPastSwitch(readBackendProfilesWithDefault, options);
+}
+
+async function readBackendProfilesWithDefault({
   cliScriptPath,
   environment = process.env,
   bootstrapMissing = false,
   activation = null,
-} = {}) {
+}) {
   let catalog;
   try {
     catalog = loadBackendProfiles({ environment });
@@ -1264,13 +1252,9 @@ export async function loadBackendProfilesWithDefault({
     let recorded = catalog;
     // Also while the new service still waits for the one it replaced: what only
     // reads, as `dure backend status` does, then asks the one that says so.
-    const record = (descriptor) => {
+    const record = (currentProfile) => {
       const previous = recorded.profiles.find((profile) => isCanonicalManagedLocalProfile(profile, environment));
-      const currentProfile = profileForDescriptor(descriptor);
-      if (
-        previous.expected.generation === currentProfile.expected.generation &&
-        isManagedDefaultLocalProfile(previous, environment)
-      ) return;
+      if (recordsProfile(previous, currentProfile)) return;
       replaceCanonicalLocalProfile(
         appHome(environment),
         recorded,
@@ -1283,18 +1267,27 @@ export async function loadBackendProfilesWithDefault({
     return recorded;
   }
   const root = ensureHome(environment);
-  const descriptor = await ensureService({ cliScriptPath, environment, activation });
-  writeMissingCatalog(root, profileForDescriptor(descriptor));
+  writeMissingCatalog(root, await ensureService({ cliScriptPath, environment, activation }));
   return loadBackendProfiles({ environment });
 }
 
-export async function selectBackendProfileForRequest({
+/** The profile a request goes to, and whether it is the managed local one.
+ * With `takesChanges`, only once that one takes changes: it answers before that
+ * while an older backend it replaced still runs. */
+export async function selectBackendProfileForRequest({ takesChanges = false, ...options } = {}) {
+  const selection = await readPastSwitch(selectProfile, options);
+  if (takesChanges && selection.managedLocal) {
+    await untilTakenOver(readDescriptor(appHome(options.environment ?? process.env)));
+  }
+  return selection;
+}
+
+async function selectProfile({
   cliScriptPath,
   environment = process.env,
   explicitId,
   activation = null,
-  takesChanges = false,
-} = {}) {
+}) {
   const requestedId = explicitId ?? environment.DURE_BACKEND_PROFILE?.trim();
   if (requestedId || activation) {
     let existingCatalog;
@@ -1316,20 +1309,15 @@ export async function selectBackendProfileForRequest({
       }
     }
   }
-  const catalog = await loadBackendProfilesWithDefault({
+  const catalog = await readBackendProfilesWithDefault({
     bootstrapMissing: explicitId === undefined && !environment.DURE_BACKEND_PROFILE,
     cliScriptPath,
     environment,
     activation,
   });
   const selection = selectBackendProfile(catalog, { explicitId, environment });
-  const managedLocal = isManagedDefaultLocalProfile(
-    selection.profile,
-    environment,
-  );
+  const managedLocal = isCanonicalManagedLocalProfile(selection.profile, environment);
   if (activation && !managedLocal) fail("local_backend_activation_not_managed");
-  // It answers before that while an older backend it replaced still runs.
-  if (takesChanges && managedLocal) await untilTakenOver(readDescriptor(appHome(environment)));
   // Loading the managed catalog already reconciles its exact generation.
   // A second ensure would repeat executable hashing and could replace the
   // backend again without updating the selection returned to this caller.
