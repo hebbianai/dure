@@ -3,6 +3,7 @@ import type {
 	AgentUpdateRowState,
 } from "@/lib/agents/agentUpdate";
 import { agentUpdateBackend } from "@/lib/agents/agentUpdateBackend";
+import { addAgentUpdate } from "@/lib/agents/agentUpdateRun";
 import { agentUpdatePaneText } from "@/lib/agents/agentUpdateText";
 import { rehostManagedBuild } from "@/lib/sessions/managed/managedBuildRehostWorkflow";
 import type { RemoteHmuxManagedPaneBindingV1 } from "@/lib/terminal/terminalBinding";
@@ -54,8 +55,10 @@ export class PaneAgentUpdateError extends Error {
 
 /** A local agent's "Update to <release>": the same guarded restart Update
  * agents sends, for this one agent, now. The backend refuses an agent that
- * is not resting and says why; the pane shows the restart in progress until
- * the request settles. Throws `PaneAgentUpdateError` unless it updated. */
+ * is not resting and says why; one refused for now goes to the Update agents
+ * run, which asks again once it rests. The pane shows the restart in
+ * progress until the request settles. Throws `PaneAgentUpdateError` unless
+ * it updated. */
 export async function updatePaneAgent(
 	candidate: AgentUpdateCandidate,
 	paneId: string,
@@ -69,6 +72,9 @@ export async function updatePaneAgent(
 			}),
 		),
 	);
+	if (state.kind === "waiting") {
+		addAgentUpdate(candidate, state, agentUpdateBackend);
+	}
 	const message = agentUpdatePaneText(state, {
 		from: candidate.fromVersion,
 		to: candidate.toVersion,

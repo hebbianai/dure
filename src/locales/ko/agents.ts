@@ -101,7 +101,7 @@ export const agents: Record<string, string> = {
 	"agents.nativeChat.reason.sending": "보내는 중…",
 	"agents.nativeChat.reason.pending": "보냈습니다. 대화에 나타나기를 기다리는 중…",
 	"agents.nativeChat.reason.working": "에이전트가 작업 중입니다. 현재 턴이 끝나면 보낼 수 있습니다.",
-	"agents.nativeChat.reason.hostOutdated": "이 에이전트는 업데이트 전에 시작되었습니다. 작업 중에도 보내려면 현재 빌드로 옮기세요.",
+	"agents.nativeChat.reason.hostOutdated": "이 에이전트는 이전 버전의 Dure에서 시작되어 작업 중에는 메시지를 받을 수 없습니다.",
 	"agents.nativeChat.reason.unreported": "에이전트가 이번 턴 중에 메시지를 받을 수 있다고 알리지 않았습니다. 턴이 끝나면 보낼 수 있습니다.",
 	"agents.nativeChat.update.carriesOver": "턴과 턴 사이에 다시 시작하며 대화는 그대로 이어집니다.",
 	"agents.nativeChat.reason.attention": "터미널에서 에이전트 확인이 필요합니다.",

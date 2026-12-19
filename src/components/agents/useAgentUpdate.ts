@@ -8,6 +8,7 @@ import {
 	type AgentUpdateRow,
 	type AgentUpdateRunState,
 	getAgentUpdateRun,
+	heldAgentUpdateRow,
 	subscribeAgentUpdateRun,
 } from "@/lib/agents/agentUpdateRun";
 import { usePaneActionPending } from "@/components/workspace/useNamedPaneAction";
@@ -59,6 +60,22 @@ export function useAgentUpdatingLine(
 	return version === null
 		? null
 		: t("agents.update.paneUpdating", { version });
+}
+
+/** What `agentId`'s pane offers to move it to the installed Dure: its
+ * update, or, while the Update agents run has it in hand, that row instead,
+ * since it was already asked. */
+export function usePaneAgentUpdate(agentId: string | undefined): {
+	offer?: AgentUpdateCandidate;
+	held?: AgentUpdateRow;
+} {
+	const offer = useAgentUpdateOffer(agentId);
+	const held = useSyncExternalStore(subscribeAgentUpdateRun, () =>
+		agentId === undefined
+			? undefined
+			: heldAgentUpdateRow(agentId, getAgentUpdateRun()),
+	);
+	return held ? { held } : { offer };
 }
 
 /** This computer's terminal agents whose Host runs an older Dure than the

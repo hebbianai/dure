@@ -285,6 +285,51 @@ export function startAgentUpdate(
 	void drive();
 }
 
+/** An agent whose own pane asked for its update and was refused for now:
+ * the run waits for it to rest and asks again, as for its own rows, and
+ * starts for it when none is going. It was just asked, so it waits from now. */
+export function addAgentUpdate(
+	candidate: AgentUpdateCandidate,
+	waiting: Extract<AgentUpdateRowState, { kind: "waiting" }>,
+	deps: AgentUpdateDependencies,
+): void {
+	if (!isAgentUpdateRunning()) {
+		dependencies = deps;
+		heldBack.clear();
+	} else if (heldAgentUpdateRow(candidate.agentId)) {
+		return;
+	}
+	const run = dependencies ?? deps;
+	heldBack.set(candidate.agentId, {
+		at: run.now(),
+		revision: run.host(candidate.agentId).revision,
+	});
+	const row = { ...candidate, state: waiting };
+	const listed = state.rows.some((one) => one.agentId === candidate.agentId);
+	setState({
+		...state,
+		rows: listed
+			? state.rows.map((one) => (one.agentId === candidate.agentId ? row : one))
+			: [...state.rows, row],
+	});
+	void drive();
+}
+
+/** The agent's row while the run has it in hand: not asked yet, waiting to
+ * rest, being restarted, or not known yet. */
+export function heldAgentUpdateRow(
+	agentId: string,
+	run: AgentUpdateRunState = state,
+): AgentUpdateRow | undefined {
+	return run.rows.find(
+		(row) =>
+			row.agentId === agentId &&
+			(isPending(row.state) ||
+				row.state.kind === "updating" ||
+				row.state.kind === "checking"),
+	);
+}
+
 /** "Start again" on an agent the run found not running. The run stopped at
  * it goes on once it runs. */
 export function startAgentAgain(agentId: string): void {

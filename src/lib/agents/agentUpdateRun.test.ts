@@ -7,8 +7,10 @@ import {
 	AGENT_UPDATE_CHECK_MS,
 	AGENT_UPDATE_RETRY_MS,
 	type AgentUpdateDependencies,
+	addAgentUpdate,
 	getAgentUpdateRun,
 	goOnWithoutAgent,
+	heldAgentUpdateRow,
 	isAgentUpdateRunning,
 	resetAgentUpdateRunForTest,
 	startAgentAgain,
@@ -155,6 +157,48 @@ describe("the Update agents run", () => {
 		expect(backend.calls).toEqual(["a", "b", "a", "a"]);
 		expect(states()).toEqual({ a: "updated", b: "updated" });
 		expect(backend.watching()).toBe(false);
+	});
+
+	it("takes an agent its pane was refused for, waits from now, and asks again once it rests", async () => {
+		const backend = fakeBackend({ a: [{ kind: "updated" }] });
+		backend.hosts.a = { revision: "1", resting: WORKING };
+		addAgentUpdate(candidate("a"), WORKING, backend.deps);
+		await settled();
+		// The pane just asked: not again at once.
+		expect(backend.calls).toEqual([]);
+		expect(states()).toEqual({ a: "waiting" });
+		expect(heldAgentUpdateRow("a")?.state).toEqual(WORKING);
+		expect(backend.watching()).toBe(true);
+
+		backend.hosts.a = { revision: "2", resting: READY };
+		backend.hostReport();
+		await settled();
+		expect(backend.calls).toEqual(["a"]);
+		expect(states()).toEqual({ a: "updated" });
+		expect(heldAgentUpdateRow("a")).toBeUndefined();
+		expect(isAgentUpdateRunning()).toBe(false);
+	});
+
+	it("adds an agent its pane was refused for to a run that is going, and leaves one it has to it", async () => {
+		const backend = fakeBackend({ b: [WORKING, { kind: "updated" }] });
+		backend.hosts.b = { revision: "1", resting: WORKING };
+		startAgentUpdate([candidate("b")], backend.deps);
+		await settled();
+		expect(states()).toEqual({ b: "waiting" });
+
+		backend.hosts.a = { revision: "1", resting: WORKING };
+		addAgentUpdate(candidate("a"), WORKING, backend.deps);
+		// The run already has b in hand: its row and its wait stay the run's.
+		addAgentUpdate(candidate("b"), WORKING, backend.deps);
+		await settled();
+		expect(backend.calls).toEqual(["b"]);
+		expect(states()).toEqual({ b: "waiting", a: "waiting" });
+
+		backend.advance(AGENT_UPDATE_RETRY_MS);
+		backend.hostReport();
+		await settled();
+		expect(backend.calls).toEqual(["b", "b", "a"]);
+		expect(states()).toEqual({ b: "updated", a: "updated" });
 	});
 
 	it("asks an agent held at its usage limit again only after its Host moves on", async () => {

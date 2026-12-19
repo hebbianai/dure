@@ -15,6 +15,10 @@ import { TerminalPage } from "@/components/settings/TerminalPage";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { AgentUpdateRowState } from "@/lib/agents/agentUpdate";
+import {
+	getAgentUpdateRun,
+	resetAgentUpdateRunForTest,
+} from "@/lib/agents/agentUpdateRun";
 import { NATIVE_AGENT_PENDING_IDLE_GRACE_MS } from "@/lib/agents/chat/nativeAgentChat";
 import { setNativeAgentView } from "@/lib/agents/chatHandoverRuntime";
 import type { AgentInputWhileWorking } from "@/lib/agents/providerInputWhileWorking";
@@ -79,6 +83,16 @@ vi.mock("@/lib/sessions/managed/managedBuildRehostWorkflow", () => ({
 vi.mock("@/lib/agents/agentUpdateBackend", () => ({
 	agentUpdateBackend: {
 		update: (...args: unknown[]) => mocks.update(...args),
+		check: vi.fn(),
+		startAgain: vi.fn(),
+		host: () => ({
+			revision: "1",
+			resting: { kind: "waiting", reason: "agent_working", message: "" },
+		}),
+		focused: () => new Set(),
+		watchHosts: () => () => {},
+		tick: () => () => {},
+		now: () => 0,
 	},
 }));
 vi.mock("@/lib/workspace/pane/paneMenuSignals", async (importOriginal) => ({
@@ -205,6 +219,7 @@ afterEach(() => {
 	cleanup();
 	vi.unstubAllEnvs();
 	useBackendCompatibilityStore.setState({ localBackend: null });
+	resetAgentUpdateRunForTest();
 });
 
 /** Dure 0.2.151 is installed and the agent's Host still runs 0.2.142: its
@@ -846,19 +861,19 @@ describe("Pro conversation view", () => {
 		});
 	});
 
-	it("offers a local agent on an older Dure its update, and says why one waits", async () => {
+	it("offers a local agent on an older Dure its update, and hands one refused for now to Update agents", async () => {
 		mocks.inputWhileWorking = "host_predates";
 		olderRelease();
 		let finish!: (state: AgentUpdateRowState) => void;
 		mocks.update.mockImplementationOnce(
 			() => new Promise<AgentUpdateRowState>((resolve) => (finish = resolve)),
 		);
+		mocks.update.mockResolvedValueOnce({ kind: "start_failed", cause: null });
 		mocks.update.mockResolvedValueOnce({
 			kind: "waiting",
 			reason: "agent_working",
 			message: "",
 		});
-		mocks.update.mockResolvedValueOnce({ kind: "start_failed", cause: null });
 		runtime("working", "1");
 		render(view(agent, false, "pane-one"));
 		showConversation();
@@ -905,16 +920,6 @@ describe("Pro conversation view", () => {
 		await waitFor(() => expect(update().disabled).toBe(false));
 		expect(screen.queryByRole("alert")).toBeNull();
 
-		// One that has to wait says why, quietly, and names Refresh.
-		fireEvent.click(update());
-		expect(
-			await screen.findByText(
-				`${t("agents.update.state.working")}. ${t("agents.update.refreshNow")}`,
-			),
-		).toBeTruthy();
-		expect(screen.queryByRole("alert")).toBeNull();
-		expect(mocks.requestManagedRecovery).not.toHaveBeenCalled();
-
 		// One that stopped it without starting it again opens the pane's repair.
 		fireEvent.click(update());
 		const alert = await screen.findByRole("alert");
@@ -924,6 +929,23 @@ describe("Pro conversation view", () => {
 		expect(mocks.requestManagedRecovery).toHaveBeenCalledExactlyOnceWith(
 			"pane-one",
 		);
+
+		// One refused for now goes to Update agents, which asks again once it
+		// rests: the strip says that row, quietly, names Refresh, and has no
+		// button, since it was already asked.
+		fireEvent.click(update());
+		expect(
+			await screen.findByText(
+				`${t("agents.update.state.working")}. ${t("agents.update.refreshNow")}`,
+			),
+		).toBeTruthy();
+		expect(screen.queryByRole("alert")).toBeNull();
+		expect(screen.queryByRole("button", { name: /0\.2\.151/ })).toBeNull();
+		expect(
+			getAgentUpdateRun().rows.map((row) => [row.agentId, row.state.kind]),
+		).toEqual([["agent-one", "waiting"]]);
+		expect(mocks.update).toHaveBeenCalledTimes(3);
+		expect(mocks.requestManagedRecovery).toHaveBeenCalledOnce();
 		expect(composer().value).toBe("Also check the logs");
 	});
 

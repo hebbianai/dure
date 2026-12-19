@@ -85,7 +85,19 @@ vi.mock("@/lib/sessions/managed/managedBuildRehostWorkflow", () =>
 );
 vi.mock("@/lib/sessions/managed/managedExactConversationResume", () => refreshMocks);
 vi.mock("@/lib/agents/agentUpdateBackend", () => ({
-  agentUpdateBackend: { update: updateMocks.update },
+  agentUpdateBackend: {
+    update: updateMocks.update,
+    check: vi.fn(),
+    startAgain: vi.fn(),
+    host: () => ({
+      revision: "1",
+      resting: { kind: "waiting", reason: "agent_working", message: "" },
+    }),
+    focused: () => new Set(),
+    watchHosts: () => () => {},
+    tick: () => () => {},
+    now: () => 0,
+  },
 }));
 vi.mock("@/lib/toast", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/toast")>()),
@@ -165,6 +177,10 @@ import {
 } from "@/lib/terminal/terminalBinding";
 import type { HmuxPaneHealth } from "@/lib/terminal/terminalHealth";
 import type { AgentUpdateRowState } from "@/lib/agents/agentUpdate";
+import {
+  heldAgentUpdateRow,
+  resetAgentUpdateRunForTest,
+} from "@/lib/agents/agentUpdateRun";
 import { t } from "@/lib/i18n";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { shareFileAtPointer } from "@/lib/platform/share";
@@ -411,6 +427,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.clearAllMocks();
   useBackendCompatibilityStore.setState({ localBackend: null });
+  resetAgentUpdateRunForTest();
 });
 
 /** A running Host snapshot with the given activity, for terminal pane rows. */
@@ -2164,7 +2181,7 @@ describe("PaneChrome", () => {
     }
   });
 
-  it("says why a busy local Agent was not updated, and names Refresh", async () => {
+  it("says why a busy local Agent was not updated yet, names Refresh, and leaves it to Update agents", async () => {
     const binding = hmuxManagedBinding("local-busy", "ws-local");
     const localAgent = olderLocalAgent(binding);
     updateMocks.update.mockResolvedValueOnce({
@@ -2185,6 +2202,12 @@ describe("PaneChrome", () => {
     );
     expect(toastMocks.error).not.toHaveBeenCalledWith(waits, expect.anything());
     expect(paneSignalMocks.requestManagedRecovery).not.toHaveBeenCalled();
+    // Update agents asks again once it rests; the pane doesn't offer a
+    // second request meanwhile.
+    expect(heldAgentUpdateRow(localAgent.id)?.state.kind).toBe("waiting");
+    openPaneMenu();
+    expect(await screen.findByRole("menuitem", { name: /^새로고침/ })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: UPDATE_ITEM })).toBeNull();
   });
 
   it("shows the pane's repair when an update stopped the agent without starting it", async () => {

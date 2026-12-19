@@ -101,7 +101,7 @@ export const agents: Record<string, string> = {
 	"agents.nativeChat.reason.sending": "Enviando…",
 	"agents.nativeChat.reason.pending": "Enviado. Aguardando aparecer na conversa…",
 	"agents.nativeChat.reason.working": "O agente está trabalhando. Você poderá enviar quando o turno atual terminar.",
-	"agents.nativeChat.reason.hostOutdated": "Este agente foi iniciado antes da atualização. Mova-o para o build atual para enviar enquanto ele trabalha.",
+	"agents.nativeChat.reason.hostOutdated": "Este agente foi iniciado em uma versão anterior do Dure e não pode receber mensagens enquanto trabalha.",
 	"agents.nativeChat.reason.unreported": "O agente não indicou que pode receber uma mensagem durante este turno. Você poderá enviar quando o turno terminar.",
 	"agents.nativeChat.update.carriesOver": "Ele reinicia entre turnos e mantém a conversa.",
 	"agents.nativeChat.reason.attention": "O agente precisa de atenção no terminal.",

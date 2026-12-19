@@ -1,9 +1,10 @@
 import { useState } from "react";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
-import { useAgentUpdateOffer } from "@/components/agents/useAgentUpdate";
+import { usePaneAgentUpdate } from "@/components/agents/useAgentUpdate";
 import { Button } from "@/components/ui/button";
 import { usePaneActionPending } from "@/components/workspace/useNamedPaneAction";
 import type { AgentUpdateCandidate } from "@/lib/agents/agentUpdate";
+import { agentUpdatePaneText } from "@/lib/agents/agentUpdateText";
 import { t } from "@/lib/i18n";
 import { requestManagedRecovery } from "@/lib/workspace/pane/paneMenuSignals";
 import {
@@ -13,10 +14,11 @@ import {
 
 /** The strip that heads the composer while only a newer Host would open
  * Send: why, and the way there. An agent on an older Dure gets "Update to
- * <release>", the guarded restart that waits for it to rest, and the strip
- * says why in that place when it has to wait. Otherwise it names Refresh,
- * which restarts the agent now. Only an agent on this computer has the
- * Conversation view this strip heads. */
+ * <release>", the guarded restart that waits for it to rest. Once the Update
+ * agents run has it in hand, as after a refusal for now, the strip says what
+ * that run's row says, with no button: it was already asked. Otherwise it
+ * names Refresh, which restarts the agent now. Only an agent on this
+ * computer has the Conversation view this strip heads. */
 export function NativeAgentRehostNotice({
 	id,
 	message,
@@ -31,32 +33,34 @@ export function NativeAgentRehostNotice({
 	paneId: string;
 }) {
 	const busy = usePaneActionPending(paneId, "rehost");
-	const [outcome, setOutcome] = useState<{ text: string; alert: boolean }>();
-	const update = useAgentUpdateOffer(agentId);
+	const [failure, setFailure] = useState<string>();
+	const { offer: update, held } = usePaneAgentUpdate(agentId);
+	const heldText =
+		held &&
+		agentUpdatePaneText(held.state, {
+			from: held.fromVersion,
+			to: held.toVersion,
+		});
 	const run = (candidate: AgentUpdateCandidate) => {
-		setOutcome(undefined);
+		setFailure(undefined);
 		updatePaneAgent(candidate, paneId).catch((error: unknown) => {
 			if (!(error instanceof PaneAgentUpdateError)) {
-				setOutcome({
-					text: t("workspace.rehost.failed", { error: String(error) }),
-					alert: true,
-				});
+				setFailure(t("workspace.rehost.failed", { error: String(error) }));
 				return;
 			}
-			// A failed start shows the pane's repair strip; one that waits runs
-			// on as it was.
+			// One refused for now is the run's to ask again; its row speaks.
+			if (error.state.kind === "waiting") return;
+			// A failed start shows the pane's repair strip.
 			if (error.state.kind === "start_failed") requestManagedRecovery(paneId);
-			setOutcome({
-				text: error.message,
-				alert: error.state.kind !== "waiting",
-			});
+			setFailure(error.message);
 		});
 	};
+	const alert = !heldText && failure !== undefined;
 	return (
 		<ChatAlert
-			tone={outcome?.alert ? "destructive" : "neutral"}
+			tone={alert ? "destructive" : "neutral"}
 			surface="strip"
-			role={outcome?.alert ? "alert" : "status"}
+			role={alert ? "alert" : "status"}
 			action={
 				update && (
 					<Button
@@ -77,7 +81,8 @@ export function NativeAgentRehostNotice({
 				{message}
 			</span>
 			<span data-selectable className="block text-muted-foreground">
-				{outcome?.text ??
+				{heldText ||
+					failure ||
 					t(
 						update
 							? "agents.nativeChat.update.carriesOver"

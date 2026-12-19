@@ -101,7 +101,7 @@ export const agents: Record<string, string> = {
 	"agents.nativeChat.reason.sending": "送信中…",
 	"agents.nativeChat.reason.pending": "送信しました。会話に表示されるのを待っています…",
 	"agents.nativeChat.reason.working": "エージェントが作業中です。現在のターンが終わると送信できます。",
-	"agents.nativeChat.reason.hostOutdated": "このエージェントはアップデート前に起動しました。作業中も送信するには、現在のビルドに移してください。",
+	"agents.nativeChat.reason.hostOutdated": "このエージェントは古い Dure で起動したため、作業中はメッセージを受け取れません。",
 	"agents.nativeChat.reason.unreported": "エージェントはこのターン中にメッセージを受け取れると知らせていません。ターンが終わると送信できます。",
 	"agents.nativeChat.update.carriesOver": "ターンの合間に再起動し、会話はそのまま続きます。",
 	"agents.nativeChat.reason.attention": "ターミナルでエージェントへの対応が必要です。",

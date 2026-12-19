@@ -101,7 +101,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.nativeChat.reason.sending": "Sending…",
 	"agents.nativeChat.reason.pending": "Sent. Waiting for it to appear in the conversation…",
 	"agents.nativeChat.reason.working": "The agent is working. You can send when the current turn ends.",
-	"agents.nativeChat.reason.hostOutdated": "This agent started before the update. Move it to the current build to send while it works.",
+	"agents.nativeChat.reason.hostOutdated": "This agent started on an older Dure and can't take messages while it works.",
 	"agents.nativeChat.reason.unreported": "The agent hasn't said it can take a message during this turn. You can send when the turn ends.",
 	"agents.nativeChat.update.carriesOver": "It restarts between turns and keeps its conversation.",
 	"agents.nativeChat.reason.attention": "The agent needs attention in the terminal.",

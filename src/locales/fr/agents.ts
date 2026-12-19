@@ -101,7 +101,7 @@ export const agents: Record<string, string> = {
 	"agents.nativeChat.reason.sending": "Envoi…",
 	"agents.nativeChat.reason.pending": "Envoyé. En attente de son apparition dans la conversation…",
 	"agents.nativeChat.reason.working": "L’agent travaille. Vous pourrez envoyer à la fin du tour en cours.",
-	"agents.nativeChat.reason.hostOutdated": "Cet agent a démarré avant la mise à jour. Déplacez-le sur le build actuel pour envoyer pendant qu’il travaille.",
+	"agents.nativeChat.reason.hostOutdated": "Cet agent a démarré sur une version antérieure de Dure et ne peut pas recevoir de messages pendant qu’il travaille.",
 	"agents.nativeChat.reason.unreported": "L’agent n’a pas indiqué qu’il peut recevoir un message pendant ce tour. Vous pourrez envoyer à la fin du tour.",
 	"agents.nativeChat.update.carriesOver": "Il redémarre entre deux tours et garde sa conversation.",
 	"agents.nativeChat.reason.attention": "L’agent requiert votre attention dans le terminal.",

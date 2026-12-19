@@ -6,7 +6,7 @@
 import type { IDockviewPanelHeaderProps } from "dockview-react";
 import type { MutableRefObject } from "react";
 import { useCallback } from "react";
-import { useAgentUpdateOffer } from "@/components/agents/useAgentUpdate";
+import { usePaneAgentUpdate } from "@/components/agents/useAgentUpdate";
 import { usePaneActionPending } from "@/components/workspace/useNamedPaneAction";
 import { usePaneActions } from "@/components/workspace/usePaneActions";
 import { agentRuntimePaneActionOwnerKey } from "@/lib/agents/agentRuntimePaneAction";
@@ -96,9 +96,10 @@ export function usePaneRehostAction<Params extends LocalHmuxPaneParameters>({
 	const localAgent =
 		agentSource !== undefined && hmuxBinding?.source === "local";
 	// A local agent moves to the installed release through Update agents'
-	// guarded restart, offered while it runs an older one; Refresh restarts
-	// it now. SSH agents and plain terminals keep the build rehost.
-	const updateOffer = useAgentUpdateOffer(agent?.id);
+	// guarded restart, offered while it runs an older one and the run doesn't
+	// have it in hand already; Refresh restarts it now. SSH agents and plain
+	// terminals keep the build rehost.
+	const { offer: updateOffer } = usePaneAgentUpdate(agent?.id);
 	const updateCandidate = localAgent ? updateOffer : undefined;
 	const buildRehostSource = localAgent
 		? undefined

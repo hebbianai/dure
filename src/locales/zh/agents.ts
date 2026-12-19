@@ -101,7 +101,7 @@ export const agents: Record<string, string> = {
 	"agents.nativeChat.reason.sending": "正在发送…",
 	"agents.nativeChat.reason.pending": "已发送，正在等待其出现在对话中…",
 	"agents.nativeChat.reason.working": "代理正在工作，当前回合结束后即可发送。",
-	"agents.nativeChat.reason.hostOutdated": "此代理在更新前启动。将其移到当前构建后，即可在它工作时发送。",
+	"agents.nativeChat.reason.hostOutdated": "此代理在较旧的 Dure 上启动，工作时无法接收消息。",
 	"agents.nativeChat.reason.unreported": "代理尚未表明在本回合中可以接收消息，回合结束后即可发送。",
 	"agents.nativeChat.update.carriesOver": "它会在两轮之间重启，并保留对话。",
 	"agents.nativeChat.reason.attention": "代理需要你在终端中处理。",
