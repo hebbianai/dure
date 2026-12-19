@@ -79,6 +79,38 @@ describe("SafeMarkdown", () => {
 		expect(screen.queryByRole("button", { name: /Local/ })).toBeNull();
 	});
 
+	it("lets a person select a link's text without opening it", () => {
+		const open = vi.fn();
+		render(
+			<SafeMarkdown
+				markdown="In [/srv/a.csv](/srv/a.csv) today"
+				fileLinks={() => open}
+			/>,
+		);
+		const words = screen.getByText("/srv/a.csv");
+		// Browsers start no selection inside a control.
+		expect(words.closest("button, [tabindex]")).toBeNull();
+		fireEvent.mouseDown(words, { clientX: 10, clientY: 5 });
+		fireEvent.click(words, { clientX: 90, clientY: 5, detail: 1 });
+		expect(open).not.toHaveBeenCalled();
+
+		fireEvent.mouseDown(words, { clientX: 40, clientY: 5 });
+		fireEvent.click(words, { clientX: 41, clientY: 5, detail: 1 });
+		expect(open).toHaveBeenCalledTimes(1);
+	});
+
+	it("opens a link once from its one control, named by its text", () => {
+		const open = vi.fn();
+		render(
+			<SafeMarkdown
+				markdown="[**the** report](/srv/a.csv)"
+				fileLinks={() => open}
+			/>,
+		);
+		fireEvent.click(screen.getByRole("button", { name: "the report" }));
+		expect(open).toHaveBeenCalledTimes(1);
+	});
+
 	it("does not fetch remote images while rendering", () => {
 		const onOpenExternal = vi.fn();
 		const rendered = render(

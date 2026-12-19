@@ -101,6 +101,15 @@ function locationSelection(options) {
   };
 }
 
+/** An agent on a server has no app beside it. The app that shows its
+ * conversation opens the files it links. */
+const SHOW_FILE_ADVICE = Object.freeze({
+  client_unavailable:
+    "This shows a file only through a Dure app on the same computer. If the person reads you from another computer, " +
+    "as with an agent on a server, link the file in your answer instead, with its absolute path as the text too: " +
+    "[/path/report.csv](/path/report.csv). In Chat, a click opens it in the app's file viewer, read from this computer.",
+});
+
 function parsePaneOpenCommand(tail) {
   const { options, target, targets } = readCommandTail(tail, {
     values: new Map([["--space", "space"], ["--space-id", "spaceId"]]),
@@ -117,7 +126,8 @@ function parsePaneOpenCommand(tail) {
   const selection = locationSelection(options);
   return { domain: "pane", action: "open", path: "/pane/open", ...selection,
     body: { tool: target, ...(path === undefined ? {} : { path }), ...(selection.body.spaceId ? { spaceId: selection.body.spaceId } : {}),
-      ...(options.window ? { placement: "window" } : {}) } };
+      ...(options.window ? { placement: "window" } : {}) },
+    ...(target === "file" ? { advice: SHOW_FILE_ADVICE } : {}) };
 }
 
 function presenterSessionId(environment) {
