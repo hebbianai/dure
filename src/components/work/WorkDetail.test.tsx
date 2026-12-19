@@ -846,6 +846,7 @@ describe("Work detail", () => {
 			},
 		});
 		const publication = publishAgentSessionLaunchSelection("pane-d", pane);
+		let disposed = false;
 		try {
 			useWorkViewStore.getState().select("d");
 			render(<WorkMain />);
@@ -879,10 +880,13 @@ describe("Work detail", () => {
 			expect(model()?.disabled).toBe(true);
 
 			// Without its pane in this window, the agent has none here.
-			act(() => publication.dispose());
+			act(() => {
+				disposed = true;
+				publication.dispose();
+			});
 			expect(model()).toBeNull();
 		} finally {
-			publication.dispose();
+			if (!disposed) publication.dispose();
 		}
 	});
 
