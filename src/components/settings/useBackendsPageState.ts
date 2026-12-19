@@ -3,6 +3,10 @@
 // Hosts.
 import { useEffect, useMemo, useState } from "react";
 import { listDureBackendProfilesIfAny } from "@/lib/ipc/dureBackendProfiles";
+import {
+	hostRunKey,
+	useBackendActionStore,
+} from "@/lib/platform/backendActions";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import {
 	type BackendCatalog,
@@ -54,6 +58,7 @@ export function useBackendsPageState() {
 	);
 	const hosts = useBackendHosts();
 	const catalog = useBackendCatalog(backends);
+	const runs = useBackendActionStore((state) => state.runs);
 	const rows = useMemo(
 		() =>
 			backendHostRows(
@@ -61,8 +66,12 @@ export function useBackendsPageState() {
 				catalog,
 				hosts,
 				localProfileId === undefined ? [] : [localProfileId],
+				(hostId) => {
+					const phase = runs[hostRunKey(hostId)]?.phase;
+					return phase === "running" || phase === "done";
+				},
 			),
-		[backends, catalog, hosts, localProfileId],
+		[backends, catalog, hosts, localProfileId, runs],
 	);
 	/** Whether the rows say every Host's backend: the catalog was read, or
 	 * can't be. */

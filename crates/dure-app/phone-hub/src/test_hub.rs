@@ -5,7 +5,7 @@ use super::catalog::{HUB_CATALOG_VERSION, HubCatalog};
 use super::devices::DeviceRegistry;
 use super::identity::{self, DeviceToken};
 use super::pairing_codes::PairingCodes;
-use super::server::{CatalogSource, GatewayProcess, HubServer, HubServices};
+use super::server::{CatalogSource, GatewayProcess, HubServer, HubServices, LiveConnections};
 use dure_hub_protocol::hello::{self, HubRequest};
 use hmux_client::SessionDescriptor;
 use std::io::Write;
@@ -109,9 +109,19 @@ impl TestHub {
         &self.phone.token
     }
 
+    /// What the listener holds open.
+    pub(super) fn connections(&self) -> Arc<LiveConnections> {
+        self.server.connections()
+    }
+
     /// Remove the paired phone, as the person does on this computer.
     pub fn remove_phone(&self) {
-        assert!(self.registry.revoke(&self.phone.device_id).unwrap());
+        assert!(
+            self.registry
+                .revoke(&self.phone.device_id)
+                .unwrap()
+                .is_some()
+        );
     }
 
     /// Rename the device list aside, as the backend does to the app's copy

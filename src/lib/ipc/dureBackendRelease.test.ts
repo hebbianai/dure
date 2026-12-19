@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import { observeDureBackendRelease } from "@/lib/ipc/dureBackendRelease";
+import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 
 const authority: DureBackendRouteAuthorityV1 = {
 	schemaVersion: 1,
@@ -36,6 +36,56 @@ describe("observeDureBackendRelease", () => {
 			operation: "backend.release",
 			body: { schemaVersion: 1 },
 		});
+	});
+
+	it("asks whether it waits for an older backend, which one from before the question refuses", async () => {
+		const asked = (second: () => unknown) =>
+			vi.fn(async (_command: string, arguments_: Record<string, unknown>) =>
+				(arguments_.body as { waitsForPrevious?: boolean }).waitsForPrevious
+					? second()
+					: answering({ schemaVersion: 1, version: "0.2.150" })(),
+			);
+		const waits = (waitsForPrevious: unknown) =>
+			asked(() =>
+				answering({
+					schemaVersion: 1,
+					version: "0.2.150",
+					waitsForPrevious,
+				})(),
+			);
+		const reported = { state: "reported", version: "0.2.150" };
+		const before = Date.now();
+
+		const waiting = await observeDureBackendRelease(
+			authority,
+			waits({
+				sinceMs: 1,
+				waitedMs: 180_000,
+				long: true,
+				release: "0.2.146",
+			}),
+		);
+		expect(waiting).toMatchObject({
+			...reported,
+			waitsForPrevious: { long: true, release: "0.2.146" },
+		});
+		// By this computer's clock: the server's may be another.
+		const sinceMs =
+			waiting.state === "reported" ? waiting.waitsForPrevious?.sinceMs : 0;
+		expect(sinceMs).toBeGreaterThanOrEqual(before - 180_000);
+		expect(sinceMs).toBeLessThanOrEqual(Date.now() - 180_000);
+
+		for (const invoke of [
+			waits(null),
+			waits({ waitedMs: "long" }),
+			asked(() => {
+				throw { code: "backend_release_invalid", message: "refused" };
+			}),
+		]) {
+			await expect(
+				observeDureBackendRelease(authority, invoke),
+			).resolves.toEqual(reported);
+		}
 	});
 
 	it("pings a profile without the release capability to learn whether its backend answers", async () => {
@@ -92,6 +142,43 @@ describe("observeDureBackendRelease", () => {
 				observeDureBackendRelease(authority, invoke),
 			).resolves.toEqual({ state: "unreachable" });
 		}
+	});
+
+	it("names the jump host that stopped the way to it", async () => {
+		const jumpHost = { name: "bastion-2", failure: "refused" };
+		const invoke = vi.fn(async () => {
+			throw {
+				code: "backend_transport_ssh_route_failed",
+				message: "the connection to the jump host bastion-2 was refused",
+				details: { routeCode: "hmux_ssh_jump_host_failed", jumpHost },
+			};
+		});
+		await expect(observeDureBackendRelease(authority, invoke)).resolves.toEqual(
+			{ state: "unreachable", jumpHost },
+		);
+	});
+
+	it("keeps that the login shell found no gateway, only from the code and detail that say so", async () => {
+		const observe = (error: unknown) =>
+			observeDureBackendRelease(
+				authority,
+				vi.fn(async () => {
+					throw error;
+				}),
+			);
+		const failed = { code: "backend_transport_ssh_failed", message: "ended" };
+		await expect(
+			observe({ ...failed, details: { gateway: "notFound" } }),
+		).resolves.toEqual({ state: "unreachable", gatewayNotFound: true });
+		for (const error of [
+			{ ...failed, details: { gateway: "lost" } },
+			{
+				code: "backend_transport_timeout",
+				message: "no answer",
+				details: { gateway: "notFound" },
+			},
+		])
+			await expect(observe(error)).resolves.toEqual({ state: "unreachable" });
 	});
 
 	it("reads a backend another generation replaced as replaced", async () => {

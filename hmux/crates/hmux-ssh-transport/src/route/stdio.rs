@@ -8,19 +8,24 @@
 //! either side ends, so the SSH client still checks the endpoint's key and
 //! logs in itself, under its own options, over whatever route the alias takes.
 //!
+//! The server speaks first, so a route that brings nothing from it in time is
+//! over as much as one that closes: it stopped on the way, and the error names
+//! the jump host it did not get past.
+//!
 //! A joint lives no longer than its client. When the client closes its side or
 //! goes away, its input ends, and the route is closed and the proxy's whole
 //! process group ended before `carry` returns. A [`Stopper`] ends it the same
 //! way from another thread, for a caller that learns of its client's end
 //! otherwise.
 
+use super::proxy::nothing_came;
 use super::{Destination, ProxyRoute, RouteProcess};
 use crate::error::SshTransportError;
 use crate::session::SshEndpoint;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpStream, ToSocketAddrs};
 use std::os::unix::net::UnixStream;
-use std::sync::mpsc;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -44,23 +49,23 @@ pub struct Joint {
     process: Option<RouteProcess>,
     /// Where the route goes, for a failure's message.
     target: String,
-    /// Where each direction, and a [`Stopper`], says the connection ended.
-    ended: mpsc::Sender<End>,
-    events: mpsc::Receiver<End>,
+    /// Where each direction, and a [`Stopper`], says what happened.
+    tell: mpsc::Sender<Event>,
+    events: mpsc::Receiver<Event>,
 }
 
 /// Ends a joint's connection from another thread, as its client going away
 /// would: [`Joint::carry`] then closes the route and ends its proxy.
 pub struct Stopper {
     wire: Wire,
-    ended: mpsc::Sender<End>,
+    tell: mpsc::Sender<Event>,
 }
 
 impl Stopper {
     pub fn stop(&self) {
         // Said before the wire wakes the other direction, so the end reads
         // as the client's.
-        let _ = self.ended.send(End::Client);
+        let _ = self.tell.send(Event::ClientEnded);
         self.wire.shutdown();
     }
 }
@@ -83,12 +88,12 @@ impl Destination {
 
 impl Joint {
     fn new(wire: Wire, process: Option<RouteProcess>, target: String) -> Self {
-        let (ended, events) = mpsc::channel();
+        let (tell, events) = mpsc::channel();
         Self {
             wire,
             process,
             target,
-            ended,
+            tell,
             events,
         }
     }
@@ -97,7 +102,7 @@ impl Joint {
     pub fn stopper(&self) -> Result<Stopper, SshTransportError> {
         Ok(Stopper {
             wire: self.wire.try_clone().map_err(SshTransportError::Runtime)?,
-            ended: self.ended.clone(),
+            tell: self.tell.clone(),
         })
     }
 
@@ -105,48 +110,63 @@ impl Joint {
     /// server's to `output`, until either side ends. The route is closed, and
     /// its proxy ended, before this returns.
     ///
-    /// A route that closes before the server has said anything never reached
-    /// it, which is a failure: a hop that could not connect or log in, or a
-    /// `ProxyCommand` that gave up.
+    /// A route that closes before the server has said anything, or brings
+    /// nothing from it within `limit`, never reached it, which is a failure: a
+    /// hop that could not connect or log in, or a `ProxyCommand` that gave up.
     pub fn carry(
         self,
         input: impl Read + Send + 'static,
         output: impl Write + Send + 'static,
+        limit: Duration,
     ) -> Result<Joined, SshTransportError> {
         let to_server = self.wire.try_clone().map_err(SshTransportError::Runtime)?;
         let from_server = self.wire.try_clone().map_err(SshTransportError::Runtime)?;
-        let client_ended = self.ended.clone();
-        let ended = self.ended;
+        let client = self.tell.clone();
+        let server = self.tell;
         spawn("hmux-ssh-route-up", move || {
             // A write the route refuses is the route's end, which the other
             // direction reads.
             if send(input, to_server) {
-                let _ = client_ended.send(End::Client);
+                let _ = client.send(Event::ClientEnded);
             }
         })?;
         spawn("hmux-ssh-route-down", move || {
-            let _ = ended.send(receive(from_server, output));
+            let ended = receive(from_server, output, &server);
+            let _ = server.send(ended);
         })?;
         // Every sender gone without a word: the threads ended, so did the
         // client.
-        let end = self.events.recv().unwrap_or(End::Client);
+        let first = match self.events.recv_timeout(limit) {
+            Ok(event) => Some(event),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => Some(Event::ClientEnded),
+        };
+        let joined = match first {
+            Some(Event::ClientEnded) => Ok(Joined::ByClient),
+            Some(Event::ServerAnswered) => Ok(match self.events.recv() {
+                Ok(Event::RouteClosed | Event::ServerAnswered) => Joined::ByServer,
+                Ok(Event::ClientEnded) | Err(_) => Joined::ByClient,
+            }),
+            Some(Event::RouteClosed) | None => {
+                let waiting = first.is_none();
+                // Read while the proxy is kept: its logs go with it.
+                Err(match &self.process {
+                    Some(process) => process.never_reached(self.target, waiting),
+                    None => nothing_came(self.target, waiting),
+                })
+            }
+        };
         self.wire.shutdown();
         drop(self.process);
-        match end {
-            End::Client => Ok(Joined::ByClient),
-            End::Server { answered: true } => Ok(Joined::ByServer),
-            End::Server { answered: false } => Err(SshTransportError::Connect {
-                target: self.target,
-                detail: "the route closed before the server answered".to_string(),
-            }),
-        }
+        joined
     }
 }
 
-/// Which side ended a carried connection first.
-enum End {
-    Client,
-    Server { answered: bool },
+/// What happens on a carried connection.
+enum Event {
+    ServerAnswered,
+    ClientEnded,
+    RouteClosed,
 }
 
 /// Copies the client's bytes to the route until the client's input ends.
@@ -164,22 +184,26 @@ fn send(mut input: impl Read, mut wire: Wire) -> bool {
     }
 }
 
-/// Copies the route's bytes to the client until either side ends.
-fn receive(mut wire: Wire, mut output: impl Write) -> End {
+/// Copies the route's bytes to the client until either side ends, and tells
+/// of the first ones.
+fn receive(mut wire: Wire, mut output: impl Write, tell: &mpsc::Sender<Event>) -> Event {
     let mut chunk = vec![0_u8; CHUNK_BYTES];
     let mut answered = false;
     loop {
         let read = match wire.read(&mut chunk) {
-            Ok(0) | Err(_) => return End::Server { answered },
+            Ok(0) | Err(_) => return Event::RouteClosed,
             Ok(read) => read,
         };
-        answered = true;
+        if !answered {
+            answered = true;
+            let _ = tell.send(Event::ServerAnswered);
+        }
         if output
             .write_all(&chunk[..read])
             .and_then(|()| output.flush())
             .is_err()
         {
-            return End::Client;
+            return Event::ClientEnded;
         }
     }
 }
@@ -290,6 +314,8 @@ mod tests {
     use super::*;
     use std::net::TcpListener;
 
+    const LIMIT: Duration = Duration::from_secs(5);
+
     fn endpoint(port: u16) -> SshEndpoint {
         SshEndpoint {
             host: "127.0.0.1".into(),
@@ -319,7 +345,7 @@ mod tests {
         });
         let (client, input) = UnixStream::pair().unwrap();
         let (output, mut answers) = UnixStream::pair().unwrap();
-        let carried = thread::spawn(move || joint.carry(input, output));
+        let carried = thread::spawn(move || joint.carry(input, output, LIMIT));
         (&client).write_all(b"hello").unwrap();
         let mut answer = [0_u8; 5];
         answers.read_exact(&mut answer).unwrap();
@@ -333,7 +359,7 @@ mod tests {
         let joint = joint_to(|mut server| server.write_all(b"SSH-2.0-lab\r\n").unwrap());
         let (_client, input) = UnixStream::pair().unwrap();
         let (output, _answers) = UnixStream::pair().unwrap();
-        assert_eq!(joint.carry(input, output).unwrap(), Joined::ByServer);
+        assert_eq!(joint.carry(input, output, LIMIT).unwrap(), Joined::ByServer);
     }
 
     #[test]
@@ -341,9 +367,44 @@ mod tests {
         let joint = joint_to(drop);
         let (_client, input) = UnixStream::pair().unwrap();
         let (output, _answers) = UnixStream::pair().unwrap();
-        let error = joint.carry(input, output).unwrap_err();
+        let error = joint.carry(input, output, LIMIT).unwrap_err();
         assert_eq!(error.code(), "hmux_ssh_unreachable");
         assert!(error.to_string().contains("127.0.0.1, port"), "{error}");
+    }
+
+    #[test]
+    fn a_server_that_says_nothing_in_time_is_not_waited_for() {
+        let joint = joint_to(|mut server| {
+            // Held open, and silent, until the route leaves.
+            let _ = server.read(&mut [0_u8; 1]);
+        });
+        let (_client, input) = UnixStream::pair().unwrap();
+        let (output, _answers) = UnixStream::pair().unwrap();
+        let error = joint
+            .carry(input, output, Duration::from_millis(100))
+            .unwrap_err();
+        assert_eq!(error.code(), "hmux_ssh_unreachable");
+        assert!(
+            error.to_string().contains("did not answer in time"),
+            "{error}"
+        );
+    }
+
+    /// Once it has answered, nothing bounds the connection.
+    #[test]
+    fn a_server_that_answered_is_carried_past_the_limit() {
+        let limit = Duration::from_millis(100);
+        let joint = joint_to(move |mut server| {
+            server.write_all(b"SSH").unwrap();
+            thread::sleep(limit * 3);
+            server.write_all(b"-2.0").unwrap();
+        });
+        let (_client, input) = UnixStream::pair().unwrap();
+        let (output, mut answers) = UnixStream::pair().unwrap();
+        assert_eq!(joint.carry(input, output, limit).unwrap(), Joined::ByServer);
+        let mut answer = String::new();
+        answers.read_to_string(&mut answer).unwrap();
+        assert_eq!(answer, "SSH-2.0");
     }
 
     #[test]
@@ -393,7 +454,7 @@ mod tests {
         let joint = Joint::new(Wire::Unix(socket), Some(process), "lab".into());
         let (client, input) = UnixStream::pair().unwrap();
         let (output, _answers) = UnixStream::pair().unwrap();
-        let carried = thread::spawn(move || joint.carry(input, output));
+        let carried = thread::spawn(move || joint.carry(input, output, LIMIT));
         assert!(!group_gone_by(
             group,
             Instant::now() + Duration::from_millis(200)
@@ -416,7 +477,7 @@ mod tests {
         // The client never closes its side.
         let (_client, input) = UnixStream::pair().unwrap();
         let (output, _answers) = UnixStream::pair().unwrap();
-        let carried = thread::spawn(move || joint.carry(input, output));
+        let carried = thread::spawn(move || joint.carry(input, output, LIMIT));
         stopper.stop();
         assert_eq!(carried.join().unwrap().unwrap(), Joined::ByClient);
         assert!(group_gone_by(

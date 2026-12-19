@@ -6,7 +6,9 @@ use crate::codex_connection_driver_protocol::{
     THREAD_ATTACH_METHOD, supports_thread_attach, thread_attach_params,
 };
 use crate::codex_timeline_bridge::CodexTimelineBridge;
-use crate::json_rpc_socket_client::{JsonRpcSocketClient, MAX_MESSAGE_BYTES};
+use crate::json_rpc_socket_client::{
+    JsonRpcSocketClient, JsonRpcSocketClientError, MAX_MESSAGE_BYTES,
+};
 use crate::managed_provider_connection::{AttachedProviderConnection, ManagedProviderConnection};
 use crate::managed_structured_runtime::{conflict, error, launch_failed, safe_token, unavailable};
 use crate::provider_credential_profile::provider_state_directory;
@@ -54,6 +56,12 @@ fn thread_config(agent_id: &AgentIdV1, orchestration_home: Option<&Path>) -> ser
     serde_json::Value::Object(config)
 }
 
+/// A launch that failed at `step`, with what the app-server or its connection
+/// said: a Codex that no longer takes something names it there (#2569).
+fn failed_at(step: &'static str) -> impl Fn(JsonRpcSocketClientError) -> Error {
+    move |error| launch_failed().with_detail(Some(format!("{step}: {}", error.detail)))
+}
+
 pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
     binding: &AgentInteractionBindingV1,
     endpoint: &Path,
@@ -64,7 +72,7 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
 ) -> Result<AttachedProviderConnection, Error> {
     let (client, incoming) = JsonRpcSocketClient::connect(endpoint)
         .await
-        .map_err(|_| launch_failed())?;
+        .map_err(failed_at("connect"))?;
     // What arrives before the replies, as a busy turn's notifications and
     // those the connection driver kept while no backend was attached, is
     // taken out while the attach waits: a full incoming channel stops the
@@ -75,7 +83,7 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
         let initialized = client
             .initialize_codex()
             .await
-            .map_err(|_| launch_failed())?;
+            .map_err(failed_at("initialize"))?;
         let driver_thread_attach = supports_thread_attach(&initialized);
         if expected_codex_home.as_ref().is_some_and(|expected| {
             initialized
@@ -92,7 +100,7 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
         let account = client
             .request("account/read", serde_json::json!({ "refreshToken": false }))
             .await
-            .map_err(|_| launch_failed())?;
+            .map_err(failed_at("account/read"))?;
         if !dure_provider_adapter::codex_account_confirmed(&account) {
             return Err(error(
                 ErrorKind::CredentialUnavailable,
@@ -105,7 +113,7 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
                 serde_json::json!({ "cwd": cwd, "includeLayers": false }),
             )
             .await
-            .map_err(|_| launch_failed())?;
+            .map_err(failed_at("config/read"))?;
         let configuration: InstructionConfiguration =
             serde_json::from_value(configuration).map_err(|_| launch_failed())?;
         let context = crate::agent_goal::tool_instructions(&binding.agent_id);
@@ -132,17 +140,18 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
                 .is_some()
         });
         thread_params["config"] = thread_config(&binding.agent_id, orchestration_home);
-        let response = if driver_thread_attach {
+        let reply = if driver_thread_attach {
             client
-                .request(
+                .request_ordered(
                     THREAD_ATTACH_METHOD,
                     thread_attach_params(thread_method, thread_params),
                 )
                 .await
         } else {
-            client.request(thread_method, thread_params).await
+            client.request_ordered(thread_method, thread_params).await
         }
-        .map_err(|_| launch_failed())?;
+        .map_err(failed_at(thread_method))?;
+        let response = reply.result;
         if response
             .get("cwd")
             .and_then(serde_json::Value::as_str)
@@ -174,6 +183,7 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
                 binding.clone(),
                 client,
                 thread_id,
+                cwd.to_path_buf(),
                 provider_home,
                 settings.clone(),
                 Arc::clone(&conversation_service),
@@ -182,7 +192,7 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
             .map_err(|_| unavailable())?,
         );
         let history = bridge
-            .reconcile_history(response)
+            .reconcile_history(response, reply.incoming_before)
             .await
             .map_err(|_| unavailable())?;
         bridge
@@ -245,6 +255,17 @@ impl<S: AgentTimelineStore + 'static> ManagedProviderConnection for CodexTimelin
     fn cancel_drain(&self) {
         self.cancel_drain();
     }
+    fn detach(
+        &self,
+    ) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>>> {
+        Some(Box::pin(self.detach()))
+    }
+    fn detached(&self) -> bool {
+        self.detached()
+    }
+    fn unhandled(&self) -> u64 {
+        self.unhandled()
+    }
 }
 
 #[cfg(test)]
@@ -262,12 +283,20 @@ mod tests {
     /// the words `w1`, `w2`, …: `kept` of them once a client is
     /// `initialized`, as the connection driver replays what it kept while no
     /// backend was attached, and `per_reply` more before each reply, as a
-    /// turn that goes on during the attach. `sent` counts them.
+    /// turn that goes on during the attach. `sent` counts them. Besides
+    /// them it sends `retained` once a client is `initialized`, `between`
+    /// after its `thread/resume` reply and `later` after the launch's last
+    /// question (`model/list`). With `whole`, the `thread/resume` reply
+    /// holds the thread's turns rather than leaving them to pages.
     #[derive(Clone, Default)]
     struct Streaming {
         kept: usize,
         per_reply: usize,
         sent: Arc<std::sync::atomic::AtomicUsize>,
+        retained: Vec<Value>,
+        between: Vec<Value>,
+        later: Vec<Value>,
+        whole: bool,
     }
 
     fn answer_event(method: &str, mut params: Value) -> Value {
@@ -316,7 +345,8 @@ mod tests {
                         let method = request["method"].as_str();
                         let Some(id) = request.get("id") else {
                             if method == Some("initialized") {
-                                for event in words(streaming.kept) {
+                                let retained = streaming.retained.iter().cloned();
+                                for event in retained.chain(words(streaming.kept)) {
                                     socket
                                         .send(Message::Text(event.to_string().into()))
                                         .await
@@ -331,6 +361,12 @@ mod tests {
                                 json!({ "id": id, "result": { "account": { "type": "apiKey" } } })
                             }
                             Some("config/read") => json!({ "id": id, "result": { "config": {} } }),
+                            Some("thread/resume") if streaming.whole => {
+                                json!({ "id": id, "result": {
+                                    "thread": { "id": "thread-history", "turns": turns },
+                                    "cwd": cwd,
+                                }})
+                            }
                             Some("thread/resume") => json!({ "id": id, "result": {
                                 "thread": { "id": "thread-history", "turns": [] },
                                 "cwd": cwd,
@@ -349,6 +385,11 @@ mod tests {
                             words(streaming.per_reply)
                         };
                         messages.push(reply);
+                        messages.extend(match method {
+                            Some("thread/resume") => streaming.between.clone(),
+                            Some("model/list") => streaming.later.clone(),
+                            _ => Vec::new(),
+                        });
                         for message in messages {
                             socket
                                 .send(Message::Text(message.to_string().into()))
@@ -394,6 +435,7 @@ mod tests {
             binding.clone(),
             client,
             "thread-history".into(),
+            std::path::PathBuf::new(),
             None,
             ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None),
             Arc::clone(service),
@@ -401,7 +443,10 @@ mod tests {
         .await
         .unwrap();
         earlier
-            .reconcile_history(json!({ "thread": { "id": "thread-history", "turns": turns } }))
+            .reconcile_history(
+                json!({ "thread": { "id": "thread-history", "turns": turns } }),
+                0,
+            )
             .await
             .unwrap();
         drop((earlier, incoming));
@@ -496,6 +541,37 @@ mod tests {
             .join(" ")
     }
 
+    /// A launch the app-server refuses says what it refused and why, rather
+    /// than only that it failed (#2569).
+    #[tokio::test]
+    async fn a_refused_launch_names_its_reason() {
+        let (temporary, service, mut binding) =
+            conversation_fixture("codex", "thread-history").await;
+        binding.provider_conversation_ref = None;
+        let socket_path = temporary.path().join("app.sock");
+        let server = app_server(
+            &socket_path,
+            temporary.path(),
+            json!([]),
+            Streaming::default(),
+        );
+        let refused = attach(
+            &binding,
+            &socket_path,
+            temporary.path(),
+            None,
+            &ProviderTurnSettings::new(ProviderPermissionModeV1::AutoEdit, None, None),
+            service,
+        )
+        .await
+        .err()
+        .unwrap();
+        server.abort();
+        assert_eq!(refused.code, "managed_provider_launch_failed");
+        // What the server answered `thread/start`.
+        assert_eq!(refused.detail.as_deref(), Some("thread/start: unavailable"));
+    }
+
     /// An attach whose app-server sends far more than the client's incoming
     /// channel holds before its replies still gets them (#2501): what arrives
     /// first is taken out while it waits, and handled once, in order, after.
@@ -524,6 +600,236 @@ mod tests {
         .await;
         assert!(sent > 256, "only {sent} words arrived before the replies");
         assert_eq!((live, answers), (vec![words(sent)], Vec::new()));
+    }
+
+    fn answer_delta(text: &str) -> Value {
+        answer_event(
+            "item/agentMessage/delta",
+            json!({ "itemId": "history-answer-1", "delta": text }),
+        )
+    }
+
+    fn answer_completed(text: &str) -> Value {
+        answer_event(
+            "item/completed",
+            json!({ "item": { "type": "agentMessage", "id": "history-answer-1", "text": text } }),
+        )
+    }
+
+    /// Reattaches to a running turn whose answer the timeline holds as
+    /// `stored` and Codex's snapshot as `snapshot`, while `streaming` sends
+    /// what the connection driver kept and what follows. Returns the answers
+    /// finished once the turn's notifications are handled, and how many live
+    /// texts remain.
+    async fn reattach_mid_answer(
+        stored: Option<&str>,
+        snapshot: &str,
+        streaming: Streaming,
+    ) -> (Vec<String>, usize) {
+        let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
+        let socket_path = temporary.path().join("app.sock");
+        let server = app_server(
+            &socket_path,
+            temporary.path(),
+            json!([turn("inProgress", Some(snapshot))]),
+            streaming,
+        );
+        seed(
+            &socket_path,
+            &binding,
+            &service,
+            json!([turn("inProgress", stored)]),
+        )
+        .await;
+        let settings = ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None);
+        let attached = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            attach(
+                &binding,
+                &socket_path,
+                temporary.path(),
+                None,
+                &settings,
+                Arc::clone(&service),
+            ),
+        )
+        .await
+        .expect("the attach answers")
+        .unwrap();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut stored = answers(&service, &binding).await;
+        while stored.0.is_empty() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            stored = answers(&service, &binding).await;
+        }
+        attached.handler.abort();
+        server.abort();
+        stored
+    }
+
+    /// An answer that finished while no backend was attached is stored once
+    /// (#2467). It comes back both in Codex's snapshot of the running turn
+    /// and in the notifications the connection driver kept meanwhile, which
+    /// arrive before the snapshot's reply; applied after the snapshot, they
+    /// stored it twice.
+    #[tokio::test]
+    async fn an_answer_finished_while_no_backend_was_attached_is_stored_once() {
+        let retained = vec![
+            answer_delta("Answer "),
+            answer_delta("1"),
+            answer_completed("Answer 1"),
+        ];
+        let stored = reattach_mid_answer(
+            None,
+            "Answer 1",
+            Streaming {
+                retained,
+                ..Streaming::default()
+            },
+        )
+        .await;
+        assert_eq!(stored, (vec!["Answer 1".to_owned()], 0));
+    }
+
+    /// The same when the timeline already held the start of the answer: only
+    /// the rest is new.
+    #[tokio::test]
+    async fn an_answer_begun_before_the_backend_went_away_is_stored_once() {
+        let retained = vec![
+            answer_delta(" 1"),
+            answer_delta(" 2"),
+            answer_completed("Answer 1 2"),
+        ];
+        let stored = reattach_mid_answer(
+            Some("Answer"),
+            "Answer 1 2",
+            Streaming {
+                retained,
+                ..Streaming::default()
+            },
+        )
+        .await;
+        assert_eq!(stored, (vec!["Answer 1 2".to_owned()], 0));
+    }
+
+    /// A delta the old backend took and never stored is missing before the
+    /// kept ones, which then are no prefix of what the replay added; the
+    /// snapshot still ends with them, so none is stored twice.
+    #[tokio::test]
+    async fn a_delta_the_old_backend_never_stored_leaves_no_repeat() {
+        let retained = vec![answer_delta(" 2"), answer_completed("Answer 1 2")];
+        let stored = reattach_mid_answer(
+            Some("Answer"),
+            "Answer 1 2",
+            Streaming {
+                retained,
+                ..Streaming::default()
+            },
+        )
+        .await;
+        assert_eq!(stored, (vec!["Answer 1 2".to_owned()], 0));
+    }
+
+    /// A delta that arrives before the snapshot's reply but that the
+    /// snapshot doesn't hold, as one Codex sent after it took the snapshot,
+    /// is new text: no word is lost and none is stored twice. A delta after
+    /// it shows a lost one, which the finished text would otherwise fill.
+    #[tokio::test]
+    async fn a_delta_before_the_reply_that_the_snapshot_lacks_is_kept_once() {
+        let stored = reattach_mid_answer(
+            None,
+            "Answer 1",
+            Streaming {
+                retained: vec![
+                    answer_delta("Answer "),
+                    answer_delta("1"),
+                    answer_delta(" more"),
+                ],
+                later: vec![answer_delta(" end"), answer_completed("Answer 1 more end")],
+                ..Streaming::default()
+            },
+        )
+        .await;
+        assert_eq!(stored, (vec!["Answer 1 more end".to_owned()], 0));
+    }
+
+    /// Repeated words keep each delta once: of three kept deltas " go", the
+    /// snapshot "go go go" holds two after the stored "go", and the third is
+    /// new.
+    #[tokio::test]
+    async fn an_answer_of_repeated_words_keeps_each_once() {
+        let stored = reattach_mid_answer(
+            Some("go"),
+            "go go go",
+            Streaming {
+                retained: vec![
+                    answer_delta(" go"),
+                    answer_delta(" go"),
+                    answer_delta(" go"),
+                ],
+                later: vec![answer_delta(" end"), answer_completed("go go go go end")],
+                ..Streaming::default()
+            },
+        )
+        .await;
+        assert_eq!(stored, (vec!["go go go go end".to_owned()], 0));
+    }
+
+    /// A delta that repeats the stored words is new when the snapshot
+    /// added less than it: of two kept " go", the snapshot "go go go"
+    /// holds only the first beyond the stored "go go", though it also ends
+    /// with both.
+    #[tokio::test]
+    async fn a_repeat_of_the_stored_words_that_the_snapshot_lacks_is_kept() {
+        let stored = reattach_mid_answer(
+            Some("go go"),
+            "go go go",
+            Streaming {
+                retained: vec![answer_delta(" go"), answer_delta(" go")],
+                later: vec![answer_delta(" end"), answer_completed("go go go go end")],
+                ..Streaming::default()
+            },
+        )
+        .await;
+        assert_eq!(stored, (vec!["go go go go end".to_owned()], 0));
+    }
+
+    /// A thread whose `thread/resume` reply holds its turns has that reply
+    /// as its snapshot: a delta after it is new, though the snapshot ends
+    /// with it too.
+    #[tokio::test]
+    async fn a_delta_after_a_whole_thread_reply_is_not_in_its_snapshot() {
+        let stored = reattach_mid_answer(
+            Some("go go"),
+            "go go go go",
+            Streaming {
+                retained: vec![answer_delta(" go")],
+                between: vec![answer_delta(" go")],
+                later: vec![answer_delta(" end"), answer_completed("go go go go go end")],
+                whole: true,
+                ..Streaming::default()
+            },
+        )
+        .await;
+        assert_eq!(stored, (vec!["go go go go go end".to_owned()], 0));
+    }
+
+    /// A paged thread's snapshot is its turns page, which came after the
+    /// `thread/resume` reply: a delta between the two is in it too.
+    #[tokio::test]
+    async fn a_delta_before_the_turns_page_is_in_the_snapshot() {
+        let stored = reattach_mid_answer(
+            None,
+            "Answer 1",
+            Streaming {
+                retained: vec![answer_delta("Answer ")],
+                between: vec![answer_delta("1")],
+                later: vec![answer_completed("Answer 1")],
+                ..Streaming::default()
+            },
+        )
+        .await;
+        assert_eq!(stored, (vec!["Answer 1".to_owned()], 0));
     }
 
     /// A Chat launch resumes a conversation whose stored answer differs from

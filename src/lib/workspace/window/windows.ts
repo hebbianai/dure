@@ -32,6 +32,7 @@ import { WebviewKeyboardFocusRecovery } from "@/lib/workspace/window/webviewKeyb
 import { listenWhenReady } from "@/lib/platform/tauriBridge";
 import { MANAGED_AGENT_REHOSTED_EVENT } from "@/lib/sessions/managed/managedAgentRehostSyncContract";
 import {
+	followedSessionWindowAgent,
 	followedSessionWindowLabel,
 	forgetFollowedSessionWindow,
 	normalizeAgentSessionSourceWindowLabel,
@@ -444,7 +445,9 @@ export async function openAgentSessionWindow(
 			return;
 		}
 		uncertainSessionWindows.delete(label);
-		forgetFollowedSessionWindow(label);
+		if (followedSessionWindowAgent(label)) {
+			await forgetFollowedSessionWindow(label);
+		}
     const w = new WebviewWindow(label, {
       ...(await webviewStorageOptions()),
       url: windowRoleUrl({ kind: "sessionWindow", agentId, source }),

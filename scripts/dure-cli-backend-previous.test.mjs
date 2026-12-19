@@ -1,6 +1,6 @@
 import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   formatEndPrevious,
@@ -8,6 +8,7 @@ import {
   runBackendPreviousCommand,
 } from "../cli/lib/backend-previous.mjs";
 import { BACKEND_COMMANDS_HELP } from "../cli/lib/server-help-sections.mjs";
+import { selectLauncherVersion, writeLauncherVersion } from "./lib/dure-cli-launcher-test-fixture.mjs";
 
 const TOKEN = "macos-proc-unique-v3:42:1765670400:12";
 const HUNG = {
@@ -31,8 +32,8 @@ afterEach(() => {
 
 /** Runs `command` over a control plane that records its arguments, prints
  * `answer` and exits with `status`. */
-async function run(command, rest, answer, { json = false, status = 0, stages = [] } = {}) {
-  const executable = join(root, "dure-control-plane");
+async function run(command, rest, answer, { json = false, status = 0, stages = [], cliScriptPath = join(root, "dure.mjs"), environment = {} } = {}) {
+  const executable = join(dirname(cliScriptPath), "dure-control-plane");
   writeFileSync(join(root, "answer"), typeof answer === "string" ? answer : JSON.stringify(answer));
   writeFileSync(executable, `#!/bin/sh
 printf '%s\\n' "$@" > '${join(root, "arguments")}'
@@ -45,8 +46,8 @@ exit ${status}
   const said = { out: "", err: "" };
   process.exitCode = undefined;
   await command({ rest, json }, {
-    cliScriptPath: join(root, "dure.mjs"),
-    environment: { ...process.env, DURE_HOME: root, DURE_ORCHESTRATION_HOME: "", DURE_CONTROL_PLANE_BIN: "" },
+    cliScriptPath,
+    environment: { ...process.env, DURE_HOME: root, DURE_ORCHESTRATION_HOME: "", DURE_CONTROL_PLANE_BIN: "", ...environment },
     fail: (message) => { throw new Error(message); },
     stdout: { write: (text) => { said.out += text; } },
     stderr: { write: (text) => { said.err += text; } },
@@ -80,6 +81,45 @@ keep running; a Chat reply it was still running stops. It is asked once more fir
     expect(out).not.toContain("end-previous");
   });
 
+  // After a failed server update the installed `dure` is the older one again.
+  it("names its own full path in every command while an older release is installed", async () => {
+    const executable = join(root, "hmux");
+    writeFileSync(executable, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const installRoot = join(root, "cli");
+    const updated = writeLauncherVersion({ buildId: "0.1.5+new", packageVersion: "0.1.5", executable, installRoot });
+    const installed = writeLauncherVersion({ buildId: "0.1.4+old", executable, installRoot });
+    selectLauncherVersion({ commandDirectory: join(root, "bin"), installRoot, versionRoot: installed.versionRoot });
+    const environment = { HOME: root, DURE_APP_CHANNEL: "stable" };
+    const there = { cliScriptPath: updated.scriptPath, environment };
+    const dure = `'${join(dirname(updated.scriptPath), "dure")}'`;
+    const again = "To finish the update, run it again from your own computer.";
+    const restart = "If it stays, restarting this computer ends it.\n";
+    const end = (answer) => run(runBackendEndPreviousCommand, ["end-previous", "--process", TOKEN], answer, there);
+
+    expect((await run(runBackendPreviousCommand, ["previous"], HUNG, there)).out)
+      .toContain(`\n  ${dure} backend end-previous --process ${TOKEN}\n`);
+    expect((await end({ outcome: "refused", reason: "changed" })).out).toContain(`\`${dure} backend previous\` shows it.`);
+    expect((await end({ outcome: "ended", release: "0.2.146", signal: "SIGKILL" })).out)
+      .toBe(`Ended the older backend (Dure 0.2.146) with SIGKILL. ${again}\n`);
+    // Activating from here would leave the older `dure` beside a newer backend.
+    expect((await run(runBackendPreviousCommand, ["previous"], { ...HUNG, state: "answers" }, there)).out).toContain(`It answers. ${again} ${restart}`);
+    expect((await end({ outcome: "refused", reason: "answers" })).out).toBe(`The older backend answers. ${again} ${restart}`);
+
+    // A Session from before an update keeps its older CLI, and `dure` is newer.
+    selectLauncherVersion({ commandDirectory: join(root, "bin"), installRoot, versionRoot: updated.versionRoot });
+    expect((await run(runBackendPreviousCommand, ["previous"], HUNG, { cliScriptPath: installed.scriptPath, environment })).out)
+      .toContain(`\n  dure backend end-previous --process ${TOKEN}\n`);
+  });
+
+  it("leaves the rest to the new backend once that is in its place", async () => {
+    const stops = "The new one keeps asking it to stop, and takes over by itself then. If it stays, restarting this computer ends it.";
+    expect((await run(runBackendPreviousCommand, ["previous"], { ...HUNG, state: "answers", switched: true })).out)
+      .toContain(`It answers. ${stops}`);
+    expect(formatEndPrevious({ outcome: "refused", reason: "answers", switched: true })).toBe(`The older backend answers. ${stops}`);
+    expect(formatEndPrevious({ outcome: "ended", release: "0.2.146", signal: "SIGTERM", switched: true }))
+      .toBe("Ended the older backend (Dure 0.2.146) with SIGTERM. The new one takes over by itself.");
+  });
+
   it("names the check that failed, and offers no end", async () => {
     const { process: _process, ...unverified } = { ...HUNG, state: "unverified",
       checks: [{ check: "process", ok: true }, { check: "start", ok: false, recorded: "1000", found: "5000" }] };
@@ -92,10 +132,12 @@ keep running; a Chat reply it was still running stops. It is asked once more fir
 
   it("leaves one that answers, or none at all, to the activation", async () => {
     const answers = (await run(runBackendPreviousCommand, ["previous"], { ...HUNG, state: "answers" })).out;
-    expect(answers).toContain("`dure backend activate` stops it the usual way.");
+    // One that refuses each stop answers too, and nothing else ends that.
+    expect(answers).toContain("`dure backend activate` stops it the usual way. If it stays, restarting this computer ends it.");
     expect(answers).not.toContain("end-previous");
     const unreachable = (await run(runBackendPreviousCommand, ["previous"], { ...HUNG, state: "unreachable" })).out;
     expect(unreachable).toContain("this shell can't reach its socket");
+    expect(unreachable).toContain("outside any sandbox. If it stays, restarting this computer ends it.");
     expect(unreachable).not.toContain("end-previous");
     expect((await run(runBackendPreviousCommand, ["previous"], { schemaVersion: 1, state: "none", checks: [] })).out)
       .toBe("No older backend is in the way.\n");

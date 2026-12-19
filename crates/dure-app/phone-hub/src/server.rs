@@ -25,7 +25,7 @@ use super::devices::DeviceRegistry;
 use super::file_diff;
 use super::git_status;
 use super::host::{ChatAgents, ListedBox, LocalBox, RemoteBoxes, RemoteGateway, UnplacedAgents};
-use super::identity::HubCertificate;
+use super::identity::{self, DeviceToken, HubCertificate};
 use super::layout::{ChatAgent, SidebarLayout};
 use super::listener;
 use super::pairing_codes::{self, PairingCodes};
@@ -151,6 +151,8 @@ pub(super) struct ServedHub<'a> {
     pub push: Option<&'a super::push::PushService>,
     /// The one-time codes this hub drew. None: it draws none.
     pub codes: Option<&'a PairingCodes>,
+    /// The removed phones that have not heard so.
+    pub untold: Option<&'a super::untold::Untold>,
     /// The notices its phones may read. None: it keeps none, and a phone's
     /// question reads as unknown.
     pub notices: Option<&'a super::notice::NoticeStore>,
@@ -207,6 +209,8 @@ pub struct HubServices {
     pub(crate) push: Option<Arc<super::push::PushService>>,
     /// The one-time codes this hub drew.
     pub(crate) codes: Option<Arc<PairingCodes>>,
+    /// The removed phones that have not heard so.
+    pub(crate) untold: Option<Arc<super::untold::Untold>>,
     /// The notices its phones may read.
     pub(crate) notices: Option<Arc<super::notice::NoticeStore>>,
     /// The server keys that wait on the person, and who answers them.
@@ -252,6 +256,7 @@ impl HubServices {
             attachments: None,
             push: None,
             codes: None,
+            untold: None,
             notices: None,
             key_asks: None,
         }
@@ -284,6 +289,7 @@ impl HubServices {
             attachments: self.attachments.as_deref(),
             push: self.push.as_deref(),
             codes: self.codes.as_deref(),
+            untold: self.untold.as_deref(),
             notices: self.notices.as_deref(),
             key_asks: self.key_asks.as_ref(),
         }
@@ -308,6 +314,13 @@ impl HubServices {
     #[must_use]
     pub fn redeeming(mut self, codes: Arc<PairingCodes>) -> Self {
         self.codes = Some(codes);
+        self
+    }
+
+    /// Strike a removed phone off `untold` once it heard that it was removed.
+    #[must_use]
+    pub fn telling_removed(mut self, untold: Arc<super::untold::Untold>) -> Self {
+        self.untold = Some(untold);
         self
     }
 
@@ -1394,6 +1407,12 @@ impl HubServer {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn connections(&self) -> Arc<LiveConnections> {
+        let state = self.state.lock().unwrap();
+        Arc::clone(&state.running.as_ref().unwrap().connections)
+    }
+
     pub fn disconnect_device(&self, device_id: &str) {
         let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         if let Some(running) = state.running.as_ref() {
@@ -1492,6 +1511,28 @@ fn serve_loop(
     }
 }
 
+/// Give `connection` a place as `device`'s, or say that it has none. From then on it
+/// is cut with its phone, so the list is read again only then: a phone is answered
+/// while it is on the list.
+fn takes_a_phones_place(
+    connection: &ConnectionRegistration,
+    registry: &DeviceRegistry,
+    device: &DeviceToken,
+) -> bool {
+    if !connection.prove_phone(&device.device_id) {
+        return false;
+    }
+    match registry.snapshot() {
+        Ok(list) => identity::authenticate(&device.token, &list.devices).is_some(),
+        Err(error) => {
+            eprintln!(
+                "[hub] Rejecting the connection because the device list could not be read: {error}"
+            );
+            false
+        }
+    }
+}
+
 /// Serve one phone, on a connection the listener accepted or the relay paired
 /// with this hub.
 pub(super) fn serve_one(
@@ -1560,13 +1601,21 @@ pub(super) fn serve_one(
         }
     };
 
+    // A phone drops this computer only when its session list is refused. Its other
+    // requests end the same way and change nothing there (`take_back_grant` in
+    // `mobile/src-tauri/src/lib.rs`).
+    let lists = matches!(hello.request, HubRequest::Catalog).then(|| hello.token.clone());
     let hello = match listener::authenticate(hello, &devices) {
         Ok(hello) => hello,
         // 이유를 돌려주지 않는다 — 붙어 보는 것만으로 어떤 기기가 등록돼 있는지
         // 알 수 있게 되는 것을 막는다(`listener` 모듈 주석). Only a phone this
         // hub removed, and that asked, hears that it was removed.
         Err(error) => {
-            listener::end_unaccepted(tls, &error);
+            if listener::end_unaccepted(tls, &error)
+                && let (Some(untold), Some(token)) = (hub.untold, lists)
+            {
+                untold.told(&token);
+            }
             return;
         }
     };
@@ -1575,8 +1624,9 @@ pub(super) fn serve_one(
     // 타이핑할 때만 말한다.
     //
     // A phone whose places are all taken is cut off, as it was when the hub did
-    // not answer its dial. It knows no other word for it.
-    if !connection.prove_phone(&hello.device.device_id) {
+    // not answer its dial. It knows no other word for it. One that left the list
+    // meanwhile hears so when it connects again.
+    if !takes_a_phones_place(connection, registry, hello.device) {
         return;
     }
     if hello
@@ -1602,7 +1652,8 @@ mod tests {
     use super::*;
     use crate::host::ListedChats;
     use crate::layout::{ChatAgent, LayoutState, RemoteHost, SidebarLayout};
-    use std::io::Read as _;
+    use dure_hub_protocol::hello;
+    use std::io::{Read as _, Write as _};
 
     static HUB_TEST_NETWORK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -2474,6 +2525,61 @@ mod tests {
         assert!(!gone[2..].contains(&true), "{gone:?}");
         // One that was let go proves nothing any more.
         assert!(!strangers[0].1.prove_phone("device-2"));
+    }
+
+    /// The list is read again once a phone has its place: one that left it meanwhile
+    /// keeps none.
+    #[test]
+    fn a_phone_removed_before_its_connection_has_a_place_gets_none() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = DeviceRegistry::new(root.path());
+        for label in ["removed", "stays"] {
+            registry.register(label.into()).unwrap();
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = listener.local_addr().unwrap();
+        let connections = Arc::new(LiveConnections::default());
+        let dial = || {
+            let peer = std::net::TcpStream::connect(endpoint).unwrap();
+            let (accepted, _) = listener.accept().unwrap();
+            let registration = connections
+                .register(&accepted, std::time::Duration::from_secs(60))
+                .unwrap();
+            (peer, registration)
+        };
+        // Both tokens are checked against the list as it is now.
+        let checked = registry.snapshot().unwrap().devices;
+        let ((_removed, of_removed), (_stays, of_stays)) = (dial(), dial());
+
+        assert!(registry.revoke(&checked[0].device_id).unwrap().is_some());
+        connections.close_device(&checked[0].device_id);
+
+        assert!(!takes_a_phones_place(&of_removed, &registry, &checked[0]));
+        assert!(takes_a_phones_place(&of_stays, &registry, &checked[1]));
+    }
+
+    /// The same over a real connection, which waits for its place while its phone is
+    /// removed. A hub slower than that reads the list without it, and answers neither.
+    #[test]
+    fn a_phone_removed_while_it_connects_hears_nothing() {
+        let hub = crate::test_hub::TestHub::start(|services| services);
+        let mut phone = hub.connect();
+        let connections = hub.connections();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while connections.len() == 0 {
+            assert!(std::time::Instant::now() < until, "never accepted");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let places = connections.entries.lock().unwrap();
+        let hello = hello::encode_phone_hello_for(hub.token(), HubRequest::Catalog).unwrap();
+        // The hub answers the handshake, and then nothing while it waits.
+        phone.write_all(&hello).unwrap();
+        phone.flush().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        hub.remove_phone();
+        drop(places);
+
+        assert!(hello::read_ack(&mut phone).is_err(), "it was answered");
     }
 
     /// The connections of a team link, without the link.

@@ -923,6 +923,7 @@ fn phones_are_reached_again_after_a_restart_renumbers_the_volume() {
     let mut backend = Backend::start(&roots);
     let on = tauri::async_runtime::block_on(hub().enable(&relay)).unwrap();
     until("the phones' hub is at the relay", registered);
+    tauri::async_runtime::block_on(hub().pair("My phone")).unwrap();
     let generation = backend.generation(&roots);
     backend.stop("TERM");
 

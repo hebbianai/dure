@@ -14,30 +14,33 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const APP_ACTIVATION_LIMIT: Duration = Duration::from_secs(30);
 
 /// A backend the CLI started, paused, and ended with the test.
-struct PausedBackend {
+pub(super) struct PausedBackend {
     process_id: i32,
-    ended: bool,
+    pub(super) ended: bool,
 }
 
 impl PausedBackend {
-    fn pause(process_id: i32) -> Self {
-        let paused = Self {
+    pub(super) fn pause(process_id: i32) -> Self {
+        Self::try_pause(process_id).unwrap()
+    }
+
+    /// None when the process is gone already.
+    pub(super) fn try_pause(process_id: i32) -> Option<Self> {
+        (unsafe { libc::kill(process_id, libc::SIGSTOP) } == 0).then_some(Self {
             process_id,
             ended: false,
-        };
-        paused.pause_again();
-        paused
+        })
     }
 
     fn pause_again(&self) {
         assert_eq!(unsafe { libc::kill(self.process_id, libc::SIGSTOP) }, 0);
     }
 
-    fn resume(&self) {
+    pub(super) fn resume(&self) {
         assert_eq!(unsafe { libc::kill(self.process_id, libc::SIGCONT) }, 0);
     }
 
-    fn kill(&mut self) {
+    pub(super) fn kill(&mut self) {
         assert_eq!(unsafe { libc::kill(self.process_id, libc::SIGKILL) }, 0);
         self.ended = true;
     }
@@ -55,16 +58,16 @@ impl Drop for PausedBackend {
     }
 }
 
-struct Home {
+pub(super) struct Home {
     temporary: tempfile::TempDir,
-    hmux: PathBuf,
+    pub(super) hmux: PathBuf,
     /// Another installation's control plane, which an activation puts in the
     /// running one's place.
-    other: PathBuf,
+    pub(super) other: PathBuf,
 }
 
 impl Home {
-    fn new(prefix: &str) -> Self {
+    pub(super) fn new(prefix: &str) -> Self {
         let temporary = tempfile::Builder::new()
             .prefix(prefix)
             .tempdir_in("/tmp")
@@ -84,11 +87,11 @@ impl Home {
         }
     }
 
-    fn root(&self) -> &Path {
+    pub(super) fn root(&self) -> &Path {
         self.temporary.path()
     }
 
-    fn boot(&self) -> Descriptor {
+    pub(super) fn boot(&self) -> Descriptor {
         let boot = output_with_recovery(&mut cli_command(
             self.root(),
             &self.hmux,
@@ -98,19 +101,23 @@ impl Home {
         read_descriptor(self.root())
     }
 
-    /// `dure backend activate` as the app runs it: ended after its limit.
-    fn activate(&self) -> Output {
+    /// `dure backend activate` of the installation with `control_plane`.
+    pub(super) fn activation(&self, control_plane: &Path) -> Command {
         let mut command = cli_command(
             self.root(),
             &self.hmux,
             &["backend", "activate", "--backend", "local", "--json"],
         );
-        let mut child = command
-            .env("DURE_CONTROL_PLANE_BIN", &self.other)
+        command
+            .env("DURE_CONTROL_PLANE_BIN", control_plane)
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+            .stderr(Stdio::piped());
+        command
+    }
+
+    /// `dure backend activate` as the app runs it: ended after its limit.
+    pub(super) fn activate(&self) -> Output {
+        let mut child = self.activation(&self.other).spawn().unwrap();
         let deadline = Instant::now() + APP_ACTIVATION_LIMIT;
         while child.try_wait().unwrap().is_none() {
             if Instant::now() >= deadline {
@@ -134,13 +141,13 @@ impl Home {
         )
     }
 
-    fn previous(&self) -> Value {
+    pub(super) fn previous(&self) -> Value {
         let (status, previous, _) = self.cli(&["backend", "previous", "--json"]);
         assert!(status.success(), "{previous}");
         previous
     }
 
-    fn end_previous(&self, process: &str) -> (Option<i32>, Value) {
+    pub(super) fn end_previous(&self, process: &str) -> (Option<i32>, Value) {
         let (status, outcome, progress) =
             self.cli(&["backend", "end-previous", "--process", process, "--json"]);
         // It says that it asks once more, and that it ends it only once it
@@ -174,7 +181,7 @@ impl Home {
         lock
     }
 
-    fn backend_files(&self, suffix: &str) -> Vec<String> {
+    pub(super) fn backend_files(&self, suffix: &str) -> Vec<String> {
         let mut names = fs::read_dir(self.root().join("backend"))
             .unwrap()
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
@@ -184,14 +191,14 @@ impl Home {
         names
     }
 
-    fn intent(&self, generation: &str) -> PathBuf {
+    pub(super) fn intent(&self, generation: &str) -> PathBuf {
         self.root()
             .join("backend/replacement-intents")
             .join(format!("{generation}.json"))
     }
 
     /// The run record of the process that serves now, and its file.
-    fn run_record(&self, process_id: i32) -> (PathBuf, Value) {
+    pub(super) fn run_record(&self, process_id: i32) -> (PathBuf, Value) {
         fs::read_dir(self.root().join("backend/hub-runs"))
             .unwrap()
             .map(|entry| entry.unwrap().path())
@@ -652,6 +659,16 @@ fn a_process_is_not_ended_unless_every_check_holds() {
     fs::write(&descriptor_path, &originals[0]).unwrap();
     fs::write(&record_path, record.to_string().as_bytes()).unwrap();
     assert_eq!(home.previous()["state"], "hung");
+    // Its replacement waits for it without its lock file too, so it is shown.
+    let lock = root.join(format!("backend/service.{}.lock", owner.generation));
+    let aside = root.join("lock-aside");
+    fs::rename(&lock, &aside).unwrap();
+    let shown = home.previous();
+    assert_eq!(shown["state"], "unverified", "{shown}");
+    assert_eq!(failed_checks(&shown), ["lock"], "{shown}");
+    let (_, refused) = home.end_previous(&process);
+    assert_eq!(refused["reason"], "unverified", "{refused}");
+    fs::rename(&aside, &lock).unwrap();
 
     stop_owned_service(decoy_home.root(), &decoy);
     stop_staged_backends(root);

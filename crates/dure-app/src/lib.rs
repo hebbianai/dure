@@ -35,6 +35,7 @@ mod codex_notify;
 mod compatibility;
 mod contract;
 mod domain_store;
+mod generation_socket;
 mod issue_tracker;
 mod issue_tracker_v2;
 mod managed_provider_hooks;
@@ -192,6 +193,7 @@ pub use dure_app_protocol::{
     MAX_GIT_CHECKOUT_USE_ACTIVE_CLAIMS_V1, MAX_GIT_CHECKOUT_USE_PATH_BYTES_V1,
     MAX_GIT_CHECKOUT_USE_REVISION_V1,
 };
+pub use generation_socket::{generation_socket_name, is_generation_socket_name};
 pub use issue_tracker::{
     ISSUE_TRACKER_QUERY_LIMIT_V1, ISSUE_TRACKER_SCHEMA_VERSION_V1,
     IssueTrackerAgentBindingSourceV1, IssueTrackerAgentBindingV1, IssueTrackerContractErrorV1,

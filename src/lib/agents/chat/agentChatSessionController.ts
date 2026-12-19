@@ -25,7 +25,10 @@ import {
 	type AgentChatRuntimeInvalidationListener,
 	AgentChatRuntimeInvalidationRelay,
 } from "@/lib/agents/chat/agentChatRuntimeInvalidationRelay";
-import type { AgentChatSessionSnapshot } from "@/lib/agents/chat/agentChatSessionView";
+import {
+	type AgentChatSessionSnapshot,
+	settledAgentChatSnapshot,
+} from "@/lib/agents/chat/agentChatSessionView";
 import type {
 	AgentGoalUpdateV1,
 	AgentPendingRequestV1,
@@ -54,6 +57,7 @@ import type {
 import { agentChatSubmissionStore } from "./agentChatSubmissionStore";
 
 const TIMELINE_TAIL_ROWS = 128;
+const NO_QUEUED_INPUTS: AgentChatSessionSnapshot["queuedMessages"] = [];
 type TimerHandle = ReturnType<typeof setTimeout> | number;
 type AgentChatReconnectPlan = "backoff" | "reobserve" | "recover_runtime";
 
@@ -102,6 +106,7 @@ export class AgentChatSessionController {
 		interrupting: false,
 		loadingOlder: false,
 	};
+	private settled = settledAgentChatSnapshot(undefined, this.snapshot);
 	private active = false;
 	private connectionAttempt = 0;
 	private reconnectAttempts = 0;
@@ -202,6 +207,8 @@ export class AgentChatSessionController {
 	}
 
 	getSnapshot = (): AgentChatSessionSnapshot => this.snapshot;
+	/** The snapshot without its live text; the same object while only that grows. */
+	getSettledSnapshot = () => this.settled;
 
 	subscribe = (listener: () => void): (() => void) => {
 		this.listeners.add(listener);
@@ -507,6 +514,7 @@ export class AgentChatSessionController {
 		};
 		if (shallow(this.snapshot, next)) return;
 		this.snapshot = next;
+		this.settled = settledAgentChatSnapshot(this.settled, next);
 		for (const listener of this.listeners) listener();
 	}
 	private requireConversationAuthority() {
@@ -692,7 +700,7 @@ export class AgentChatSessionController {
 		this.update({
 			page,
 			activeTurn,
-			queuedMessages: page.queuedInputs?.inputs ?? [],
+			queuedMessages: page.queuedInputs?.inputs ?? NO_QUEUED_INPUTS,
 			queuedMoreAfter: page.queuedInputs?.nextAfter ?? null,
 			retryTurnAvailable: !!this.retryableTurn,
 		});

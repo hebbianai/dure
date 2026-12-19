@@ -13,4 +13,6 @@ export const filesEnglishTranslations: Record<string, string> = {
 		"The computer was too busy to check this terminal’s running program, so nothing was pasted. Paste the file again.",
 	"files.transfer.sshRouteUnsupported":
 		"This SSH command uses options that file paste cannot safely reuse. Open the destination through Dure’s SSH connection.",
+	"files.transfer.sshTransferUnsupported":
+		"Couldn’t send the file to the server: Dure for Windows can’t do that yet in a terminal running SSH. Copy it there another way, such as with scp.",
 };

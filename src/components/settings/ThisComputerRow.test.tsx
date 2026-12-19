@@ -180,7 +180,7 @@ describe("this computer's row", () => {
 		show({ state: "answers", process: null });
 		expect(
 			screen.getByText(
-				"Dure 0.2.140 still answers, but 0.2.144 hasn't started yet. Dure keeps trying.",
+				"Dure 0.2.140 still answers, but 0.2.144 hasn't started yet. Dure keeps trying. If it stays, restarting this computer ends it.",
 			),
 		).toBeTruthy();
 		expect(

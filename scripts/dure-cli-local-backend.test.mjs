@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -23,15 +24,7 @@ import {
 import {
   activateStagedTarget,
   ensureLocalBackendReplacementIntent,
-  localBackendReplacementIntentExists,
-  removeLocalBackendReplacementIntent,
-  replacementConfirmationForDescriptor,
   replacementIntentForDescriptor,
-  replacementIntentForVerifiedDescriptor,
-  replacementPending,
-  restoreReplacementIntent,
-  sourceGone,
-  stopSource,
 } from "../cli/lib/local-backend-replacement.mjs";
 import {
   identityFileAuth,
@@ -290,40 +283,55 @@ describe("backend profile selection", () => {
         join(root, "backend", "replacement-intents", `${sourceGeneration}.json`),
       ),
     ).toBe(true);
-    expect(() =>
-      ensureLocalBackendReplacementIntent({
-        root,
-        sourceDescriptor,
-        sourceGeneration,
+  });
+
+  // Two updates at the same moment, or one after another that never switched.
+  it("gives way to the update that runs, unless it is for an older Dure", () => {
+    const root = temporaryRoot();
+    mkdirSync(join(root, "backend"), { mode: 0o700 });
+    const source = { generation: "local-v1-11111111111111111111111111111111", buildId: CONTROL_PLANE_BUILD_ID };
+    const path = join(root, "backend", "replacement-intents", `${source.generation}.json`);
+    // Whether a process serves the generation an intent names.
+    const answering = (name, status) => {
+      const executable = join(root, name);
+      writeFileSync(executable, `#!/bin/sh\n[ "$1" = await-generation-stopped ] || exit 64\nexit ${status}\n`, { mode: 0o755 });
+      return executable;
+    };
+    const runs = answering("runs", 1);
+    const stopped = answering("stopped", 0);
+    const intent = (release, executable, now = Date.now()) => {
+      const bin = join(root, "versions", release, "bin");
+      mkdirSync(bin, { recursive: true });
+      writeFileSync(join(bin, "dure-control-plane"), "");
+      writeFileSync(join(bin, "..", "install.json"), JSON.stringify({
+        schemaVersion: 3, buildId: release, packageVersion: release, command: "dure",
+        bundle: { app: { schemaVersion: 1, channel: "stable" } },
+      }));
+      return ensureLocalBackendReplacementIntent({
+        root, executable, environment: process.env, sourceDescriptor: source, sourceGeneration: source.generation, now: () => now,
         targetBuildId: CONTROL_PLANE_BUILD_ID,
         targetControlPlaneIdentity: {
-          ...targetControlPlaneIdentity,
-          executableSha256: "b".repeat(64),
+          executablePath: join(bin, "dure-control-plane"), executableDevice: "8", executableInode: "9",
+          executableSize: "10", executableModified: "11:12", executableSha256: "c".repeat(64),
         },
-        targetHmuxIdentity,
-      }),
-    ).toThrowError(
-      expect.objectContaining({
-        code: "local_backend_replacement_intent_conflict",
-      }),
-    );
-    expect(() =>
-      ensureLocalBackendReplacementIntent({
-        root,
-        sourceDescriptor,
-        sourceGeneration,
-        targetBuildId: CONTROL_PLANE_BUILD_ID,
-        targetControlPlaneIdentity,
-        targetHmuxIdentity: {
-          ...targetHmuxIdentity,
-          runtimeExecutableSha256: "d".repeat(64),
-        },
-      }),
-    ).toThrowError(
-      expect.objectContaining({
-        code: "local_backend_replacement_intent_conflict",
-      }),
-    );
+        targetHmuxIdentity: hmuxToolchainIdentity(root),
+      });
+    };
+    const recorded = () => JSON.parse(readFileSync(path, "utf8"));
+
+    const first = intent("0.2.10", runs);
+    expect(() => intent("0.2.9", runs)).toThrowError(expect.objectContaining({ code: "recovering" }));
+    expect(recorded()).toEqual(first);
+    const newer = intent("0.2.11", runs);
+    expect(recorded()).toEqual(newer);
+    expect(newer.target.generation).not.toBe(first.target.generation);
+    // Its new backend may not hold its lock yet right after the intent.
+    expect(() => intent("0.2.9", stopped)).toThrowError(expect.objectContaining({ code: "recovering" }));
+    // Its update ended before the switch, and nothing can be read of another.
+    expect(recorded()).not.toEqual(intent("0.2.9", stopped, Date.now() + 15_000));
+    writeFileSync(path, "{", { mode: 0o600 });
+    expect(intent("0.2.10", runs).target).toEqual(first.target);
+    expect(readdirSync(join(root, "backend", "replacement-intents"))).toEqual([`${source.generation}.json`]);
   });
 
   it("rejects a downgrade or ambiguous same-sequence build before creating replacement state", () => {
@@ -368,78 +376,6 @@ describe("backend profile selection", () => {
     expect(existsSync(join(root, "backend", "replacement-intents"))).toBe(
       false,
     );
-  });
-
-  it("replaces a proven downgrade intent only while its exact source is live", () => {
-    const root = temporaryRoot();
-    mkdirSync(join(root, "backend"), { mode: 0o700 });
-    const sourceGeneration = "local-v1-11111111111111111111111111111111";
-    const controlPlaneIdentity = {
-      executablePath: join(root, "dure-control-plane"),
-      executableDevice: "8",
-      executableInode: "9",
-      executableSize: "10",
-      executableModified: "11:12",
-      executableSha256: "c".repeat(64),
-    };
-    const hmuxIdentity = hmuxToolchainIdentity(root);
-    ensureLocalBackendReplacementIntent({
-      root,
-      sourceDescriptor: { generation: sourceGeneration },
-      sourceGeneration,
-      targetBuildId: "dure-control-plane/v27-schedule-authority",
-      targetControlPlaneIdentity: controlPlaneIdentity,
-      targetHmuxIdentity: hmuxIdentity,
-      now: () => 10,
-    });
-    const intentPath = join(
-      root,
-      "backend",
-      "replacement-intents",
-      `${sourceGeneration}.json`,
-    );
-    const stale = JSON.parse(readFileSync(intentPath, "utf8"));
-    stale.source.buildId = "dure-control-plane/v28-schedule-retention";
-    writeFileSync(intentPath, `${JSON.stringify(stale, null, 2)}\n`, {
-      mode: 0o600,
-    });
-    const sourceDescriptor = {
-      backendId: "dure-local",
-      generation: sourceGeneration,
-      buildId: "dure-control-plane/v28-schedule-retention",
-    };
-    const desired = {
-      root,
-      sourceDescriptor,
-      sourceGeneration,
-      targetBuildId: "dure-control-plane/v30-provider-launch-defaults",
-      targetControlPlaneIdentity: controlPlaneIdentity,
-      targetHmuxIdentity: hmuxIdentity,
-      now: () => 20,
-    };
-
-    expect(() => ensureLocalBackendReplacementIntent(desired)).toThrowError(
-      expect.objectContaining({
-        code: "local_backend_replacement_intent_conflict",
-      }),
-    );
-    const replacement = ensureLocalBackendReplacementIntent({
-      ...desired,
-      sourceObservation: {
-        id: "dure-local",
-        generation: sourceGeneration,
-      },
-    });
-
-    expect(replacement.source).toEqual({
-      generation: sourceGeneration,
-      buildId: sourceDescriptor.buildId,
-      hmuxIdentity: null,
-    });
-    expect(replacement.target.buildId).toBe(
-      "dure-control-plane/v30-provider-launch-defaults",
-    );
-    expect(replacement.createdAtMs).toBe(20);
   });
 
   it("does not adopt a target descriptor without its exact persisted intent", () => {
@@ -497,118 +433,18 @@ describe("backend profile selection", () => {
       targetControlPlaneIdentity,
       targetHmuxIdentity,
     });
-    const mislabeledDescriptor = {
-      ...arbitraryDescriptor,
-      generation: intent.target.generation,
-      buildId: "dure-control-plane/v5-capabilities",
-    };
-    expect(
-      replacementIntentForVerifiedDescriptor({
-        root,
-        sourceGeneration: intent.source.generation,
-        targetDescriptor: {
-          ...mislabeledDescriptor,
-          hmuxRuntimeExecutableSha256: "d".repeat(64),
-        },
-        observedTargetBuildId: mislabeledDescriptor.buildId,
-      }),
-    ).toBeNull();
-    expect(
-      replacementConfirmationForDescriptor({
-        root,
-        sourceGeneration: intent.source.generation,
-        targetDescriptor: mislabeledDescriptor,
-        targetBuildId: mislabeledDescriptor.buildId,
-        targetControlPlaneIdentity: {
-          ...targetControlPlaneIdentity,
-          executableSha256: "e".repeat(64),
-        },
-        targetHmuxIdentity,
-      }),
-    ).toBeNull();
-    expect(
-      replacementConfirmationForDescriptor({
-        root,
-        sourceGeneration: intent.source.generation,
-        targetDescriptor: mislabeledDescriptor,
-        targetBuildId: mislabeledDescriptor.buildId,
-        targetControlPlaneIdentity,
-        targetHmuxIdentity,
-      }),
-    ).toEqual({
-      intent,
-      observedTargetBuildId: mislabeledDescriptor.buildId,
-    });
-  });
-
-  it("finishes the persisted successor before interpreting a newer channel payload", () => {
-    const root = temporaryRoot();
-    mkdirSync(join(root, "backend"), { mode: 0o700 });
-    const sourceGeneration = "local-v1-11111111111111111111111111111111";
-    const targetHmuxIdentity = hmuxToolchainIdentity(root);
-    const persistedControlPlaneIdentity = {
-      executablePath: join(root, "versions/old/dure-control-plane"),
-      executableDevice: "8",
-      executableInode: "9",
-      executableSize: "10",
-      executableModified: "11:12",
-      executableSha256: "c".repeat(64),
-    };
-    const intent = ensureLocalBackendReplacementIntent({
+    const named = {
       root,
-      sourceDescriptor: {
-        generation: sourceGeneration,
-        buildId: "dure-control-plane/v52-bounded-runtime-root",
-      },
-      sourceGeneration,
-      targetBuildId: "dure-control-plane/v52-bounded-runtime-root",
-      targetControlPlaneIdentity: persistedControlPlaneIdentity,
+      sourceGeneration: intent.source.generation,
+      targetBuildId: intent.target.buildId,
+      targetControlPlaneIdentity,
       targetHmuxIdentity,
-    });
-    const activatedDescriptor = {
-      generation: intent.target.generation,
-      buildId: intent.target.buildId,
-      controlPlaneIdentity: persistedControlPlaneIdentity,
-      activationSourceGeneration: sourceGeneration,
-      hmuxExecutablePath: targetHmuxIdentity.executablePath,
-      hmuxExecutableDevice: targetHmuxIdentity.executableDevice,
-      hmuxExecutableInode: targetHmuxIdentity.executableInode,
-      hmuxExecutableSize: targetHmuxIdentity.executableSize,
-      hmuxExecutableModified: targetHmuxIdentity.executableModified,
-      hmuxExecutableSha256: targetHmuxIdentity.executableSha256,
-      hmuxRuntimeExecutablePath: targetHmuxIdentity.runtimeExecutablePath,
-      hmuxRuntimeExecutableDevice:
-        targetHmuxIdentity.runtimeExecutableDevice,
-      hmuxRuntimeExecutableInode: targetHmuxIdentity.runtimeExecutableInode,
-      hmuxRuntimeExecutableSize: targetHmuxIdentity.runtimeExecutableSize,
-      hmuxRuntimeExecutableModified:
-        targetHmuxIdentity.runtimeExecutableModified,
-      hmuxRuntimeExecutableSha256:
-        targetHmuxIdentity.runtimeExecutableSha256,
-      hmuxDiscoveryRoot: targetHmuxIdentity.discoveryRoot,
-      hmuxDiscoveryDevice: targetHmuxIdentity.discoveryDevice,
-      hmuxDiscoveryInode: targetHmuxIdentity.discoveryInode,
     };
-    const promotedControlPlaneIdentity = {
-      ...persistedControlPlaneIdentity,
-      executablePath: join(root, "versions/new/dure-control-plane"),
-      executableInode: "19",
-      executableModified: "21:22",
-    };
-
-    expect(
-      replacementConfirmationForDescriptor({
-        root,
-        sourceGeneration,
-        targetDescriptor: activatedDescriptor,
-        targetBuildId: intent.target.buildId,
-        targetControlPlaneIdentity: promotedControlPlaneIdentity,
-        targetHmuxIdentity,
-      }),
-    ).toEqual({
-      intent,
-      observedTargetBuildId: intent.target.buildId,
-    });
+    const staged = { ...arbitraryDescriptor, generation: intent.target.generation };
+    expect(replacementIntentForDescriptor({ ...named, targetDescriptor: staged })).toEqual(intent);
+    expect(replacementIntentForDescriptor({
+      ...named, targetDescriptor: { ...staged, hmuxRuntimeExecutableSha256: "d".repeat(64) },
+    })).toBeNull();
   });
 });
 
@@ -683,154 +519,5 @@ describe("replacement control plane commands", () => {
         message: expect.not.stringContaining("dure backend previous"),
       }),
     );
-  });
-
-  it("always tells a source to stop, and names one that still runs", async () => {
-    const root = temporaryRoot();
-    const stop = (status, answered, requestStop) => {
-      const turns = [...answered];
-      return stopSource({
-        answers: async () => turns.shift() ?? false,
-        requestStop,
-        executable: controlPlane(root, status),
-        root,
-        generation: intent.source.generation,
-        environment: process.env,
-      });
-    };
-    const waited = [];
-    const stopping = async (deadlineMs) => {
-      waited.push(deadlineMs);
-      return { result: { status: "stopping" } };
-    };
-    const silent = async (deadlineMs) => {
-      waited.push(deadlineMs);
-      throw new Error("no answer");
-    };
-
-    await stop(0, [true], stopping);
-    // One whose answer this CLI can't take still runs, so it is told too. It
-    // gets less time, as one that hung never answers.
-    await stop(0, [], stopping);
-    expect(waited).toEqual([10_000, 3_000]);
-    // Silent to both: its lock decides.
-    await stop(0, [], silent);
-    expect(waited).toHaveLength(3);
-    await expect(stop(generationRunning, [], silent)).rejects.toMatchObject({
-      code: "local_backend_upgrade_rejected", previousRunning: true,
-    });
-    // A check that could not be made doesn't blame the older backend.
-    const unknown = await stop(1, [], silent).catch((error) => error);
-    expect(unknown).toMatchObject({ code: "local_backend_upgrade_rejected" });
-    expect(unknown.previousRunning).toBeUndefined();
-    // A lost answer is settled by the lock too; a refusal is not.
-    await stop(0, [true], silent);
-    await expect(stop(0, [true], async () => ({ result: { status: "ready" } })))
-      .rejects.toMatchObject({ code: "local_backend_upgrade_rejected" });
-  });
-
-  it("removes the replaced backend's saved descriptor with the intent, and only then", () => {
-    const root = temporaryRoot();
-    mkdirSync(join(root, "backend"), { mode: 0o700 });
-    const generation = "local-v1-11111111111111111111111111111111";
-    const build = "dure-control-plane/v52-bounded-runtime-root";
-    const persisted = ensureLocalBackendReplacementIntent({
-      root,
-      sourceDescriptor: { generation, buildId: build },
-      sourceGeneration: generation,
-      targetBuildId: build,
-      targetControlPlaneIdentity: {
-        executablePath: join(root, "dure-control-plane"), executableDevice: "8", executableInode: "9",
-        executableSize: "10", executableModified: "11:12", executableSha256: "c".repeat(64),
-      },
-      targetHmuxIdentity: hmuxToolchainIdentity(root),
-    });
-    const saved = join(root, "backend", `control-plane.${persisted.source.generation}.replaced.json`);
-    writeFileSync(saved, "{}", { mode: 0o600 });
-
-    removeLocalBackendReplacementIntent(root, persisted.source.generation, "local-v1-another-target");
-    expect(existsSync(saved)).toBe(true);
-    removeLocalBackendReplacementIntent(root, persisted.source.generation, persisted.target.generation);
-    expect(existsSync(saved)).toBe(false);
-    expect(localBackendReplacementIntentExists(root, persisted.source.generation)).toBe(false);
-  });
-
-  it("puts back an intent that an older CLI dropped while the new backend still waits", () => {
-    const root = temporaryRoot();
-    mkdirSync(join(root, "backend"), { mode: 0o700 });
-    const source = "local-v1-11111111111111111111111111111111";
-    const build = "dure-control-plane/v52-bounded-runtime-root";
-    const hmux = hmuxToolchainIdentity(root);
-    const target = {
-      targetBuildId: build,
-      targetControlPlaneIdentity: {
-        executablePath: join(root, "dure-control-plane"), executableDevice: "8", executableInode: "9",
-        executableSize: "10", executableModified: "11:12", executableSha256: "c".repeat(64),
-      },
-      targetHmuxIdentity: hmux,
-    };
-    const sourceDescriptor = { generation: source, buildId: build };
-    const intent = ensureLocalBackendReplacementIntent({ root, sourceDescriptor, sourceGeneration: source, ...target });
-    const { runtimeExecutablePath, discoveryRoot, ...rest } = hmux;
-    const targetDescriptor = {
-      generation: intent.target.generation, activationSourceGeneration: source, buildId: build,
-      controlPlaneIdentity: target.targetControlPlaneIdentity,
-      hmuxRuntimeExecutablePath: runtimeExecutablePath, hmuxDiscoveryRoot: discoveryRoot,
-      ...Object.fromEntries(Object.entries(rest).map(([key, value]) => [`hmux${key[0].toUpperCase()}${key.slice(1)}`, value])),
-    };
-    const saved = join(root, "backend", `control-plane.${source}.replaced.json`);
-    const path = join(root, "backend", "replacement-intents", `${source}.json`);
-    const restore = (readReplaced) => restoreReplacementIntent({ root, readReplaced, targetDescriptor });
-
-    expect(replacementPending(targetDescriptor, root)).toBe(true);
-    rmSync(path);
-    // The new backend took over: it removed what it kept of the old one.
-    expect(replacementPending(targetDescriptor, root)).toBe(false);
-    restore(() => sourceDescriptor);
-    expect(existsSync(path)).toBe(false);
-
-    // It did not, so it isn't finished.
-    writeFileSync(saved, "{}", { mode: 0o600 });
-    expect(replacementPending(targetDescriptor, root)).toBe(true);
-    for (const unusable of [() => null, () => ({ ...sourceDescriptor, generation: "local-v1-other" }),
-      () => { throw new Error("unreadable"); }]) {
-      restore(unusable);
-      expect(existsSync(path)).toBe(false);
-    }
-    restore((from) => from === saved && sourceDescriptor);
-    const { createdAtMs: _restored, ...restored } = JSON.parse(readFileSync(path, "utf8"));
-    const { createdAtMs: _first, ...first } = intent;
-    expect(restored).toEqual(first);
-    expect(replacementPending({ generation: source }, root)).toBe(false);
-  });
-
-  it("takes a source as gone only once it is silent and the control plane proves its generation lock free", async () => {
-    const root = temporaryRoot();
-    const gone = (status, answers = async () => false) =>
-      sourceGone({
-        answers,
-        executable: controlPlane(root, status),
-        root,
-        generation: intent.source.generation,
-        environment: process.env,
-      });
-
-    await expect(gone(0)).resolves.toBe("gone");
-    expect(readFileSync(join(root, "arguments"), "utf8").trim().split("\n")).toEqual([
-      "await-generation-stopped",
-      "--home",
-      root,
-      "--generation",
-      intent.source.generation,
-      "--timeout-ms",
-      "10000",
-    ]);
-    await expect(gone(generationRunning)).resolves.toBe("running");
-    await expect(gone(1)).resolves.toBe("unknown");
-
-    // A source that keeps answering is never asked about: it has not stopped.
-    rmSync(join(root, "arguments"));
-    await expect(gone(0, async () => true)).resolves.toBe("answers");
-    expect(existsSync(join(root, "arguments"))).toBe(false);
   });
 });

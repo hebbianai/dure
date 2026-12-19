@@ -23,6 +23,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tokio::task::JoinHandle;
 
+use crate::backend_log::{self, event};
 use crate::previous_backend::EndedBackendV1;
 use crate::{
     ControlPlaneError, ensure_owner_subdirectory, generation_lock, now_ms, private_record,
@@ -143,6 +144,9 @@ pub(crate) struct HubRunRecordV1 {
     /// The hung backend a person ended so that this one could take over.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) ended_previous: Option<EndedBackendV1>,
+    /// Why it ended itself before it ever took a change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) ended_unused: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) last_panic: Option<HubPanicRecordV1>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -178,6 +182,7 @@ impl HubRunRecorder {
             last_alive_at_ms: started_at_ms,
             launch,
             ended_previous: None,
+            ended_unused: None,
             last_panic: None,
             exit: None,
         };
@@ -306,7 +311,12 @@ impl HubRunRecorder {
             });
             if let Err(error) = private_record::write(&path, &record) {
                 eprintln!("dure-control-plane: hub run record was not settled: {error}");
+                continue;
             }
+            let ran_for = record.last_alive_at_ms.saturating_sub(record.started_at_ms);
+            backend_log::record(event::earlier_backend_lost(Duration::from_millis(
+                ran_for.try_into().unwrap_or_default(),
+            )));
         }
     }
 }
@@ -502,7 +512,11 @@ impl HubRun {
     }
 
     /// Records how serve ended.
-    pub(crate) fn finish(mut self, result: &Result<(), ControlPlaneError>) {
+    pub(crate) fn finish(
+        mut self,
+        result: &Result<(), ControlPlaneError>,
+        ended_unused: Option<String>,
+    ) {
         self.finished = true;
         if let Some(heartbeat) = self.heartbeat.take() {
             heartbeat.abort();
@@ -510,6 +524,7 @@ impl HubRun {
         let Some(recorder) = self.recorder.as_ref() else {
             return;
         };
+        recorder.lock().ended_unused = ended_unused;
         let recorded = match result {
             Ok(()) => recorder.record_exit(HubExitCause::Shutdown, None, None),
             Err(error) => recorder.record_exit(HubExitCause::Error, None, Some(&error.to_string())),
@@ -584,6 +599,7 @@ async fn record_terminating_signal(recorder: Arc<HubRunRecorder>, mut signals: T
     if let Err(error) = recorder.record_exit(HubExitCause::Signal, Some(name), None) {
         eprintln!("dure-control-plane: hub exit was not recorded: {error}");
     }
+    backend_log::flush();
     // Restore the default action and deliver the signal again, so the hub
     // ends exactly as it would have without this observer.
     unsafe {
@@ -641,6 +657,7 @@ mod tests {
                 launcher_process_id: None,
             },
             ended_previous: None,
+            ended_unused: None,
             last_panic: None,
             exit: None,
         }

@@ -6,6 +6,7 @@ mod agent_state_report;
 mod brief_resubmit;
 mod broker;
 mod connection_accept;
+mod connection_end;
 mod connection_shutdown;
 mod discovery_root_lifetime;
 #[cfg(feature = "terminal-state-stream")]
@@ -49,6 +50,7 @@ mod terminal_surface;
 mod viewport_projection_cutover;
 
 use connection_accept::{accept_loop, configure_accept_listener};
+use connection_end::ConnectionEnd;
 use connection_shutdown::{finish_host_connections, finish_subscriber_outbound};
 use discovery_root_lifetime::{
     DiscoveryRootGeneration, DiscoveryRootLifetime, RootLifetimeDecision,
@@ -166,8 +168,7 @@ use host::{
     inject_managed_create_fault, pending_host_is_gone, spawn_host_after_preflight,
 };
 use host_resource_budget::{
-    ConnectionClass, ConnectionPermit, ConnectionRejection, ConnectionWorkerGuard,
-    HostResourceBudget, HostResourceLimits,
+    ConnectionClass, ConnectionPermit, ConnectionRejection, HostResourceBudget, HostResourceLimits,
 };
 use idle_retirement::{IdleRetirementDecision, IdleRetirementInput, evaluate_idle_retirement};
 use managed_authorization::ManagedAuthorizationGrants;
@@ -186,15 +187,16 @@ use recovery::{
 };
 use retirement_timer::{RetirementAuthority, RetirementSchedule, RetirementTimer};
 use runtime_diagnostics::{
-    RuntimeDiagnosticContext, RuntimeDiagnosticEvent, RuntimeDiagnosticFields, RuntimeDiagnostics,
+    FailureCode, RuntimeDiagnosticContext, RuntimeDiagnosticEvent, RuntimeDiagnosticFields,
+    RuntimeDiagnostics,
 };
 use serde::{Deserialize, Serialize};
 use server::{
     AttachReply, ClientTransport, FIRST_OUTBOUND_FRAME_ID, ProviderProcessControl,
     ProviderStopSender, ProviderTermination, ProviderWake, attach_reply,
     cleanup_unproven_provider_child, expected_provider_identity_program, process_proof,
-    provider_exit_status, provider_stop_channel, resolve_command, run_subscriber_outbound,
-    send_body, wait_for_provider, write_error, write_error_before,
+    provider_exit_status, provider_stop_channel, refuse, resolve_command, run_subscriber_outbound,
+    send_body, wait_for_provider, write_error_within,
 };
 #[cfg(feature = "terminal-state-stream")]
 use server::{prepare_terminal_viewport, refuse_terminal_viewport_attach, seed_terminal_delivery};
@@ -440,6 +442,7 @@ const HOST_MAX_PENDING_CONNECTIONS: usize = 16;
 const HOST_MAX_ACTIVE_CONNECTIONS: usize = 64;
 const HOST_RESERVED_PRIORITY_CONNECTIONS: usize = 8;
 const HOST_MAX_SUBSCRIBER_QUEUED_BYTES: usize = 16 * 1024 * 1024;
+/// How long a refused client without room for the reason may hold the Host.
 const HOST_OVERLOAD_WRITE_TIMEOUT: Duration = Duration::from_millis(50);
 const SUBSCRIBER_OUTBOUND_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -4435,7 +4438,7 @@ fn reject_overloaded_connection(
 ) {
     state.diagnostics.record_with_resources(
         RuntimeDiagnosticEvent::ConnectionRejected,
-        || RuntimeDiagnosticFields::attach_failed(rejection.diagnostic_code()),
+        || RuntimeDiagnosticFields::attach_failed(FailureCode::Host(rejection.diagnostic_code())),
         &state.resources,
     );
     if stream.set_nonblocking(false).is_err() || verify_pathname_socket_same_user(&stream).is_err()
@@ -4448,13 +4451,13 @@ fn reject_overloaded_connection(
     };
     let writer = transport.writer();
     let codec = FrameCodec::new(FrameLimits::default());
-    let _ = write_error_before(
+    let _ = write_error_within(
         &codec,
         &writer,
         ErrorCode::ResourceLimit,
         "Hmux Host connection capacity is exhausted",
         RetryPosture::Reconnect,
-        Some(Instant::now() + HOST_OVERLOAD_WRITE_TIMEOUT),
+        HOST_OVERLOAD_WRITE_TIMEOUT,
     );
     transport.interrupt();
 }
@@ -4501,8 +4504,7 @@ fn serve_client(
     state: Arc<ServerState>,
     token: &str,
     mut permit: ConnectionPermit,
-    worker: &mut ConnectionWorkerGuard,
-) -> Result<()> {
+) -> Result<ConnectionEnd> {
     // Accepted sockets can inherit the nonblocking flag from the listener on
     // macOS. Each connection owns a dedicated reader thread, so restore
     // blocking semantics before running the framed protocol.
@@ -4528,84 +4530,74 @@ fn serve_client(
         AttachMode::Observer => "observer",
     };
     if hello.capability_token != token || hello.expected_fence != state.fence {
-        write_error(
+        return refuse(
             &codec,
             &writer,
             ErrorCode::AuthorizationDenied,
             "Hmux attach authorization was denied",
             RetryPosture::Never,
-        )?;
-        return Ok(());
+        );
     }
     if state.termination_requested.load(Ordering::Acquire)
         || state.provider_exit_observed.load(Ordering::Acquire)
     {
-        write_error(
+        return refuse(
             &codec,
             &writer,
             ErrorCode::SessionExited,
             "Hmux Host is terminating",
             RetryPosture::Never,
-        )?;
-        return Ok(());
+        );
     }
     let Some(selected_version) = state
         .common
         .supported_protocol
         .select_highest(hello.supported_versions)
     else {
-        write_error(
+        return refuse(
             &codec,
             &writer,
             ErrorCode::UnsupportedProtocolVersion,
             "No supported Hmux protocol version",
             RetryPosture::Never,
-        )?;
-        return Ok(());
+        );
     };
     if let Err(rejection) = permit.promote(connection_class(
         &state,
         &hello.requested_mode,
         &hello.requested_capabilities,
     )) {
-        state.diagnostics.record_with_resources(
-            RuntimeDiagnosticEvent::ConnectionRejected,
-            || RuntimeDiagnosticFields::attach_failed(rejection.diagnostic_code()),
-            &state.resources,
-        );
-        write_error_before(
+        let _ = write_error_within(
             &codec,
             &writer,
             ErrorCode::ResourceLimit,
             "Hmux Host active connection capacity is exhausted",
             RetryPosture::Reconnect,
-            Some(Instant::now() + HOST_OVERLOAD_WRITE_TIMEOUT),
-        )?;
-        return Ok(());
+            HOST_OVERLOAD_WRITE_TIMEOUT,
+        );
+        return Ok(ConnectionEnd::Rejected(rejection));
     }
     let attach_gate = lock_attach_gate(&state.attach_gate);
     if state.termination_requested.load(Ordering::Acquire)
         || state.provider_exit_observed.load(Ordering::Acquire)
     {
-        write_error(
+        return refuse(
             &codec,
             &writer,
             ErrorCode::SessionExited,
             "Hmux Host is terminating",
             RetryPosture::Never,
-        )?;
-        return Ok(());
+        );
     }
     #[cfg(feature = "terminal-state-stream")]
     if !terminal_capability_request_is_consistent(&hello.requested_capabilities) {
-        write_error(
+        return refuse(
             &codec,
             &writer,
             ErrorCode::UnsupportedCapability,
             "structured terminal capabilities require terminal_state_binary_v1 and terminal_viewport_projection_v1",
             RetryPosture::Never,
-        )?;
-        return Ok(());
+        );
     }
     // Shared terminal input must be advertised by this Host before a client can
     // request it, mirroring managed_provider_stop and agent_state_report below.
@@ -4714,14 +4706,13 @@ fn serve_client(
         if hello.requested_mode == AttachMode::Controller {
             let mut controller = lock(&state.controller)?;
             if controller.is_some() {
-                write_error(
+                return refuse(
                     &codec,
                     &writer,
                     ErrorCode::ControllerConflict,
                     "Another client controls this Hmux session",
                     RetryPosture::Reconnect,
-                )?;
-                return Ok(());
+                );
             }
             if state.common.session_class == SessionClass::Managed {
                 if !state.authorize_managed_connection(
@@ -4729,26 +4720,24 @@ fn serve_client(
                     managed_authorization_grant_requested,
                     token,
                 )? {
-                    write_error(
+                    return refuse(
                         &codec,
                         &writer,
                         ErrorCode::AuthorizationDenied,
                         "managed Hmux attach authorization was denied",
                         RetryPosture::Never,
-                    )?;
-                    return Ok(());
+                    );
                 }
             } else if let Some(proof) = hello.authorization_proof_reference.as_deref() {
                 let mut expected = lock(&state.launch_owner_proof)?;
                 if expected.as_deref() != Some(proof) {
-                    write_error(
+                    return refuse(
                         &codec,
                         &writer,
                         ErrorCode::AuthorizationDenied,
                         "Hmux launch-owner proof was denied",
                         RetryPosture::Never,
-                    )?;
-                    return Ok(());
+                    );
                 }
                 unpresented_creation_abandon = unpresented_creation_abandon_requested;
                 *expected = None;
@@ -4768,24 +4757,22 @@ fn serve_client(
                     managed_authorization_grant_requested || managed_agent_prompt,
                     token,
                 )? {
-                    write_error(
+                    return refuse(
                         &codec,
                         &writer,
                         ErrorCode::AuthorizationDenied,
                         "managed Hmux observer authorization was denied",
                         RetryPosture::Never,
-                    )?;
-                    return Ok(());
+                    );
                 }
             } else if hello.authorization_proof_reference.is_some() {
-                write_error(
+                return refuse(
                     &codec,
                     &writer,
                     ErrorCode::AuthorizationDenied,
                     "Observer attach proof was denied",
                     RetryPosture::Never,
-                )?;
-                return Ok(());
+                );
             }
             host.controller_generation()
         }
@@ -4914,14 +4901,13 @@ fn serve_client(
             || managed_authorization_grant
             || unpresented_creation_abandon)
     {
-        write_error(
+        return refuse(
             &codec,
             &writer,
             ErrorCode::UnsupportedCapability,
             "session retirement administration cannot share a mutating client posture",
             RetryPosture::Never,
-        )?;
-        return Ok(());
+        );
     }
     // Profile fields are honored only on connections that negotiated the
     // capability; unnegotiated (older) clients always get the full snapshot.
@@ -4966,7 +4952,7 @@ fn serve_client(
         SUBSCRIBER_QUEUE_MAX_AGE,
         Arc::clone(&state.resources),
     ));
-    let receiver = Arc::clone(&queue);
+    let receiver = queue.receiver();
     let backpressure = Arc::new(AtomicBool::new(false));
     #[cfg(feature = "terminal-state-stream")]
     let delivery = if terminal_viewport_projection {
@@ -4993,6 +4979,8 @@ fn serve_client(
         state.diagnostics.clone(),
         snapshot_projection,
     );
+    #[cfg(feature = "terminal-state-stream")]
+    let mut viewport_worker = None;
     let (ack, reply, exit) = {
         #[cfg(feature = "terminal-state-stream")]
         let mut host = lock(&state.host)?;
@@ -5056,8 +5044,7 @@ fn serve_client(
                 Err(error) => {
                     drop(host);
                     release_control_if_owned(&state, client_id, owns_control);
-                    refuse_terminal_viewport_attach(&codec, &writer, "prepare", error)?;
-                    return Ok(());
+                    return refuse_terminal_viewport_attach(&codec, &writer, "prepare", error);
                 }
             }
         } else {
@@ -5084,8 +5071,7 @@ fn serve_client(
                     drop(host);
                     drop(publish_order);
                     release_control_if_owned(&state, client_id, owns_control);
-                    refuse_terminal_viewport_attach(&codec, &writer, "commit", error)?;
-                    return Ok(());
+                    return refuse_terminal_viewport_attach(&codec, &writer, "commit", error);
                 }
             }
         };
@@ -5140,7 +5126,7 @@ fn serve_client(
         drop(publish_order);
         #[cfg(feature = "terminal-state-stream")]
         if let Some(viewport) = viewport_projection {
-            if let Err(error) = state.register_seeded_terminal_view_projection(
+            match state.register_seeded_terminal_view_projection(
                 client_id,
                 viewport.projection,
                 viewport.publication_generation,
@@ -5152,13 +5138,16 @@ fn serve_client(
                 preferred_width,
                 viewport.active_connection,
             ) {
-                let _ = state.subscribers.remove(client_id);
-                if !session_retirement_admin {
-                    let _ = state.remove_attachment_locked(client_id);
+                Ok(worker) => viewport_worker = Some(worker),
+                Err(error) => {
+                    let _ = state.subscribers.remove(client_id);
+                    if !session_retirement_admin {
+                        let _ = state.remove_attachment_locked(client_id);
+                    }
+                    state.remove_terminal_surface(client_id);
+                    release_control_if_owned(&state, client_id, owns_control);
+                    return Err(error);
                 }
-                state.remove_terminal_surface(client_id);
-                release_control_if_owned(&state, client_id, owns_control);
-                return Err(error);
             }
         }
         (ack, reply, exit)
@@ -5177,12 +5166,14 @@ fn serve_client(
     send_body(&codec, &writer, 1, FrameBody::HelloAck(ack))?;
     state.diagnostics.record_with_resources(
         RuntimeDiagnosticEvent::AttachReady,
-        || RuntimeDiagnosticFields::attach_ready(
-            attach_mode,
-            current_output_seq,
-            controller_generation,
-            state.attachment_count(),
-        ),
+        || {
+            RuntimeDiagnosticFields::attach_ready(
+                attach_mode,
+                current_output_seq,
+                controller_generation,
+                state.attachment_count(),
+            )
+        },
         &state.resources,
     );
     let mut frame_id = 2_u64;
@@ -5305,13 +5296,13 @@ fn serve_client(
         SUBSCRIBER_OUTBOUND_DRAIN_TIMEOUT,
     );
     transport.interrupt();
-    worker.stop_serving();
-    state.diagnostics.record_with_resources(
-        RuntimeDiagnosticEvent::AttachDetached,
-        || RuntimeDiagnosticFields::attach_detached(attach_mode, state.attachment_count()),
-        &state.resources,
-    );
-    read_result.map(|_| ())
+    // The client has its answer. Only the closing record waits for this.
+    #[cfg(feature = "terminal-state-stream")]
+    drop(viewport_worker);
+    Ok(ConnectionEnd::Detached {
+        attach_mode,
+        read: read_result.map(|_| ()),
+    })
 }
 
 #[derive(Clone, Copy)]

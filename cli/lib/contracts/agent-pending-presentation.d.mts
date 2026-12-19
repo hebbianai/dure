@@ -8,13 +8,35 @@ export interface PendingQuestionPresentation {
   isSecret: boolean;
 }
 
+/** A file that a request changes. Its paths are written as they are shown:
+ * what nobody would see in them is written as its code. */
+export interface PendingPermissionFile {
+  path: string;
+  change: "add" | "update" | "delete";
+  /** Where the file really is, when a link leads out of the working folder. */
+  target?: string;
+  movedTo?: string;
+  /** The same of `movedTo`. */
+  movedToTarget?: string;
+}
+
+/** What a request says of the files it changes; all empty when nobody can tell
+ * them. `more` counts those that are not listed. */
+export interface PendingPermissionFiles {
+  outside: PendingPermissionFile[];
+  inside: PendingPermissionFile[];
+  moreOutside: number;
+  moreInside: number;
+}
+
 export interface PendingPermissionPresentation {
   title?: string;
   description?: string;
   blockedPath?: string;
   decisionReason?: string;
-  /** These texts and the request's `input` say everything that Allow allows.
-   * A backend that predates this never says it. */
+  files?: PendingPermissionFiles;
+  /** These texts, the files and the request's `input` say everything that
+   * Allow allows. A backend that predates this never says it. */
   whole?: true;
   /** Allow holds until the turn ends. Without it, Allow is for this once. */
   allowScope?: "turn";
@@ -24,6 +46,7 @@ export type PendingQuestionSelections = Record<number, ReadonlySet<number>>;
 export type PendingQuestionOtherAnswers = Record<number, string>;
 
 export function parsePendingPermissionPresentation(payload: unknown): PendingPermissionPresentation;
+export function permissionFilesText(files: PendingPermissionFiles): string;
 export function isPendingPlanApproval(payload: unknown): boolean;
 export function parsePendingQuestions(payload: unknown): PendingQuestionPresentation[] | undefined;
 export function buildPendingQuestionAnswers(

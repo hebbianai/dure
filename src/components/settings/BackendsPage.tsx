@@ -1,14 +1,13 @@
 import { Pin, RefreshCw, Server } from "lucide-react";
-import { type ReactNode, useEffect, useState } from "react";
-import { LINGERING_FIX_COMMAND } from "../../../cli/lib/host-lingering.mjs";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import { CopyableCommand } from "@/components/common/CopyableCommand";
+import { KeepWhole } from "@/components/common/KeepWhole";
 import { BackendLaunchFeatures } from "@/components/settings/BackendLaunchFeatures";
 import {
 	BackendMessages,
 	type ClientLinkConsentsRead,
 	useClientLinkConsents,
 } from "@/components/settings/BackendMessages";
-import { CopyableCommand } from "@/components/common/CopyableCommand";
-import { KeepWhole } from "@/components/common/KeepWhole";
 import { BackendRelays } from "@/components/settings/BackendRelays";
 import { BackendSetupDialog } from "@/components/settings/BackendSetupDialog";
 import { PageTitle } from "@/components/settings/PageTitle";
@@ -18,9 +17,11 @@ import {
 } from "@/components/settings/SettingsSection";
 import { ThisComputerRow } from "@/components/settings/ThisComputerRow";
 import { useBackendsPageState } from "@/components/settings/useBackendsPageState";
+import { useClockValue } from "@/components/spaces/useNowTick";
 import { Button } from "@/components/ui/button";
 import { DureLoader } from "@/components/ui/dure-loader";
 import { currentLang, t } from "@/lib/i18n";
+import type { FailedJumpHost } from "@/lib/ipc/dureBackendJumpHost";
 import {
 	type BackendAction,
 	type BackendActionFailure,
@@ -36,7 +37,11 @@ import {
 	useBackendActionStore,
 	useBackendSetupRequestStore,
 } from "@/lib/platform/backendActions";
-import type { HostSetup, HostSetupNote } from "@/lib/platform/backendHostRows";
+import type {
+	BackendHostRow,
+	HostSetup,
+	HostSetupNote,
+} from "@/lib/platform/backendHostRows";
 import type { BackendFailedCheck } from "@/lib/platform/backendReleaseWatch";
 import {
 	type BackendStatus,
@@ -52,6 +57,7 @@ import { messagesOnThroughOther } from "@/lib/settings/backendRelays";
 import { momentLabel } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
 import type { SshHostConfig } from "@/types";
+import { LINGERING_FIX_COMMAND } from "../../../cli/lib/host-lingering.mjs";
 
 /** Settings → Backends: every SSH backend this app reaches and how it stands
  * against this app (#1751), named after the SSH Host it is the backend of,
@@ -68,14 +74,33 @@ import type { SshHostConfig } from "@/types";
  * computer (#1799). Each also has its own launch features, such as Code
  * Mode (#2263). This computer comes first while an older backend keeps this
  * app's own from taking over (#1995). */
-export function BackendsPage({ onClose }: { onClose: () => void }) {
+export function BackendsPage({
+	onClose,
+	shown,
+}: {
+	onClose: () => void;
+	/** The backend profile whose row the person was sent to, if any. */
+	shown?: string;
+}) {
 	const { rows, backends, settled, appVersion } = useBackendsPageState();
+	// Once, when the rows are final: they go on changing while the person does
+	// something else here, such as setting that backend up.
+	const sentTo = shown !== undefined && settled ? rowOf(shown, rows) : undefined;
+	const arrivedAt = useRef<string | undefined>(undefined);
+	useEffect(() => {
+		if (sentTo === undefined || arrivedAt.current === shown) return;
+		arrivedAt.current = shown;
+		const row = document.querySelector<HTMLElement>(sentTo);
+		row?.scrollIntoView({ block: "center" });
+		// So the keyboard goes on from there.
+		row?.focus({ preventScroll: true });
+	}, [sentTo, shown]);
 	const consents = useClientLinkConsents();
 	const { reload } = consents;
 	// While an older backend is in this computer's way, nothing here can read
 	// what its own backend holds. Its row says why; the others don't repeat it.
 	const inTheWay = usePreviousBackendStore(
-		({ shown }) => shown.backend !== null,
+		(state) => state.shown.backend !== null,
 	);
 	const read: ClientLinkConsentsRead =
 		inTheWay && consents.read.kind === "unreadable"
@@ -133,8 +158,9 @@ export function BackendsPage({ onClose }: { onClose: () => void }) {
 								onKeyCard={onClose}
 							>
 								{/* Its agents can't be reached while its profile must
-								    be pinned again: nothing to let them message. */}
-								{!mustPinAgain(row.backend) && (
+								    be pinned again, and one that is gone has none:
+								    nothing to let them message. */}
+								{!mustPinAgain(row.backend) && row.backend.kind !== "gone" && (
 									<>
 										<BackendMessages
 											backend={row.backend}
@@ -184,6 +210,22 @@ export function BackendsPage({ onClose }: { onClose: () => void }) {
 	);
 }
 
+/** The selector of the row for the backend profile `profileId`: its own, or the
+ * row of its Host where that offers to set it up again as this profile. */
+function rowOf(profileId: string, rows: readonly BackendHostRow[]): string | undefined {
+	for (const row of rows) {
+		if (row.kind === "backend" && row.backend.profileId === profileId)
+			return `[data-backend-row="${CSS.escape(profileId)}"]`;
+		if (
+			row.kind === "host" &&
+			row.setup.kind === "offer" &&
+			row.setup.profileId === profileId
+		)
+			return `[data-backend-host-row="${CSS.escape(row.host.id)}"]`;
+	}
+	return undefined;
+}
+
 /** Whether a backend can be used here only once its profile is pinned again:
  * another generation replaced it, or the profile pins no host key. */
 const mustPinAgain = ({ kind }: BackendStatus) =>
@@ -201,7 +243,7 @@ interface RowLine {
 	readonly tone?: "progress" | "done" | "waiting" | "failed";
 	/** A command `text` names, set whole in the code face. */
 	readonly code?: string;
-	/** A Host `text` names, kept on one line. */
+	/** A Host or jump host `text` names, kept on one line. */
 	readonly host?: string;
 	/** A command to run next, on its own line to copy, after `text`. */
 	readonly command?: string;
@@ -292,8 +334,11 @@ function actionLine(
 			};
 		case "failed":
 			return {
-				text: t(`settings.backends.${run.action}.failed.${run.failure}`, { user }),
-				link: FAILURE_STEPS[run.failure]?.() ?? actionSteps(run.action, ui.steps),
+				text: t(`settings.backends.${run.action}.failed.${run.failure}`, {
+					user,
+				}),
+				link:
+					FAILURE_STEPS[run.failure]?.() ?? actionSteps(run.action, ui.steps),
 				command: FAILURE_COMMANDS[run.failure],
 				// What the host is, said plainly: nothing failed that a retry fixes.
 				tone: backendActionFailureIsFact(run.failure)
@@ -315,6 +360,14 @@ function replacedLine(failed: BackendFailedCheck | undefined): string {
 			failed.releases,
 		);
 	return t(`settings.backends.next.replacedCheck.${failed.check}`);
+}
+
+/** Which jump host stopped the way to a backend, and why. */
+function jumpHostLine(jumpHost: FailedJumpHost): RowLine {
+	const key = `settings.backends.next.jumpHost.${jumpHost.failure}`;
+	if (jumpHost.failure === "unclear") return { text: t(key) };
+	const { name } = jumpHost;
+	return { text: t(key, { jumpHost: name }), host: name };
 }
 
 /** What to do about a backend. */
@@ -346,7 +399,15 @@ function nextStep(
 				text: t("settings.backends.next.notPinned"),
 				link: actionSteps("pinAgain", "settings.backends.repinSteps"),
 			};
+		// Its profile serves no Host here, so there is none to set it up on.
+		case "gone":
+			return {
+				text: t("settings.backends.host.gone"),
+				link: actionSteps("setup", "settings.backends.setupSteps"),
+			};
 		case "unreachable":
+			// The way out is at the jump host, not in the pin.
+			if (backend.jumpHost) return jumpHostLine(backend.jumpHost);
 			return {
 				text: t("settings.backends.next.unreachable"),
 				link: actionSteps("repin", "settings.backends.repinSteps"),
@@ -356,7 +417,72 @@ function nextStep(
 	}
 }
 
-/** A row's line under its title: what it says, the docs it links to, and
+/** How long, in whole minutes, or hours from the second one on. */
+function waitLabel(minutes: number): string {
+	const [value, unit] =
+		minutes < 120 ? [minutes, "minute"] : [Math.floor(minutes / 60), "hour"];
+	return new Intl.NumberFormat(currentLang(), {
+		style: "unit",
+		unit,
+		unitDisplay: "short",
+	}).format(value);
+}
+
+/** That a backend waits for the older one to end, with what shows why. */
+function WaitingLine({
+	backend,
+	server,
+}: {
+	backend: Extract<BackendStatus, { kind: "waiting" }>;
+	server: string;
+}) {
+	const waited = waitLabel(
+		useClockValue((now) =>
+			Math.max(1, Math.floor((now - backend.sinceMs) / 60_000)),
+		),
+	);
+	const { previousRelease: release } = backend;
+	return (
+		<>
+			<StepLine
+				step={{
+					text: t("settings.backends.next.waiting", { waited }),
+					tone: "waiting",
+				}}
+			/>
+			<details className="text-xs text-muted-foreground">
+				<summary className="cursor-pointer">{t("common.details")}</summary>
+				<span className="mt-1.5 flex flex-col items-start gap-1.5">
+					<span>
+						<KeepWhole
+							text={
+								release
+									? t("settings.backends.next.waitingWhy", {
+											server,
+											waited,
+											release,
+										})
+									: t("settings.backends.next.waitingWhyUnnamed", {
+											server,
+											waited,
+										})
+							}
+							name={server}
+						/>
+					</span>
+					<CopyableCommand
+						command="dure backend previous"
+						wrap
+						className="self-stretch"
+					/>
+				</span>
+			</details>
+		</>
+	);
+}
+
+/** A row's line, under its title, status and button at the row's full width:
+ * what it says, the docs it links to, and
  * the command it says to run. */
 function StepLine({ step }: { step: RowLine }) {
 	const { link, command } = step;
@@ -375,6 +501,7 @@ function StepLine({ step }: { step: RowLine }) {
 		<span
 			aria-live={step.tone ? "polite" : undefined}
 			className={cn(
+				"text-xs text-muted-foreground",
 				step.tone === "done" && "text-foreground",
 				step.tone === "failed" && "text-destructive",
 			)}
@@ -383,7 +510,8 @@ function StepLine({ step }: { step: RowLine }) {
 				text={step.text}
 				name={step.code ?? step.host}
 				className={
-					step.code && "rounded-sm bg-surface-sunken px-1 font-mono text-[0.88em]"
+					step.code &&
+					"rounded-sm bg-surface-sunken px-1 font-mono text-[0.88em]"
 				}
 			/>
 			{docs && !command && <> {docs}</>}
@@ -509,6 +637,7 @@ function BackendRow({
 	return (
 		<div
 			data-backend-row={backend.profileId}
+			tabIndex={-1}
 			data-status={kind}
 			data-action={run?.action}
 			data-action-phase={run?.phase}
@@ -525,8 +654,14 @@ function BackendRow({
 								)}
 								{version && remote && <span aria-hidden>·</span>}
 								{remote && (
-									<span className="truncate">
-										{`${remote.user}@${remote.host}:${remote.port}`}
+									<span className="min-w-0">
+										<KeepWhole
+											text={`${remote.user}@${remote.host}:${remote.port}`}
+											name={`${remote.host}:${remote.port}`}
+											// On its own line when it doesn't fit beside the
+											// user, and broken only when no line holds it.
+											className="inline-block max-w-full whitespace-normal wrap-anywhere"
+										/>
 									</span>
 								)}
 							</span>
@@ -539,12 +674,14 @@ function BackendRow({
 								})}
 							</span>
 						)}
-						{step && <StepLine step={step} />}
 					</span>
 				}
 			>
 				<RowControls
-					status={t(`settings.backends.status.${kind}`)}
+					// Its line says it all, with how long.
+					status={
+						kind === "waiting" ? null : t(`settings.backends.status.${kind}`)
+					}
 					warns={warns}
 					action={action}
 					running={run?.phase === "running"}
@@ -557,6 +694,10 @@ function BackendRow({
 					}}
 				/>
 			</SettingRow>
+			{step && <StepLine step={step} />}
+			{!step && backend.kind === "waiting" && kind === "waiting" && (
+				<WaitingLine backend={backend} server={title} />
+			)}
 			<RunDetails run={run} />
 			{children}
 		</div>
@@ -567,13 +708,13 @@ function BackendRow({
  * why there is none to set up; a Set up under way or refused says so below
  * it. */
 /** The key of a Host row's state word; none where its line says it all:
- * while it is set up (the button and the stage say so), and when the
- * catalog can't be read (no one can tell whether it has a backend). */
+ * while it is set up and once it is (the button, the stage and the result say
+ * so), and when the catalog can't be read (no one can tell whether it has a backend). */
 function hostStatus(
 	setup: HostSetup,
 	run: BackendActionRun | undefined,
 ): string | null {
-	if (run?.phase === "running") return null;
+	if (run?.phase === "running" || run?.phase === "done") return null;
 	switch (setup.kind) {
 		case "checking":
 			return "settings.backends.status.checking";
@@ -602,7 +743,10 @@ function HostRow({
 	const stopsAtLogout = useBackendActionStore(
 		(state) => state.stopsAtLogout[host.id] === true,
 	);
-	const note: HostSetupNote | Extract<HostSetup, { kind: "blocked" }> | undefined =
+	const note:
+		| HostSetupNote
+		| Extract<HostSetup, { kind: "blocked" }>
+		| undefined =
 		setup.kind === "blocked"
 			? setup
 			: setup.kind === "offer"
@@ -632,24 +776,25 @@ function HostRow({
 	return (
 		<div
 			data-backend-host-row={host.id}
+			tabIndex={-1}
 			data-setup={setup.kind}
 			data-action-phase={run?.phase}
 			className="flex flex-col gap-2"
 		>
-			<SettingRow
-				title={host.name}
-				desc={step ? <StepLine step={step} /> : undefined}
-			>
+			<SettingRow title={host.name}>
 				<RowControls
 					status={status && t(status)}
 					warns={false}
-					action={setup.kind === "offer" ? offeredBackendAction(undefined, run) : null}
+					action={
+						setup.kind === "offer" ? offeredBackendAction(undefined, run) : null
+					}
 					running={run?.phase === "running"}
 					onAct={() => {
 						if (setup.kind === "offer") onSetUp(setup.profileId);
 					}}
 				/>
 			</SettingRow>
+			{step && <StepLine step={step} />}
 			<RunDetails run={run} />
 		</div>
 	);

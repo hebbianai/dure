@@ -2,13 +2,13 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
   constants as fsConstants,
-  existsSync,
   fstatSync,
   fsyncSync,
   linkSync,
   lstatSync,
   mkdirSync,
   openSync,
+  renameSync,
   unlinkSync,
   writeSync,
 } from "node:fs";
@@ -22,13 +22,7 @@ import {
   parseLocalExecutableIdentity,
   sameInstallation,
 } from "./local-backend-executable-identity.mjs";
-import {
-  GENERATION_RUNNING_STATUS,
-  SERVICE_ANSWER_MS,
-  SERVICE_POLL_MS,
-  SERVICE_STOP_ANSWER_MS,
-  wait,
-} from "./local-backend-service-wait.mjs";
+import { GENERATION_RUNNING_STATUS } from "./local-backend-service-wait.mjs";
 import { comparePackageVersions } from "./package-version.mjs";
 import { spawnSync } from "./program-launch.mjs";
 import { installedRelease } from "./runtime-diagnostics.mjs";
@@ -37,6 +31,9 @@ const INTENT_DIRECTORY = "replacement-intents";
 const INTENT_KIND = "dure.local_backend_replacement_intent";
 const MAX_INTENT_BYTES = 16 * 1024;
 const GENERATION = /^local-v1-[a-f0-9]{32}$/;
+/** From an update's intent until its new backend holds its generation lock: at
+ * most what that one has to answer (local-backend-service-wait.mjs). */
+const STARTING_MS = 15_000;
 const HMUX_IDENTITY_KEYS = [
   ...LOCAL_EXECUTABLE_IDENTITY_KEYS,
   "runtimeExecutablePath",
@@ -408,16 +405,32 @@ function targetEndpoint(
   };
 }
 
+/** The intent at `path`, or null when there is none that can be read. */
+function readIntent(path) {
+  try {
+    const source = readOwnerSource(path);
+    return source === null ? null : parseIntent(source);
+  } catch (error) {
+    if (error instanceof LocalBackendError) return null;
+    throw error;
+  }
+}
+
 function same(left, right) {
   return isDeepStrictEqual(left, right);
 }
 
-function writeIntent(root, intent) {
+/** Records `intent`, of which a source has one. Another that is there already
+ * belongs to an update that runs now, or is left from one that ended before it
+ * switched. One that runs goes on, unless `intent` is for a newer Dure: then
+ * its staged backend finds this intent and ends itself. */
+function writeIntent(root, intent, { executable, environment }) {
   const directory = intentDirectory(root);
   const path = join(directory, `${intent.source.generation}.json`);
   const source = `${JSON.stringify(intent, null, 2)}\n`;
   const temporary = join(directory, `.replacement-${randomUUID()}.tmp`);
   let descriptor;
+  let persisted;
   try {
     descriptor = openSync(temporary, "wx", 0o600);
     writeSync(descriptor, source);
@@ -426,10 +439,20 @@ function writeIntent(root, intent) {
     descriptor = undefined;
     try {
       linkSync(temporary, path);
-      syncDirectory(directory);
     } catch (error) {
       if (error?.code !== "EEXIST") throw error;
+      persisted = readIntent(path);
+      if (persisted !== null) {
+        if (same(persisted.source, intent.source) && same(persisted.target, intent.target)) return persisted;
+        // Its backend holds no lock yet in the first moments of an update.
+        const age = intent.createdAtMs - persisted.createdAtMs;
+        const runs = (age >= 0 && age < STARTING_MS) ||
+          !generationStopped({ executable, root, generation: persisted.target.generation, environment });
+        if (runs && !newerTarget(intent.target, persisted.target)) fail("recovering");
+      }
+      renameSync(temporary, path);
     }
+    syncDirectory(directory);
   } catch (error) {
     if (error instanceof LocalBackendError) throw error;
     fail("local_backend_replacement_intent_unavailable", { cause: error });
@@ -443,53 +466,42 @@ function writeIntent(root, intent) {
       }
     }
   }
-  const persisted = parseIntent(readOwnerSource(path));
-  if (!same(persisted.source, intent.source) || !same(persisted.target, intent.target)) {
-    fail("local_backend_replacement_intent_conflict");
-  }
+  persisted = readIntent(path);
+  if (persisted === null || !same(persisted.target, intent.target)) fail("recovering");
   return persisted;
 }
 
-function retireObservedDowngradeIntent(root, desired) {
-  const path = intentPath(root, desired.source.generation, { create: false });
-  if (path === null) return;
-  const source = readOwnerSource(path);
-  if (source === null) return;
-  const persisted = parseIntent(source);
-  if (same(persisted.source, desired.source) && same(persisted.target, desired.target)) {
-    return;
-  }
-  const sourceSequence = controlPlaneBuildSequence(persisted.source.buildId);
-  const persistedTargetSequence = controlPlaneBuildSequence(
-    persisted.target.buildId,
+/** Whether `executable`, a control plane of this CLI's own bundle, finds no
+ * process that serves `generation`: its lock is free. */
+function generationStopped({ executable, root, generation, environment }) {
+  const result = spawnSync(
+    executable,
+    ["await-generation-stopped", "--home", root, "--generation", generation, "--timeout-ms", "0"],
+    { encoding: "utf8", env: environment, maxBuffer: MAX_INTENT_BYTES, timeout: 5_000, windowsHide: true },
   );
-  const desiredTargetSequence = controlPlaneBuildSequence(desired.target.buildId);
-  if (
-    !same(persisted.source, desired.source) ||
-    sourceSequence === null ||
-    persistedTargetSequence === null ||
-    desiredTargetSequence === null ||
-    persistedTargetSequence >= sourceSequence ||
-    desiredTargetSequence < sourceSequence
-  ) {
-    return;
-  }
-  removeLocalBackendReplacementIntent(
-    root,
-    persisted.source.generation,
-    persisted.target.generation,
-  );
+  return !result.error && result.status === 0;
+}
+
+/** Whether `target` is a newer Dure than `other`, by control-plane build, then
+ * by release. */
+function newerTarget(target, other) {
+  const [sequence, otherSequence] = [target, other].map(({ buildId }) => controlPlaneBuildSequence(buildId));
+  if (sequence !== otherSequence) return sequence > otherSequence;
+  const [release, otherRelease] = [target, other].map(
+    ({ controlPlaneIdentity }) => installedRelease(controlPlaneIdentity.executablePath));
+  return comparePackageVersions(release, otherRelease) > 0;
 }
 
 export function ensureLocalBackendReplacementIntent({
   root,
   sourceDescriptor,
   sourceGeneration,
-  sourceObservation = null,
   targetBuildId,
   targetControlPlaneIdentity,
   targetHmuxIdentity,
   allowDowngrade = false,
+  executable = targetControlPlaneIdentity.executablePath,
+  environment,
   now = Date.now,
 }) {
   if (sourceDescriptor.generation !== sourceGeneration) {
@@ -514,17 +526,7 @@ export function ensureLocalBackendReplacementIntent({
       createdAtMs: now(),
     }),
   );
-  if (sourceObservation !== null) {
-    if (
-      !record(sourceObservation) ||
-      sourceObservation.id !== sourceDescriptor.backendId ||
-      sourceObservation.generation !== sourceGeneration
-    ) {
-      fail("local_backend_replacement_intent_conflict");
-    }
-    retireObservedDowngradeIntent(root, intent);
-  }
-  return writeIntent(root, intent);
+  return writeIntent(root, intent, { executable, environment });
 }
 
 export function replacementIntentForDescriptor({
@@ -560,146 +562,6 @@ export function replacementIntentForDescriptor({
     return null;
   }
   return intent;
-}
-
-function persistedReplacementIntentForDescriptor({
-  root,
-  sourceGeneration,
-  targetDescriptor,
-}) {
-  const path = intentPath(root, sourceGeneration, { create: false });
-  if (path === null) return null;
-  const source = readOwnerSource(path);
-  if (source === null) return null;
-  const intent = parseIntent(source);
-  if (
-    intent.source.generation !== sourceGeneration ||
-    intent.target.generation !== targetDescriptor.generation ||
-    !descriptorControlPlaneIdentityMatches(
-      targetDescriptor,
-      intent.target.controlPlaneIdentity,
-    ) ||
-    !same(descriptorHmuxIdentity(targetDescriptor), intent.target.hmuxIdentity)
-  ) {
-    return null;
-  }
-  return intent;
-}
-
-export function localBackendReplacementIntentExists(root, sourceGeneration) {
-  const path = intentPath(root, sourceGeneration, { create: false });
-  return path !== null && readOwnerSource(path) !== null;
-}
-
-/** Whether the replacement `descriptor` came from may not be finished: its new
- * backend then refuses every change, though it answers. */
-export function replacementPending(descriptor, root) {
-  const source = descriptor.activationSourceGeneration;
-  return Boolean(source) &&
-    (localBackendReplacementIntentExists(root, source) || existsSync(replacedDescriptorPath(root, source)));
-}
-
-/** Puts back the intent of a replacement that an older CLI took for finished
- * because the source was silent, so that it is finished the usual way. */
-export function restoreReplacementIntent({ root, readReplaced, targetDescriptor }) {
-  const sourceGeneration = targetDescriptor.activationSourceGeneration;
-  const path = replacedDescriptorPath(root, sourceGeneration);
-  if (localBackendReplacementIntentExists(root, sourceGeneration) || !existsSync(path)) return;
-  let sourceDescriptor;
-  try {
-    sourceDescriptor = readReplaced(path);
-  } catch {
-    // The new backend removes it, whatever it holds, once it is in charge.
-    return;
-  }
-  if (sourceDescriptor?.generation !== sourceGeneration) return;
-  ensureLocalBackendReplacementIntent({
-    root,
-    sourceDescriptor,
-    sourceGeneration,
-    targetBuildId: targetDescriptor.buildId,
-    targetControlPlaneIdentity: targetDescriptor.controlPlaneIdentity,
-    targetHmuxIdentity: descriptorHmuxIdentity(targetDescriptor),
-    allowDowngrade: true,
-  });
-}
-
-export function replacementIntentForVerifiedDescriptor({
-  root,
-  sourceGeneration,
-  targetDescriptor,
-  observedTargetBuildId,
-}) {
-  const intent = persistedReplacementIntentForDescriptor({
-    root,
-    sourceGeneration,
-    targetDescriptor,
-  });
-  if (
-    !intent ||
-    intent.source.generation !== sourceGeneration ||
-    intent.target.buildId === observedTargetBuildId ||
-    targetDescriptor.buildId !== observedTargetBuildId
-  ) {
-    return null;
-  }
-  return intent;
-}
-
-export function replacementConfirmationForDescriptor({
-  root,
-  sourceGeneration,
-  targetDescriptor,
-  targetBuildId,
-  targetControlPlaneIdentity,
-  targetHmuxIdentity,
-}) {
-  const persistedIntent = persistedReplacementIntentForDescriptor({
-    root,
-    sourceGeneration,
-    targetDescriptor,
-  });
-  if (
-    persistedIntent &&
-    targetDescriptor.buildId === persistedIntent.target.buildId
-  ) {
-    return {
-      intent: persistedIntent,
-      observedTargetBuildId: targetDescriptor.buildId,
-    };
-  }
-  const intent = replacementIntentForDescriptor({
-    root,
-    sourceGeneration,
-    targetDescriptor,
-    targetBuildId,
-    targetControlPlaneIdentity,
-    targetHmuxIdentity,
-  });
-  if (intent) {
-    return { intent, observedTargetBuildId: targetDescriptor.buildId };
-  }
-  const verifiedIntent = replacementIntentForVerifiedDescriptor({
-    root,
-    sourceGeneration,
-    targetDescriptor,
-    observedTargetBuildId: targetDescriptor.buildId,
-  });
-  if (
-    !verifiedIntent ||
-    targetDescriptor.buildId !== targetBuildId ||
-    !same(
-      verifiedIntent.target.controlPlaneIdentity,
-      targetControlPlaneIdentity,
-    ) ||
-    !same(verifiedIntent.target.hmuxIdentity, targetHmuxIdentity)
-  ) {
-    return null;
-  }
-  return {
-    intent: verifiedIntent,
-    observedTargetBuildId: targetDescriptor.buildId,
-  };
 }
 
 /**
@@ -748,120 +610,5 @@ export function activateStagedTarget({
             `control-plane activation exited with status ${activation.status}`,
         ),
     });
-  }
-}
-
-/** How long a source told to stop has to fall silent, and then to end. An
- * attempt that waits longer leaves the replacement open, and the next
- * attempt waits again. */
-const SOURCE_SILENCE_TIMEOUT_MS = 2_000;
-const SOURCE_STOP_TIMEOUT_MS = 10_000;
-
-/**
- * Whether the source told to stop is `gone`. One that still `answers` has not
- * stopped. One that went silent may still run: one that acknowledged the stop
- * and then hung keeps running beside its successor (#1995). So `executable`,
- * a control plane of this CLI's own bundle, must then prove its process ended
- * by taking its generation lock: `gone`, `running`, or `unknown` when it
- * could not say.
- */
-export async function sourceGone({ answers, ...proof }) {
-  const deadline = Date.now() + SOURCE_SILENCE_TIMEOUT_MS;
-  do {
-    if (Date.now() >= deadline) return "answers";
-    await wait(SERVICE_POLL_MS);
-  } while (await answers());
-  return sourceStopped(proof);
-}
-
-/**
- * Tells the source whose place was taken to stop, and returns once it is gone.
- * It is always told: one whose answer this CLI can't take seems silent and
- * still runs. One silent to both questions leaves only its lock to say whether
- * it ended.
- */
-export async function stopSource({ answers, requestStop, ...proof }) {
-  let heard = Boolean(await answers());
-  let deliveryError;
-  try {
-    const response = await requestStop(heard ? SERVICE_STOP_ANSWER_MS : SERVICE_ANSWER_MS);
-    if (response.result?.status !== "stopping") fail("local_backend_upgrade_rejected");
-    heard = true;
-  } catch (error) {
-    if (error instanceof LocalBackendError) throw error;
-    deliveryError = error;
-  }
-  const source = heard ? await sourceGone({ answers, ...proof }) : sourceStopped(proof);
-  if (source !== "gone") {
-    fail("local_backend_upgrade_rejected", { cause: deliveryError, previousRunning: source === "running" });
-  }
-}
-
-function sourceStopped({ executable, root, generation, environment }) {
-  const result = spawnSync(
-    executable,
-    [
-      "await-generation-stopped",
-      "--home",
-      root,
-      "--generation",
-      generation,
-      "--timeout-ms",
-      String(SOURCE_STOP_TIMEOUT_MS),
-    ],
-    {
-      encoding: "utf8",
-      env: environment,
-      maxBuffer: MAX_INTENT_BYTES,
-      timeout: SOURCE_STOP_TIMEOUT_MS + 5_000,
-      windowsHide: true,
-    },
-  );
-  if (!result.error && result.status === 0) return "gone";
-  // Any other failure proves nothing about the source.
-  return result.status === GENERATION_RUNNING_STATUS ? "running" : "unknown";
-}
-
-/** Where the switch keeps the source's descriptor, which identifies its process
- * if it hangs (previous_backend.rs). The new backend removes it once it is in
- * charge, so without an intent it says that an older CLI dropped that early. */
-function replacedDescriptorPath(root, sourceGeneration) {
-  return join(root, "backend", `control-plane.${sourceGeneration}.replaced.json`);
-}
-
-/** It goes with the intent, so first: an intent is what leads here again. */
-function removeReplacedDescriptor(root, sourceGeneration) {
-  try {
-    unlinkSync(replacedDescriptorPath(root, sourceGeneration));
-  } catch (error) {
-    if (error?.code !== "ENOENT") throw error;
-  }
-}
-
-export function removeLocalBackendReplacementIntent(
-  root,
-  sourceGeneration,
-  targetGeneration,
-) {
-  const path = intentPath(root, sourceGeneration, { create: false });
-  if (path === null) return;
-  const source = readOwnerSource(path);
-  if (source === null) return;
-  const intent = parseIntent(source);
-  if (
-    intent.source.generation !== sourceGeneration ||
-    intent.target.generation !== targetGeneration
-  ) {
-    return;
-  }
-  try {
-    removeReplacedDescriptor(root, sourceGeneration);
-    unlinkSync(path);
-    const directory = intentDirectory(root, { create: false });
-    if (directory !== null) syncDirectory(directory);
-  } catch (error) {
-    if (error?.code !== "ENOENT") {
-      fail("local_backend_replacement_intent_unavailable", { cause: error });
-    }
   }
 }

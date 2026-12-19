@@ -5,6 +5,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -66,6 +67,10 @@ async function fixture({
   published = true,
   serveMs,
   releases,
+  // What it answers to whether it waits; `knowsWait: false` for a release from
+  // before that question.
+  waitsForPrevious = null,
+  knowsWait = true,
 } = {}) {
   const root = realpathSync(mkdtempSync("/tmp/dure-bc-"));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
@@ -175,8 +180,12 @@ if (process.argv[2] === 'serve' && serveMs) {
       const request = JSON.parse(source.trim());
       requests.push(request);
       // onRequest answers false to answer nothing, or { error } to refuse.
-      const answer = onRequest?.({ descriptor, writeDescriptor, socket });
+      let answer = onRequest?.({ descriptor, writeDescriptor, socket });
       if (answer === false) return;
+      const asksForItsWait = request.operation === "backend.release" && request.body.waitsForPrevious === true;
+      if (asksForItsWait && !knowsWait) {
+        answer ??= { error: { code: "backend_release_invalid", message: "backend operation failed" } };
+      }
       socket.end(
         `${JSON.stringify({
           schemaVersion: 1,
@@ -190,7 +199,11 @@ if (process.argv[2] === 'serve' && serveMs) {
             capabilities,
             observedAtMs: Date.now(),
           },
-          ...(answer?.error ? { error: answer.error } : { result: { schemaVersion: 1, status } }),
+          ...(answer?.error ? { error: answer.error } : {
+            result: asksForItsWait
+              ? { schemaVersion: 1, version: "0.2.150", waitsForPrevious }
+              : { schemaVersion: 1, status },
+          }),
         })}\n`,
       );
     });
@@ -441,8 +454,8 @@ describe("older CLI joining a newer local backend", () => {
     expect(state.requests).toEqual([]);
   });
 
-  it("leaves an unfinished activation to its newer lifecycle owner", async () => {
-    const state = await fixture();
+  it("joins a newer owner that finishes its replacement, and leaves that to it", async () => {
+    const state = await fixture({ waitsForPrevious: { waitedMs: 5, long: false } });
     state.descriptor.activationSourceGeneration =
       "local-v1-22222222222222222222222222222222";
     state.writeDescriptor();
@@ -453,8 +466,9 @@ describe("older CLI joining a newer local backend", () => {
       "{}",
       { mode: 0o600 },
     );
-    await expect(state.select()).rejects.toMatchObject({ code: "recovering" });
-    expect(state.requests).toEqual([]);
+    expect((await state.select()).profile.expected.generation).toBe(state.descriptor.generation);
+    expect(readFileSync(state.log, "utf8")).toBe("");
+    expect(readdirSync(intentRoot)).toEqual([`${state.descriptor.activationSourceGeneration}.json`]);
   });
 });
 
@@ -553,6 +567,36 @@ describe("compatible same-build backend reuse", () => {
     expect(readFileSync(state.descriptorPath)).toEqual(before);
     expect(readFileSync(state.log, "utf8")).toBe("");
   });
+
+  // The app takes a reconcile that succeeds for a backend that is ready.
+  it("doesn't call an owner ready that has long been waiting for the older one", async () => {
+    const state = await fixture({ sameBuild: true, waitsForPrevious: { waitedMs: 180_000, long: true, release: "0.2.146" } });
+    await expect(state.runCli("backend", "reconcile", "--json")).rejects.toMatchObject({
+      code: 2,
+      stderr: expect.stringMatching(/"code":"recovering".*`dure backend previous` shows it/),
+    });
+    // Any other command gets its answer from the backend.
+    await state.select();
+  });
+
+  it("takes the place of an owner that waits for a CLI to finish its update, as older releases do", async () => {
+    const state = await fixture({
+      sameBuild: true, differentClientExecutable: true, knowsWait: false, capabilities: CONTROL_PLANE_CAPABILITIES,
+    });
+    expect((await state.select()).profile.expected.generation).toBe(state.descriptor.generation);
+    state.descriptor.activationSourceGeneration = "local-v1-22222222222222222222222222222222";
+    state.writeDescriptor();
+    // Without an intent it waits for nothing.
+    await state.runCli("backend", "reconcile", "--json");
+    expect(state.serveLaunches()).toEqual([]);
+
+    const intents = join(state.root, "backend", "replacement-intents");
+    mkdirSync(intents, { mode: 0o700 });
+    writeFileSync(join(intents, `${state.descriptor.activationSourceGeneration}.json`), "{}", { mode: 0o600 });
+    await expect(state.select()).rejects.toMatchObject({ code: "recovering" });
+    expect(state.serveLaunches()).toHaveLength(1);
+    expect(state.serveLaunches()[0]).toEqual(expect.arrayContaining(["--staged", state.descriptor.generation]));
+  }, 15_000);
 
   it("does not replace or replay on an incomplete response, and a later request can reconnect", async () => {
     let interrupted = false;
@@ -682,7 +726,7 @@ describe("compatible same-build backend reuse", () => {
       stderr: expect.stringContaining("The backend cannot be used (backend_transport_capability_missing): " +
         "the backend does not provide a required capability (phone_hub.v1). Nothing was sent."),
     });
-    expect(new Set(state.requests.map((request) => request.operation))).toEqual(new Set(["backend.ping"]));
+    expect(new Set(state.requests.map((request) => request.operation))).toEqual(new Set(["backend.ping", "backend.release"]));
     expect(readFileSync(state.log, "utf8")).toBe("");
   }, 10_000);
 });

@@ -36,6 +36,7 @@ import { accountProviders } from "@/lib/agents/providers";
 import { t } from "@/lib/i18n";
 import { providerPreflight } from "@/lib/ipc";
 import { useStore } from "@/store";
+import { setDesktopPlatform } from "@/test/desktopPlatform";
 import { PROVIDERS, type Provider } from "@/types";
 
 const setInstalled = (providers: Provider[]) => {
@@ -111,9 +112,8 @@ it("does not expose installed Pro-only provider settings in Basic", async () => 
 });
 
 describe("ProvidersPage install", () => {
-	let platform: { mockRestore: () => void };
 	beforeEach(() => {
-		platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+		setDesktopPlatform("macos");
 		mocks.openCommandTerminalPanel.mockReset();
 		mocks.refreshInstalledProviders.mockReset().mockResolvedValue(undefined);
 		useStore.setState({ activeSpaceId: "space-1" });
@@ -121,7 +121,6 @@ describe("ProvidersPage install", () => {
 			throw new Error("no backend in test");
 		});
 	});
-	afterEach(() => platform.mockRestore());
 
 	it("offers Install where a listed CLI is not installed, and runs it in the active Space", async () => {
 		const notFound = new Set<Provider>(["kimi"]);

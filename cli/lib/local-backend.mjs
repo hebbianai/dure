@@ -5,6 +5,7 @@ import {
   closeSync,
   constants as fsConstants,
   fsyncSync,
+  existsSync,
   lstatSync,
   linkSync,
   mkdirSync,
@@ -57,20 +58,22 @@ import { localBackendServiceEnvironment } from "./local-backend-environment.mjs"
 import { LocalBackendError } from "./local-backend-error.mjs";
 import { parseLocalExecutableIdentity } from "./local-backend-executable-identity.mjs";
 import { readOwnerFile } from "./owner-file-read.mjs";
-import { SERVICE_ANSWER_MS, startedProcess, untilServiceReady } from "./local-backend-service-wait.mjs";
+import {
+  SERVICE_ANSWER_MS,
+  SERVICE_POLL_MS,
+  startedProcess,
+  untilServiceReady,
+  wait,
+} from "./local-backend-service-wait.mjs";
 import {
   activateStagedTarget,
   controlPlaneBuildSequence,
   descriptorRecordsInstallation,
   descriptorRecordsPayload,
   ensureLocalBackendReplacementIntent,
-  localBackendReplacementIntentExists,
-  removeLocalBackendReplacementIntent,
-  replacementConfirmationForDescriptor,
-  replacementPending,
-  restoreReplacementIntent,
-  stopSource,
+  replacementIntentForDescriptor,
 } from "./local-backend-replacement.mjs";
+import { predatesWaitReport, RELEASE_AND_WAIT } from "./backend-release.mjs";
 import { currentChannelLauncher } from "./runtime-diagnostics.mjs";
 
 export const LOCAL_PROFILE_ID = "local";
@@ -733,119 +736,6 @@ function currentServiceAuthority(
   );
 }
 
-function shutdownBody(descriptor, target) {
-  if (descriptor.schemaVersion === 1) return { schemaVersion: 1 };
-  return {
-    schemaVersion: 2,
-    mode: "replace",
-    target,
-  };
-}
-
-function shutdownOwnedService(descriptor, target, proof) {
-  return stopSource({
-    ...proof,
-    generation: descriptor.generation,
-    answers: () => pingObservation(descriptor),
-    requestStop: (deadlineMs) => performBackendProfileRequest(
-      profileForDescriptor(descriptor, []),
-      { body: shutdownBody(descriptor, target), operation: "backend.shutdown" },
-      { deadlineMs },
-    ),
-  });
-}
-
-function sourceDescriptorFromIntent(intent, root) {
-  const sequence = /^dure-control-plane\/v([1-9][0-9]*)-/.exec(
-    intent.source.buildId ?? "",
-  );
-  const buildSequence = Number(sequence?.[1] ?? 0);
-  const schemaVersion =
-    buildSequence >= 52 ? 5 : buildSequence >= 31 ? 3 : buildSequence >= 29 ? 2 : 1;
-  const socketPath = descriptorSocketPath(
-    root,
-    intent.source.generation,
-    schemaVersion,
-  );
-  return {
-    schemaVersion,
-    backendId: LOCAL_BACKEND_ID,
-    buildId: intent.source.buildId ?? undefined,
-    generation: intent.source.generation,
-    socketPath,
-  };
-}
-
-async function reconcileActivatedReplacement({
-  claudeRuntime,
-  controlPlaneIdentity,
-  environment,
-  hmuxIdentity,
-  root,
-  targetDescriptor,
-}) {
-  const sourceGeneration = targetDescriptor.activationSourceGeneration;
-  if (!sourceGeneration) return targetDescriptor;
-  restoreReplacementIntent({ root, targetDescriptor, readReplaced: (path) => readDescriptorAt(path, root) });
-  const confirmation = replacementConfirmationForDescriptor({
-    root,
-    sourceGeneration,
-    targetDescriptor,
-    targetBuildId: CONTROL_PLANE_BUILD_ID,
-    targetControlPlaneIdentity: controlPlaneIdentity,
-    targetHmuxIdentity: hmuxIdentity,
-  });
-  if (!confirmation) {
-    if (localBackendReplacementIntentExists(root, sourceGeneration)) fail("recovering");
-    return targetDescriptor;
-  }
-  let activeTarget = targetDescriptor;
-  if (!(await pingObservation(activeTarget))) {
-    const targetClaudeRuntime = claudeRuntimeForControlPlane({
-      controlPlaneIdentity: confirmation.intent.target.controlPlaneIdentity,
-      currentControlPlaneIdentity: controlPlaneIdentity,
-      currentRuntime: claudeRuntime,
-      root,
-    });
-    const started = startService({
-      activationSourceGeneration: confirmation.intent.source.generation,
-      claudeRuntime: targetClaudeRuntime,
-      launchReason: "activation_recovery",
-      controlPlaneIdentity: confirmation.intent.target.controlPlaneIdentity,
-      environment,
-      generation: confirmation.intent.target.generation,
-      hmuxIdentity: confirmation.intent.target.hmuxIdentity,
-      root,
-    });
-    activeTarget = await waitForCurrentService(
-      started,
-      () => readDescriptor(root),
-      confirmation.intent.target.generation,
-      confirmation.intent.target.controlPlaneIdentity,
-      confirmation.intent.target.hmuxIdentity,
-      confirmation.observedTargetBuildId,
-    );
-    if (!activeTarget) fail("recovering");
-  }
-  const activated = await confirmActivatedReplacement({
-    confirmation,
-    controlPlaneIdentity,
-    environment,
-    root,
-    sourceDescriptor: sourceDescriptorFromIntent(confirmation.intent, root),
-    targetDescriptor: activeTarget,
-  });
-  if (!isDeepStrictEqual(readDescriptor(root), activated)) {
-    fail("local_backend_descriptor_changed");
-  }
-  removeLocalBackendReplacementIntent(
-    root,
-    confirmation.intent.source.generation,
-    confirmation.intent.target.generation,
-  );
-  return activated;
-}
-
 // Starts a detached service; the result says whether it still runs.
 function startService({
   activationSourceGeneration,
@@ -961,97 +851,59 @@ async function restartRecordedService(descriptor, root, options) {
   return restarted;
 }
 
-function readReplacementConfirmation(root, confirmation, targetDescriptor) {
-  const { intent, observedTargetBuildId } = confirmation;
-  return replacementConfirmationForDescriptor({
-    root,
-    sourceGeneration: intent.source.generation,
-    targetDescriptor,
-    targetBuildId: observedTargetBuildId,
-    targetControlPlaneIdentity: intent.target.controlPlaneIdentity,
-    targetHmuxIdentity: intent.target.hmuxIdentity,
-  });
-}
-
+// Puts the staged service of `intent` in its source's place.
 async function activateStagedService(
   root,
   sourceDescriptor,
   targetDescriptor,
-  confirmation,
+  intent,
   environment,
 ) {
-  const observed = readDescriptor(root);
-  const alreadyActivated = isDeepStrictEqual(observed, targetDescriptor);
-  if (!alreadyActivated && !isDeepStrictEqual(observed, sourceDescriptor)) {
+  if (!isDeepStrictEqual(readDescriptor(root), sourceDescriptor)) {
     fail("local_backend_descriptor_changed");
   }
-  if (
-    targetDescriptor.activationSourceGeneration !==
-    confirmation.intent.source.generation
-  ) {
-    fail("recovering");
-  }
-  const persistedConfirmation = readReplacementConfirmation(
+  const persisted = replacementIntentForDescriptor({
     root,
-    confirmation,
+    sourceGeneration: intent.source.generation,
     targetDescriptor,
-  );
-  if (!isDeepStrictEqual(persistedConfirmation, confirmation)) {
+    targetBuildId: intent.target.buildId,
+    targetControlPlaneIdentity: intent.target.controlPlaneIdentity,
+    targetHmuxIdentity: intent.target.hmuxIdentity,
+  });
+  if (!isDeepStrictEqual(persisted, intent)) {
     fail("recovering");
   }
-  const { intent: replacementIntent, observedTargetBuildId } =
-    persistedConfirmation;
   const readiness = await pingObservation(targetDescriptor);
   if (
     !readiness ||
     !currentService(
       targetDescriptor,
       readiness,
-      replacementIntent.target.controlPlaneIdentity,
-      replacementIntent.target.hmuxIdentity,
-      observedTargetBuildId,
+      intent.target.controlPlaneIdentity,
+      intent.target.hmuxIdentity,
+      intent.target.buildId,
     )
   ) {
     fail("recovering");
   }
-  // A source that answers is stopped after the switch; one that does not must
-  // already be gone (activateStagedTarget).
-  const requireSourceStopped =
-    !alreadyActivated && !(await pingObservation(sourceDescriptor));
-  const candidate = alreadyActivated
-    ? null
-    : readCandidateDescriptor(root, targetDescriptor.generation);
-  if (!alreadyActivated && !isDeepStrictEqual(candidate, targetDescriptor)) {
+  // The new service asks a source that answers to stop, once it is in its
+  // place; one that does not answer must already be gone (activateStagedTarget).
+  const requireSourceStopped = !(await pingObservation(sourceDescriptor));
+  const candidate = readCandidateDescriptor(root, targetDescriptor.generation);
+  if (!isDeepStrictEqual(candidate, targetDescriptor)) {
     fail("recovering");
   }
-  const current = readDescriptor(root);
-  if (
-    !isDeepStrictEqual(
-      current,
-      alreadyActivated ? targetDescriptor : sourceDescriptor,
-    ) ||
-    (!alreadyActivated &&
-      !isDeepStrictEqual(
-        readCandidateDescriptor(root, targetDescriptor.generation),
-        candidate,
-      ))
-  ) {
+  if (!isDeepStrictEqual(readDescriptor(root), sourceDescriptor)) {
     fail("local_backend_descriptor_changed");
   }
   activateStagedTarget({
-    executable: validateControlPlaneIdentity(
-      replacementIntent.target.controlPlaneIdentity,
-      environment,
-    ).executablePath,
+    executable: validateControlPlaneIdentity(intent.target.controlPlaneIdentity, environment).executablePath,
     root,
-    intent: replacementIntent,
+    intent,
     requireSourceStopped,
     environment,
   });
-  validateControlPlaneIdentity(
-    replacementIntent.target.controlPlaneIdentity,
-    environment,
-  );
+  validateControlPlaneIdentity(intent.target.controlPlaneIdentity, environment);
   const activated = readDescriptor(root);
   if (!isDeepStrictEqual(activated, targetDescriptor)) {
     fail("local_backend_descriptor_changed");
@@ -1059,32 +911,51 @@ async function activateStagedService(
   return activated;
 }
 
-async function confirmActivatedReplacement({
-  confirmation,
-  controlPlaneIdentity,
-  environment,
-  root,
-  sourceDescriptor,
-  targetDescriptor,
-}) {
-  const { intent } = confirmation;
-  const activated = await activateStagedService(
-    root,
-    sourceDescriptor,
-    targetDescriptor,
-    confirmation,
-    environment,
-  );
-  try {
-    const executable = validateControlPlaneIdentity(controlPlaneIdentity, environment).executablePath;
-    await shutdownOwnedService(sourceDescriptor, intent.target, { executable, root, environment });
-  } catch (error) {
-    if (await pingObservation(activated)) {
-      fail("recovering", { cause: error, previousRunning: error.previousRunning });
+/** How long an activation waits until the service it activated takes changes.
+ * A replaced one usually stops within seconds. */
+const TAKE_OVER_TIMEOUT_MS = 15_000;
+
+function askWhetherItWaits(descriptor) {
+  return performBackendProfileRequest(profileForDescriptor(descriptor, []), RELEASE_AND_WAIT, { deadlineMs: SERVICE_ANSWER_MS });
+}
+
+// `descriptor` once its service takes changes: it finishes its replacement by
+// itself, and answers without authority whether it still waits.
+async function untilTakenOver(descriptor) {
+  const deadline = Date.now() + TAKE_OVER_TIMEOUT_MS;
+  let waits = false;
+  do {
+    try {
+      const { result } = await askWhetherItWaits(descriptor);
+      if (result?.waitsForPrevious === null) return descriptor;
+      waits = Boolean(result?.waitsForPrevious);
+      // It waited so long already that a few seconds more change nothing.
+      if (result?.waitsForPrevious?.long) break;
+    } catch (error) {
+      if (!(error instanceof BackendTransportError)) throw error;
+      // `waitsForACli` already told one that still waits.
+      if (predatesWaitReport(error)) return descriptor;
+      // It may be busy or only slow. Nothing it didn't say blames the older one.
+      waits = false;
     }
-    throw error;
+    await wait(SERVICE_POLL_MS);
+  } while (Date.now() < deadline);
+  return fail("recovering", { previousRunning: waits });
+}
+
+// Whether the service waits for a CLI to finish the update that put it in its
+// place, as one of 0.2.147 and older does while that update's intent is there.
+// No CLI does that any more, so this one's own service takes its place, and
+// finishes both.
+async function waitsForACli(descriptor, root) {
+  const source = descriptor.activationSourceGeneration;
+  if (!source || !existsSync(join(root, "backend", "replacement-intents", `${source}.json`))) return false;
+  try {
+    await askWhetherItWaits(descriptor);
+    return false;
+  } catch (error) {
+    return predatesWaitReport(error);
   }
-  return activated;
 }
 
 // Re-read the on-disk descriptor and require it to still equal the one this
@@ -1093,9 +964,9 @@ async function confirmActivatedReplacement({
 function guardedReplacementIntent({
   root,
   existingDescriptor,
+  environment,
   controlPlaneIdentity,
   hmuxIdentity,
-  sourceObservation = null,
   allowDowngrade,
 }) {
   const observedDescriptor = readDescriptor(root);
@@ -1109,11 +980,11 @@ function guardedReplacementIntent({
     root,
     sourceDescriptor: existingDescriptor,
     sourceGeneration: existingDescriptor.generation,
-    sourceObservation,
     targetBuildId: CONTROL_PLANE_BUILD_ID,
     targetControlPlaneIdentity: controlPlaneIdentity,
     targetHmuxIdentity: hmuxIdentity,
     allowDowngrade,
+    environment,
   });
 }
 
@@ -1146,9 +1017,6 @@ function observeRecordedInstallation(descriptor, environment) {
 async function joinCompatibleService(descriptor, root, environment) {
   if (parseLocalExecutableIdentity(descriptor.controlPlaneIdentity) === null) {
     fail("cli_update_required");
-  }
-  if (replacementPending(descriptor, root)) {
-    fail("recovering");
   }
   const { hmuxIdentity } = observeRecordedInstallation(descriptor, environment);
   const response = await readPastAdmission(() => performBackendProfileRequest(
@@ -1186,7 +1054,7 @@ async function joinNewerService(descriptor, root, { cliScriptPath, environment }
 
 async function ensureService(options) {
   const root = ensureHome(options.environment);
-  let existingDescriptor = readDescriptor(root);
+  const existingDescriptor = readDescriptor(root);
   if (
     existingDescriptor &&
     controlPlaneBuildSequence(existingDescriptor.buildId) >
@@ -1197,8 +1065,9 @@ async function ensureService(options) {
   const reuseCompatible =
     existingDescriptor?.buildId === CONTROL_PLANE_BUILD_ID &&
     existingDescriptor.schemaVersion >= EXECUTABLE_IDENTITY_DESCRIPTOR_SCHEMA_VERSION &&
-    !options.activation;
-  if (reuseCompatible && !replacementPending(existingDescriptor, root)) {
+    !options.activation &&
+    !(await waitsForACli(existingDescriptor, root));
+  if (reuseCompatible) {
     try {
       return await joinCompatibleService(existingDescriptor, root, options.environment);
     } catch (error) {
@@ -1236,14 +1105,6 @@ async function ensureService(options) {
     root,
   });
   if (existingDescriptor) {
-    existingDescriptor = await reconcileActivatedReplacement({
-      claudeRuntime,
-      controlPlaneIdentity,
-      environment: options.environment,
-      hmuxIdentity,
-      root,
-      targetDescriptor: existingDescriptor,
-    });
     const observation = await pingObservation(existingDescriptor);
     if (reuseCompatible && observation) {
       return joinCompatibleService(existingDescriptor, root, options.environment);
@@ -1283,9 +1144,9 @@ async function ensureService(options) {
     const replacementIntent = guardedReplacementIntent({
       root,
       existingDescriptor,
+      environment: options.environment,
       controlPlaneIdentity,
       hmuxIdentity,
-      sourceObservation: observation,
       allowDowngrade: options.activation?.allowDowngrade,
     });
     const started = startService({
@@ -1307,26 +1168,10 @@ async function ensureService(options) {
       replacementIntent.target.hmuxIdentity,
     );
     if (!staged) fail("recovering");
-    const expectedConfirmation = {
-      intent: replacementIntent,
-      observedTargetBuildId: replacementIntent.target.buildId,
-    };
-    const confirmation = readReplacementConfirmation(
-      root,
-      expectedConfirmation,
-      staged,
-    );
-    if (!isDeepStrictEqual(confirmation, expectedConfirmation)) {
-      fail("recovering");
-    }
-    return confirmActivatedReplacement({
-      confirmation,
-      controlPlaneIdentity,
-      environment: options.environment,
-      root,
-      sourceDescriptor: existingDescriptor,
-      targetDescriptor: staged,
-    });
+    const activated = await activateStagedService(
+      root, existingDescriptor, staged, replacementIntent, options.environment);
+    options.onSwitch?.(activated);
+    return untilTakenOver(activated);
   }
   const started = startService({
     ...options,
@@ -1416,26 +1261,26 @@ export async function loadBackendProfilesWithDefault({
       isCanonicalManagedLocalProfile(profile, environment),
     );
     if (!managedLocal) return catalog;
-    const descriptor = await ensureService({ cliScriptPath, environment, activation });
-    const currentProfile = profileForDescriptor(descriptor);
-    if (
-      managedLocal.expected.generation !== currentProfile.expected.generation ||
-      !isManagedDefaultLocalProfile(managedLocal, environment)
-    ) {
+    let recorded = catalog;
+    // Also while the new service still waits for the one it replaced: what only
+    // reads, as `dure backend status` does, then asks the one that says so.
+    const record = (descriptor) => {
+      const previous = recorded.profiles.find((profile) => isCanonicalManagedLocalProfile(profile, environment));
+      const currentProfile = profileForDescriptor(descriptor);
+      if (
+        previous.expected.generation === currentProfile.expected.generation &&
+        isManagedDefaultLocalProfile(previous, environment)
+      ) return;
       replaceCanonicalLocalProfile(
         appHome(environment),
-        catalog,
-        { ...currentProfile, default: managedLocal.default },
+        recorded,
+        { ...currentProfile, default: previous.default },
         environment,
       );
-      removeLocalBackendReplacementIntent(
-        appHome(environment),
-        managedLocal.expected.generation,
-        currentProfile.expected.generation,
-      );
-      return loadBackendProfiles({ environment });
-    }
-    return catalog;
+      recorded = loadBackendProfiles({ environment });
+    };
+    record(await ensureService({ cliScriptPath, environment, activation, onSwitch: record }));
+    return recorded;
   }
   const root = ensureHome(environment);
   const descriptor = await ensureService({ cliScriptPath, environment, activation });
@@ -1448,6 +1293,7 @@ export async function selectBackendProfileForRequest({
   environment = process.env,
   explicitId,
   activation = null,
+  takesChanges = false,
 } = {}) {
   const requestedId = explicitId ?? environment.DURE_BACKEND_PROFILE?.trim();
   if (requestedId || activation) {
@@ -1482,6 +1328,8 @@ export async function selectBackendProfileForRequest({
     environment,
   );
   if (activation && !managedLocal) fail("local_backend_activation_not_managed");
+  // It answers before that while an older backend it replaced still runs.
+  if (takesChanges && managedLocal) await untilTakenOver(readDescriptor(appHome(environment)));
   // Loading the managed catalog already reconciles its exact generation.
   // A second ensure would repeat executable hashing and could replace the
   // backend again without updating the selection returned to this caller.

@@ -16,10 +16,6 @@ export const SERVICE_POLL_MS = 40;
  * own the CLI would wait out the profile's, far past the app's 30 s. Silence
  * proves nothing by itself: whatever follows needs the generation lock. */
 export const SERVICE_ANSWER_MS = 3_000;
-/** How long one that just answered has to take its stop request. A backend
- * only stops once it has sent its answer, so giving up sooner on a slow one
- * would leave it running. */
-export const SERVICE_STOP_ANSWER_MS = 10_000;
 const EXITED_SERVICE_READY_MS = 4_000;
 const SERVICE_READY_MS = 15_000;
 /** What `dure-control-plane serve` exits with when its generation already

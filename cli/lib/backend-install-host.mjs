@@ -3,8 +3,9 @@ import {
   BOOT_SERVICE_SCRIPT,
   bootServiceDependency,
 } from "./backend-boot-service.mjs";
+import { quoteArgument } from "./dure-command-line.mjs";
 import {
-  ENABLE_LINGERING,
+  DEFINE_ENABLE_LINGERING,
   LINGERING_STATE,
   LOGOUT_FACTS_SCRIPT,
   stopsAtLogout,
@@ -53,6 +54,7 @@ const RELEASE_VERSION = /^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/
 const MAX_TEXT_CHARS = 800;
 /** Host words quoted after our own sentence, which must not be cut off. */
 const MAX_QUOTED_CHARS = 400;
+const MAX_PATH_CHARS = 4_096;
 const CONTROL = /[\u0000-\u001f\u007f-\u009f‎‏‪-‮⁦-⁩]/g;
 const CONTROL_BUT_LINES = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f‎‏‪-‮⁦-⁩]/g;
 
@@ -150,6 +152,10 @@ function refusal(code, detail) {
   return { refusal: { code, detail } };
 }
 
+/** The pointer to the release a host runs, as its shell expands it: there
+ * while a release is activated. */
+export const ACTIVE_RELEASE = `${INSTALL_ROOT}/current`;
+
 /**
  * Whether this release can go on the host: Linux on x86_64 or ARM64 with a
  * 64-bit userland, glibc of at least MINIMUM_GLIBC and `flock`, and no newer
@@ -209,7 +215,8 @@ export function assessHost(
     const anyway = downgradeFlag ? `; pass ${downgradeFlag} to install ${packageVersion} there anyway` : "";
     return refusal(
       "backend_install_downgrade_refused",
-      `that host has Dure ${newest}, newer than this computer's ${packageVersion}${anyway}`,
+      // A removed backend leaves its data, and the record of what it ran.
+      `that host ${installed === null ? "last ran" : "has"} Dure ${newest}, newer than this computer's ${packageVersion}${anyway}`,
     );
   }
   const freeKiB = /^\d{1,15}$/.test(facts.freeKiB ?? "") ? Number(facts.freeKiB) : null;
@@ -342,13 +349,19 @@ export function hostInstallCommand(token, { root, allowDowngrade = false }) {
 
 /** Puts back every replaced path as the `backup` of run `token` kept it and
  * prints `restored`; prints `superseded` and changes nothing when another run
- * has backed up since. */
+ * has backed up since. It prints `kept` and keeps the new commands when the
+ * backend there is the new one already: that one takes over by itself once an
+ * older one ended, and only its own commands can show and end that. */
 export function hostRollbackScript(token) {
   return `# dure-backend-install rollback
 ${lockedFor(token, 60)}
 rollback="${ROLLBACK}"
 [ -f "$rollback/paths" ] || exit 0
 [ "$(cat "$rollback/run" 2>/dev/null)" = "$run" ] || { echo superseded; exit 0; }
+installed=$(cd -P "${INSTALL_ROOT}/current" 2>/dev/null && pwd)
+if [ -n "$installed" ] && grep -qF "\\"executablePath\\":\\"$installed/bin/dure-control-plane\\"" "$HOME/.dure/backend/control-plane.json" 2>/dev/null; then
+  rm -rf "$rollback"; echo kept; exit 0
+fi
 i=0
 while IFS= read -r path; do
   i=$((i + 1))
@@ -363,7 +376,7 @@ echo restored
 /** Asks the host to let this user linger and prints `Linger=` as logind then
  * has it, after what loginctl said. */
 export const HOST_LINGERING_SCRIPT = `# dure-backend-install lingering
-${ENABLE_LINGERING} 2>&1
+${DEFINE_ENABLE_LINGERING}enable_lingering 2>&1
 ${LINGERING_STATE} 2>&1
 exit 0
 `;
@@ -459,6 +472,37 @@ export function installedBuild(steps) {
       typeof running.generation === "string" &&
       running.generation === activated.authority?.generation,
   };
+}
+
+/**
+ * The command that shows the older backend an activation waited for, when that
+ * is why it failed: the installed build's own, by its full path. That build
+ * stays on the host, and the `dure` that is put back may not know the command.
+ * Null for any other failure.
+ */
+export function olderBackendCommand(steps) {
+  const installed = stepDocument(steps, "install");
+  if (
+    stepDocument(steps, "activate")?.error?.code !== "recovering" ||
+    typeof installed?.buildId !== "string" ||
+    typeof installed.installRoot !== "string"
+  ) {
+    return null;
+  }
+  const dure = hostText(`${installed.installRoot}/versions/${installed.buildId}/bin/dure`, { maxChars: MAX_PATH_CHARS });
+  return `${quoteArgument(dure)} backend previous`;
+}
+
+/** The state of the older backend that `olderBackendCommand` printed with
+ * `--json`, or null when it doesn't stand in the way. One that answers doesn't:
+ * the next update stops it the usual way. */
+export function olderBackendState(stdout) {
+  try {
+    const { state } = JSON.parse(stdout.toString("utf8"));
+    return ["hung", "unreachable", "unverified"].includes(state) ? state : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Whether the host starts its backend when it boots, as the `boot` step found it. */

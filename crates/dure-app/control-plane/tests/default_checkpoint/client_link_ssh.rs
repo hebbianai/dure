@@ -309,18 +309,6 @@ pub(super) fn add_profile(
     }
 }
 
-/// Polls `read` until it answers `Some`, or fails after `limit`.
-pub(super) fn until<T>(limit: Duration, what: &str, mut read: impl FnMut() -> Option<T>) -> T {
-    let deadline = Instant::now() + limit;
-    loop {
-        if let Some(value) = read() {
-            return value;
-        }
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        thread::sleep(Duration::from_millis(25));
-    }
-}
-
 /// Leaves a message on the remote from its agent, as `dure send --to-client`
 /// does there: its entry ID.
 fn send(remote: &Path, recipient: &str, text: &str) -> String {
@@ -365,12 +353,12 @@ fn settled(remote: &Path, entry: &str, limit: Duration) -> (String, Duration) {
 
 /// Both backends, the remote machine between them, and the computer's
 /// profile of the remote. Each test has its own.
-struct Lab {
+pub(super) struct Lab {
     runtime: tokio::runtime::Runtime,
-    machine: Machine,
-    remote: PathBuf,
-    computer: PathBuf,
-    computer_hmux: PathBuf,
+    pub(super) machine: Machine,
+    pub(super) remote: PathBuf,
+    pub(super) computer: PathBuf,
+    pub(super) computer_hmux: PathBuf,
     _stop_on_failure: StopOnFailure,
     // Last, so that the sshd log is still there when a failure prints it.
     _temporary: tempfile::TempDir,
@@ -379,7 +367,7 @@ struct Lab {
 /// Kills the backend that `root`'s descriptor names, only while that process
 /// still serves `root`: a process ID above 1 whose command line has
 /// `--home <root>`. The descriptor, when it did.
-fn kill_backend(root: &Path) -> Option<Descriptor> {
+pub(super) fn kill_backend(root: &Path) -> Option<Descriptor> {
     let source = fs::read(root.join("backend/control-plane.json")).ok()?;
     let descriptor: Descriptor = serde_json::from_slice(&source).ok()?;
     if descriptor.process_id <= 1 {
@@ -435,7 +423,7 @@ pub(super) fn remote_machine(lab: &Path) -> Machine {
 }
 
 impl Lab {
-    fn start(outbox: bool) -> Self {
+    pub(super) fn start(outbox: bool) -> Self {
         let temporary = tempfile::Builder::new()
             .prefix("dure-client-link-")
             .tempdir_in("/tmp")
@@ -481,7 +469,7 @@ impl Lab {
     }
 
     /// The person consents, as at a terminal on Linux: by typing the host.
-    fn consent(&self) {
+    pub(super) fn consent(&self) {
         let consented = ask(
             &self.computer,
             "client_link.consent.put",
@@ -740,6 +728,68 @@ fn a_message_waits_on_the_remote_while_consent_is_withdrawn() {
     lab.consent();
     assert_eq!(
         settled(&lab.remote, &during, Duration::from_secs(20)).0,
+        "delivered"
+    );
+    assert_eq!(lab.delivered_messages().len(), 2);
+    lab.stop();
+}
+
+/// Pins `PROFILE` in the computer's catalog to the backend the remote runs
+/// now, as `dure backend repin` does.
+fn repin(computer: &Path, remote: &Descriptor) {
+    let path = computer.join("backend-profiles.json");
+    let mut catalog: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let profile = catalog["profiles"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|profile| profile["id"] == PROFILE)
+        .unwrap();
+    profile["transport"]["endpoint"]["path"] = json!(remote.socket_path);
+    profile["expected"]["generation"] = json!(remote.generation);
+    fs::write(&path, format!("{catalog}\n")).unwrap();
+}
+
+/// Consent outlives an update of the remote. Its backend ends and the CLI
+/// there starts a new generation on the same home, as an update does, at a
+/// socket of another name. Once the computer pins that one, messages arrive
+/// again, and nobody was asked.
+#[test]
+fn messages_still_arrive_after_the_remote_is_updated_and_pinned_again() {
+    let _fixture = process_fixture_lock();
+    let lab = Lab::start(true);
+    lab.consent();
+    lab.linked();
+    let before = send(&lab.remote, RECIPIENT, "before the update");
+    assert_eq!(
+        settled(&lab.remote, &before, Duration::from_secs(20)).0,
+        "delivered"
+    );
+
+    let replaced = kill_backend(&lab.remote).expect("the remote's backend serves its home");
+    wait_owned_service_exit(&replaced);
+    // The same build started again keeps the generation its descriptor names.
+    fs::remove_file(lab.remote.join("backend/control-plane.json")).unwrap();
+    let started = output_with_recovery(&mut cli_command(
+        &lab.remote,
+        &lab.remote.join("hmux"),
+        &["backend", "reconcile", "--json"],
+    ));
+    assert!(
+        started.status.success(),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&started.stdout),
+        String::from_utf8_lossy(&started.stderr)
+    );
+    let updated = read_descriptor(&lab.remote);
+    assert_ne!(updated.generation, replaced.generation);
+    assert_ne!(updated.socket_path, replaced.socket_path);
+    assert_eq!(updated.socket_path.parent(), replaced.socket_path.parent());
+    repin(&lab.computer, &updated);
+
+    let after = send(&lab.remote, RECIPIENT, "after the update");
+    assert_eq!(
+        settled(&lab.remote, &after, Duration::from_secs(60)).0,
         "delivered"
     );
     assert_eq!(lab.delivered_messages().len(), 2);

@@ -1,4 +1,5 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { durableWriteNumbers } from "@/lib/persistence/durableWriteNumbers";
 import {
 	emitWhenReady,
 	listenWhenReady,
@@ -66,6 +67,8 @@ export function subscribeDurableStoreChanged(
 				(!includeCurrentWindow && payload.source === self)
 			)
 				return;
+			// The notice can come before this window sees the write itself.
+			if (payload.source !== self) durableWriteNumbers.hear(store);
 			onChanged();
 		})
 		.then((unlisten) => {
@@ -74,6 +77,7 @@ export function subscribeDurableStoreChanged(
 				return;
 			}
 			stop = unlisten;
+			durableWriteNumbers.hear(store);
 			onChanged();
 		})
 		.catch(() => {});

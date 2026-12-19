@@ -1,6 +1,8 @@
+import { join } from "node:path";
 import { spawnSync } from "./program-launch.mjs";
 import { backendReleaseNotice } from "./backend-release.mjs";
 import { inspectSelectedControlPlane } from "./backend-status-control-plane.mjs";
+import { appHome } from "./backend-profiles.mjs";
 
 export const BACKEND_STATUS_SCHEMA_VERSION = 1;
 export const BACKEND_STATUS_CAPABILITY = "runtime_status_v1";
@@ -41,6 +43,16 @@ const VALID_RESOURCE_LEVELS = new Set([
   "unknown",
 ]);
 const REASON_CODE = /^[a-z0-9]+(?:_[a-z0-9]+)*$/;
+
+/** The backend's own log on this computer (`backend_log.rs`); null without a
+ * usable Dure home, which the control plane's state already reports. */
+function backendLogPath(environment) {
+  try {
+    return join(appHome(environment), "backend", "logs", "backend.log");
+  } catch {
+    return null;
+  }
+}
 
 function elapsedMs(started) {
   return Math.round(Number(process.hrtime.bigint() - started) / 1_000_000);
@@ -761,6 +773,11 @@ export async function collectBackendStatus({
     durationMs: 0,
     deadlineMs: boundedDeadlineMs,
     target: controlPlane.target,
+    // Only this computer's file can be named: a server's is on that server.
+    backendLog:
+      controlPlane.target.transport === "local_process"
+        ? backendLogPath(environment)
+        : null,
     terminalRuntime: {
       state: hmux.state,
       source: "hmux_cli",
@@ -839,7 +856,11 @@ export function formatBackendStatus(report) {
     ...(release?.state === "older"
       ? [`  release: ${backendReleaseNotice(report.target.id, release)}`]
       : release?.version ? [`  release: Dure ${release.version}`] : []),
+    ...(report.controlPlane.reasonCode === "backend_waits_for_previous"
+      ? [`  ${report.controlPlane.lastTypedError.message}`]
+      : []),
     `  sessions: ${sessions}`,
+    ...(report.backendLog ? [`  log: ${report.backendLog}`] : []),
     `  duration: ${report.durationMs}ms`,
     `  reasons: ${report.reasonCodes.join(",") || "none"}`,
   ].join("\n");

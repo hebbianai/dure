@@ -54,6 +54,7 @@ use tempfile::TempDir;
 use tokio::sync::{Mutex, Notify, Semaphore};
 
 use super::*;
+use crate::backend_runtime_root::generation_socket_path;
 use crate::fixture_executable::write_fixture_executable;
 use convergence::{HANG_DEADLINE, eventually};
 
@@ -1521,10 +1522,11 @@ async fn fixture_with_source_launch_authority(
         workflow_lock: Mutex::new(()),
         agent_manager_lock: Mutex::new(()),
         request_slots: Arc::new(Semaphore::new(1)),
+        stop_slots: Arc::new(Semaphore::new(1)),
         subscription_slots: Arc::new(Semaphore::new(1)),
         connection_slots: Arc::new(Semaphore::new(1)),
         storage_inspection: Default::default(),
-        replaced: Default::default(),
+        replacement: Default::default(),
         shutdown: Notify::new(),
     };
     (
@@ -1821,10 +1823,11 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         workflow_lock: Mutex::new(()),
         agent_manager_lock: Mutex::new(()),
         request_slots: Arc::new(Semaphore::new(1)),
+        stop_slots: Arc::new(Semaphore::new(1)),
         subscription_slots: Arc::new(Semaphore::new(1)),
         connection_slots: Arc::new(Semaphore::new(1)),
         storage_inspection: Default::default(),
-        replaced: Default::default(),
+        replacement: Default::default(),
         shutdown: Notify::new(),
     };
     (
@@ -3488,6 +3491,23 @@ async fn a_backend_takes_authority_only_once_the_one_it_replaced_is_gone() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     };
     assert!(state.is_mutation_authority());
+}
+
+// Work that never ends may hold every request slot. Without one of its own, a
+// stop would be refused for good, and no newer backend could take over (#1995).
+#[tokio::test]
+async fn a_busy_backend_can_still_be_stopped_and_one_without_authority_says_whose_data_it_has() {
+    let (_root, state, _launcher, _prompt_deliverer) = fixture(Vec::new()).await;
+    assert!(!state.is_mutation_authority());
+    let admit = |operation| state.admit_request(operation, state.slots_for(operation));
+    let busy = admit("backend.scope").unwrap();
+    assert_eq!(admit("backend.ping").unwrap_err().code, "backend_busy");
+    assert!(admit("backend.shutdown").is_ok());
+    drop(busy);
+    assert_eq!(
+        admit("agent_checkpoint.read").unwrap_err().code,
+        "recovering"
+    );
 }
 
 async fn request_over_test_connection(

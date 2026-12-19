@@ -28,6 +28,8 @@ export function BackendLaunchFeatures({
 	const offered = useOfferedLaunchFeatures();
 	if (
 		backend.kind === "unreachable" ||
+		backend.kind === "waiting" ||
+		backend.kind === "gone" ||
 		backend.kind === "replaced" ||
 		backend.kind === "notPinned"
 	)

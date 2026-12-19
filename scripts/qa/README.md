@@ -70,6 +70,7 @@ Every smoke through the app runner builds it.
 | | `pnpm test:hmux-recovery-admission`, `pnpm test:hmux-managed-successor-adoption`, `pnpm test:hmux-agent-removal`, `pnpm test:hmux-managed-rehost-sync`, `pnpm test:app-e2e` | Apple silicon, app runner | nothing more: a fake or stub provider is included |
 | Providers | `pnpm test:gemini-hooks`, `pnpm test:qwen-hooks`, `pnpm test:openclaude-hooks`, `pnpm test:antigravity-hooks`, `pnpm test:opencode-plugin`, `pnpm test:hmux-claude-hook-identity` | macOS or Linux | Node; python3 for the last |
 | | `pnpm test:hmux-claude-approval-dialogs` | macOS or Linux | python3, Rust and `claude` on `PATH`; it answers a local stand-in for the Messages API, so no sign-in |
+| | `pnpm test:codex-permission-settings` | macOS or Linux | `codex` on `PATH`; it starts the real app-server in a disposable home with a stand-in model, so no sign-in |
 | | `pnpm test:hmux-managed-claude-hook` | Apple silicon, app runner | `claude` on `PATH`, or `DURE_QA_CLAUDE_BIN` |
 | | `pnpm test:hmux-pi`, `pnpm test:hmux-gemini`, `pnpm test:hmux-qwen`, `pnpm test:hmux-openclaude`, `pnpm test:hmux-opencode-activity`, `pnpm test:hmux-kilo-activity` | macOS; Linux untested | the provider CLI at a version the script accepts, in `DURE_QA_<PROVIDER>_BIN`, and Hmux programs you built, in `DURE_QA_HMUX_RUNTIME` and, where the script reads it, `DURE_QA_HMUX_BIN` |
 | | `pnpm test:hmux-session-conversion` | Apple silicon, app runner | signed-in `codex` and `claude`, and a Codex home with test-account credentials in `HEBBIAN_QA_REAL_CODEX_HOME` |
@@ -80,6 +81,7 @@ Every smoke through the app runner builds it.
 | | `pnpm test:hmux-checkout-registration-ssh`, `pnpm test:hmux-checkout-lifecycle-ssh` | Apple silicon | Lima 1.2.1 |
 | | `pnpm test:hmux-remote-github` | Apple silicon | a local `sshd`, and `gh` signed in on the desktop |
 | App windows, focus and WebView | `pnpm test:hmux-window-background`, `pnpm test:hmux-webview-realm`, `pnpm test:webview-storage` | Apple silicon, app runner in the background | |
+| | `pnpm test:saved-state-windows`: windows that save at the same moment lose nothing; run it before a release | any OS | Playwright's WebKit |
 | | `pnpm test:hmux-window-focus`, `pnpm test:hmux-window-focus-handoff`, `pnpm test:hmux-focus-release-input`, `pnpm test:pane-focus-history`, `pnpm test:hmux-webview-recovery` | Apple silicon, focus smoke | an idle Mac and `HEBBIAN_QA_ALLOW_FOCUS_STEAL=1` |
 | Spaces, panes and layout | `pnpm test:hmux-spaces-pane-move`, `pnpm test:program-status-spaces`, `pnpm test:desktop-tab-reorder`, `pnpm test:hmux-pane-app-restart` | Apple silicon, app runner | |
 | | `pnpm test:pane-toolbar`, `pnpm ui:capture` | any OS | Playwright's Chromium |
@@ -106,7 +108,8 @@ the doctor and `pnpm app:windows:verify` with a prepared supply; the Hmux test
 guardian does not run there. The
 [Windows desktop workflow](../../.github/workflows/windows-desktop.yml) and the
 Linux package workflow build the app on hosted runners and start it, and you
-can start them on your fork.
+can start them on your fork. The Windows one also opens a local terminal and
+runs a command in it (`windows-desktop-terminal-smoke.mjs`).
 
 In the pull request, list each smoke you ran with its host, commit and final
 lines of output, and the workflow runs you started. Name the smokes the change

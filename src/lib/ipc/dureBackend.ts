@@ -2,6 +2,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { t } from "@/lib/i18n";
 import { dureBackendAnswers } from "@/lib/ipc/dureBackendAnswers";
 import {
+	detailsWithoutJumpHost,
+	failedJumpHostIn,
+} from "@/lib/ipc/dureBackendJumpHost";
+import {
 	type DureBackendRouteAuthorityV1,
 	exactDureBackendRoute,
 	parseDureBackendRouteAuthority,
@@ -144,15 +148,25 @@ export type DureRequestFailureV1 =
 	| { kind: "contract" }
 	| { kind: "authority_changed" };
 
+/** An error is stored, logged and sent in a crash report, so one whose route
+ * stopped on the way names no jump host, neither in `message` nor in `details`:
+ * `failedJumpHostOf` does, for Settings → Backends (#2458). */
 export class DureBackendRequestError extends Error {
+	readonly details?: Record<string, unknown>;
+
 	constructor(
 		readonly code: string,
 		message: string,
 		readonly failure: DureRequestFailureV1,
-		readonly details?: Record<string, unknown>,
+		details?: Record<string, unknown>,
 	) {
-		super(message);
+		super(
+			failedJumpHostIn(details)
+				? t("ipc.dureBackend.stoppedOnTheWay")
+				: message,
+		);
 		this.name = "DureBackendRequestError";
+		this.details = detailsWithoutJumpHost(this, details);
 	}
 }
 
@@ -214,6 +228,17 @@ export function dureBackendUnreachable(error: unknown): boolean {
 	return (
 		error instanceof DureBackendRequestError &&
 		UNREACHABLE_CODES.includes(error.code)
+	);
+}
+
+/** The transport got no answer, and the server's login shell said it found no
+ * Dure gateway to run. A hint that no backend is there any more, not proof: a
+ * dangling link or a missing library ends the same way. */
+export function dureBackendGatewayNotFound(error: unknown): boolean {
+	const failure = record(error);
+	return (
+		failure?.code === "backend_transport_ssh_failed" &&
+		record(failure.details)?.gateway === "notFound"
 	);
 }
 

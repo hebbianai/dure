@@ -507,7 +507,7 @@ async function cmdBackend(opts) {
   if (subcommand === "reconcile" || subcommand === "activate") {
     const { backendReconcileRequest, runBackendReconcileFromCli } = await import("./lib/backend-reconcile.mjs");
     const { selectBackendProfileForRequest } = await import("./lib/local-backend.mjs");
-    const { explicitId, activation } = backendReconcileRequest(subcommand, opts, () => fail(usage));
+    const { explicitId, ...asked } = backendReconcileRequest(subcommand, opts, () => fail(usage));
     process.exitCode = await runBackendReconcileFromCli({
       explicitId,
       json: Boolean(opts.json),
@@ -516,7 +516,7 @@ async function cmdBackend(opts) {
           cliScriptPath: CLI_SCRIPT_PATH,
           environment: process.env,
           explicitId,
-          activation,
+          ...asked,
         }),
     });
     return;

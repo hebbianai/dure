@@ -46,8 +46,10 @@ mod agent_spawn_apply;
 mod agent_spawn_records;
 mod agent_spawn_structured;
 mod agent_spawn_support;
+pub mod backend_log;
 mod backend_runtime_root;
 mod backend_scope;
+mod bounded_log;
 pub mod browser_engine;
 mod browser_service;
 mod child_result_delivery;
@@ -495,7 +497,9 @@ struct LocalExecutableIdentity {
     executable_sha256: String,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+const REPLACEMENT_INTENT_KIND: &str = "dure.local_backend_replacement_intent";
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PersistedReplacementIntent {
     schema_version: u16,
@@ -505,7 +509,7 @@ struct PersistedReplacementIntent {
     created_at_ms: i64,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PersistedReplacementSource {
     generation: String,
@@ -841,10 +845,12 @@ struct ServiceState {
     /// Serializes `agent_manager.choose`, so crossing moves can't store a loop.
     agent_manager_lock: Mutex<()>,
     request_slots: Arc<Semaphore>,
+    /// For requests to stop: work that never ends may hold every other slot.
+    stop_slots: Arc<Semaphore>,
     subscription_slots: Arc<Semaphore>,
     connection_slots: Arc<Semaphore>,
     storage_inspection: storage_api::InspectionWalk,
-    replaced: replacement::Replaced,
+    replacement: replacement::Replacement,
     shutdown: Notify,
 }
 
@@ -880,6 +886,8 @@ impl ServiceState {
     fn slots_for(&self, operation: &str) -> &Arc<Semaphore> {
         if operation == client_outbox::READ {
             self.client_outbox.read_slots()
+        } else if operation == "backend.shutdown" {
+            &self.stop_slots
         } else {
             &self.request_slots
         }
@@ -892,14 +900,11 @@ impl ServiceState {
     ) -> Result<OwnedSemaphorePermit, BackendDispatchError> {
         if !matches!(
             operation,
-            "backend.ping" | "backend.release" | "backend.shutdown"
+            "backend.ping" | "backend.release" | "backend.scope" | "backend.shutdown"
         ) && !dure_app::is_durable_agent_observation(operation)
             && !self.is_mutation_authority()
         {
-            return Err(BackendDispatchError::retry_same(
-                "recovering",
-                "backend authority is switching generations",
-            ));
+            return Err(self.waits_for_authority());
         }
         Arc::clone(slots).try_acquire_owned().map_err(|_| {
             BackendDispatchError::retry_same(
@@ -909,11 +914,38 @@ impl ServiceState {
         })
     }
 
+    /// Why a request that needs authority is refused. What passes within
+    /// seconds needs no reason; a longer wait for the one it replaced does.
+    fn waits_for_authority(&self) -> BackendDispatchError {
+        let Some(wait) = self.wait_for_previous().filter(|wait| wait.long) else {
+            return BackendDispatchError::retry_same(
+                "recovering",
+                "backend authority is switching generations",
+            );
+        };
+        BackendDispatchError {
+            details: Some(json!({ "waitsForPrevious": wait })),
+            ..BackendDispatchError::retry_same(
+                "recovering",
+                "this backend waits for the older one it replaced to end, and takes no changes until then",
+            )
+        }
+    }
+
+    /// Whether this backend still waits for the one it replaced, as it is now.
+    fn wait_for_previous(&self) -> Option<replacement::WaitsForPreviousV1> {
+        if self.is_mutation_authority() {
+            return None;
+        }
+        self.replacement
+            .wait(self.canonical_descriptor_path.parent()?)
+    }
+
     async fn wait_for_mutation_authority(&self) {
         // Staged activation is published by another process. Both persisted
         // Slack ingress and goal continuation wait for this same authority.
         while !self.is_mutation_authority() {
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            tokio::time::sleep(self.replacement.poll()).await;
         }
     }
 
@@ -928,14 +960,9 @@ impl ServiceState {
         if !self.is_canonical_authority() {
             return false;
         }
-        let Some(source_generation) = self.descriptor.activation_source_generation.as_deref()
-        else {
-            return true;
-        };
-        let Some(root) = self.canonical_descriptor_path.parent() else {
-            return false;
-        };
-        self.replaced.is_settled(root, source_generation)
+        self.canonical_descriptor_path
+            .parent()
+            .is_some_and(|root| self.replacement.is_finished(root, &self.descriptor))
     }
 }
 
@@ -1086,12 +1113,6 @@ fn valid_generation(value: &str) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b':' | b'-'))
-}
-
-#[cfg(test)]
-fn generation_socket_path(root: &Path, generation: &str) -> PathBuf {
-    let digest = format!("{:x}", Sha256::digest(generation.as_bytes()));
-    root.join(format!("cp.{}.sock", &digest[..32]))
 }
 
 fn candidate_descriptor_path(root: &Path, generation: &str) -> PathBuf {
@@ -1267,7 +1288,7 @@ fn owner_file(path: &Path) -> Result<File, ControlPlaneError> {
 
 /// [`owner_file`], opened to append.
 fn owner_append_file(path: &Path) -> Result<File, ControlPlaneError> {
-    checked_owner_file(OpenOptions::new().append(true), path)
+    checked_owner_file(OpenOptions::new().read(true).append(true), path)
 }
 
 /// Opens or creates the owner-only regular file at `path` with `options`,
@@ -1631,7 +1652,7 @@ fn read_replacement_intent(
     let intent: PersistedReplacementIntent = serde_json::from_slice(&source)
         .map_err(|_| BackendDispatchError::from("backend_shutdown_intent_invalid"))?;
     if intent.schema_version != 1
-        || intent.kind != "dure.local_backend_replacement_intent"
+        || intent.kind != REPLACEMENT_INTENT_KIND
         || intent.created_at_ms < 0
         || intent.source.generation != source_generation
         || !valid_generation(&intent.target.generation)
@@ -4217,10 +4238,20 @@ async fn dispatch_authorized(
             Ok(json!({ "schemaVersion": 1, "status": "ready" }))
         }
         "backend.release" => {
-            if request.body != json!({ "schemaVersion": 1 }) {
-                return Err("backend_release_invalid".into());
+            let version = control_plane_release_version();
+            // Only who asks for the wait gets that field: the readers of the plain
+            // answer take exactly its two.
+            if request.body == json!({ "schemaVersion": 1 }) {
+                Ok(json!({ "schemaVersion": 1, "version": version }))
+            } else if request.body == json!({ "schemaVersion": 1, "waitsForPrevious": true }) {
+                Ok(json!({
+                    "schemaVersion": 1,
+                    "version": version,
+                    "waitsForPrevious": state.wait_for_previous(),
+                }))
+            } else {
+                Err("backend_release_invalid".into())
             }
-            Ok(json!({ "schemaVersion": 1, "version": control_plane_release_version() }))
         }
         "agent_spawn.preview" => {
             boxed_operation(|| preview_agent_spawn(state, &authority, &request.body))

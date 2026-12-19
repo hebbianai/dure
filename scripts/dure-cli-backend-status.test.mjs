@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, test } from "vitest";
 import {
   backendHealthExitCode,
+  collectBackendStatus,
   formatBackendStatus,
 } from "../cli/lib/backend-status.mjs";
 
@@ -428,7 +429,7 @@ function installControlPlaneProfile(fx, socketPath) {
 }
 
 /** A backend that answers a ping and, unless `release` is null, its release. */
-function backendPingServer({ generation = "local-v1-status-fixture", release = CLI_VERSION } = {}) {
+function backendPingServer({ generation = "local-v1-status-fixture", release = CLI_VERSION, waitsForPrevious = null } = {}) {
   const requests = [];
   const server = createServer((socket) => {
     let source = "";
@@ -451,9 +452,11 @@ function backendPingServer({ generation = "local-v1-status-fixture", release = C
             capabilities: ["orchestration.invoke"],
             observedAtMs: Date.now(),
           },
-          result: reportsRelease
-            ? { schemaVersion: 1, version: release }
-            : { schemaVersion: 1, status: "ready" },
+          result: !reportsRelease
+            ? { schemaVersion: 1, status: "ready" }
+            : observedRequest.body.waitsForPrevious
+              ? { schemaVersion: 1, version: release, waitsForPrevious }
+              : { schemaVersion: 1, version: release },
         })}\n`,
       );
     });
@@ -591,7 +594,36 @@ describe("Dure backend status CLI", () => {
         },
       });
       expect(formatBackendStatus(report)).toContain(`  release: Dure ${CLI_VERSION}\n`);
-      expect(backend.requests.map((request) => request.operation)).toEqual(["backend.ping", "backend.release"]);
+      expect(backend.requests.map((request) => request.operation).sort())
+        .toEqual(["backend.ping", "backend.release", "backend.release"]);
+    } finally {
+      await closeServer(backend.server);
+    }
+  });
+
+  // It answers everything a status asks, and still can't change anything.
+  test.each([
+    [59_999, "0.2.146", null],
+    [3 * 60_000 + 5_000, "0.2.146", "The new Dure backend has been waiting 3 min for the older one (Dure 0.2.146) to end. " +
+      "Until then it can't change anything, such as start an agent. To see why, run: dure backend previous"],
+    [5 * 3_600_000, undefined, "The new Dure backend has been waiting 5 h for the older one to end. " +
+      "Until then it can't change anything, such as start an agent. To see why, run: dure backend previous"],
+  ])("says that a backend waits for the older one once that takes over a minute (%i ms)", async (waitedMs, release, sentence) => {
+    const fx = fixture();
+    const socketPath = path.join(fx.root, "waiting-control-plane.sock");
+    installControlPlaneProfile(fx, socketPath);
+    const backend = backendPingServer({ waitsForPrevious: { sinceMs: 1, waitedMs, long: sentence !== null, ...(release && { release }) } });
+    await listen(backend.server, socketPath);
+
+    try {
+      const result = await runAsync(fx, "health", { payload: payloadForHostState("healthy") });
+      const report = JSON.parse(result.stdout);
+      expect(result.code).toBe(sentence === null ? 0 : 1);
+      expect(report.controlPlane).toMatchObject(sentence === null
+        ? { state: "ready", reasonCode: null, lastTypedError: null }
+        : { state: "degraded", reasonCode: "backend_waits_for_previous", lastTypedError: { message: sentence } });
+      expect(formatBackendStatus(report).includes("has been waiting")).toBe(sentence !== null);
+      if (sentence !== null) expect(formatBackendStatus(report)).toContain(`\n  ${sentence}\n`);
     } finally {
       await closeServer(backend.server);
     }
@@ -836,6 +868,27 @@ describe("Dure backend status CLI", () => {
     const degraded = run(fixture(), "health");
     expect(degraded.status, degraded.stderr).toBe(1);
     expect(JSON.parse(degraded.stdout).view).toBe("health");
+  });
+
+  test("names the backend's log on this computer and none for a server", () => {
+    const fx = fixture();
+    const result = run(fx, "status");
+    const report = JSON.parse(result.stdout);
+    expect(report.target.transport).toBe("local_process");
+    const log = path.join(fx.appHome, "backend", "logs", "backend.log");
+    expect(report.backendLog).toBe(log);
+    expect(formatBackendStatus(report)).toContain(`  log: ${log}\n`);
+    // A server's log is on that server, where this command names it.
+    expect(formatBackendStatus({ ...report, backendLog: null })).not.toContain("  log:");
+  });
+
+  test("still reports when the Dure home can't be used", async () => {
+    const report = await collectBackendStatus({
+      environment: { DURE_HOME: "relative/home" },
+      execute: () => ({ status: 1, stdout: "", stderr: "" }),
+    });
+    expect(report.status).not.toBe("ready");
+    expect(report.backendLog).toBeNull();
   });
 
   test("renders bounded partial census counts instead of unavailable", () => {

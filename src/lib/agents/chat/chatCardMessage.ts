@@ -1,5 +1,5 @@
 import { currentProviderExit } from "@/lib/agents/chat/agentChatRuntimeRecovery";
-import type { AgentChatSessionSnapshot } from "@/lib/agents/chat/agentChatSessionView";
+import type { AgentChatSettledSnapshot } from "@/lib/agents/chat/agentChatSessionView";
 import { presentProviderExit } from "@/lib/agents/chat/providerExitPresentation";
 import { t } from "@/lib/i18n";
 
@@ -17,7 +17,7 @@ export interface ChatCardMessage {
  * say: the card's row reads connecting for as long as it takes. */
 export function chatCardMessage(
 	session: Pick<
-		AgentChatSessionSnapshot,
+		AgentChatSettledSnapshot,
 		"phase" | "page" | "reconnecting" | "providerResume"
 	>,
 ): ChatCardMessage | undefined {
