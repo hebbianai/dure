@@ -4,13 +4,13 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
 import { createDockview } from "dockview-react";
+import { afterEach, expect, it, vi } from "vitest";
+import { formatDureSendHeader } from "@/lib/agents/dureSendHeader";
 import {
 	registerDockview,
 	unregisterDockview,
 } from "@/lib/workspace/dock/dockRegistry";
-import { formatDureSendHeader } from "@/lib/agents/dureSendHeader";
 import { useStore } from "@/store";
 import { managedAgentFixture } from "@/test/agentFixtures";
 import {
