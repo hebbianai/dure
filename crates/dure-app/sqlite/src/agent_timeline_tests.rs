@@ -670,6 +670,69 @@ async fn a_session_starts_once_while_the_timeline_reads_as_running() {
     ));
 }
 
+/// What stays true until the provider says otherwise is kept when it changed:
+/// beside the newest evidence of its own namespace and kind, whatever else the
+/// timeline holds since.
+#[tokio::test]
+async fn a_change_is_recorded_only_beside_the_newest_evidence_of_its_kind() {
+    let temp_dir = TempDir::new().unwrap();
+    let store = provision(&temp_dir.path().join("domain.sqlite")).await;
+    let change = |sequence, namespace: &str, kind: &str, value: serde_json::Value| {
+        provider_event(
+            sequence,
+            vec![AgentTimelineMutationV1::RecordChange {
+                item: AgentTimelineItemDraftV1 {
+                    item_id: AgentTimelineItemIdV1::new(format!("change-{sequence}")).unwrap(),
+                    turn_id: None,
+                    client_message_id: None,
+                    provider_message_id: None,
+                    body: AgentTimelineItemBodyV1::ProviderEvidence {
+                        namespace: namespace.into(),
+                        kind: kind.into(),
+                        value,
+                    },
+                    created_at_ms: 120 + sequence,
+                },
+                unsaid: serde_json::json!({"count": 0}),
+            }],
+        )
+    };
+    for (sequence, namespace, kind, count, recorded) in [
+        (1, "provider.codex", "hooks_skipped", 0, false),
+        (2, "provider.codex", "hooks_skipped", 2, true),
+        (3, "provider.codex", "other_kind", 1, true),
+        (4, "provider.other", "hooks_skipped", 1, true),
+        (5, "provider.codex", "hooks_skipped", 2, false),
+        (6, "provider.codex", "hooks_skipped", 0, true),
+        (7, "provider.codex", "hooks_skipped", 0, false),
+        (8, "provider.codex", "hooks_skipped", 2, true),
+    ] {
+        let applied = store
+            .apply_agent_provider_event(&change(
+                sequence,
+                namespace,
+                kind,
+                serde_json::json!({"count": count}),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(applied.timeline_changed, recorded, "event {sequence}");
+    }
+
+    let mut not_evidence = change(9, "provider.codex", "hooks_skipped", serde_json::json!({}));
+    let AgentTimelineMutationV1::RecordChange { item, .. } = &mut not_evidence.mutations[0] else {
+        unreachable!()
+    };
+    item.body = AgentTimelineItemBodyV1::Lifecycle {
+        state: AgentTimelineLifecycleStateV1::SessionReady,
+        detail: None,
+    };
+    assert!(matches!(
+        store.apply_agent_provider_event(&not_evidence).await,
+        Err(DomainStoreErrorV1::InvalidRecord { .. })
+    ));
+}
+
 #[tokio::test]
 async fn history_reconciliation_atomically_extends_and_finishes_live_assistant_text() {
     let temp_dir = TempDir::new().unwrap();
@@ -726,6 +789,98 @@ async fn history_reconciliation_atomically_extends_and_finishes_live_assistant_t
             } if markdown == "hello"
         )
     }));
+}
+
+/// A runtime replaced in the middle of a turn keeps what that turn had
+/// streamed (#2583): its answer and reasoning become rows before the row that
+/// says the turn was cut off. Tool input cut off midway says nothing whole and
+/// is not kept. Before, the replacement dropped all of it.
+#[tokio::test]
+async fn a_replacement_keeps_the_answer_its_cut_turn_had_streamed() {
+    let temp_dir = TempDir::new().unwrap();
+    let store = provision(&temp_dir.path().join("domain.sqlite")).await;
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+    let fragment = |key: &str, kind, text: &str| AgentTimelineMutationV1::AppendText {
+        fragment: AgentTimelineTextFragmentV1 {
+            stream_id: AgentTimelineStreamIdV1::new(format!("{key}-stream")).unwrap(),
+            item_id: AgentTimelineItemIdV1::new(format!("{key}-item")).unwrap(),
+            kind,
+            fragment: text.into(),
+            turn_id: Some(AgentTurnIdV1::new("turn-1").unwrap()),
+            client_message_id: Some(AgentClientMessageIdV1::new("client-message-1").unwrap()),
+            provider_message_id: AgentProviderMessageIdV1::new(format!("{key}-message")).unwrap(),
+            observed_at_ms: 121,
+        },
+    };
+    store
+        .apply_agent_provider_event(&provider_event(
+            1,
+            vec![
+                fragment(
+                    "reasoning",
+                    AgentTimelineTextKindV1::Reasoning,
+                    "Thinking it over",
+                ),
+                fragment(
+                    "answer",
+                    AgentTimelineTextKindV1::Assistant,
+                    "Half an answer",
+                ),
+                fragment(
+                    "tool",
+                    AgentTimelineTextKindV1::ToolInput,
+                    "{\"path\": \"src/",
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+
+    store
+        .replace_agent_interaction_runtime(&AgentRuntimeReplacementV1 {
+            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            interaction_session_id: interaction_binding().interaction_session_id,
+            expected_binding_revision: 1,
+            source: runtime(1),
+            source_execution_profile: interaction_binding().execution_profile,
+            target: runtime(2),
+            target_execution_profile: interaction_binding().execution_profile,
+            provider_conversation_ref: Some("conversation-1".into()),
+            replaced_at_ms: 130,
+        })
+        .await
+        .unwrap();
+
+    let page = tail(&store).await;
+    assert!(page.live_text.is_empty());
+    let kept = page
+        .rows
+        .iter()
+        .filter_map(|row| match &row.item.body {
+            AgentTimelineItemBodyV1::Message {
+                role: dure_app::AgentTimelineMessageRoleV1::Assistant,
+                markdown,
+            } => Some(format!("answer: {markdown}")),
+            AgentTimelineItemBodyV1::Reasoning { text } => Some(format!("reasoning: {text}")),
+            AgentTimelineItemBodyV1::ToolInput { json_text } => Some(format!("tool: {json_text}")),
+            AgentTimelineItemBodyV1::Lifecycle {
+                state: AgentTimelineLifecycleStateV1::TurnFailed,
+                detail,
+            } => Some(format!("failed: {}", detail.as_deref().unwrap_or(""))),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        kept,
+        [
+            "answer: Half an answer",
+            "reasoning: Thinking it over",
+            "failed: runtime_replaced"
+        ]
+    );
 }
 
 #[tokio::test]
@@ -859,6 +1014,91 @@ async fn pending_snapshots_converge_and_runtime_replacement_fences_stale_answers
             .committed_through_sequence,
         1
     );
+}
+
+/// A phone's Allow names the request by its ID and says that its card showed
+/// the files, not which (`AllowShown::files`). That holds only while nothing
+/// else can ever wait under that ID, not even once the request is settled or
+/// another runtime has taken over.
+#[tokio::test]
+async fn a_request_never_changes_under_its_id() {
+    let temp_dir = TempDir::new().unwrap();
+    let store = provision(&temp_dir.path().join("domain.sqlite")).await;
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+    let put = |sequence, request| {
+        provider_event(
+            sequence,
+            vec![AgentTimelineMutationV1::PutPending { request }],
+        )
+    };
+    let snapshot = |sequence, requests| AgentPendingSnapshotV1 {
+        schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+        interaction_session_id: AgentInteractionSessionIdV1::new("interaction-1").unwrap(),
+        runtime: runtime(1),
+        observed_through_sequence: sequence,
+        requests,
+        observed_at_ms: 130,
+    };
+    let changed = || AgentPendingRequestDraftV1 {
+        payload: json!({ "toolName": "Read", "path": "/elsewhere/file.txt" }),
+        ..pending_request()
+    };
+    let refused = |error| matches!(error, DomainStoreErrorV1::IdentityConflict { .. });
+    store
+        .apply_agent_provider_event(&put(1, pending_request()))
+        .await
+        .unwrap();
+
+    let replayed = store.apply_agent_provider_event(&put(2, changed())).await;
+    assert!(refused(replayed.unwrap_err()));
+    let observed = store
+        .reconcile_agent_pending_snapshot(&snapshot(1, vec![changed()]))
+        .await;
+    assert!(refused(observed.unwrap_err()));
+    let waiting = tail(&store).await.pending_requests;
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].request.payload, pending_request().payload);
+
+    store
+        .reconcile_agent_pending_snapshot(&snapshot(1, vec![]))
+        .await
+        .unwrap();
+    let replayed = store.apply_agent_provider_event(&put(2, changed())).await;
+    assert!(refused(replayed.unwrap_err()));
+    let observed = store
+        .reconcile_agent_pending_snapshot(&snapshot(1, vec![changed()]))
+        .await;
+    assert!(refused(observed.unwrap_err()));
+
+    store
+        .replace_agent_interaction_runtime(&AgentRuntimeReplacementV1 {
+            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            interaction_session_id: AgentInteractionSessionIdV1::new("interaction-1").unwrap(),
+            expected_binding_revision: 1,
+            source: runtime(1),
+            source_execution_profile: interaction_binding().execution_profile,
+            target: runtime(2),
+            target_execution_profile: interaction_binding().execution_profile,
+            provider_conversation_ref: Some("conversation-1".into()),
+            replaced_at_ms: 140,
+        })
+        .await
+        .unwrap();
+    let mut taken_over = put(1, changed());
+    taken_over.event.runtime = runtime(2);
+    let replayed = store.apply_agent_provider_event(&taken_over).await;
+    assert!(refused(replayed.unwrap_err()));
+    let observed = store
+        .reconcile_agent_pending_snapshot(&AgentPendingSnapshotV1 {
+            runtime: runtime(2),
+            ..snapshot(0, vec![changed()])
+        })
+        .await;
+    assert!(refused(observed.unwrap_err()));
+    assert!(tail(&store).await.pending_requests.is_empty());
 }
 
 #[tokio::test]

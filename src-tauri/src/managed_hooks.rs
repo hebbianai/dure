@@ -40,7 +40,6 @@ pub(crate) fn publish_claude_settings_for_test(control_dir: &Path) -> std::io::R
 #[cfg(test)]
 use crate::managed_hook_rendering::MANAGED_PROVIDER_HOOK_SCRIPT;
 use crate::shell_words;
-use dure_app::codex_lifecycle_hook_arguments_v1;
 #[cfg(test)]
 use dure_app::{ProviderIdV1, ProviderRuntimeIntegrationV1};
 use hmux_client::ProviderStateEnvironment;
@@ -301,21 +300,12 @@ fn inject_provider_settings_from(
             );
             let terminal_title =
                 toml::Value::Array(vec![toml::Value::String("thread".to_string())]);
-            let mut arguments = vec![
+            let config_arguments = shell_words::join([
                 "-c".to_string(),
                 format!("tui.terminal_title={terminal_title}"),
                 "-c".to_string(),
                 format!("notify={override_value}"),
-            ];
-            if native_launcher.is_none() {
-                arguments.extend(
-                    codex_lifecycle_hook_arguments_v1(
-                        &codex_notify_script_path(control_dir).to_string_lossy(),
-                    )
-                    .map_err(|error| format!("managed_codex_lifecycle_unavailable: {error}"))?,
-                );
-            }
-            let config_arguments = shell_words::join(arguments);
+            ]);
             let separator = if suffix.is_empty() { "" } else { " " };
             let prefix = native_launcher
                 .map(|path| format!("{} ", shell_words::quote(path)))
@@ -719,23 +709,7 @@ mod tests {
             "system-default managed Codex launch had no semantic completion producer: {command}"
         );
         assert!(command.contains("notify="), "Codex notify override missing: {command}");
-        assert!(
-            command.contains("hooks.SessionStart=") && command.contains("startup|resume|clear"),
-            "Codex startup identity hook missing: {command}"
-        );
-        assert!(command.contains("hooks.Interrupt="), "Codex interruption hook missing: {command}");
-        assert!(
-            !command.contains("hooks.Stop="),
-            "Codex completion was installed twice: {command}"
-        );
-        assert!(
-            command.contains("--dangerously-bypass-hook-trust"),
-            "managed Codex hooks still require interactive trust: {command}"
-        );
-        assert!(
-            !command.contains("hooks.state="),
-            "managed Codex launch duplicated Codex's private hook trust state: {command}"
-        );
+        assert!(!command.contains("hook"), "unexpected launch argument: {command}");
         assert!(
             command.contains("tui.terminal_title") && command.contains("thread"),
             "managed Codex launch did not request the thread terminal title: {command}"

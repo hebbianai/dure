@@ -13,6 +13,8 @@
 //! copy can be left pinning nothing. Every reader refuses such a copy with
 //! its own code rather than dialling a server no key vouches for.
 
+use std::collections::BTreeSet;
+
 /// The copy that pins `keys`, each a key type and its base64 blob, filed
 /// under the known_hosts name `name`: one line each, in the order given.
 pub fn pinned_copy<'a>(name: &str, keys: impl IntoIterator<Item = (&'a str, &'a str)>) -> String {
@@ -74,6 +76,35 @@ pub fn keys_under(copy: &[u8], name: &str) -> Vec<PinnedKey> {
     keys
 }
 
+/// Every key a server could prove to a connection that trusts `copy` alone
+/// and dials the known_hosts name `name`: [`keys_under`] it, where those are
+/// all the copy can let in. None where any other line stands in it, such as
+/// one under another name, which `ssh` also looks under without the port.
+/// None either where it pins two keys of one type, which one machine doesn't
+/// have: several share that name.
+pub fn every_key_under(copy: &[u8], name: &str) -> Vec<PinnedKey> {
+    let keys = keys_under(copy, name);
+    let names_one = |line: &str| {
+        let mut words = line.split_whitespace();
+        let (filed_under, key_type, blob) = (words.next(), words.next(), words.next());
+        filed_under == Some(name)
+            && keys.iter().any(|key| {
+                key_type == Some(key.key_type.as_str()) && blob == Some(key.blob.as_str())
+            })
+    };
+    let only_those = std::str::from_utf8(copy).is_ok_and(|copy| {
+        copy.lines()
+            .map(str::trim)
+            .all(|line| line.is_empty() || line.starts_with('#') || names_one(line))
+    });
+    let types: BTreeSet<&str> = keys.iter().map(|key| key.key_type.as_str()).collect();
+    if only_those && types.len() == keys.len() {
+        keys
+    } else {
+        Vec::new()
+    }
+}
+
 /// Whether `copy` pins anything a connection could trust: a line other than
 /// a blank one, a comment, or a key marked `@revoked`.
 pub fn pins_a_key(copy: &[u8]) -> bool {
@@ -110,6 +141,58 @@ mod tests {
             );
             assert_eq!(copy, case["copy"].as_str().unwrap(), "{case}");
         }
+    }
+
+    /// Every copy Dure writes for one machine names its keys. One line it
+    /// wouldn't write, and the copy names none: what `ssh` would accept is no
+    /// longer known. Nor does it with two keys of one type, as a pool of
+    /// machines under one name has.
+    #[test]
+    fn only_a_copy_as_dure_writes_it_names_every_key() {
+        for case in shared()["copies"].as_array().unwrap() {
+            let port = u16::try_from(case["port"].as_u64().unwrap()).unwrap();
+            let name =
+                crate::ssh_route::profile_known_hosts_name(case["host"].as_str().unwrap(), port);
+            let copy = case["copy"].as_str().unwrap();
+            let pinned = keys_under(copy.as_bytes(), &name);
+            let keys = case["keys"].as_array().unwrap();
+            assert_eq!(pinned.len(), keys.len(), "{case}");
+            for key in keys {
+                assert!(pinned.iter().any(|pin| pin.blob == key["blob"]), "{case}");
+            }
+            let types: BTreeSet<&str> = pinned.iter().map(|key| key.key_type.as_str()).collect();
+            if types.len() < pinned.len() {
+                assert_eq!(every_key_under(copy.as_bytes(), &name), [], "{case}");
+                continue;
+            }
+            // The same key once more, and one of another type.
+            let more = format!("{copy}{copy}{name} ecdsa-sha2-nistp256 AAAAother\n");
+            assert_eq!(
+                every_key_under(more.as_bytes(), &name).len(),
+                pinned.len() + 1
+            );
+            let taken = format!("# Dure stopped trusting ssh-ed25519 SHA256:x\n\n{copy}");
+            for as_written in [copy, &taken] {
+                let every = every_key_under(as_written.as_bytes(), &name);
+                assert_eq!(every, pinned, "{case}");
+            }
+            for other in [
+                "@cert-authority * ssh-ed25519 AAAA",
+                "@revoked db.example ssh-ed25519 AAAA",
+                "|1|c2FsdA==|aGFzaA== ssh-ed25519 AAAA",
+                "*.example ssh-ed25519 AAAA",
+                "db.example,10.0.0.5 ssh-ed25519 AAAA",
+                "another.example ssh-ed25519 AAAA",
+                "not-a-line",
+            ] {
+                let mixed = format!("{copy}{other}\n");
+                assert_eq!(every_key_under(mixed.as_bytes(), &name), [], "{mixed}");
+            }
+            assert_eq!(every_key_under(copy.as_bytes(), "elsewhere.example"), []);
+        }
+        assert_eq!(every_key_under(b"", "db.example"), []);
+        let unreadable = b"db.example ssh-ed25519 \xff\n";
+        assert_eq!(every_key_under(unreadable, "db.example"), []);
     }
 
     #[test]

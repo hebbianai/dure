@@ -25,7 +25,7 @@ use std::sync::Arc;
 use std::sync::{Condvar, Mutex, OnceLock};
 use terminal_core_ghostty::{
     Core, Format, HistoryPrefixOffer, IndexedScreenRow, Mutation, Observation, ProjectedCell,
-    ProjectedColorOverrides, ProjectedRow, ProjectionKind,
+    ProjectedColorOverrides, ProjectedRow, ProjectedTables, ProjectionKind,
 };
 use terminal_state_protocol::{BufferId, TerminalColorOverrides};
 
@@ -203,14 +203,23 @@ struct ImmutableGhosttyHotSource {
 struct CapturedHotWindow {
     start: usize,
     rows: Vec<ProjectedRow>,
+    tables: ProjectedTables,
 }
 
 impl GhosttyHotCapture {
-    fn projected_rows(&self, start: usize, end: usize) -> Option<&[ProjectedRow]> {
+    fn projected_rows(
+        &self,
+        start: usize,
+        end: usize,
+    ) -> Option<(&[ProjectedRow], &ProjectedTables)> {
         self.windows.iter().find_map(|window| {
             let window_end = window.start.checked_add(window.rows.len())?;
-            (start >= window.start && end <= window_end)
-                .then(|| &window.rows[start - window.start..end - window.start])
+            (start >= window.start && end <= window_end).then(|| {
+                (
+                    &window.rows[start - window.start..end - window.start],
+                    &window.tables,
+                )
+            })
         })
     }
 }
@@ -271,7 +280,7 @@ impl TerminalViewportAnchor for GhosttyViewportAnchor {
             .min(self.capture.rows.len());
         #[cfg(test)]
         wait_on_projection_work_gate();
-        let rows = self.capture.projected_rows(self.row, end).ok_or_else(|| {
+        let (rows, tables) = self.capture.projected_rows(self.row, end).ok_or_else(|| {
             ViewportAnchorError::unavailable(TerminalReplayError::ColdHistoryInvariant)
         })?;
         let cursor = self.capture.cursor.and_then(|(row, column)| {
@@ -280,6 +289,7 @@ impl TerminalViewportAnchor for GhosttyViewportAnchor {
         });
         super::ghostty_state_projection::structured_viewport_rows(
             rows,
+            tables,
             self.row != 0,
             end < self.capture.rows.len(),
             cursor,
@@ -384,9 +394,13 @@ fn history_boundary(anchor: LogicalCellAnchor) -> HistoryBoundary {
 
 /// One hot cell as a find sees it: the canonical blank and wide-pair repair
 /// the viewport projection applies, so match columns agree with frames.
-fn find_cell_text(cells: &[ProjectedCell], index: usize) -> (&str, u32) {
+fn find_cell_text<'a>(
+    tables: &'a ProjectedTables,
+    cells: &[ProjectedCell],
+    index: usize,
+) -> (&'a str, u32) {
     let width = super::ghostty_state_projection::projected_cell_width(cells, index);
-    let text = cells[index].text.as_str();
+    let text = tables.text(&cells[index]);
     match (text.is_empty(), width) {
         (true, 0) => ("", 0),
         (true, _) => (" ", u32::from(width)),
@@ -532,7 +546,7 @@ fn erase_in_line_background_survives_hot_viewport_projection() {
 #[test]
 fn staggered_attachment_union_stops_at_the_capture_byte_boundary() {
     const COLUMNS: usize = 128;
-    const MAX_CAPTURE_BYTES: usize = 8 * 1024 * 1024;
+    const MAX_CAPTURE_BYTES: usize = 4 * 1024 * 1024;
     let mut adapter = GhosttyCoreAdapter::new_bounded_for_test(64, COLUMNS as u16, 4_096).unwrap();
     let line = format!("{}\r\n", "x".repeat(COLUMNS));
     adapter.process(line.repeat(4_096).as_bytes()).unwrap();
@@ -555,7 +569,8 @@ fn staggered_attachment_union_stops_at_the_capture_byte_boundary() {
 
 #[test]
 fn worst_legal_capture_does_not_stall_concurrent_pty_ingest() {
-    const COLUMNS: usize = 1_024;
+    // The most cells a terminal may have, and as many of its oldest rows.
+    const COLUMNS: usize = 512;
     const ROWS: u16 = 512;
     const MAX_CAPTURE_BYTES: usize = 16 * 1024 * 1024;
     const MAX_INGEST_DELAY: std::time::Duration = std::time::Duration::from_millis(60);
@@ -580,13 +595,10 @@ fn worst_legal_capture_does_not_stall_concurrent_pty_ingest() {
         let started = std::time::Instant::now();
         adapter.lock().unwrap().process(b"x").unwrap();
         delays.push(started.elapsed());
-        assert!(matches!(
-            capture.join().unwrap(),
-            Err(TerminalReplayError::ViewportCaptureBudgetExceeded {
-                maximum: MAX_CAPTURE_BYTES,
-                ..
-            })
-        ));
+        capture
+            .join()
+            .unwrap()
+            .unwrap_or_else(|error| panic!("the largest view is refused: {error}"));
     }
 
     delays.sort_unstable();
@@ -905,7 +917,7 @@ impl GhosttyCoreAdapter {
         } else {
             self.next_logical_line_id
         };
-        let anchor = if observation.alternate_screen || observation.scrollback_rows == 0 {
+        let mut anchor = if observation.alternate_screen || observation.scrollback_rows == 0 {
             self.core.track_screen_row(0)
         } else {
             self.core.track_history_row(0)
@@ -947,7 +959,8 @@ impl GhosttyCoreAdapter {
             }
             for (offset, row) in projection.rows.iter().enumerate().rev() {
                 let indexed = rows[start + offset].anchor;
-                let cells = (0..row.cells.len()).map(|column| find_cell_text(&row.cells, column));
+                let cells = (0..row.cells.len())
+                    .map(|column| find_cell_text(&projection.tables, &row.cells, column));
                 if scan.push_row(indexed.logical_line_id, indexed.logical_cell_offset, cells)
                     == FindScanControl::Stop
                 {
@@ -995,7 +1008,7 @@ impl GhosttyCoreAdapter {
         } else {
             self.next_logical_line_id
         };
-        let anchor = if observation.alternate_screen || observation.scrollback_rows == 0 {
+        let mut anchor = if observation.alternate_screen || observation.scrollback_rows == 0 {
             self.core.track_screen_row(0)
         } else {
             self.core.track_history_row(0)
@@ -1063,6 +1076,7 @@ impl GhosttyCoreAdapter {
             windows.push(CapturedHotWindow {
                 start,
                 rows: projection.rows,
+                tables: projection.tables,
             });
         }
         let cursor_row = observation
@@ -1380,10 +1394,12 @@ impl TerminalCore for GhosttyCoreAdapter {
             .map_err(|error| engine_error("track screen row", error.0))?
             .project_rows(observation.columns, 1)
             .map_err(|error| engine_error("project screen row", error.0))?;
-        Ok(projection
-            .rows
-            .first()
-            .map_or_else(Vec::new, |row| row.cells.iter().map(row_cell).collect()))
+        Ok(projection.rows.first().map_or_else(Vec::new, |row| {
+            row.cells
+                .iter()
+                .map(|cell| row_cell(&projection.tables, cell))
+                .collect()
+        }))
     }
 
     fn repaint(
@@ -1607,13 +1623,13 @@ impl TerminalCore for GhosttyCoreAdapter {
 /// The projection's style flag for faint text (`SGR 2`).
 const FAINT: u16 = 1 << 1;
 
-fn row_cell(cell: &ProjectedCell) -> RowCell {
-    match (cell.width, cell.text.as_str()) {
+fn row_cell(tables: &ProjectedTables, cell: &ProjectedCell) -> RowCell {
+    match (cell.width, tables.text(cell)) {
         (0, _) => RowCell::WideTail,
         (_, "" | " ") => RowCell::Blank,
         (_, text) => RowCell::Text {
             text: text.to_owned(),
-            faint: cell.style.flags & FAINT != 0,
+            faint: tables.style(cell).flags & FAINT != 0,
         },
     }
 }
@@ -2140,34 +2156,37 @@ fn render_state_projection_copies_cells_styles_links_cursor_palette_and_modes() 
     assert!(projection.application_cursor);
     assert!(projection.bracketed_paste);
     assert_eq!(projection.palette_rgb.len(), 256);
+    let tables = &projection.projected_tables;
     let cells: Vec<_> = projection
         .projected_rows
         .iter()
         .flat_map(|row| &row.cells)
+        .map(|cell| (tables.text(cell), cell.width, cell))
         .collect();
     assert!(
         cells
             .iter()
-            .any(|cell| cell.text == "한" && cell.width == 2)
+            .any(|(text, width, _)| *text == "한" && *width == 2)
     );
-    assert!(cells.iter().any(|cell| cell.text == "e\u{301}"));
+    assert!(cells.iter().any(|(text, _, _)| *text == "e\u{301}"));
     assert!(
-        cells.iter().any(|cell| cell.text == "👩‍💻"),
+        cells.iter().any(|(text, _, _)| *text == "👩‍💻"),
         "projected graphemes: {:?}",
         cells
             .iter()
-            .filter(|cell| !cell.text.is_empty())
-            .map(|cell| (&cell.text, cell.width))
+            .filter(|(text, _, _)| !text.is_empty())
+            .map(|(text, width, _)| (text, width))
             .collect::<Vec<_>>()
     );
-    let linked = cells
+    let (_, _, linked) = cells
         .iter()
-        .find(|cell| cell.text == "l")
+        .find(|(text, _, _)| *text == "l")
         .expect("projected OSC 8 cell");
-    assert_eq!(linked.style.hyperlink, "https://example.invalid/projected");
-    assert!(cells.iter().any(|cell| {
-        cell.style.foreground == terminal_core_ghostty::ProjectedColor::Rgb(0x0c_22_38)
-            && cell.style.flags & 1 != 0
+    assert_eq!(tables.link(linked), "https://example.invalid/projected");
+    assert!(cells.iter().any(|(_, _, cell)| {
+        let style = tables.style(cell);
+        style.foreground == terminal_core_ghostty::ProjectedColor::Rgb(0x0c, 0x22, 0x38)
+            && style.flags & 1 != 0
     }));
 }
 
@@ -2315,7 +2334,7 @@ fn ghostty_viewport_matches_canonical_cells_after_soft_wrap_and_resize() {
                         .unwrap()
                         .contents()
                         .trim_end(),
-                    expected_cell.text.trim_end(),
+                    canonical.projected_tables.text(expected_cell).trim_end(),
                     "cell {row}:{column} at {rows}x{columns}",
                 );
             }

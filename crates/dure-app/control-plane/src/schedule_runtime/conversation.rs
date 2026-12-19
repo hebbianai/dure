@@ -2,16 +2,27 @@
 //! terminal state. Its committed conversation timeline is the activity
 //! authority instead: a running or queued turn or an open question keeps it
 //! awake, and idle time is measured from the newest committed fact, so a
-//! backend restart does not reset it. Every stop still goes through the
-//! fenced hibernation that preserves active work.
+//! backend restart does not reset it. A stop goes through the fenced
+//! hibernation that preserves active work; only a Chat that is not busy and
+//! whose folder is gone, so that nothing could wake it, is stopped for good.
 use dure_app::{
     AgentIdV1, AgentInteractionBindingV1, AgentRuntimeBindingAuthorityV1, AgentTimelinePageV1,
 };
 
 use super::*;
 use crate::agent_conversation_outcome::{ConversationActivity, read_tail};
-use crate::agent_runtime_transition_apply::deferred::idle::lock_stable_source;
+use crate::agent_runtime_transition_apply::deferred::idle::{
+    conversation_position, lock_stable_source,
+};
 use crate::agent_runtime_transition_apply::deferred::{HibernateBodyV1, hibernate};
+use crate::agent_runtime_transition_apply::source_background_work::{
+    pending_scheduled_prompts, refuse_busy_structured_source,
+};
+
+/// The idle reason of a Chat whose conversation scheduled prompts for itself
+/// that are still pending (#2576). Asleep, it would miss them; a recurring
+/// one never ends on its own.
+pub(crate) const SCHEDULED_PROMPTS_REASON: &str = "agent_scheduled_prompts";
 
 /// The conversation's newest row and its activity facts, which are all a
 /// schedule needs.
@@ -44,6 +55,8 @@ pub(crate) async fn hibernate_if_idle(
     };
     let activity = ConversationActivity::from_page(&page);
     if !activity.quiescent {
+        // Working again: whatever kept it from sleeping no longer holds.
+        state.runtime_idle.clear_scheduled_refusal(agent_id);
         return Ok(());
     }
     if binding.provider_conversation_ref.is_none() {
@@ -59,8 +72,55 @@ pub(crate) async fn hibernate_if_idle(
     ) else {
         return Ok(());
     };
+    // A refusal that repeats is asked again less often (#2554).
+    let position = conversation_position(&page);
+    if !state
+        .runtime_idle
+        .scheduled_try_due(agent_id, &position, now)
+    {
+        return Ok(());
+    }
+    if let Some(conversation) = binding.provider_conversation_ref.as_deref()
+        && let Some(prompts) = pending_scheduled_prompts(state, &selection, conversation).await
+        && !prompts.is_empty()
+    {
+        let work = digest(prompts.iter().map(|prompt| prompt.id.as_str()));
+        state.runtime_idle.record_scheduled_refusal(
+            agent_id,
+            SCHEDULED_PROMPTS_REASON,
+            work,
+            position,
+            &binding.runtime.runtime_generation,
+            now,
+        );
+        return Ok(());
+    }
+    // A Chat whose folder is gone can't start there again: it stops for good
+    // rather than sleep to be woken, and its next message says why (#2639).
+    // This stop takes running work along, so a busy one goes on to the
+    // hibernation, which refuses it and records why.
+    if matches!(
+        crate::agent_runtime_transition_apply::runtime_workspace(state, &selection).await,
+        Err(crate::agent_runtime_transition_apply::RuntimeWorkspaceError::FolderRemoved(_))
+    ) && refuse_busy_structured_source(state, &selection, &binding)
+        .await
+        .is_ok()
+    {
+        state.runtime_idle.clear_scheduled_refusal(agent_id);
+        return crate::agent_runtime_close_apply::apply(
+            state,
+            &format!("{attempt}-folder-gone"),
+            crate::agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+                schema_version: dure_app::AGENT_RUNTIME_CLOSE_SCHEMA_VERSION_V1,
+                agent_id: agent_id.clone(),
+            },
+        )
+        .await
+        .map(|_| ())
+        .map_err(|error| error.code);
+    }
     // The structured stop refuses a source that became busy after this read.
-    hibernate(
+    match hibernate(
         state,
         &attempt,
         HibernateBodyV1 {
@@ -71,8 +131,46 @@ pub(crate) async fn hibernate_if_idle(
         },
     )
     .await
-    .map(|_| ())
-    .map_err(|error| error.code)
+    {
+        Ok(_) => {
+            state.runtime_idle.clear_scheduled_refusal(agent_id);
+            Ok(())
+        }
+        Err(error) => {
+            // The refusal's own reason, or the error itself; of what it names,
+            // only a digest is kept, since a label can hold a command line.
+            let details = error.details.as_ref();
+            let reason = details
+                .and_then(|details| details.get("reasonCode"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or(error.code.as_str())
+                .to_owned();
+            let work = details
+                .and_then(|details| details.get("backgroundWork"))
+                .map(|work| digest([work.to_string().as_str()]))
+                .unwrap_or_default();
+            state.runtime_idle.record_scheduled_refusal(
+                agent_id,
+                &reason,
+                work,
+                position,
+                &binding.runtime.runtime_generation,
+                now,
+            );
+            Err(error.code)
+        }
+    }
+}
+
+/// A short digest of `parts`, to tell one refusal's work from another's
+/// without keeping it.
+fn digest<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
+    let mut digest = Sha256::new();
+    for part in parts {
+        digest.update((part.len() as u64).to_be_bytes());
+        digest.update(part.as_bytes());
+    }
+    format!("{:x}", digest.finalize())[..16].to_owned()
 }
 
 fn idle_attempt(

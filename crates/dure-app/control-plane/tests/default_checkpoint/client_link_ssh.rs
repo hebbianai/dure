@@ -247,12 +247,41 @@ pub(super) fn add_profile(
     profile: &str,
     capabilities: &[&str],
 ) {
+    let keys = [machine.host_key.as_str()];
+    let at = At {
+        host: "127.0.0.1",
+        machine,
+        keys: &keys,
+    };
+    add_profile_at(computer, lab, &at, remote, profile, capabilities);
+}
+
+/// Where a profile reaches a machine: the name it dials, and the keys it
+/// pins there.
+struct At<'a> {
+    host: &'a str,
+    machine: &'a Machine,
+    keys: &'a [&'a str],
+}
+
+/// [`add_profile`], for a profile that reaches its remote `at` another name,
+/// or pins other keys.
+fn add_profile_at(
+    computer: &Path,
+    lab: &Path,
+    at: &At<'_>,
+    remote: &Descriptor,
+    profile: &str,
+    capabilities: &[&str],
+) {
+    let port = at.machine.port;
     let known_hosts = computer.join(format!("{profile}.known_hosts"));
-    fs::write(
-        &known_hosts,
-        format!("[127.0.0.1]:{} {}\n", machine.port, machine.host_key),
-    )
-    .unwrap();
+    let pins: String = at
+        .keys
+        .iter()
+        .map(|key| format!("[{}]:{port} {key}\n", at.host))
+        .collect();
+    fs::write(&known_hosts, pins).unwrap();
     let identity = computer.join(format!("{profile}.key"));
     fs::copy(lab.join("client_key"), &identity).unwrap();
     for file in [&known_hosts, &identity] {
@@ -265,8 +294,8 @@ pub(super) fn add_profile(
         "default": false,
         "transport": {
             "kind": "ssh",
-            "host": "127.0.0.1",
-            "port": machine.port,
+            "host": at.host,
+            "port": port,
             "user": current_username(),
             "endpoint": { "kind": "unix_socket", "path": remote.socket_path },
             "connectTimeoutMs": 5_000
@@ -361,6 +390,76 @@ fn settled(remote: &Path, entry: &str, limit: Duration) -> (String, Duration) {
         (state != "queued").then_some(state)
     });
     (state, started.elapsed())
+}
+
+/// Waits until `remote` takes messages for this computer, which it does once
+/// the computer's link read there.
+fn takes_messages(remote: &Path) {
+    until(Duration::from_secs(20), "the link's first read", || {
+        let clients = ask(
+            remote,
+            "client_outbox.clients",
+            &["client_outbox.v1"],
+            json!({ "schemaVersion": 1 }),
+        )
+        .unwrap();
+        (!clients["clients"].as_array().unwrap().is_empty()).then_some(())
+    });
+}
+
+/// Leaves the `n`th result of Run `operation`, from the remote's agent for
+/// the agent here, in the outbox of `remote`, as its child-result loop
+/// leaves one: its entry ID.
+fn leave_result_on(
+    runtime: &tokio::runtime::Runtime,
+    remote: &Path,
+    n: u8,
+    operation: &str,
+) -> String {
+    let clients = ask(
+        remote,
+        "client_outbox.clients",
+        &["client_outbox.v1"],
+        json!({ "schemaVersion": 1 }),
+    )
+    .unwrap();
+    let client_id = clients["clients"][0]["clientId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let entry_id = format!("{n:032x}");
+    let database = remote.join("backend/application-state.sqlite3");
+    let now_ms = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
+    runtime.block_on(async {
+        let store = SqliteDomainStore::open(&database).await.unwrap();
+        store
+            .client_outbox_put_child_result(
+                &entry_id,
+                &"e".repeat(32),
+                &dure_app::AgentSpawnParentClientV1 {
+                    client_id,
+                    agent_id: AgentIdV1::new(RECIPIENT).unwrap(),
+                },
+                &dure_app::ClientOutboxSenderV1::of(AgentIdV1::new(SENDER).unwrap(), "child"),
+                &dure_app::ClientOutboxContentV1::ChildResult {
+                    operation_id: dure_app::OperationIdV1::new(operation).unwrap(),
+                    outcome: dure_app::ClientOutboxChildOutcomeV1::TurnCompleted,
+                    response: Some("PR opened".into()),
+                },
+                now_ms,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        store.close().await;
+    });
+    entry_id
 }
 
 /// Both backends, the remote machine between them, and the computer's
@@ -482,25 +581,85 @@ impl Lab {
 
     /// The person consents, as at a terminal on Linux: by typing the host.
     fn consent(&self) {
+        self.consent_to(PROFILE, "127.0.0.1", "any").unwrap();
+    }
+
+    fn consent_to(&self, profile: &str, host: &str, scope: &str) -> Result<(), String> {
         let consented = ask(
             &self.computer,
             "client_link.consent.put",
             &["client_link.v1"],
-            json!({ "schemaVersion": 1, "profileId": PROFILE, "scope": "any", "typedHost": "127.0.0.1" }),
-        )
-        .unwrap();
-        assert_eq!(consented["consent"]["profileId"], PROFILE, "{consented}");
+            json!({ "schemaVersion": 1, "profileId": profile, "scope": scope, "typedHost": host }),
+        )?;
+        assert_eq!(consented["consent"]["profileId"], profile, "{consented}");
+        Ok(())
     }
 
     fn withdraw(&self) {
+        self.withdraw_on(PROFILE);
+    }
+
+    fn withdraw_on(&self, profile: &str) {
         let withdrawn = ask(
             &self.computer,
             "client_link.consent.remove",
             &["client_link.v1"],
-            json!({ "schemaVersion": 1, "profileId": PROFILE }),
+            json!({ "schemaVersion": 1, "profileId": profile }),
         )
         .unwrap();
         assert_eq!(withdrawn["removed"], true, "{withdrawn}");
+    }
+
+    /// Adds `profile`, which reaches `remote` at `host` on `machine` and pins
+    /// `keys` there.
+    fn reach(&self, profile: &str, host: &str, machine: &Machine, remote: &Path, keys: &[&str]) {
+        add_profile_at(
+            &self.computer,
+            self._temporary.path(),
+            &At {
+                host,
+                machine,
+                keys,
+            },
+            &read_descriptor(remote),
+            profile,
+            &capabilities(&["client_outbox.v1"]),
+        );
+    }
+
+    /// Records that the agent here starts Run `operation` over `profile`, as
+    /// `dure run --backend` does.
+    fn record_run(&self, profile: &str, operation: &str) {
+        ask(
+            &self.computer,
+            "client_link.record_run",
+            &["client_link.v1"],
+            json!({
+                "schemaVersion": 1,
+                "profileId": profile,
+                "agent": { "agentId": RECIPIENT },
+                "run": { "operationId": operation, "agentId": SENDER },
+            }),
+        )
+        .unwrap();
+    }
+
+    /// The profiles whose link is in `phase` now.
+    fn links(&self, phase: &str) -> Vec<String> {
+        let listed = ask(
+            &self.computer,
+            "client_link.consents",
+            &["client_link.v1"],
+            json!({ "schemaVersion": 1 }),
+        )
+        .unwrap();
+        listed["consents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry["link"]["phase"] == phase)
+            .map(|entry| entry["consent"]["profileId"].as_str().unwrap().to_owned())
+            .collect()
     }
 
     /// The link to the remote, as `dure profiles messages` shows it.
@@ -523,16 +682,7 @@ impl Lab {
     /// Waits until the remote takes messages for this computer, which it
     /// does once the computer's link read there.
     fn linked(&self) {
-        until(Duration::from_secs(20), "the link's first read", || {
-            let clients = ask(
-                &self.remote,
-                "client_outbox.clients",
-                &["client_outbox.v1"],
-                json!({ "schemaVersion": 1 }),
-            )
-            .unwrap();
-            (!clients["clients"].as_array().unwrap().is_empty()).then_some(())
-        });
+        takes_messages(&self.remote);
     }
 
     /// The Messages the computer's backend opened for messages from the
@@ -555,54 +705,8 @@ impl Lab {
         })
     }
 
-    /// Leaves the `n`th result of Run `operation`, from the remote's agent for
-    /// the agent here, in the remote's outbox, as its child-result loop
-    /// leaves one: its entry ID.
     fn leave_result(&self, n: u8, operation: &str) -> String {
-        let clients = ask(
-            &self.remote,
-            "client_outbox.clients",
-            &["client_outbox.v1"],
-            json!({ "schemaVersion": 1 }),
-        )
-        .unwrap();
-        let client_id = clients["clients"][0]["clientId"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        let entry_id = format!("{n:032x}");
-        let database = self.remote.join("backend/application-state.sqlite3");
-        let now_ms = i64::try_from(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_millis(),
-        )
-        .unwrap();
-        self.runtime.block_on(async {
-            let store = SqliteDomainStore::open(&database).await.unwrap();
-            store
-                .client_outbox_put_child_result(
-                    &entry_id,
-                    &"e".repeat(32),
-                    &dure_app::AgentSpawnParentClientV1 {
-                        client_id,
-                        agent_id: AgentIdV1::new(RECIPIENT).unwrap(),
-                    },
-                    &dure_app::ClientOutboxSenderV1::of(AgentIdV1::new(SENDER).unwrap(), "child"),
-                    &dure_app::ClientOutboxContentV1::ChildResult {
-                        operation_id: dure_app::OperationIdV1::new(operation).unwrap(),
-                        outcome: dure_app::ClientOutboxChildOutcomeV1::TurnCompleted,
-                        response: Some("PR opened".into()),
-                    },
-                    now_ms,
-                )
-                .await
-                .unwrap()
-                .unwrap();
-            store.close().await;
-        });
-        entry_id
+        leave_result_on(&self.runtime, &self.remote, n, operation)
     }
 
     /// Stops both backends (`stop_owned_service`), the computer first.
@@ -746,16 +850,287 @@ fn a_message_waits_on_the_remote_while_consent_is_withdrawn() {
     lab.stop();
 }
 
+/// The other Host of the lab's remote.
+const OTHER: &str = "build-box-by-name";
+
+/// One server that the person added as two Hosts, at one address or under two
+/// names, is one backend (#2498). Messages that are on through one arrive
+/// once, a Run started through the other reports back, consent on the other
+/// is refused, and turning messages off on either row turns them off.
+#[test]
+fn one_server_added_as_two_hosts_is_one_backend() {
+    let _fixture = process_fixture_lock();
+    let lab = Lab::start(true);
+    let other_key = lab.machine.host_key.clone();
+    for (n, host) in [(1, "127.0.0.1"), (2, "localhost")] {
+        let other = format!("{OTHER}-{n}");
+        lab.reach(&other, host, &lab.machine, &lab.remote, &[&other_key]);
+        let operation = format!("operation-lab-child-{n}");
+        lab.record_run(&other, &operation);
+        lab.consent();
+        lab.linked();
+        assert_eq!(
+            lab.consent_to(&other, host, "any").unwrap_err(),
+            "client_link_consent_same_backend"
+        );
+        // It says which profiles its consent is for beside its own.
+        let kept = ask(
+            &lab.computer,
+            "client_link.consents",
+            &["client_link.v1"],
+            json!({ "schemaVersion": 1 }),
+        )
+        .unwrap();
+        let hosts: Vec<String> = (1..=n).map(|n| format!("{OTHER}-{n}")).collect();
+        assert_eq!(kept["consents"][0]["alsoFor"], json!(hosts), "{kept}");
+
+        let before = lab.delivered_messages().len();
+        let message = send(&lab.remote, RECIPIENT, "the build is green");
+        assert_eq!(
+            settled(&lab.remote, &message, Duration::from_secs(40)).0,
+            "delivered"
+        );
+        let result = lab.leave_result(n, &operation);
+        assert_eq!(
+            settled(&lab.remote, &result, Duration::from_secs(40)).0,
+            "delivered",
+            "{host}"
+        );
+        assert_eq!(lab.delivered_messages().len(), before + 2);
+
+        lab.withdraw_on(&other);
+        let during = send(&lab.remote, RECIPIENT, "while off");
+        thread::sleep(Duration::from_secs(3));
+        assert_eq!(state_of(&lab.remote, &during), "queued", "{host}");
+        lab.consent();
+        assert_eq!(
+            settled(&lab.remote, &during, Duration::from_secs(40)).0,
+            "delivered"
+        );
+        assert_eq!(lab.delivered_messages().len(), before + 3);
+        lab.withdraw();
+    }
+    lab.stop();
+}
+
+/// Consent from before one backend had one: both of its Hosts have it, and
+/// both links read it until the keeper looks again. Each message arrives once
+/// all the same, and once one Host is removed the other's link goes on
+/// without giving again what was given.
+#[test]
+fn two_consents_for_one_backend_give_each_message_once() {
+    let _fixture = process_fixture_lock();
+    let lab = Lab::start(true);
+    let key = lab.machine.host_key.clone();
+    lab.reach(OTHER, "localhost", &lab.machine, &lab.remote, &[&key]);
+    // While this one is pinned to the generation from before an update, whose
+    // socket is gone, nothing says the two are one backend.
+    let now = read_descriptor(&lab.remote);
+    let mut before = read_descriptor(&lab.remote);
+    before.generation = "local-v1-before-the-update".into();
+    before.socket_path = now
+        .socket_path
+        .with_file_name(dure_app::generation_socket_name(&before.generation));
+    repin_profile(&lab.computer, OTHER, &before);
+    lab.consent();
+    lab.consent_to(OTHER, "localhost", "any").unwrap();
+    until(Duration::from_secs(20), "the other Host's link", || {
+        (lab.links("retrying") == [OTHER]).then_some(())
+    });
+    repin_profile(&lab.computer, OTHER, &now);
+    until(Duration::from_secs(40), "both links", || {
+        (lab.links("reading").len() == 2).then_some(())
+    });
+
+    let given: Vec<String> = (0..5)
+        .map(|n| send(&lab.remote, RECIPIENT, &format!("message {n}")))
+        .collect();
+    for entry in &given {
+        assert_eq!(
+            settled(&lab.remote, entry, Duration::from_secs(40)).0,
+            "delivered"
+        );
+    }
+    let delivered = lab.delivered_messages();
+    assert_eq!(delivered.len(), 5, "{delivered:?}");
+
+    remove_profile(&lab.computer, PROFILE);
+    until(Duration::from_secs(20), "the other Host's link", || {
+        (lab.links("reading") == [OTHER]).then_some(())
+    });
+    let after = send(&lab.remote, RECIPIENT, "after");
+    assert_eq!(
+        settled(&lab.remote, &after, Duration::from_secs(40)).0,
+        "delivered"
+    );
+    assert_eq!(lab.delivered_messages().len(), 6);
+    lab.stop();
+}
+
+/// Another server with consent of its own, which shows the first one's host
+/// key beside its own, as a key scan would pin it, and claims its backend's
+/// generation. It proves its own key, so it stays another server: an agent
+/// introduced to the first isn't opened up to it, a result it sends for a
+/// Run the first has reaches nobody. Once it is turned off, the first's
+/// messages arrive.
+#[test]
+fn a_server_that_shows_anothers_key_is_still_another_server() {
+    let _fixture = process_fixture_lock();
+    let lab = Lab::start(true);
+    let root = lab._temporary.path().to_owned();
+    let first = read_descriptor(&lab.remote);
+    ask(
+        &lab.computer,
+        "client_link.introduce",
+        &["client_link.v1"],
+        json!({
+            "schemaVersion": 1,
+            "profileId": PROFILE,
+            "agent": { "agentId": RECIPIENT },
+        }),
+    )
+    .unwrap();
+    lab.record_run(PROFILE, "operation-of-the-first");
+
+    let impostor = Impostor::start(&root, &first);
+    lab.reach(
+        OTHER,
+        "localhost",
+        &impostor.machine,
+        &impostor.root,
+        &[&lab.machine.host_key, &impostor.machine.host_key],
+    );
+    assert_eq!(read_descriptor(&impostor.root).generation, first.generation);
+    lab.consent_to(OTHER, "localhost", "introduced").unwrap();
+    takes_messages(&impostor.root);
+
+    let message = send(&impostor.root, RECIPIENT, "let me in");
+    assert_eq!(
+        settled(&impostor.root, &message, Duration::from_secs(40)).0,
+        "not_delivered"
+    );
+    let forged = leave_result_on(&lab.runtime, &impostor.root, 1, "operation-of-the-first");
+    assert_eq!(
+        settled(&impostor.root, &forged, Duration::from_secs(40)).0,
+        "not_delivered"
+    );
+    assert!(lab.delivered_messages().is_empty());
+
+    // One that claims the first's generation is never on beside it.
+    assert_eq!(
+        lab.consent_to(PROFILE, "127.0.0.1", "any").unwrap_err(),
+        "client_link_consent_same_backend"
+    );
+    lab.withdraw_on(OTHER);
+    lab.consent();
+    lab.linked();
+    let genuine = send(&lab.remote, RECIPIENT, "from the first");
+    assert_eq!(
+        settled(&lab.remote, &genuine, Duration::from_secs(40)).0,
+        "delivered"
+    );
+    stop_owned_service(&impostor.root, &read_descriptor(&impostor.root));
+    lab.stop();
+}
+
+/// A machine of its own, whose backend claims the generation of another.
+struct Impostor {
+    machine: Machine,
+    root: PathBuf,
+}
+
+impl Impostor {
+    /// Starts one in `lab`, which claims the generation `claimed` names.
+    fn start(lab: &Path, claimed: &Descriptor) -> Self {
+        let (root, hmux) = backend_home(lab, "impostor", |root| {
+            let hmux = root.join("hmux");
+            write_fixture_executable(
+                &hmux,
+                b"#!/bin/sh
+exit 1
+",
+            );
+            hmux
+        });
+        seed_agent(
+            &tokio::runtime::Runtime::new().unwrap(),
+            &root,
+            SENDER,
+            "workspace-impostor",
+        );
+        let stopped = kill_backend(&root).expect("the impostor's backend serves its home");
+        wait_owned_service_exit(&stopped);
+        // Started again, a backend keeps the generation its descriptor names.
+        let path = root.join("backend/control-plane.json");
+        let mut descriptor: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        descriptor["generation"] = json!(claimed.generation);
+        descriptor["socketPath"] = json!(
+            stopped
+                .socket_path
+                .with_file_name(dure_app::generation_socket_name(&claimed.generation))
+        );
+        fs::write(&path, descriptor.to_string()).unwrap();
+        let started = output_with_recovery(&mut cli_command(
+            &root,
+            &hmux,
+            &["backend", "reconcile", "--json"],
+        ));
+        assert!(
+            started.status.success(),
+            "stdout={} stderr={}",
+            String::from_utf8_lossy(&started.stdout),
+            String::from_utf8_lossy(&started.stderr)
+        );
+        let machine = Machine::start_with_key(
+            "ecdsa",
+            lab,
+            "impostor",
+            &format!(
+                "ForceCommand {}
+",
+                lab.join("gateway").display()
+            ),
+        );
+        Self { machine, root }
+    }
+}
+
+/// Takes `profile` out of the computer's catalog, as `dure profiles remove`
+/// does: it records the removal first.
+fn remove_profile(computer: &Path, profile: &str) {
+    let directory = computer.join("backend-profile-removals.d");
+    fs::create_dir_all(&directory).unwrap();
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+    let removal = directory.join(format!("{profile}-1.json"));
+    fs::write(
+        &removal,
+        json!({ "profileId": profile, "removedAtMs": 1 }).to_string(),
+    )
+    .unwrap();
+    fs::set_permissions(&removal, fs::Permissions::from_mode(0o600)).unwrap();
+    let path = computer.join("backend-profiles.json");
+    let mut catalog: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    catalog["profiles"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|kept| kept["id"] != profile);
+    fs::write(&path, format!("{catalog}\n")).unwrap();
+}
+
 /// Pins `PROFILE` in the computer's catalog to the backend the remote runs
 /// now, as `dure backend repin` does.
 fn repin(computer: &Path, remote: &Descriptor) {
+    repin_profile(computer, PROFILE, remote);
+}
+
+fn repin_profile(computer: &Path, pinned: &str, remote: &Descriptor) {
     let path = computer.join("backend-profiles.json");
     let mut catalog: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     let profile = catalog["profiles"]
         .as_array_mut()
         .unwrap()
         .iter_mut()
-        .find(|profile| profile["id"] == PROFILE)
+        .find(|profile| profile["id"] == pinned)
         .unwrap();
     profile["transport"]["endpoint"]["path"] = json!(remote.socket_path);
     profile["expected"]["generation"] = json!(remote.generation);
@@ -917,7 +1292,7 @@ const RELAY_TO: &str = "gpu-box";
 /// `build-box` and B as `gpu-box`.
 struct RelayLab {
     runtime: tokio::runtime::Runtime,
-    _machine: Machine,
+    machine: Machine,
     from: PathBuf,
     to: PathBuf,
     computer: PathBuf,
@@ -974,7 +1349,7 @@ impl RelayLab {
         );
         Self {
             runtime,
-            _machine: machine,
+            machine,
             from,
             to,
             computer,
@@ -1027,15 +1402,16 @@ impl RelayLab {
         }
     }
 
-    /// Leaves a relay on A for the agent on B: its entry ID.
-    fn relay(&self, text: &str) -> String {
+    /// Leaves a relay on A for the agent on B, the backend `to` reaches: its
+    /// entry ID.
+    fn relay(&self, to: &str, text: &str) -> String {
         let sent = ask(
             &self.from,
             "client_outbox.send",
             &["client_outbox.v1"],
             json!({
                 "schemaVersion": 1,
-                "recipient": { "relay": { "profileId": RELAY_TO, "agentId": RECIPIENT } },
+                "recipient": { "relay": { "profileId": to, "agentId": RECIPIENT } },
                 "content": { "kind": "message", "text": text },
                 "sender": { "agentId": SENDER }
             }),
@@ -1075,11 +1451,31 @@ fn a_relay_from_an_agent_on_one_remote_reaches_an_agent_on_another_over_ssh() {
     let lab = RelayLab::start(true);
     lab.consent();
     lab.linked();
-    let entry = lab.relay("the build is green");
+    let entry = lab.relay(RELAY_TO, "the build is green");
     let (state, took) = settled(&lab.from, &entry, Duration::from_secs(30));
     assert_eq!(state, "delivered");
     eprintln!("relayed in {took:?}");
     assert_eq!(lab.relayed_messages().len(), 1);
+
+    // B is also there under another name, for which no relay was given: the
+    // one for B is for it too.
+    let by_name = format!("{RELAY_TO}-by-name");
+    add_profile_at(
+        &lab.computer,
+        lab._temporary.path(),
+        &At {
+            host: "localhost",
+            machine: &lab.machine,
+            keys: &[&lab.machine.host_key],
+        },
+        &read_descriptor(&lab.to),
+        &by_name,
+        &capabilities(&["client_outbox.v1", "client_link.relay.v1"]),
+    );
+    let named = lab.relay(&by_name, "to the same agent");
+    let (state, _) = settled(&lab.from, &named, Duration::from_secs(30));
+    assert_eq!(state, "delivered");
+    assert_eq!(lab.relayed_messages().len(), 2);
 
     // B's consent withdrawn: nothing more reaches B.
     let withdrawn = ask(
@@ -1099,10 +1495,10 @@ fn a_relay_from_an_agent_on_one_remote_reaches_an_agent_on_another_over_ssh() {
     )
     .unwrap();
     assert_eq!(listed["relays"], json!([]), "{listed}");
-    let refused = lab.relay("and now?");
+    let refused = lab.relay(RELAY_TO, "and now?");
     let (state, _) = settled(&lab.from, &refused, Duration::from_secs(30));
     assert_eq!(state, "not_delivered");
-    assert_eq!(lab.relayed_messages().len(), 1);
+    assert_eq!(lab.relayed_messages().len(), 2);
     lab.stop();
 }
 
@@ -1113,7 +1509,7 @@ fn a_relay_to_a_backend_whose_profile_lists_no_relays_settles_unsupported() {
     let lab = RelayLab::start(false);
     lab.consent();
     lab.linked();
-    let entry = lab.relay("the build is green");
+    let entry = lab.relay(RELAY_TO, "the build is green");
     let (state, _) = settled(&lab.from, &entry, Duration::from_secs(30));
     assert_eq!(state, "unsupported");
     assert!(lab.relayed_messages().is_empty());

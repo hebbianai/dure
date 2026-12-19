@@ -2,7 +2,10 @@
 //! agents' inboxes (#1799, slice 3c).
 
 use super::child_result_delivery_tests::{ChatConversation, chat_coordinator, parent_message};
-use super::client_link_tests::{HOST, give, link_request, profiles, put, record_removals};
+use super::client_link_tests::{
+    HOST, OTHER_KEY, give, link_request, pin_keys, profiles, put, record_removals,
+    two_consents_for_one_backend,
+};
 use super::*;
 use crate::client_link::{Budgets, Decision, EntryKey, Held, Kind, Rates, decide};
 use dure_app::{
@@ -603,6 +606,307 @@ async fn message_and_result(state: &ServiceState, profile: &str, n: u64) -> [Dec
         )
         .await,
     ]
+}
+
+/// `profile`'s consent as it stands.
+async fn consent_of(state: &ServiceState, profile: &str) -> ClientLinkConsentV1 {
+    state
+        .store
+        .client_link_consents()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|consent| consent.profile_id == profile)
+        .unwrap()
+}
+
+/// Introductions and Runs belong to the account a server's host key proves,
+/// whichever of its profiles they were kept for. Every key the link's
+/// profile pins must be pinned by the other too: whichever the server proved,
+/// the other then trusts it. A key in common isn't enough, since one can be
+/// pinned that its server only showed, and nothing stands in for a key.
+#[tokio::test]
+async fn introductions_and_runs_are_shared_by_the_profiles_of_one_account() {
+    use super::client_link_tests::HOST_KEY as KEY;
+    use dure_backend_client::test_support::{
+        local_profile, remote_profile, replace_catalog_profiles,
+    };
+    let (_root, state, _deliverer, _context, _) = consented("introduced").await;
+    introduce_and_start_a_run(&state, "remote-b").await;
+    let other_name = format!("[{HOST}]:2222");
+    /// What `remote-a` and `remote-b` pin, and the user `remote-b` logs in as.
+    struct Case<'a> {
+        name: &'a str,
+        here: &'a [(&'a str, &'a str)],
+        there: &'a [(&'a str, &'a str)],
+        user: &'a str,
+        shared: bool,
+    }
+    const POOL: &[(&str, &str)] = &[KEY, ("ssh-ed25519", "AAAAanother")];
+    let case = |name, here, there, user, shared| Case {
+        name,
+        here,
+        there,
+        user,
+        shared,
+    };
+    let cases = [
+        case("the same key", &[KEY][..], &[KEY][..], "dure_runner", true),
+        case(
+            "more keys there",
+            &[KEY],
+            &[OTHER_KEY, KEY],
+            "dure_runner",
+            true,
+        ),
+        case(
+            "more keys here",
+            &[KEY, OTHER_KEY],
+            &[KEY],
+            "dure_runner",
+            false,
+        ),
+        case("another key", &[KEY], &[OTHER_KEY], "dure_runner", false),
+        // Two machines under one name: either may answer.
+        case("a pool", POOL, POOL, "dure_runner", false),
+        case("no key there", &[KEY], &[], "dure_runner", false),
+        case("another user", &[KEY], &[KEY], "somebody", false),
+        case(
+            "the same keys again",
+            &[KEY, OTHER_KEY],
+            &[OTHER_KEY, KEY],
+            "dure_runner",
+            true,
+        ),
+    ];
+    for (n, case) in (0_u64..).zip(cases) {
+        let Case {
+            name,
+            here,
+            there,
+            user,
+            shared,
+        } = case;
+        pin_keys(&state, "remote-a", HOST, here);
+        pin_keys(&state, "remote-b", &other_name, there);
+        if there.is_empty() {
+            // A line Dure never writes: what it lets in can't be named.
+            let authority = format!("@cert-authority * {} {}\n", KEY.0, KEY.1);
+            std::fs::write(state.home.join("known-hosts-b"), authority).unwrap();
+        }
+        let mut other = remote_profile("remote-b", false);
+        other["transport"]["port"] = json!(2222);
+        other["transport"]["user"] = json!(user);
+        // A generation is only said: the same one shares nothing.
+        other["expected"]["generation"] = json!(if shared {
+            "generation-remote-b"
+        } else {
+            "generation-remote-a"
+        });
+        replace_catalog_profiles(
+            &state.home,
+            vec![
+                local_profile(&state.home.join("backend.sock")),
+                remote_profile("remote-a", false),
+                other,
+            ],
+        );
+        let expected = if shared { DELIVERED } else { NOT_DELIVERED };
+        assert_eq!(
+            message_and_result(&state, "remote-a", 1 + 2 * n).await,
+            [expected.clone(), expected],
+            "{name}"
+        );
+    }
+}
+
+/// While the profile catalog can't be read, nobody is told that there is no
+/// such agent or Run, and nothing is given that may have been given before:
+/// the entry waits.
+#[tokio::test]
+async fn an_entry_waits_while_the_profiles_cant_be_read() {
+    let (_root, state, prompt_deliverer, _context, consent) = consented("introduced").await;
+    introduce_and_start_a_run(&state, "remote-a").await;
+    let catalog = state.home.join("backend-profiles.json");
+    let whole = std::fs::read(&catalog).unwrap();
+    let entries = [
+        entry(1, to(&coordinator()), "hi"),
+        result(2, RUN, CHILD, to(&coordinator()), None),
+    ];
+    std::fs::write(&catalog, b"{").unwrap();
+    for held in &entries {
+        assert!(matches!(
+            decided(&state, &consent, held, &budgets()).await,
+            Decision::Wait { .. }
+        ));
+    }
+    assert!(prompt_deliverer.requests().is_empty());
+    std::fs::write(&catalog, whole).unwrap();
+    for held in &entries {
+        assert_eq!(decided(&state, &consent, held, &budgets()).await, DELIVERED);
+    }
+}
+
+/// An entry is one entry over whichever profile it is read: what was given
+/// over one isn't given again over another, also where the outcome was never
+/// kept, or was kept under the key a build before #2498 gave it.
+#[tokio::test]
+async fn an_entry_given_over_one_profile_is_not_given_again_over_another() {
+    let (_root, state, prompt_deliverer, _context, _) = consented("any").await;
+    two_consents_for_one_backend(&state, "any", "any").await;
+    let (a, b) = (
+        consent_of(&state, "remote-a").await,
+        consent_of(&state, "remote-b").await,
+    );
+    let held = entry(1, to(&coordinator()), "once");
+    assert_eq!(decided(&state, &a, &held, &budgets()).await, DELIVERED);
+    assert_eq!(decided(&state, &b, &held, &budgets()).await, DELIVERED);
+    state
+        .store
+        .forget_client_link_deliveries(i64::MAX)
+        .await
+        .unwrap();
+    assert_eq!(decided(&state, &b, &held, &budgets()).await, DELIVERED);
+    assert_eq!(prompt_deliverer.requests().len(), 1);
+
+    let older = entry(2, to(&coordinator()), "decided before the update");
+    let key = EntryKey::of_one_profile("remote-a", EPOCH, &older.entry_id);
+    state
+        .store
+        .record_client_link_delivery(&dure_app::ClientLinkDeliveryV1 {
+            digest: key.digest().to_owned(),
+            profile_id: "remote-a".into(),
+            outcome: dure_app::ClientLinkDeliveryOutcomeV1::NotDelivered,
+            decided_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    for consent in [&a, &b] {
+        assert_eq!(
+            decided(&state, consent, &older, &budgets()).await,
+            NOT_DELIVERED
+        );
+    }
+    assert_eq!(prompt_deliverer.requests().len(), 1);
+
+    // What was given is reported as given, also where it isn't tried now.
+    let given = entry(3, to(&coordinator()), "given before the update");
+    let key = EntryKey::of_one_profile("remote-a", EPOCH, &given.entry_id);
+    state
+        .store
+        .record_client_link_delivery(&dure_app::ClientLinkDeliveryV1 {
+            digest: key.digest().to_owned(),
+            profile_id: "remote-a".into(),
+            outcome: dure_app::ClientLinkDeliveryOutcomeV1::Delivered,
+            decided_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        crate::client_link::refuse(&state, &b, &given).await,
+        DELIVERED
+    );
+}
+
+/// The keys as builds before #2498 made them: a relay's, which every entry
+/// has now, and a message's by its profile.
+#[test]
+fn the_keys_of_entries_are_the_ones_older_builds_gave() {
+    let entry = format!("{:032x}", 1);
+    assert_eq!(
+        EntryKey::of("remote-a", EPOCH, &entry).digest(),
+        "a12096a1a86ffbb58bdf5b7cc2448744"
+    );
+    assert_eq!(
+        EntryKey::of_one_profile("remote-a", EPOCH, &entry).digest(),
+        "96be29ce9bd9d231c84a45c6b1483533"
+    );
+}
+
+/// Two links can read one entry at the same moment, while one profile isn't
+/// pinned again yet after an update: the second waits for what the first
+/// makes of it.
+#[tokio::test]
+async fn an_entry_is_decided_by_one_link_at_a_time() {
+    let (_root, state, prompt_deliverer, _context, consent) = consented("any").await;
+    let held = entry(1, to(&coordinator()), "hi");
+    let key = EntryKey::of("remote-b", EPOCH, &held.entry_id);
+    let other = state.client_links.decide_alone(key.digest()).unwrap();
+    assert!(matches!(
+        decided(&state, &consent, &held, &budgets()).await,
+        Decision::Wait {
+            recipient: None,
+            ..
+        }
+    ));
+    assert!(prompt_deliverer.requests().is_empty());
+    drop(other);
+    assert_eq!(
+        decided(&state, &consent, &held, &budgets()).await,
+        DELIVERED
+    );
+}
+
+/// Turning messages off wins over what is in flight on every profile of the
+/// backend: an entry the other link has read already isn't delivered, and
+/// consent given again, for either, brings back no Run of any.
+#[tokio::test]
+async fn messages_turned_off_on_one_profile_stop_on_every_profile_of_the_backend() {
+    let (_root, state, prompt_deliverer, _context, _) = consented("any").await;
+    for (n, off_on, again) in [(1, "remote-a", "remote-b"), (3, "remote-b", "remote-a")] {
+        two_consents_for_one_backend(&state, "any", "any").await;
+        for profile in ["remote-a", "remote-b"] {
+            record_run(&state, profile, "coordinator-1").await;
+        }
+        let links = ["remote-a", "remote-b"].map(|profile| state.client_links.gate(profile));
+        let before = [*links[0].read().await, *links[1].read().await];
+        let consents = [
+            consent_of(&state, "remote-a").await,
+            consent_of(&state, "remote-b").await,
+        ];
+        link_request(
+            &state,
+            "client_link.consent.remove",
+            json!({ "schemaVersion": 1, "profileId": off_on }),
+        )
+        .await
+        .unwrap();
+        for at in 0..2 {
+            let decision = decide(
+                &state,
+                &consents[at],
+                (&links[at], before[at]),
+                &mut entry(n, to(&coordinator()), "in flight"),
+                &budgets(),
+                &HashMap::new(),
+                Instant::now(),
+            )
+            .await;
+            assert_eq!(decision, Decision::Stop, "off on {off_on}");
+        }
+        assert!(prompt_deliverer.requests().is_empty());
+
+        let host = if again == "remote-a" {
+            HOST
+        } else {
+            "gpu.example.test"
+        };
+        let mut body = put(again, Some(host));
+        body["scope"] = json!("any");
+        give(&state, body).await.unwrap();
+        let consent = consent_of(&state, again).await;
+        assert_eq!(
+            decided(
+                &state,
+                &consent,
+                &result(n + 1, RUN, CHILD, to(&coordinator()), None),
+                &budgets()
+            )
+            .await,
+            NOT_DELIVERED,
+            "off on {off_on}"
+        );
+    }
 }
 
 /// A profile's ID can be used again for another server. Whoever was

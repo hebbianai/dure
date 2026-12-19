@@ -7,14 +7,13 @@
 //! the hosts were added with (`remote_hmux`), and chat agents through the
 //! app's backend transport.
 
-use dure_hub_protocol::catalog::SessionFailureSummary;
 use dure_hub_protocol::prompt_image::{self, PromptImageHeader, PromptImageType};
 use dure_hub_protocol::session_file::SessionFileResult;
 use dure_phone_hub::agent_chat::{BackendFailure, ChatBackend, ChatChanges};
-use dure_phone_hub::catalog::{serialized_name, HubCatalogEntry};
+use dure_phone_hub::catalog::remote_entry_from;
 use dure_phone_hub::conversation::LocalConversations;
 use dure_phone_hub::host::{
-    ChatAgents, ListedBox, LocalBox, NoUnplacedAgents, RemoteBoxes, RemoteGateway,
+    ChatAgents, ListedBox, LocalBox, NoUnplacedAgents, RemoteBoxes, RemoteGateway, StillAsked,
 };
 use dure_phone_hub::layout::{LayoutState, RemoteHost};
 use dure_phone_hub::remote_rows::RemoteRows;
@@ -24,7 +23,8 @@ use hmux_client::SessionFence;
 use hmux_client::{ClientError, LocalSessionCatalog, SessionDescriptor};
 use hmux_ssh_transport::session_paste::{stage_session_file_over_ssh, StageSessionFileRequest};
 use hmux_ssh_transport::{
-    CatalogError, RemoteCatalogSession, SshExecDialer, SshTransportError, SshTransportHalves,
+    CatalogError, SshExecDialer, SshTransportError, SshTransportHalves,
+    StillWanted,
 };
 use serde_json::Value;
 use std::future::Future;
@@ -71,8 +71,15 @@ impl RemoteBoxes for ThisDesktop {
         })
     }
 
-    fn gateway(&self, host: &RemoteHost, writable: bool) -> Result<RemoteGateway, String> {
-        let config = crate::remote_hmux::hub_remote_gateway_config(host, writable)?;
+    fn gateway(
+        &self,
+        host: &RemoteHost,
+        writable: bool,
+        asked: &StillAsked,
+    ) -> Result<RemoteGateway, String> {
+        let mut config = crate::remote_hmux::hub_remote_gateway_config(host, writable)?;
+        let asked = asked.clone();
+        config.still_wanted = StillWanted::new(move || asked.says_so());
         opened(SshExecDialer::open_halves(config))
     }
 
@@ -241,55 +248,6 @@ fn opened(ssh: Result<SshTransportHalves, SshTransportError>) -> Result<RemoteGa
         writer: Box::new(ssh.writer),
         interrupt: ssh.interrupt,
     })
-}
-
-/// A remote host's session. Its conversation is not served yet
-/// (`dure_phone_hub::conversation`), so the entry never offers one.
-fn remote_entry_from(
-    descriptor: &RemoteCatalogSession,
-    box_id: &str,
-    box_label: &str,
-) -> HubCatalogEntry {
-    HubCatalogEntry {
-        session_id: descriptor.session_id.clone(),
-        session_name: descriptor.session_name.clone(),
-        display_title: None,
-        presentation: None,
-        workspace_id: descriptor.workspace_id.clone(),
-        session_class: serialized_name(&descriptor.session_class),
-        lifecycle: serialized_name(&descriptor.lifecycle),
-        provider_id: descriptor.provider_id.clone(),
-        runner_principal: descriptor.runner_principal.clone(),
-        runner_instance: descriptor.runner_instance.clone(),
-        channel_epoch: descriptor.channel_epoch.clone(),
-        host_instance_id: descriptor.host_instance_id.clone(),
-        terminal_epoch: descriptor.terminal_epoch.clone(),
-        capabilities: descriptor.capabilities.clone(),
-        launch_program: descriptor.launch_program.clone(),
-        conversation: false,
-        background_work: false,
-        approval_answer: false,
-        conversation_watch: false,
-        prompt_while_working: false,
-        prompt_images: false,
-        // The hub offers pastes on these rows by its own host (`takes_pastes`).
-        paste_images: false,
-        mark_read: false,
-        last_conversation: false,
-        // The box's record of an unexpected exit, as `entry_from` copies this
-        // computer's. A box whose `hmux` predates the failure listing sends
-        // none, and the row is then what it was.
-        failure: descriptor
-            .failure
-            .as_ref()
-            .map(|failure| SessionFailureSummary {
-                code: failure.code.clone(),
-                terminal_epoch: failure.terminal_epoch.clone(),
-                occurred_unix_ms: failure.occurred_unix_ms.clone(),
-            }),
-        box_id: box_id.to_string(),
-        box_label: box_label.to_string(),
-    }
 }
 
 /// The remote boxes this desktop reaches, remembered per box ([`RemoteRows`]),

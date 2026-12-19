@@ -388,11 +388,7 @@ async fn relay(
         changed.as_mut().enable();
         let recover_at = {
             let lifecycle = lifecycle.lock().await;
-            lifecycle
-                .projection
-                .is_selected_connection(connection)
-                .then(|| lifecycle.recovery.as_ref().map(|recovery| recovery.after))
-                .flatten()
+            lifecycle.recovery_deadline(connection)
         };
         tokio::select! {
             () = &mut changed => {}
@@ -478,13 +474,7 @@ async fn relay(
             } => {
                 let request = {
                     let mut lifecycle = lifecycle.lock().await;
-                    if lifecycle.projection.is_selected_connection(connection) {
-                        if let Some(recovery) = &mut lifecycle.recovery {
-                            recovery.delay = (recovery.delay * 2).min(Duration::from_secs(5));
-                            recovery.after = Instant::now() + recovery.delay;
-                        }
-                        lifecycle.projection.reconciliation_request(connection)
-                    } else { None }
+                    lifecycle.recover(connection).await?
                 };
                 if let Some(request) = request
                     && upstream.send(Message::Text(request.to_string().into())).await.is_err() {
@@ -507,6 +497,44 @@ fn tui_exited(
 }
 
 impl ManagedLifecycle {
+    /// When `connection` recovers what the Host did not take. The selected one
+    /// does, and any while only the driver can speak of Codex's question about
+    /// hooks: no conversation is selected then.
+    fn recovery_deadline(&self, connection: u64) -> Option<Instant> {
+        let recovers = self.projection.is_selected_connection(connection)
+            || self.projection.unsettled_hook_review(&self.fence).is_some();
+        self.recovery
+            .as_ref()
+            .filter(|_| recovers)
+            .map(|recovery| recovery.after)
+    }
+
+    /// Tells the Host again what it did not take, or returns the request that
+    /// asks Codex where its conversation stands.
+    async fn recover(
+        &mut self,
+        connection: u64,
+    ) -> Result<Option<Value>, CodexConnectionDriverError> {
+        // Another connection may have been here since this one's deadline.
+        if self
+            .recovery_deadline(connection)
+            .is_none_or(|deadline| deadline > Instant::now())
+        {
+            return Ok(None);
+        }
+        let Some(recovery) = &mut self.recovery else {
+            return Ok(None);
+        };
+        recovery.delay = (recovery.delay * 2).min(Duration::from_secs(5));
+        recovery.after = Instant::now() + recovery.delay;
+        if let Some(report) = self.projection.unsettled_hook_review(&self.fence) {
+            self.publish(&json!({"method": "hooks/reconciled"}), report)
+                .await?;
+            return Ok(None);
+        }
+        Ok(self.projection.reconciliation_request(connection))
+    }
+
     async fn client(
         &mut self,
         connection: u64,
@@ -565,6 +593,19 @@ impl ManagedLifecycle {
         evidence: &Value,
         report: hmux_client::AgentStateReport,
     ) -> Result<bool, CodexConnectionDriverError> {
+        for report in self.projection.host_reports(report, &self.fence) {
+            if !self.publish_one(evidence, report).await? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    async fn publish_one(
+        &mut self,
+        evidence: &Value,
+        report: hmux_client::AgentStateReport,
+    ) -> Result<bool, CodexConnectionDriverError> {
         let reporter = self.reporter.clone();
         let request = self.request.clone();
         let fence = self.fence.clone();
@@ -603,9 +644,13 @@ impl ManagedLifecycle {
             if !report.identity_only && self.recovery.take().is_some() {
                 self.recovery_changed.notify_waiters();
             }
-        } else if report.conversation_identity.is_none() {
+        } else if report.conversation_identity.is_none()
+            && !self.projection.hook_review_is_unsettled()
+        {
             // Do not forward fresh-server readiness when Host input tracking
             // could not be established. No native turn has been submitted yet.
+            // A question about hooks is the person's to answer: it must not go
+            // down with the driver, and recovery tells the Host about it.
             return Err(CodexConnectionDriverError::new(
                 "native_readiness_unavailable",
             ));

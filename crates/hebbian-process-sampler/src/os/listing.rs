@@ -56,6 +56,12 @@ pub(crate) fn list(limit: usize) -> io::Result<(Vec<Listed>, bool)> {
     Ok((listed, truncated))
 }
 
+/// Every process listed, by pid alone: for a reader that must not miss one
+/// whose entry it cannot make out.
+pub(crate) fn pids() -> io::Result<Vec<u32>> {
+    imp::pids()
+}
+
 /// One live process's entry in the process table, by pid: what `ps -p` reads,
 /// for a process of any user, so none of the rest of it is taken as readable.
 /// `None` when the table has no such process or it is a zombie.
@@ -106,6 +112,16 @@ mod imp {
             .filter(|process| process.pid != 0)
             .take(limit)
             .collect())
+    }
+
+    /// Every process in the table, by pid.
+    pub(super) fn pids() -> io::Result<Vec<u32>> {
+        let table = read_table()?;
+        table
+            .chunks_exact(KINFO_PROC_BYTES)
+            .map(|entry| listed(entry).map(|process| process.pid))
+            .map(|pid| pid.ok_or_else(|| io::Error::other("a process entry cannot be read")))
+            .collect()
     }
 
     pub(super) fn table_state(pid: u32) -> io::Result<Option<crate::os::ProcessState>> {
@@ -260,20 +276,22 @@ mod imp {
     /// A `/proc/<pid>/stat` line is well under this.
     const MAX_STAT_BYTES: u64 = 4096;
 
+    /// Every process `/proc` shows this user, by pid.
+    pub(super) fn pids() -> io::Result<Vec<u32>> {
+        let mut pids = Vec::new();
+        for entry in fs::read_dir("/proc")? {
+            let name = entry?.file_name();
+            pids.extend(name.to_str().and_then(|name| name.parse::<u32>().ok()));
+        }
+        Ok(pids)
+    }
+
     pub(super) fn list(limit: usize) -> io::Result<Vec<Listed>> {
         let mut listed = Vec::new();
-        for entry in fs::read_dir("/proc")? {
+        for pid in pids()? {
             if listed.len() >= limit {
                 break;
             }
-            let Ok(entry) = entry else { continue };
-            let Some(pid) = entry
-                .file_name()
-                .to_str()
-                .and_then(|name| name.parse::<u32>().ok())
-            else {
-                continue;
-            };
             // A process that exits while the table is read is not in it.
             if let Some(process) = stat_of(pid) {
                 listed.push(process);
@@ -283,13 +301,14 @@ mod imp {
     }
 
     fn stat_of(pid: u32) -> Option<Listed> {
-        let mut stat = String::new();
+        let mut stat = Vec::new();
         fs::File::open(format!("/proc/{pid}/stat"))
             .ok()?
             .take(MAX_STAT_BYTES)
-            .read_to_string(&mut stat)
+            .read_to_end(&mut stat)
             .ok()?;
-        parse_stat(pid, &stat)
+        // The kernel cuts a name at 15 bytes, which can be inside a character.
+        parse_stat(pid, &String::from_utf8_lossy(&stat))
     }
 
     /// `pid (name) state ppid pgrp session tty_nr tpgid ...`, with the start

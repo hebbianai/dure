@@ -809,7 +809,17 @@ impl ServerState {
                 Err(SessionHostError::TerminalReplay(
                     TerminalReplayError::ViewportCaptureBudgetExceeded { .. },
                 )) => {
-                    let candidate = batch.pop().expect("one capture candidate remains");
+                    let mut candidate = batch.pop().expect("one capture candidate remains");
+                    // Coming back from far up in the history can need every
+                    // row up to where the scroll may land. When that is too
+                    // much to copy, the view stays where it is.
+                    if candidate.projected.discard_pending_scroll() {
+                        if let Some(request) = candidate.projected.capture_request() {
+                            candidate.request = request;
+                            batches.push(vec![candidate]);
+                            continue;
+                        }
+                    }
                     self.deliver_viewport_capture_resource_limit(candidate.client_id);
                     candidate.projection.mark_completed(generation);
                     self.retire_viewport_attachment(

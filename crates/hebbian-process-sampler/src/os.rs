@@ -3,6 +3,7 @@
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) mod listing;
+pub(crate) mod naming;
 
 use crate::ForegroundProcess;
 #[cfg(target_os = "linux")]
@@ -46,6 +47,12 @@ fn classify_process_session_id(result: io::Result<libc::pid_t>) -> io::Result<Op
 #[cfg(target_os = "macos")]
 #[must_use]
 pub fn process_cwd(pid: u32) -> Option<PathBuf> {
+    read_process_cwd(pid).ok().flatten()
+}
+
+/// `process_cwd`, with why the kernel gave none.
+#[cfg(target_os = "macos")]
+fn read_process_cwd(pid: u32) -> std::io::Result<Option<PathBuf>> {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
 
@@ -61,7 +68,7 @@ pub fn process_cwd(pid: u32) -> Option<PathBuf> {
         )
     };
     if result != size {
-        return None;
+        return Err(std::io::Error::last_os_error());
     }
     let bytes = unsafe {
         std::slice::from_raw_parts(
@@ -69,8 +76,8 @@ pub fn process_cwd(pid: u32) -> Option<PathBuf> {
             libc::MAXPATHLEN as usize,
         )
     };
-    let end = bytes.iter().position(|byte| *byte == 0)?;
-    (end > 0).then(|| PathBuf::from(OsStr::from_bytes(&bytes[..end])))
+    let end = bytes.iter().position(|byte| *byte == 0).unwrap_or(0);
+    Ok((end > 0).then(|| PathBuf::from(OsStr::from_bytes(&bytes[..end]))))
 }
 
 #[cfg(target_os = "linux")]

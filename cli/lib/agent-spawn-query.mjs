@@ -1,4 +1,3 @@
-import { STARTUP_GATES } from "./run-startup-gate.mjs";
 import { isProviderModelSelection, isProviderEffortSelection } from "./contracts/provider-launch-selection.mjs";
 import { backendSourceSummary } from "./backend-source.mjs";
 import { createHash } from "node:crypto";
@@ -688,7 +687,8 @@ function validStageEvidence(value) {
 function validStartupGate(value) {
   return (
     exactKeys(value, ["kind", "launch_prompt_carried"]) &&
-    STARTUP_GATES.includes(value.kind) &&
+    // A gate a newer backend knows must not cost the whole receipt.
+    isDureDomainIdV1(value.kind) &&
     typeof value.launch_prompt_carried === "boolean"
   );
 }

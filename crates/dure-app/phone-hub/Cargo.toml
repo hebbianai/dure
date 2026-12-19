@@ -2,8 +2,8 @@
 name = "dure-phone-hub"
 version = "0.1.0"
 edition = "2024"
-# As dure-provider-transcript, whose transcript pages a phone reads.
-rust-version = "1.87"
+# As russh, the SSH client it reaches remote boxes with (`own_boxes.rs`).
+rust-version = "1.89"
 license = "Apache-2.0"
 publish = false
 description = "The hub a paired phone reaches a computer's agents through, for whichever process hosts it"
@@ -30,6 +30,9 @@ hebbian-bounded-process = { path = "../../hebbian-bounded-process" }
 hmux-client = { path = "../../../hmux/crates/hmux-client", default-features = false, features = ["local-runtime", "terminal-state-stream"] }
 hmux-runtime-contract = { path = "../../../hmux/crates/hmux-runtime-contract" }
 hmux-session-protocol = { path = "../../../hmux/crates/hmux-session-protocol" }
+# Remote boxes while no screen is attached (`own_boxes.rs`). Without RSA, whose
+# crate has an advisory without a fix.
+hmux-ssh-transport = { path = "../../../hmux/crates/hmux-ssh-transport", default-features = false }
 # The open-file limit its hosts raise when they start (`open_files.rs`).
 libc = "0.2"
 # The hub's identity. The `ring` backend, as the Hmux workspace picks for

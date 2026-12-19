@@ -702,6 +702,9 @@ fn tool_inputs_and_reasoning_never_cross() {
                     summary: Some(SECRET.to_string()),
                     whole: true,
                     allow_scope: None,
+                    files: Vec::new(),
+                    more_files: 0,
+                    whole_with_files: false,
                 },
             },
             AgentChatPending {
@@ -1020,7 +1023,8 @@ fn a_message_the_agent_has_not_taken_up_crosses_as_held() {
 /// A compaction crosses as its own row, as the desktop chat draws it. It and
 /// the person's messages name their prompt, so the phone draws a typed
 /// `/compact` as that row across every page it holds. Evidence that does not
-/// read as a summary stays on the desktop.
+/// read as a summary, or of a kind the phone has no row for, stays on the
+/// desktop.
 #[test]
 fn a_compaction_crosses_as_its_summary_row_naming_its_prompt() {
     let summary = |value: Value| {
@@ -1042,6 +1046,12 @@ fn a_compaction_crosses_as_its_summary_row_naming_its_prompt() {
             row(10, summary(json!({"markdown": "Summary", "hook": true}))),
             row(11, summary(json!({"markdown": "Summary", "command": null}))),
             of_prompt(12, "steer-d", said("assistant", "Compacted.")),
+            row(
+                13,
+                json!({"type": "provider_evidence", "namespace": "provider.codex",
+                    "kind": "hooks_skipped", "value": {"count": 1, "hooks": [
+                        {"event": "Stop", "source": "project", "reason": "new"}]}}),
+            ),
         ])),
         "agent-1",
         None,
@@ -1673,6 +1683,7 @@ fn a_permission_is_allowed_only_as_the_phone_showed_it() {
             scope: "turn".to_string(),
             partial: false,
             rule: None,
+            files: false,
         }),
     ] {
         let refused = allow(shown);
@@ -1700,6 +1711,7 @@ fn a_permission_is_allowed_only_as_the_phone_showed_it() {
         scope: "once".to_string(),
         partial: false,
         rule: None,
+        files: false,
     }));
     assert_eq!(allowed.state, AgentChatActionState::Done, "{allowed:?}");
     assert_eq!(

@@ -72,7 +72,7 @@ When a start takes out something you set, Dure keeps the replaced file beside th
 
 If the files can't be written, or an old one can't be kept, for example because Dure may not write in the account's folder, an account that already has them starts with its files as they are, and [the backend's log](/en/troubleshooting#backend-log) notes it. The account doesn't start, and Dure says why, if it would then allow more without asking than `~/.codex` or `~/.claude` does. A new account that still lacks one of the files doesn't start either.
 
-On an SSH Host without a Dure backend, the files are still replaced without a copy.
+On an SSH Host without a Dure backend, what you change in an account doesn't stay: each file is replaced as a whole by the one in `~/.codex` or `~/.claude` on that Host. Dure keeps a replaced file that had something of yours in it there as well. With a backend on the Host, accounts work as described above.
 
 ## Read usage and limits
 

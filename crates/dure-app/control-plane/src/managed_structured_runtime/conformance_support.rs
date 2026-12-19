@@ -271,7 +271,7 @@ pub(super) async fn fixture(
             } else {
                 "fixture-initial"
             },
-            ManagedProviderExecutable::new(provider, Some(executable)),
+            ManagedProviderExecutable::new(provider, executable),
             env_path("DURE_QA_CONTROL_PLANE_BIN"),
             env_path("DURE_QA_HMUX_RUNTIME"),
             root.join("discovery"),

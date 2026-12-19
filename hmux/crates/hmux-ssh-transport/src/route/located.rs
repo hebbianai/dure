@@ -17,8 +17,9 @@
 //! - asks [`OpenSsh::untrusted_jump_host`] before it dials, so a hop `ssh`
 //!   would refuse is named. The endpoint's pins hold without that;
 //! - takes a key a person accepted in Dure out of its file once their own
-//!   files hold one for the name ([`super::superseded_in_dure`]), if it trusts
-//!   that file. Left there, the key would count again once theirs goes.
+//!   files hold one for the name ([`super::AcceptedKeys::retire_superseded`]),
+//!   if it trusts that file. Left there, the key would count again once theirs
+//!   goes.
 
 use super::trusted::{keys_of_one_machine, trusted_keys};
 use super::{Destination, HostKey, KnownHost, OpenSsh, SavedHost, Untrusted, trusted_fingerprints};

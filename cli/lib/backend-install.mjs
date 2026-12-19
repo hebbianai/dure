@@ -14,10 +14,13 @@ import {
   hostLingering,
   hostReadiness,
   hostReadinessScript,
+  hostReleaseCleanup,
   hostRollbackScript,
   hostSteps,
   installSpace,
   installedBuild,
+  olderBackendCommand,
+  olderBackendState,
   parseHostFacts,
   stepOutput,
   stepRefusal,
@@ -31,6 +34,7 @@ import {
 } from "./backend-profile-add.mjs";
 import { describeSshFailure } from "./backend-ssh-dial.mjs";
 import { SSH_STDIN_SHELL } from "./backend-transport.mjs";
+import { releaseCleanupLines } from "./backend-releases-command.mjs";
 import { debDataArchive, debInstalledSizeFromHead, debInstalledSizeKiB } from "./deb-archive.mjs";
 import { LINGERING_FIX_COMMAND } from "./host-lingering.mjs";
 import {
@@ -64,9 +68,11 @@ import {
 // 4. Install it the way a source install does (`dure install --global`, then
 //    `dure backend activate`), keeping the global commands it replaces. If
 //    that fails, or the backend now running is not this build, put them back.
-// 5. Pin the profile; only then set the host up to start the backend when it
-//    boots, prefetch the Claude chat runtime and ask the host's `dure doctor`
-//    what is not ready yet, which cannot fail the install.
+// 5. Pin the profile; only then have the host move its approved integrations to
+//    this release and remove the releases nothing uses any more, set it up to
+//    start the backend when it boots, fetch the new Claude chat runtime if an
+//    earlier one is there (otherwise the first Claude chat does) and ask its
+//    `dure doctor` what is not ready yet. None of it can fail the install.
 //
 // One computer at a time: the host holds a lock while it installs. A release
 // older than the one installed or running there is refused.
@@ -81,6 +87,8 @@ const API_VERSION = "dure.backend-install/v1";
 const FACTS_DEADLINE_MS = 60_000;
 const INSTALL_DEADLINE_MS = 30 * 60_000;
 const ROLLBACK_DEADLINE_MS = 60_000;
+// Above the 15 s the command itself takes at most.
+const OLDER_BACKEND_DEADLINE_MS = 20_000;
 const READINESS_DEADLINE_MS = 20 * 60_000;
 const MAX_FACTS_BYTES = 16 * 1024;
 const MAX_OUTPUT_BYTES = 1024 * 1024;
@@ -122,8 +130,8 @@ const SOURCE_BUILD_REFUSALS = new Set([
 ]);
 
 class BackendInstallError extends Error {
-  constructor(code, { detail, cause } = {}) {
-    const stated = detail === undefined ? MESSAGES[code] : `${MESSAGES[code]}: ${detail}`;
+  constructor(code, { detail, message = MESSAGES[code], cause } = {}) {
+    const stated = detail === undefined ? message : `${message}: ${detail}`;
     super(
       SOURCE_BUILD_REFUSALS.has(code) ? `${stated}. ${SOURCE_BUILD_FALLBACK}` : stated,
       { cause },
@@ -321,6 +329,8 @@ async function withReleaseFormat(arch, version, attempt) {
   }
 }
 
+const RESTORED = "The host's previous Dure commands were restored.";
+
 /** Put back the global commands install `token` replaced; says what
  * happened. A connection refused before it dialled, as when the app stopped
  * trusting the host's key meanwhile, restores nothing and says why. */
@@ -332,18 +342,36 @@ async function rollBack(run, token) {
     return `Restoring the host's previous Dure commands was not tried (${error?.code ?? "unavailable"}); run dure backend activate there.`;
   }
   const said = exchange?.kind === "success" ? exchange.stdout.toString("utf8") : "";
-  if (said.includes("restored")) return "The host's previous Dure commands were restored.";
+  if (said.includes("restored")) return RESTORED;
   if (said.includes("superseded")) {
     return "Another install there has replaced them since, so they were left as it put them.";
   }
   return "Restoring the host's previous Dure commands failed; run dure backend activate there.";
 }
 
+/** What kept the activation from finishing, when that was an older backend on
+ * `server`, with the command that shows it there; null for any other failure. */
+async function olderBackendInTheWay(run, steps, { server, action }) {
+  const command = olderBackendCommand(steps);
+  if (command === null) return null;
+  let exchange;
+  try {
+    exchange = await runScript(run, `${command} --json </dev/null 2>/dev/null\n`, OLDER_BACKEND_DEADLINE_MS);
+  } catch {
+    return null;
+  }
+  const state = exchange?.kind === "success" ? olderBackendState(exchange.stdout) : null;
+  if (state === null) return null;
+  const hung = state === "hung";
+  return `An older Dure backend on ${server} is still running${hung ? " and doesn't answer" : ""}, ` +
+    `so the ${action} didn't finish. To see it${hung ? " and end it" : ""}, run this on ${server}:\n  ${command}`;
+}
+
 /** Stream the `data` byte range of `file` to the host and install the
  * payload at its tar entry `root` as run `token`, or put back what was there
  * and fail. The file is opened only once the connection reads it, so one
  * refused before it dials opens nothing. */
-async function installOnHost(run, file, data, token, { root, allowDowngrade }) {
+async function installOnHost(run, file, data, token, { root, allowDowngrade, ...named }) {
   const archive = Readable.from(
     (async function* () {
       yield* createReadStream(file, { start: data.offset, end: data.offset + data.size - 1 });
@@ -368,8 +396,11 @@ async function installOnHost(run, file, data, token, { root, allowDowngrade }) {
     if (refused) fail(refused);
     const output = stepOutput(steps, last);
     const failure = output ? `${last} step: ${output}` : `${last} step exited with ${exchange.code}`;
-    const restored = stepRollsBack(last) ? ` ${await rollBack(run, token)}` : "";
-    fail("backend_install_host_failed", { detail: `${failure}${restored}` });
+    if (!stepRollsBack(last)) fail("backend_install_host_failed", { detail: failure });
+    const undone = await rollBack(run, token);
+    const older = last === "activate" ? await olderBackendInTheWay(run, steps, named) : null;
+    if (older === null) fail("backend_install_host_failed", { detail: `${failure} ${undone}` });
+    fail("backend_install_host_failed", { message: undone === RESTORED ? older : `${older}\n${undone}` });
   }
   const build = installedBuild(steps);
   if (build === null) {
@@ -385,32 +416,36 @@ async function installOnHost(run, file, data, token, { root, allowDowngrade }) {
   return build;
 }
 
-/** What the host still misses. A connection that ends here, or is refused
- * before it dials, leaves the install in place, so it is reported as an
- * unfinished check. */
-async function readHostReadiness(run, token) {
+/** What the host removed and still misses. A connection that ends here, or is
+ * refused before it dials, leaves the install in place, so it is reported as
+ * an unfinished check. */
+async function finishOnHost(run, token) {
+  const unfinished = (incomplete) => ({ checked: false, missing: [], incomplete });
   let exchange;
   try {
     exchange = await runScript(run, hostReadinessScript(token), READINESS_DEADLINE_MS);
   } catch (error) {
-    return { checked: false, missing: [], incomplete: error?.code ?? "unavailable" };
+    return { cleanup: null, readiness: unfinished(error?.code ?? "unavailable") };
   }
-  const missing =
-    exchange?.kind === "success" ? hostReadiness(hostSteps(exchange.stdout).steps) : null;
-  return missing === null
-    ? { checked: false, missing: [], incomplete: exchange?.kind ?? "unavailable" }
-    : { checked: true, missing };
+  const { steps } = hostSteps(exchange?.stdout ?? Buffer.alloc(0));
+  const missing = exchange?.kind === "success" ? hostReadiness(steps) : null;
+  return {
+    cleanup: hostReleaseCleanup(steps),
+    readiness:
+      missing === null ? unfinished(exchange?.kind ?? "unavailable") : { checked: true, missing },
+  };
 }
 
 /**
  * Read an opened host, download and verify this CLI's release for it, then
  * let `stream` put it on the host (`stream(install)` runs `install()`, which
  * streams the package and activates it). Refusals all come before the
- * download, or before a byte reaches the host.
+ * download, or before a byte reaches the host. A failure names the `server`
+ * and the `action` the person asked for.
  */
 async function installRelease(
   host,
-  { packageVersion, allowDowngrade, downgradeFlag, fetchImpl, publicKey, temporaryRoot, onProgress },
+  { packageVersion, allowDowngrade, downgradeFlag, fetchImpl, publicKey, temporaryRoot, onProgress, server, action },
   stream = (install) => install(),
 ) {
   const assessed = assessHost(await readHostFacts(host.run), {
@@ -444,7 +479,9 @@ async function installRelease(
     // backup only.
     const token = randomBytes(16).toString("hex");
     const build = await stream(() =>
-      installOnHost(host.run, asset.file, contents.data, token, { root: format.root, allowDowngrade }),
+      installOnHost(host.run, asset.file, contents.data, token, {
+        root: format.root, allowDowngrade, server, action,
+      }),
     );
     return { assessed, asset, build, token };
   } finally {
@@ -452,11 +489,13 @@ async function installRelease(
   }
 }
 
-/** Pin the backend now running, then ask what the host still misses. */
+/** Pin the backend now running, then have the host remove the releases it no
+ * longer uses and say what it still misses. */
 async function reportInstall(kind, host, { assessed, asset, build, token }, { packageVersion, onProgress }) {
   onProgress({ stage: "connect" });
   const added = await host.pin();
   onProgress({ stage: "check" });
+  const { cleanup, readiness } = await finishOnHost(host.run, token);
   return {
     schemaVersion: 1,
     apiVersion: API_VERSION,
@@ -466,7 +505,8 @@ async function reportInstall(kind, host, { assessed, asset, build, token }, { pa
     release: { version: packageVersion, package: asset.name, sha256: asset.sha256 },
     previousRelease: assessed.runningVersion ?? assessed.installedVersion,
     cli: { buildId: build.buildId },
-    readiness: await readHostReadiness(host.run, token),
+    cleanup,
+    readiness,
     replaced: added.replaced,
     profile: added.profile,
   };
@@ -497,7 +537,9 @@ function releaseOptions({
 export function installSshBackend(request, given) {
   const [options, hostDependencies] = releaseOptions(given);
   return withRegisteredSshHost(request, hostDependencies, async (host) =>
-    reportInstall("dure.backend.install", host, await installRelease(host, options), options),
+    reportInstall("dure.backend.install", host, await installRelease(host, {
+      ...options, server: request.hostId, action: "install",
+    }), options),
   );
 }
 
@@ -585,7 +627,10 @@ export function updateSshBackend(request, given) {
     downgradeFlag: null,
   });
   return withPinnedProfileHost(request, hostDependencies, async (host) => {
-    const installed = await installRelease(host, options, async (install) => {
+    const { alias, host: address } = host.profile.transport;
+    const installed = await installRelease(host, {
+      ...options, server: alias ?? address, action: "update",
+    }, async (install) => {
       try {
         return await install();
       } catch (error) {
@@ -646,6 +691,7 @@ export function formatBackendInstallReport(report) {
     `${report.replaced ? "Refreshed" : "Added"} backend profile ${id}`,
     ...hostLinkLines(report),
     `  backend: ${expected.backendId}@${expected.generation}`,
+    ...(report.cleanup === null ? [] : releaseCleanupLines(report.cleanup, { there: true })),
     ...readinessLines(report.readiness, host, update ? "update" : "install"),
     `Use it with --backend ${id}, for example: dure runs list --backend ${id}`,
     providerSignInNext(id),

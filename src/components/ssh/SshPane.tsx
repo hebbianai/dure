@@ -56,6 +56,7 @@ import {
 } from "@/lib/agents/resourceLifecycle";
 import {
   forgetSshHostBackendProfile,
+  messagesStoppedWithHost,
   planSshHostRemoval,
   sshHostHasBackendProfile,
   sshHostRemovalSessionCount,
@@ -190,13 +191,22 @@ export function SshPane() {
   const [confirmingRemoveHost, setConfirmingRemoveHost] =
     useState<SshHostRemovalPlan | null>(null);
   const [removingHost, setRemovingHost] = useState(false);
-  /** The armed Host, once its backend profile, which goes with it, is known. */
-  const [removalHasBackend, setRemovalHasBackend] = useState<string | null>(null);
+  /** The Host asked about, once it is known to have a backend; and the other
+   * Hosts that messages from there stop for too, if they stop. */
+  const [removalBackend, setRemovalBackend] = useState<{
+    readonly hostId: string;
+    readonly messagesStopFor?: readonly string[];
+  } | null>(null);
   const armRemoval = (hostId: string) => {
     setConfirmingRemoveHost(planSshHostRemoval(hostId));
-    setRemovalHasBackend(null);
-    void sshHostHasBackendProfile(hostId).then((has) => {
-      if (has) setRemovalHasBackend(hostId);
+    setRemovalBackend(null);
+    void sshHostHasBackendProfile(hostId).then(async (has) => {
+      if (!has) return;
+      setRemovalBackend({ hostId });
+      const messagesStopFor = await messagesStoppedWithHost(hostId);
+      setRemovalBackend((shown) =>
+        shown?.hostId === hostId ? { hostId, messagesStopFor } : shown,
+      );
     });
   };
   const [scan, setScan] = useState<SshConfigScan | null>(null);
@@ -408,7 +418,8 @@ export function SshPane() {
             const sessionCount = sshHostRemovalSessionCount(plan);
             const cleansUp =
               plan.projectIds.length + plan.agents.length + sessionCount > 0;
-            const keepsBackend = removalHasBackend === plan.hostId;
+            const keepsBackend = removalBackend?.hostId === plan.hostId;
+            const stopFor = keepsBackend && removalBackend.messagesStopFor;
             return (
               <InlineConfirmRow
                 key={h.id}
@@ -426,6 +437,13 @@ export function SshPane() {
                   // Its backend stays, said next. This computer's profile
                   // for it goes with the Host.
                   ...(keepsBackend ? [t("ssh.removeHost.keepsBackend")] : []),
+                  ...(stopFor
+                    ? [
+                        stopFor.length > 0
+                          ? t("ssh.removeHost.messagesStopAlso", { hosts: stopFor.join(", ") })
+                          : t("ssh.removeHost.messagesStop"),
+                      ]
+                    : []),
                   ...(cleansUp
                     ? [
                         t("ssh.removeHost.cleanupSummary", {

@@ -68,6 +68,7 @@ mod kept_file;
 mod kept_layout;
 mod live_states;
 mod local_box;
+mod mutes;
 pub(crate) mod notices;
 mod reads;
 mod recorded_conversations;
@@ -87,31 +88,31 @@ use crate::team::{self, TeamHome, TeamHost};
 use crate::{BackendDispatchError, HmuxToolchainIdentity, ServiceState};
 use alerts::AlertOwner;
 use dure_agent_transcripts::TranscriptLocations;
-use dure_app::AgentIdV1;
 use dure_hub_protocol::push::PushId;
 use dure_phone_hub::agent_chat::BackendAgentChats;
 use dure_phone_hub::agent_read::AgentReads;
 use dure_phone_hub::alerts::{AgentFacts, Alert, AlertRules, Producer, Raised};
 use dure_phone_hub::conversation::LocalConversations;
-use dure_phone_hub::devices::DeviceRegistry;
+use dure_phone_hub::devices::{DeviceRegistry, REMOVAL_UNSAVED};
 use dure_phone_hub::host::{
     AgentRecovery, ChatAgents, LocalBox, THIS_BOX_ID, UnplacedAgents, this_box_label,
 };
 use dure_phone_hub::layout::LayoutState;
+use dure_phone_hub::own_boxes::{KnownBoxes, OwnReach, PersonsSsh};
 use dure_phone_hub::pairing_codes::{self, PairingCodes, Whom};
 use dure_phone_hub::push::{PushEvent, PushService};
 use dure_phone_hub::relay_dial::{self, RelayLink, RelayStatus};
 use dure_phone_hub::roundtrip::ROUND_TRIP_DEADLINE;
 use dure_phone_hub::screen_link::chats::ChatsByProfile;
 use dure_phone_hub::screen_link::hub::HubLink;
-use dure_phone_hub::screen_link::remote_boxes::ScreenBoxes;
+use dure_phone_hub::screen_link::remote_boxes::{HubBoxes, ScreenBoxes};
 use dure_phone_hub::server::{GatewayProcess, HubServices, LocalSessions};
 use dure_phone_hub::session_file::{LocalPastes, PasteBudget};
 use dure_phone_hub::untold::Untold;
 use dure_phone_hub::watched_rows::{self, WatchedRows};
 pub(crate) use home::HostLock;
 use home::{Adoption, HomeOwner, HomeState, HostedIdentity, HubHome};
-use kept_boxes::KeptBoxes;
+use kept_boxes::{BoxesOfPhones, KeptBoxes};
 use kept_file::Switch;
 use kept_layout::KeptLayout;
 pub(crate) use live_states::LiveStates;
@@ -160,13 +161,18 @@ pub(crate) const CAPABILITY: &str = "phone_hub.v1";
 ///   catalog in the last day. No request needs it.
 /// - `host_off.v1`: a full Host's own hub can be turned off, which gives up all
 ///   its phones, and the status names those that have not heard so (#2247).
-pub(crate) const FEATURES: [&str; 7] = [
+/// - `held_mutes.v1`: it goes by the mutes this backend holds for the agents it
+///   runs (`agent_mute.v1`, #2247), and a phone changes one through it with no
+///   screen. A computer pairs a phone with a full Host only where its hub does:
+///   otherwise an agent the person muted would alert from there.
+pub(crate) const FEATURES: [&str; 8] = [
     "host.v1",
     "screen.v1",
     "alerts.v1",
     "one_time_codes.v1",
     "host_hub.v1",
     "host_off.v1",
+    "held_mutes.v1",
     live_states::FEATURE,
 ];
 
@@ -220,8 +226,8 @@ const TEAM_LINK_SET: &str = "phone_hub.team_link";
 /// A maintainer offers this computer the switch for an internal trial, takes
 /// the offer back, or asks how it stands.
 const TEAM_TRIAL: &str = "phone_hub.team_trial";
-/// A computer tells a full Host's own hub the person's alert rules and the
-/// agents they muted, which no screen tells it (#2247).
+/// A computer tells a full Host's own hub the person's alert rules, which no
+/// screen tells it (#2247).
 const ALERT_RULES: &str = "phone_hub.alert_rules";
 
 /// Refused: a full Host's own hub where an app's home is, or in a Dure home
@@ -236,9 +242,6 @@ const CODES_ONLY: &str = "phone_hub_pairs_by_code";
 const PHONES_UNKNOWN: &str = "phone_hub_phones_unknown";
 /// Refused: alert choices told to a hub that its screen tells them.
 const CHOICES_FROM_SCREEN: &str = "phone_hub_choices_from_screen";
-
-/// The most muted agents one request names.
-const MOST_MUTED: usize = 4_096;
 
 /// The operations this service answers.
 pub(crate) const OPERATIONS: [&str; 20] = [
@@ -300,6 +303,8 @@ pub(crate) struct PhoneHubService {
     hmux: HmuxToolchainIdentity,
     /// Where this user's agents keep their transcripts.
     transcripts: TranscriptLocations,
+    /// This person's SSH files.
+    ssh: PersonsSsh,
     push: Arc<PushService>,
     /// How long one request of a phone to a chat agent may take.
     pub(crate) chat_deadline: Duration,
@@ -342,14 +347,19 @@ struct Alerting {
     rows: Arc<WatchedRows>,
     /// The phones the push service has not taken yet.
     registrations: Arc<Registrations>,
+    /// The service that holds the mutes of the agents it runs.
+    backend: Weak<ServiceState>,
 }
 
 impl Alerting {
-    /// Whether the person muted the agent `agent_id`, listed under `key`: by
-    /// its seat in the screen's sidebar, or as a computer told a full Host's
-    /// own hub, which no screen attaches to.
+    /// Whether the person muted the agent `agent_id`, listed under `key`: as
+    /// this backend holds it, where anybody set it here. Otherwise, as for an
+    /// agent of another backend, by its seat in the screen's sidebar.
     fn muted(&self, key: &str, agent_id: &str) -> bool {
-        watch::muted(&self.layout.get(), key, agent_id) || self.owner.told_muted(agent_id)
+        self.backend
+            .upgrade()
+            .and_then(|backend| backend.agent_mutes.held(agent_id))
+            .unwrap_or_else(|| watch::muted(&self.layout.get(), key, agent_id))
     }
 }
 
@@ -380,6 +390,10 @@ struct Hosting {
     kept: Arc<KeptLayout>,
     /// How its remote servers are reached, while a phone may use it.
     boxes: Arc<KeptBoxes>,
+    /// What it signs in to them with, and whom it trusts, while no app is open.
+    ssh: PersonsSsh,
+    /// What it has under way with them.
+    reach: Arc<OwnReach>,
     /// The one way an alert leaves this backend.
     alerts: Arc<AlertOwner>,
     /// What the hub's readers read of each agent, in memory only.
@@ -417,6 +431,9 @@ impl Hosting {
     /// Remove the phones `whom` names, with the codes drawn for them. Each is cut
     /// off at once, and the link stays for it to come back and hear so
     /// ([`LAST_WORDS`]). Whether there was anything to remove.
+    ///
+    /// Fails with [`REMOVAL_UNSAVED`] when all that is done and the list could
+    /// not be saved.
     fn remove_phones(&mut self, whom: Whom<'_>) -> Result<bool, BackendDispatchError> {
         let registry = &hosted(self)?.registry;
         let revoked = self
@@ -430,12 +447,19 @@ impl Hosting {
         for phone in &revoked.phones {
             self.link.disconnect_device(&phone.device_id);
         }
+        if matches!(hosted(self)?.registry.recorded(), Ok(Some(list)) if list.devices.is_empty()) {
+            // Also a phone that came and went between two looks.
+            self.reach.leave();
+        }
         // Whatever it was turned on for has come and gone, or is not wanted.
         if revoked.any() || matches!(whom, Whom::Everyone) {
             self.wanted_until = None;
         }
         if revoked.any() && self.link.status().running {
             self.last_words_until = Some(Instant::now() + LAST_WORDS);
+        }
+        if !hosted(self)?.registry.is_saved() {
+            return Err(BackendDispatchError::from(REMOVAL_UNSAVED));
         }
         Ok(revoked.any())
     }
@@ -460,12 +484,17 @@ impl Hosting {
                 if !kept_file::is_own_folder(&home.directory()).unwrap_or(false) {
                     return;
                 }
-                DeviceRegistry::new(&home.directory()).recorded()
+                home.devices.recorded()
             }
             HomeState::Hosted(identity) => identity.registry.recorded(),
         };
         if let Ok(Some(list)) = list {
+            let had_one = !self.no_phone;
             self.no_phone = list.devices.is_empty();
+            if had_one && self.no_phone {
+                // The person just turned it off, also where a code is still live.
+                self.reach.leave();
+            }
         }
         // Nothing is written into a home that can't be read.
         if matches!(self.state, HomeState::Broken(_)) || home.notes_no_phone() == self.no_phone {
@@ -597,9 +626,10 @@ impl Hosting {
     }
 
     /// Stop the relay link and wait for it. The threads that serve phones may
-    /// be waiting for the screen, so their questions are answered first.
+    /// be waiting for the screen or for a server, so that is ended first.
     async fn stop_link(&self) {
         let _held = self.screen.link.hold();
+        let _ended = self.reach.hold();
         stop_link(&self.link).await;
     }
 
@@ -619,6 +649,16 @@ impl Hosting {
         .await;
     }
 
+    /// The remote servers this hub reaches itself, for the phones it has.
+    fn boxes_of_phones(&self) -> Arc<dyn KnownBoxes> {
+        let phones = match &self.state {
+            HomeState::Hosted(identity) => Some(Arc::clone(&identity.registry)),
+            HomeState::Absent | HomeState::Broken(_) => None,
+        };
+        let boxes = Arc::clone(&self.boxes);
+        Arc::new(BoxesOfPhones { boxes, phones })
+    }
+
     /// This box's sessions as a phone lists them, counted by `local`, with
     /// what `recovery` does for its agents.
     fn local_sessions(
@@ -634,7 +674,12 @@ impl Hosting {
             layout: self.kept.layout(),
             chats,
             local,
-            remotes: Arc::new(ScreenBoxes::new(Arc::clone(&self.screen.link)).on(this_box_label())),
+            remotes: Arc::new(HubBoxes::new(
+                ScreenBoxes::new(Arc::clone(&self.screen.link)).on(this_box_label()),
+                self.boxes_of_phones(),
+                self.ssh.clone(),
+                Arc::clone(&self.reach),
+            )),
             unplaced,
             rows: Some(Arc::clone(&self.rows)),
             live_states: true,
@@ -660,6 +705,7 @@ impl PhoneHubService {
             team: TeamHome::in_dure_home(dure_home),
             hmux,
             transcripts,
+            ssh: persons_ssh(dure_home),
             push: Arc::new(push),
             chat_deadline: ROUND_TRIP_DEADLINE,
             runtime_root,
@@ -713,6 +759,7 @@ impl PhoneHubService {
                 screen: Arc::clone(&hosting.screen.link),
                 rows: Arc::clone(&hosting.rows),
                 registrations: Arc::clone(&hosting.registrations),
+                backend: Weak::clone(&hosting.backend),
             }),
             _ => None,
         });
@@ -1062,21 +1109,10 @@ impl PhoneHubService {
                 if !hosting.is_host() {
                     return Err(BackendDispatchError::from(CHOICES_FROM_SCREEN));
                 }
-                if request.muted.len() > MOST_MUTED
-                    || request
-                        .muted
-                        .iter()
-                        .any(|agent_id| AgentIdV1::new(agent_id).is_err())
-                {
-                    return Err(BackendDispatchError::from("phone_hub_request_invalid"));
-                }
-                hosting.alerts.follow_choices(
-                    AlertRules {
-                        managed_agent_done: request.managed_agent_done,
-                        agent_messages: request.agent_messages,
-                    },
-                    request.muted.into_iter().collect(),
-                );
+                hosting.alerts.follow_choices(AlertRules {
+                    managed_agent_done: request.managed_agent_done,
+                    agent_messages: request.agent_messages,
+                });
                 Ok(json!({ "schemaVersion": 1 }))
             }
             REVOKE => {
@@ -1216,7 +1252,8 @@ impl PhoneHubService {
     }
 
     /// Host for `backend` unless another process holds the host lock: open
-    /// the home and restore what it records. Whether it hosts now.
+    /// the home and restore what it records. Whether it hosts now. It doesn't
+    /// while the person's mutes can't be read: it would alert about them all.
     async fn try_host(&self, backend: &Weak<ServiceState>) -> Result<bool, String> {
         let Some(lock) = self
             .home
@@ -1225,6 +1262,10 @@ impl PhoneHubService {
         else {
             return Ok(false);
         };
+        if let Some(backend) = backend.upgrade() {
+            let recalled = backend.agent_mutes.recall().await;
+            recalled.map_err(|error| format!("the muted agents can't be read: {error}"))?;
+        }
         self.begin(lock, Weak::clone(backend)).await;
         Ok(true)
     }
@@ -1284,6 +1325,8 @@ impl PhoneHubService {
             screen,
             kept,
             boxes,
+            ssh: self.ssh.clone(),
+            reach: Arc::default(),
             alerts,
             rows,
             registrations: Arc::default(),
@@ -1463,6 +1506,8 @@ impl PhoneHubService {
         let inbox = Arc::clone(&own_chats);
         // This backend keeps its agents' read marks: the hub raises them.
         let reads = Arc::clone(&own_chats);
+        // And holds their mutes.
+        let mutes = Arc::clone(&own_chats);
         let chats = Arc::new(ChatsByProfile::new(
             Arc::clone(&own_chats),
             Arc::clone(&screen.link),
@@ -1497,6 +1542,7 @@ impl PhoneHubService {
             Arc::clone(&hosting.pastes),
         )
         .marking_reads(reads)
+        .holding_mutes(mutes)
         .serving_conversations(Arc::new(NudgedConversations {
             sink: LocalConversations::new(local, self.transcripts.clone())
                 .reading_attachments_in(self.attachments.clone())
@@ -1545,6 +1591,7 @@ impl PhoneHubService {
         };
         self.hold_alerting(None);
         hosting.screen.close();
+        hosting.reach.close();
         stop_link(&hosting.link).await;
         hosting.stop_team_link().await;
         hosting.team.close().await;
@@ -1584,6 +1631,12 @@ impl PhoneHubService {
         backend: Weak<ServiceState>,
     ) -> Arc<dyn dure_phone_hub::host::UnplacedAgents> {
         Arc::new(chats::BackendChats::new(backend))
+    }
+
+    /// Whether an alert about the agent would be kept quiet.
+    #[cfg(test)]
+    pub(crate) fn keeps_quiet(&self, key: &str, agent_id: &str) -> bool {
+        self.alerting().expect("the hub hosts").muted(key, agent_id)
     }
 
     /// What the hub's own pace does for a phone a test put on the list itself.
@@ -1718,6 +1771,16 @@ fn hosted(hosting: &Hosting) -> Result<&HostedIdentity, BackendDispatchError> {
     }
 }
 
+/// The SSH files this hub reaches remote servers with while no app is open. A
+/// test has none, and no client to read the person's own with.
+fn persons_ssh(dure_home: &Path) -> PersonsSsh {
+    match user_home().filter(|_| !cfg!(test)) {
+        Some(home) => PersonsSsh::of("ssh", home, dure_home),
+        // Without a home there is no knowing whom the person trusts or refuses.
+        None => PersonsSsh::of(dure_home.join("no-ssh"), dure_home.to_path_buf(), dure_home),
+    }
+}
+
 fn user_home() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .filter(|home| !home.is_empty())
@@ -1791,16 +1854,13 @@ struct StartOverRequest {
     host: bool,
 }
 
-/// The person's alert rules and the agents they muted, as a computer tells a
-/// full Host's own hub (#2247).
+/// The person's alert rules, as a computer tells a full Host's own hub (#2247).
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AlertRulesRequest {
     schema_version: u16,
     managed_agent_done: bool,
     agent_messages: bool,
-    /// By agent id.
-    muted: Vec<String>,
 }
 
 #[derive(Deserialize)]

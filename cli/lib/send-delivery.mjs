@@ -13,7 +13,7 @@ import { AGENT_SPAWN_SEND_DELIVERIES, AGENT_SPAWN_SEND_DELIVERY_CAPABILITY } fro
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { BACKEND_UPDATE_GUIDE, backendReleaseCurrency, observeBackendRelease } from "./backend-release.mjs";
-import { ORCHESTRATION_INTEGRATION_PROVIDERS } from "./orchestration-integration.mjs";
+import { ORCHESTRATION_INTEGRATION_PROVIDERS } from "./orchestration-integration-target.mjs";
 import { LAUNCH_ORCHESTRATION_PROVIDERS } from "./orchestration-launch-integration.mjs";
 import { listRunRecords, sessionAgentIds } from "./run-agent-selection.mjs";
 import { hasNoSendBackend, requireSendBackend } from "./send-backend-refusal.mjs";

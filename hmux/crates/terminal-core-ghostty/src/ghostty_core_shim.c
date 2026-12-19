@@ -888,7 +888,7 @@ static int hmux_project_grid_row(void *userdata,
         &reference, codepoints,
         sizeof(codepoint_stack) / sizeof(codepoint_stack[0]), &codepoint_len);
     if (result == GHOSTTY_OUT_OF_SPACE) {
-      if (codepoint_len > 1024 || codepoint_len > SIZE_MAX / sizeof(uint32_t)) {
+      if (codepoint_len > SIZE_MAX / sizeof(uint32_t)) {
         return HMUX_GHOSTTY_SHIM_ERROR;
       }
       codepoint_heap = malloc(codepoint_len * sizeof(uint32_t));
@@ -964,11 +964,8 @@ static int hmux_project_grid_row(void *userdata,
     if (result == GHOSTTY_SUCCESS && has_hyperlink) {
       result = ghostty_grid_ref_hyperlink_uri(
           &reference, hyperlink, sizeof(hyperlink_stack), &hyperlink_len);
-      if (result == GHOSTTY_OUT_OF_SPACE) {
-        if (hyperlink_len > 4096) {
-          free(grapheme_heap);
-          return HMUX_GHOSTTY_SHIM_ERROR;
-        }
+      // An address longer than a frame may carry is left out further on.
+      if (result == GHOSTTY_OUT_OF_SPACE && hyperlink_len <= 4096) {
         hyperlink_heap = malloc(hyperlink_len);
         if (hyperlink_heap == NULL) {
           free(grapheme_heap);
@@ -979,11 +976,8 @@ static int hmux_project_grid_row(void *userdata,
             &reference, hyperlink, hyperlink_len, &hyperlink_len);
       }
     }
-    if (result != GHOSTTY_SUCCESS) {
-      free(hyperlink_heap);
-      free(grapheme_heap);
-      return result;
-    }
+    // A link that can't be read goes; its cell and the view stay.
+    if (result != GHOSTTY_SUCCESS) hyperlink_len = 0;
 
     const HmuxGhosttyProjectedCell projected_cell = {
         .row = row_index,

@@ -1,6 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -47,6 +48,26 @@ function deadOwner(root) {
 afterEach(() => {
   vi.restoreAllMocks();
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
+});
+
+it("leaves no lock behind when its owner cannot be written, as on a full disk", () => {
+  const root = fixture();
+  const { writeFileSync } = fs;
+  const full = Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
+  fs.writeFileSync = (pathname, _contents, options) => {
+    writeFileSync(pathname, "", options);
+    throw full;
+  };
+  syncBuiltinESMExports();
+  try {
+    expect(() => acquire(root, 0)).toThrow(full);
+  } finally {
+    fs.writeFileSync = writeFileSync;
+    syncBuiltinESMExports();
+  }
+
+  expect(fs.readdirSync(root)).toEqual([]);
+  expect(release(acquire(root, 0))).toBe(true);
 });
 
 it("excludes another process while the owner is live and fences an old release from its successor", () => {

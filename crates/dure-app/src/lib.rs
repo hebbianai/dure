@@ -9,6 +9,7 @@ mod agent_dispatch_stop;
 mod agent_goal;
 mod agent_integration;
 mod agent_manager_choice;
+mod agent_mute;
 mod agent_notice;
 mod agent_plugin_cli;
 mod agent_plugin_cli_invocation;
@@ -87,6 +88,7 @@ pub use agent_integration::{
     plan_agent_integration_install, plan_agent_integration_uninstall,
 };
 pub use agent_manager_choice::*;
+pub use agent_mute::*;
 pub use agent_notice::*;
 pub use agent_plugin_cli::{
     AgentNativePluginCliCapabilityV2, AgentNativePluginCliCommandV2, AgentNativePluginCliOutputV2,
@@ -369,8 +371,7 @@ pub use provider_runtime_integration::{
     PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1, PROVIDER_RUNTIME_INTEGRATIONS_SCHEMA_VERSION_V1,
     ProviderRuntimeIntegrationContractErrorV1, ProviderRuntimeIntegrationV1,
     ProviderRuntimeIntegrationsV1, claude_managed_hook_settings_v1, claude_native_hook_shim_v1,
-    codex_lifecycle_hook_arguments_v1, codex_native_launcher_v1, codex_user_notify_wrapper_v1,
-    is_app_channel_name_v1,
+    codex_native_launcher_v1, codex_user_notify_wrapper_v1, is_app_channel_name_v1,
 };
 pub use pull_request::*;
 pub use registry::{
