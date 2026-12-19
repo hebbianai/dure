@@ -468,8 +468,8 @@ keep_before_replacing() {
   for copy in "$2".kept-????-??-??T??????Z; do
     if ! exists "$copy"; then continue; fi
     newest=$copy
-    held=$(list_settings "$1" "$copy") || continue
-    if [ -z "$(missing_from "$lost" "$held")" ]; then holder=$copy; fi
+    held=$(list_settings "$1" "$copy") && missing=$(missing_from "$lost" "$held") || continue
+    if [ -z "$missing" ]; then holder=$copy; fi
   done
   if [ -n "$holder" ] && [ "$holder" = "$newest" ]; then return 0; fi
   kept_at=$(copy_time "${newest##*.kept-}") && [ -n "$kept_at" ] || return 1
