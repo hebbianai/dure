@@ -9,6 +9,9 @@
 //! Every Host this phone is paired with, until it forgets it: whether or not it
 //! takes alerts there, and whether or not the Host answers now. But only as a box
 //! the computer named itself. So no computer hears of a Host it doesn't reach.
+//! It says as well which of the named boxes are certainly none of its Hosts
+//! ([`not_held_on`]). So a computer can tell "this phone isn't paired there" from
+//! "it can't tell".
 //!
 //! # When it is sent
 //!
@@ -17,9 +20,9 @@
 //! or forgot a hub. The list is whole each time, so a run that waits gives way to a
 //! newer one ([`Turns`]).
 //!
-//! A computer that may have a list naming a Host ([`HubEntry::told_hosts`])
-//! gets the empty one too, until it says it has it. Any other is not asked for
-//! nothing.
+//! A computer that names boxes gets an answer each time. One that names none but
+//! may have a list naming a Host ([`HubEntry::told_hosts`]) gets the empty one,
+//! until it says it has it. Any other is not asked for nothing.
 //!
 //! # What it costs when it does not arrive
 //!
@@ -31,8 +34,11 @@
 use crate::hub_client::{self, HubClientError};
 use crate::hub_store::{self, HubEntry};
 use crate::push::{HubPushOutcome, SyncCode};
+use dure_hub_protocol::catalog::HubBox;
+use dure_hub_protocol::frame::MAX_HELLO_BYTES;
 use dure_hub_protocol::held_hosts::{self, HeldHost};
 use dure_hub_protocol::hello::HubRequest;
+use dure_hub_protocol::offer::HostMachine;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -91,7 +97,8 @@ pub(crate) fn tell_all<S: Read + Write, G, E>(
     };
     for computer in document.hubs.iter().filter(|hub| hub.held_hosts) {
         let held = held_on(computer, &document.hubs);
-        let news = !held.is_empty() || !computer.told_hosts.is_empty();
+        let not_held = not_held_on(computer, &document.hubs, &held);
+        let news = !computer.boxes.is_empty() || !computer.told_hosts.is_empty();
         // One the sync just failed to reach would only be waited for again.
         if !news || away(computer) {
             continue;
@@ -107,7 +114,7 @@ pub(crate) fn tell_all<S: Read + Write, G, E>(
         if !held.is_empty() && !keep() {
             continue;
         }
-        match tell(computer, held.clone(), &mut dial) {
+        match tell(computer, held.clone(), not_held, &mut dial) {
             Ok(true) => {
                 keep();
             }
@@ -135,14 +142,54 @@ fn held_on(computer: &HubEntry, hubs: &[HubEntry]) -> Vec<HeldHost> {
         .collect()
 }
 
+/// The most that the boxes this phone isn't paired with take in a greeting.
+const MOST_NOT_HELD_BYTES: usize = 2 * 1024;
+/// What else is in one besides both lists: the token, and the request's frame.
+const REST_OF_A_GREETING: usize = 1024;
+
+/// How long `value` is in a greeting.
+fn written(value: &(impl serde::Serialize + ?Sized)) -> usize {
+    serde_json::to_vec(value).map_or(MAX_HELLO_BYTES, |bytes| bytes.len())
+}
+
+/// The boxes of `computer` that this phone certainly isn't paired with, as far as
+/// a greeting has room for them beside `held`. It says nothing of the others,
+/// which is always safe.
+///
+/// "I can't tell" is not "no". A Host that is the box may not have said yet who
+/// this phone is there. And one that is none of the computer's boxes may be any of
+/// the same user: it matches no more once the server got new host keys.
+fn not_held_on(computer: &HubEntry, hubs: &[HubEntry], held: &[HeldHost]) -> Vec<String> {
+    let taken = REST_OF_A_GREETING + written(held);
+    let mut room = MOST_NOT_HELD_BYTES.min(MAX_HELLO_BYTES.saturating_sub(taken));
+    let hosts = || hubs.iter().filter_map(|hub| hub.account.as_ref());
+    let is_a_box = |host: &HostMachine| {
+        let mut boxes = computer.boxes.iter();
+        boxes.any(|on| host.is_account_of(&on.account))
+    };
+    let may_be = |on: &&HubBox| {
+        hosts().any(|host| {
+            host.is_account_of(&on.account) || host.user == on.account.user && !is_a_box(host)
+        })
+    };
+    let others = computer.boxes.iter().filter(|on| !may_be(on));
+    others
+        .filter_map(|on| {
+            room = room.checked_sub(written(&on.box_id) + 1)?;
+            Some(on.box_id.clone())
+        })
+        .collect()
+}
+
 /// Whether the computer keeps `hosts` from now on.
 fn tell<S: Read + Write>(
     computer: &HubEntry,
     hosts: Vec<HeldHost>,
+    not_held: Vec<String>,
     dial: &mut impl FnMut(&HubEntry) -> Result<S, HubClientError>,
 ) -> Result<bool, String> {
     let mut stream = dial(computer).map_err(|error| error.to_string())?;
-    let request = HubRequest::HeldHostsV1 { hosts };
+    let request = HubRequest::HeldHostsV1 { hosts, not_held };
     hub_client::handshake_for(&mut stream, &computer.token, request)
         .map_err(|error| error.to_string())?;
     held_hosts::read(&mut stream)
@@ -154,9 +201,7 @@ fn tell<S: Read + Write>(
 mod tests {
     use super::*;
     use crate::test_desk::{ack, Desk};
-    use dure_hub_protocol::catalog::HubBox;
     use dure_hub_protocol::held_hosts::HubHeldHostsResult;
-    use dure_hub_protocol::offer::HostMachine;
 
     /// The app comes to the front again and again while a computer is off: the
     /// run under way ends, and of those that waited only the newest is made.
@@ -302,11 +347,20 @@ mod tests {
         }
         /// The lists one sync sends, to computers that answer with `replies`.
         fn sync(&self, outcomes: &[HubPushOutcome], replies: Vec<Vec<u8>>) -> Vec<Vec<HeldHost>> {
+            let said = self.says(outcomes, replies).into_iter();
+            said.map(|(hosts, _)| hosts).collect()
+        }
+        /// Those, each with the boxes it says it doesn't hold.
+        fn says(
+            &self,
+            outcomes: &[HubPushOutcome],
+            replies: Vec<Vec<u8>>,
+        ) -> Vec<(Vec<HeldHost>, Vec<String>)> {
             let mut desk = Desk::answering(replies);
             let guard = || Ok::<_, ()>(());
             tell_all(&self.store(), guard, outcomes, |_| desk.dial());
             let sent = desk.requests().into_iter().map(|request| match request {
-                HubRequest::HeldHostsV1 { hosts } => hosts,
+                HubRequest::HeldHostsV1 { hosts, not_held } => (hosts, not_held),
                 other => panic!("{other:?}"),
             });
             sent.collect()
@@ -329,8 +383,51 @@ mod tests {
         ];
         let phone = Phone::with(&[laptop(&boxes), host()]);
         let held = named(&[("ssh:build", "device-host"), ("ssh:alias", "device-host")]);
-        let sent = phone.sync(&both(), vec![answer(true)]);
-        assert_eq!((sent, phone.told()), (vec![held.clone()], held));
+        let said = phone.says(&both(), vec![answer(true)]);
+        let not_held = vec!["ssh:root".into(), "ssh:gate".into()];
+        assert_eq!((said, phone.told()), (vec![(held.clone(), not_held)], held));
+    }
+
+    /// The server got new host keys after the pairing. The phone can't tell it from
+    /// another server of the same user, so it doesn't say that it isn't there.
+    #[test]
+    fn a_host_with_new_keys_is_not_denied() {
+        let new_keys = laptop(&[("ssh:build", account("dev", &['N']))]);
+        let phone = Phone::with(&[new_keys, host()]);
+        let said = phone.says(&both(), vec![answer(true)]);
+        assert_eq!(said, [(vec![], vec![])]);
+    }
+
+    /// The Hosts go first, and what doesn't fit beside them stays unsaid.
+    #[test]
+    fn the_boxes_it_does_not_hold_never_cost_the_request() {
+        let long = |index: usize| format!("{index:02}{}", "b".repeat(900));
+        let ids: Vec<String> = (0..12).map(long).collect();
+        let of = |user: &'static str, ids: &[String]| -> Vec<_> {
+            let ids = ids.iter();
+            ids.map(|id| (id.clone(), account(user, &['A']))).collect()
+        };
+        for (held, others, fits) in [(0, 4, 2), (6, 4, 1), (7, 4, 0)] {
+            let boxes = [of("dev", &ids[..held]), of("ops", &ids[8..8 + others])].concat();
+            let boxes: Vec<_> = boxes
+                .iter()
+                .map(|(id, account)| (id.as_str(), account.clone()))
+                .collect();
+            let phone = Phone::with(&[laptop(&boxes), host()]);
+            let said = phone.says(&both(), vec![answer(true)]);
+            let [(hosts, not_held)] = &said[..] else {
+                panic!("one request: {}", said.len());
+            };
+            assert_eq!((hosts.len(), not_held.len()), (held, fits), "{held}");
+            let framed = dure_hub_protocol::hello::encode_phone_hello_for(
+                &"t".repeat(512),
+                HubRequest::HeldHostsV1 {
+                    hosts: hosts.clone(),
+                    not_held: not_held.clone(),
+                },
+            );
+            assert!(framed.is_ok(), "{held}");
+        }
     }
 
     /// Whatever became of this phone's alerts at the Host: registered, refused,
@@ -364,16 +461,16 @@ mod tests {
             account: None,
             ..host()
         };
-        for other in [unknown, computer] {
+        // Of the first it can't say yet that it isn't paired there.
+        for (other, not_held) in [(unknown, vec![]), (computer, vec!["ssh:build".into()])] {
             let phone = Phone::with(&[on_host(), other]);
-            let sent = phone.sync(&both(), vec![answer(true)]);
-            assert_eq!((sent, phone.told()), (vec![], vec![]));
+            let said = phone.says(&both(), vec![answer(true)]);
+            assert_eq!((said, phone.told()), (vec![(vec![], not_held)], vec![]));
         }
     }
 
     /// A computer that predates the list or went back to such a build, or that
-    /// reaches none of the Hosts, is not asked: it would cost each sync a
-    /// connection.
+    /// names no box, is not asked: it would cost each sync a connection.
     #[test]
     fn a_computer_with_nothing_to_hear_is_not_asked() {
         let before = HubEntry {
@@ -384,8 +481,7 @@ mod tests {
             told_hosts: build(),
             ..before.clone()
         };
-        let elsewhere = laptop(&[("ssh:gate", account("dev", &['C']))]);
-        for computer in [before, went_back, laptop(&[]), elsewhere] {
+        for computer in [before, went_back, laptop(&[])] {
             let phone = Phone::with(&[computer, host()]);
             let sent = phone.sync(&both(), vec![answer(true)]);
             assert_eq!(sent, Vec::<Vec<HeldHost>>::new());
@@ -399,7 +495,11 @@ mod tests {
         let phone = Phone::with(&[on_host(), host()]);
         assert_eq!(phone.sync(&both(), vec![answer(true)]), [build()]);
 
-        phone.edit(|hubs| hubs.retain(|hub| hub.id != HOST));
+        // The computer names no box now, so nothing but this is left to say.
+        phone.edit(|hubs| {
+            hubs.retain(|hub| hub.id != HOST);
+            hubs.iter_mut().for_each(|hub| hub.boxes.clear());
+        });
         // On a system without alerts.
         let left = |replies| phone.sync(&[], replies);
         for lost in [answer(false), ack()] {

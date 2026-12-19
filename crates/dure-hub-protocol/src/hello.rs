@@ -666,6 +666,15 @@ pub enum HubRequest {
         /// One this computer cannot read is left out of the list.
         #[serde(deserialize_with = "crate::frame::readable_entries")]
         hosts: Vec<crate::held_hosts::HeldHost>,
+        /// The boxes the catalog named that are none of the phone's Hosts. Of a
+        /// box in neither list the phone says nothing, as it may not know it.
+        /// A computer that predates this ignores it.
+        #[serde(
+            default,
+            skip_serializing_if = "Vec::is_empty",
+            deserialize_with = "crate::frame::readable_entries"
+        )]
+        not_held: Vec<String>,
     },
     /// Redeem a one-time pairing code (`offer::OfferGrant::Secret`): register
     /// this phone, and get the device token it greets with from then on.
@@ -1132,6 +1141,7 @@ mod tests {
                 box_id: "ssh:build-box".to_string(),
                 device_id: "device_0123456789abcdef".to_string(),
             }],
+            not_held: vec!["ssh:gpu-box".to_string()],
         };
         let mut written = serde_json::to_value(&request).expect("to value");
         assert_eq!(
@@ -1142,6 +1152,7 @@ mod tests {
                     "box_id": "ssh:build-box",
                     "device_id": "device_0123456789abcdef",
                 }],
+                "not_held": ["ssh:gpu-box"],
             })
         );
         let framed = encode_hello_for("token-1", request.clone()).expect("encodes");
@@ -1158,11 +1169,19 @@ mod tests {
             serde_json::from_value::<HubRequest>(written.clone()).expect("reads"),
             request
         );
+        // A phone that says nothing of the others, and lists of another shape.
+        let nothing = HubRequest::HeldHostsV1 {
+            hosts: Vec::new(),
+            not_held: Vec::new(),
+        };
+        let plain = serde_json::json!({ "kind": "held_hosts_v1", "hosts": [] });
+        assert_eq!(serde_json::to_value(&nothing).expect("to value"), plain);
         written["hosts"] = serde_json::json!("all");
-        assert_eq!(
-            serde_json::from_value::<HubRequest>(written).expect("reads"),
-            HubRequest::HeldHostsV1 { hosts: Vec::new() }
-        );
+        written["not_held"] = serde_json::json!("none");
+        for read in [plain, written] {
+            let read = serde_json::from_value::<HubRequest>(read).expect("reads");
+            assert_eq!(read, nothing);
+        }
     }
 
     fn conversation_cursor() -> crate::conversation::ConversationCursor {

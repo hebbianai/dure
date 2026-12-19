@@ -646,6 +646,7 @@ async fn a_phone_its_host_told_is_not_sent_the_alert_again() {
     let answer: HubHeldHostsResult = phone
         .ask(HubRequest::HeldHostsV1 {
             hosts: held.clone(),
+            not_held: Vec::new(),
         })
         .await;
     assert_eq!(answer, HubHeldHostsResult::of(true));
