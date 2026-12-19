@@ -14,7 +14,8 @@
 //!
 //! With every push sync, after the registrations, on a system without alerts too
 //! ([`tell_all`]): as the app comes to the front, and once the phone paired with
-//! or forgot a hub. The list is whole each time.
+//! or forgot a hub. The list is whole each time, so a run that waits gives way to a
+//! newer one ([`Turns`]).
 //!
 //! A computer that may have a list naming a Host ([`HubEntry::told_hosts`])
 //! gets the empty one too, until it says it has it. Any other is not asked for
@@ -34,6 +35,39 @@ use dure_hub_protocol::held_hosts::{self, HeldHost};
 use dure_hub_protocol::hello::HubRequest;
 use std::io::{Read, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
+
+/// One run after the other, so the last list a computer hears is the last one.
+///
+/// Nobody waits for a run, and a computer that is off takes its time. So a run
+/// that waits gives way to a newer one, which has all that it would say.
+pub(crate) struct Turns {
+    newest: AtomicU64,
+    turn: Mutex<()>,
+}
+
+impl Turns {
+    pub(crate) const fn new() -> Self {
+        Self {
+            newest: AtomicU64::new(0),
+            turn: Mutex::new(()),
+        }
+    }
+
+    /// The place of one more run, behind every other.
+    pub(crate) fn place(&self) -> u64 {
+        self.newest.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// `run`, once those before it are over, unless it isn't the newest then.
+    pub(crate) fn take(&self, place: u64, run: impl FnOnce()) {
+        let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.newest.load(Ordering::Relaxed) == place {
+            run();
+        }
+    }
+}
 
 /// Tells every computer in the list at `store` that takes it which of its
 /// boxes this phone holds. `outcomes` is how each hub met the push sync before
@@ -123,6 +157,36 @@ mod tests {
     use dure_hub_protocol::catalog::HubBox;
     use dure_hub_protocol::held_hosts::HubHeldHostsResult;
     use dure_hub_protocol::offer::HostMachine;
+
+    /// The app comes to the front again and again while a computer is off: the
+    /// run under way ends, and of those that waited only the newest is made.
+    #[test]
+    fn a_run_that_waits_gives_way_to_a_newer_one() {
+        let turns = Turns::new();
+        let made = Mutex::new(Vec::new());
+        let (under_way, started) = std::sync::mpsc::channel();
+        let (go_on, wait) = std::sync::mpsc::channel::<()>();
+        std::thread::scope(|scope| {
+            let (turns, made) = (&turns, &made);
+            let first = turns.place();
+            scope.spawn(move || {
+                turns.take(first, || {
+                    under_way.send(()).unwrap();
+                    wait.recv().unwrap();
+                    made.lock().unwrap().push(first);
+                });
+            });
+            started.recv().unwrap();
+            for place in [turns.place(), turns.place(), turns.place()] {
+                scope.spawn(move || turns.take(place, || made.lock().unwrap().push(place)));
+            }
+            go_on.send(()).unwrap();
+        });
+        assert_eq!(*made.lock().unwrap(), [1, 4]);
+        let next = turns.place();
+        turns.take(next, || made.lock().unwrap().push(next));
+        assert_eq!(*made.lock().unwrap(), [1, 4, 5]);
+    }
 
     const LAPTOP: &str = "SHA256:laptop";
     const HOST: &str = "SHA256:host";

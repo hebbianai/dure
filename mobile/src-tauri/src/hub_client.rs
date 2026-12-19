@@ -1105,7 +1105,7 @@ mod tests {
         assert_eq!(sent.token, "token-1");
         // This phone drops only what a computer granted when it says the
         // phone was removed (`unpair::take_back_grant`), so it may be told.
-        assert!(sent.removal_notice);
+        assert!(sent.removal_notice && sent.tells_held_hosts);
     }
 
     /// A hub that removed this phone closes cleanly before any answer and says

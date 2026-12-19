@@ -67,6 +67,16 @@ pub struct HubHello {
     /// an unreachable computer says. Older hubs ignore the field.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub removal_notice: bool,
+    /// This phone app says which Hosts it holds ([`HubRequest::HeldHostsV1`]),
+    /// also without alerts (#2247). The phone app sets this field. Phones
+    /// released before it (0.1.13 and earlier) say nothing of Hosts, and a
+    /// computer tells by it that they can't from a phone that hasn't yet.
+    ///
+    /// It chooses what the computer says about a phone on a Host, and nothing
+    /// else: no phone is known, let in or left out by it. Older hubs ignore
+    /// the field.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tells_held_hosts: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -815,6 +825,7 @@ impl std::fmt::Debug for HubHello {
             .field("token", &"<가려짐>")
             .field("request", &self.request)
             .field("removal_notice", &self.removal_notice)
+            .field("tells_held_hosts", &self.tells_held_hosts)
             .finish()
     }
 }
@@ -871,7 +882,8 @@ pub fn encode_hello_for(token: &str, request: HubRequest) -> Result<Vec<u8>, Fra
 }
 
 /// The phone app's greeting: [`encode_hello_for`] that also asks for the
-/// removal notice ([`HubHello::removal_notice`]).
+/// removal notice ([`HubHello::removal_notice`]) and says that the app tells
+/// which Hosts it holds ([`HubHello::tells_held_hosts`]).
 pub fn encode_phone_hello_for(token: &str, request: HubRequest) -> Result<Vec<u8>, FrameError> {
     encode_greeting(token, request, true)
 }
@@ -879,14 +891,15 @@ pub fn encode_phone_hello_for(token: &str, request: HubRequest) -> Result<Vec<u8
 fn encode_greeting(
     token: &str,
     request: HubRequest,
-    removal_notice: bool,
+    from_the_phone_app: bool,
 ) -> Result<Vec<u8>, FrameError> {
     frame::encode(
         &HubHello {
             hub_hello_version: HUB_HELLO_VERSION,
             token: token.to_string(),
             request,
-            removal_notice,
+            removal_notice: from_the_phone_app,
+            tells_held_hosts: from_the_phone_app,
         },
         MAX_HELLO_BYTES,
     )
@@ -958,32 +971,34 @@ mod tests {
         assert!(!hello.removal_notice);
     }
 
-    /// Only the phone app asks to be told that it was removed. The field is
-    /// absent from every other greeting, so those read exactly as before it.
+    /// Only the phone app asks to be told that it was removed, and says that it
+    /// tells which Hosts it holds. Both fields are absent from every other
+    /// greeting, so those read exactly as before them.
     #[test]
-    fn only_the_phone_greeting_asks_for_the_removal_notice() {
+    fn only_the_phone_greeting_says_what_the_phone_app_does() {
         let phone = encode_phone_hello_for("token-1", HubRequest::LaunchOffer).expect("encodes");
         let hello = read_hello(&mut phone.as_slice()).expect("reads");
-        assert!(hello.removal_notice);
+        assert!(hello.removal_notice && hello.tells_held_hosts);
         assert_eq!(hello.request, HubRequest::LaunchOffer);
 
         let other = encode_hello_for("token-1", HubRequest::LaunchOffer).expect("encodes");
         let document: serde_json::Value =
             frame::read(&mut other.as_slice(), MAX_HELLO_BYTES).expect("a frame");
         assert!(document.get("removal_notice").is_none(), "{document}");
+        assert!(document.get("tells_held_hosts").is_none(), "{document}");
     }
 
-    /// A greeting from before the field reads as one that did not ask, and a
+    /// A greeting from before a field reads as one that did not set it, and a
     /// field this build does not know is skipped. An older hub reads the
     /// phone's greeting that way.
     #[test]
-    fn the_removal_notice_is_optional_both_ways() {
+    fn what_the_phone_app_says_of_itself_is_optional_both_ways() {
         let older_phone: HubHello = serde_json::from_value(serde_json::json!({
             "hub_hello_version": HUB_HELLO_VERSION,
             "token": "token-1",
         }))
         .expect("reads");
-        assert!(!older_phone.removal_notice);
+        assert!(!older_phone.removal_notice && !older_phone.tells_held_hosts);
 
         let newer_phone: HubHello = serde_json::from_value(serde_json::json!({
             "hub_hello_version": HUB_HELLO_VERSION,
@@ -992,7 +1007,8 @@ mod tests {
             "a_later_field": 1,
         }))
         .expect("reads");
-        assert!(newer_phone.removal_notice);
+        // As phone 0.1.13 greets.
+        assert!(newer_phone.removal_notice && !newer_phone.tells_held_hosts);
     }
 
     #[test]
@@ -1834,6 +1850,7 @@ mod tests {
                 token: "token-1".to_string(),
                 request: HubRequest::Catalog,
                 removal_notice: false,
+                tells_held_hosts: false,
             },
             MAX_HELLO_BYTES,
         )
@@ -1875,6 +1892,7 @@ mod tests {
                 box_id: "this-laptop".to_string(),
             },
             removal_notice: true,
+            tells_held_hosts: true,
         };
         let rendered = format!("{hello:?}");
         assert!(!rendered.contains("s3cret-token"), "{rendered}");
