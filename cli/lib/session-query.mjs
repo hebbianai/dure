@@ -10,6 +10,7 @@ import { folderQuestionNotices } from "./run-startup-gate.mjs";
 import { supportsHmuxCapability } from "./runtime-diagnostics.mjs";
 import { activityColumn, heldColumn } from "./session-activity.mjs";
 import { sessionFailureDetail } from "./session-failure-detail.mjs";
+import { continuesColumn } from "./recovery-waits.mjs";
 import { hostBuildColumn, hostBuildNotices } from "./session-host-build.mjs";
 import { bindingProjection, namingProjection } from "./session-naming.mjs";
 import {
@@ -944,19 +945,6 @@ export function sessionQueryExitCode(report) {
   if (report.kind === "dure.sessions.error") return 2;
   // A listing across backends still succeeds when only some of them answered.
   return report.backends?.every((backend) => backend.status === "error") ? 2 : 0;
-}
-
-// When recovery continues a row's waiting Agents, measured against the same
-// observation as IDLE. A row that names Agents its backend could not report
-// on is unknown; a wait whose time has come is due.
-function continuesColumn(session) {
-  const waits = session.recoveryWaits;
-  if (waits === null) return namingProjection(session).agents.length > 0 ? "unknown" : "-";
-  if (!waits?.length) return "-";
-  return waits.map((wait) => {
-    const remainingMs = wait.resumeAtMs - session.liveness.observedAtMs;
-    return remainingMs > 0 ? `in ${formatDuration(remainingMs)}` : "due";
-  }).join(",");
 }
 
 export const SESSION_TABLE_HEADER =
