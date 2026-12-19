@@ -55,7 +55,10 @@ import {
 	supportsAccounts,
 } from "@/lib/agents/providers";
 import { useRegisteredAccountSync } from "@/lib/agents/registeredAccountSync";
-import { registryKeeps } from "@/lib/agents/registeredLoginAccounts";
+import {
+	accountLoginReadings,
+	registryKeeps,
+} from "@/lib/agents/registeredLoginAccounts";
 import { currentLang, t } from "@/lib/i18n";
 import { createAccountDir } from "@/lib/ipc";
 import { showToast } from "@/lib/toast";
@@ -186,13 +189,17 @@ interface AccountLogin {
 	usage: ReactNode;
 	/** Why the usage shown is not current, and what renews it. */
 	usageNote?: { label: string; hint: string };
+	/** Whether a launch on this computer finds the login signed in, as its
+	 * backend observed it; null or absent when that is not known. */
+	signedIn?: boolean | null;
 	onSignIn: () => void;
 }
 
 /** A row's identity line and trailing slot: who its login is signed in as
- *  and the login's usage, or, once the provider holds no login there,
- *  "Signed out" and a sign-in in place of the stale usage and its note. The
- *  active login says what that costs, since new agents start on it. */
+ *  and the login's usage, or, once the provider holds no login there or the
+ *  backend found the one it holds refused, "Signed out" and a sign-in in
+ *  place of the stale usage and its note. The active login says what that
+ *  costs, since new agents start on it. */
 function useAccountLoginParts(
 	{
 		provider,
@@ -201,6 +208,7 @@ function useAccountLoginParts(
 		fallback,
 		usage,
 		usageNote,
+		signedIn,
 		onSignIn,
 	}: AccountLogin,
 	active: boolean,
@@ -212,7 +220,7 @@ function useAccountLoginParts(
 	const identity = useLoginIdentity(provider, account?.dir);
 	const detail =
 		[identity?.email, identity?.plan].filter(Boolean).join(" · ") || fallback;
-	if (identity?.status !== "unauthenticated")
+	if (identity?.status !== "unauthenticated" && signedIn !== false)
 		// Hold the line while the identity loads, so the row does not grow.
 		return {
 			desc: identity ? detail : "\u00a0",
@@ -434,10 +442,15 @@ export function AccountsPage({
 	} = useAccountsPageState();
 	const { u5, checkWhenBehind } = useRecentUsage(accounts);
 	useOnShown(() => void checkWhenBehind(CHECKED_PROVIDERS), "accounts");
-	// Opening the page lists the logins registered from the CLI too.
-	const registry = useRegisteredAccountSync();
+	// Opening the page lists the logins registered from the CLI too, and
+	// what the backend observed of each, as `dure accounts list` shows it.
+	const registry = useRegisteredAccountSync(true, { observeLogins: true });
 	const withoutAgentRuns = useMemo(
 		() => accountsWithoutAgentRuns(registry ?? [], accounts),
+		[registry, accounts],
+	);
+	const readings = useMemo(
+		() => accountLoginReadings(registry ?? [], accounts),
 		[registry, accounts],
 	);
 	// 계정 분리를 지원하는 셋만 보여주면 설치해 둔 나머지 제공업체는 이 화면에
@@ -521,6 +534,7 @@ export function AccountsPage({
 		name,
 		fallback,
 		...accountUsage(provider, account?.id, account?.dir),
+		signedIn: account && readings.get(account.id)?.signedIn,
 		onSignIn: () => signIn(provider, name, account),
 	});
 

@@ -8,6 +8,12 @@ import { listDureBackendProfiles } from "@/lib/ipc/dureBackendProfiles";
 import { appHomeInfo } from "@/lib/ipc/hmux";
 import { useStore } from "@/store";
 
+/** Whether a read also asks the backend to observe each login on this
+ * computer, which only a screen that shows the readings asks for. */
+interface SyncOptions {
+	observeLogins?: boolean;
+}
+
 /**
  * Reads each account provider's registry on this computer's backend, where
  * the app registers its accounts, and adds the logins the app's account list
@@ -15,9 +21,9 @@ import { useStore } from "@/store";
  * provider the backend cannot answer for is left out, and every one when
  * there is no local backend.
  */
-export async function syncRegisteredAccounts(): Promise<
-	RecoverySettingsSnapshot[]
-> {
+export async function syncRegisteredAccounts({
+	observeLogins = false,
+}: SyncOptions = {}): Promise<RecoverySettingsSnapshot[]> {
 	const local = (await listDureBackendProfiles()).find(
 		(profile) => profile.kind === "local",
 	);
@@ -30,7 +36,7 @@ export async function syncRegisteredAccounts(): Promise<
 		Promise.all(
 			providers.map((provider) =>
 				createAccountRecoveryClient(local.id)
-					.get(provider)
+					.get(provider, undefined, { observeLogins })
 					.catch(() => undefined),
 			),
 		),
@@ -56,12 +62,13 @@ export async function syncRegisteredAccounts(): Promise<
  * Returns the latest snapshots, undefined until the first read. */
 export function useRegisteredAccountSync(
 	active = true,
+	{ observeLogins = false }: SyncOptions = {},
 ): readonly RecoverySettingsSnapshot[] | undefined {
 	const [snapshots, setSnapshots] = useState<RecoverySettingsSnapshot[]>();
 	useEffect(() => {
 		if (!active) return;
 		let current = true;
-		void syncRegisteredAccounts().then(
+		void syncRegisteredAccounts({ observeLogins }).then(
 			(next) => {
 				if (current) setSnapshots(next);
 			},
@@ -70,6 +77,6 @@ export function useRegisteredAccountSync(
 		return () => {
 			current = false;
 		};
-	}, [active]);
+	}, [active, observeLogins]);
 	return snapshots;
 }

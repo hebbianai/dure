@@ -17,8 +17,17 @@ const {
 		addPanel,
 		checkWhenBehindMock: vi.fn(async (_providers: readonly string[]) => {}),
 		useRegisteredAccountSyncMock: vi.fn(
-			():
-				| { providerId: string; agentRan: unknown[] | null; profiles?: unknown[] }[]
+			(
+				_active?: boolean,
+				_options?: { observeLogins?: boolean },
+			):
+				| {
+						providerId: string;
+						agentRan: unknown[] | null;
+						profiles?: unknown[];
+						policy?: null;
+						logins?: ReadonlyMap<string, unknown> | null;
+				  }[]
 				| undefined => undefined,
 		),
 		useRecentUsageMock: vi.fn(() => ({
@@ -619,6 +628,64 @@ describe("AccountsPage sign-in state", () => {
 		expect(onClose).toHaveBeenCalledOnce();
 		// The sign-in is not a click on the row, which would switch accounts.
 		expect(useStore.getState().activeAccounts.claude).toBeUndefined();
+	});
+
+	// #2658: the provider refused a login whose file is still there.
+	it("reads a login its backend found signed out as signed out, though its file is there", async () => {
+		const refused: AccountProfile = {
+			id: "acc-refused",
+			provider: "codex",
+			name: "refused",
+			dir: "/tmp/codex-refused",
+		};
+		useStore.setState({
+			accounts: [
+				refused,
+				{ id: "acc-unchecked", provider: "codex", name: "unchecked", dir: "/tmp/codex-unchecked" },
+			],
+			activeAccounts: { codex: refused.id },
+		});
+		accountLoginIdentityMock.mockResolvedValue({
+			status: "authenticated",
+			email: "me@example.com",
+			plan: "pro",
+		});
+		const registered = (referenceId: string) => ({
+			schemaVersion: 1,
+			providerId: "codex",
+			referenceId,
+			credentialGeneration: `generation-${referenceId}`,
+		});
+		useRegisteredAccountSyncMock.mockReturnValue([
+			{
+				providerId: "codex",
+				agentRan: null,
+				policy: null,
+				profiles: [registered(refused.id), registered("acc-unchecked")],
+				// Nobody could check the other login: it says nothing either way.
+				logins: new Map([
+					[`generation-${refused.id}`, { signedIn: false, usage: null }],
+					["generation-acc-unchecked", { signedIn: null, usage: null }],
+				]),
+			},
+		]);
+		render(<AccountsPage onClose={() => {}} />);
+		expect(useRegisteredAccountSyncMock).toHaveBeenCalledWith(true, {
+			observeLogins: true,
+		});
+		const signIn = await screen.findByRole("button", {
+			name: t("common.loginWithName", { name: "refused" }),
+		});
+		expect(signIn).toBeTruthy();
+		// It is the active login, so the row says what that costs.
+		expect(screen.getByText(t("settings.accounts.activeSignedOut"))).toBeTruthy();
+		const unchecked = screen.getByText("unchecked").closest('[role="radio"]') as HTMLElement;
+		expect(await within(unchecked).findByText("me@example.com · pro")).toBeTruthy();
+		expect(
+			screen.queryByRole("button", {
+				name: t("common.loginWithName", { name: "unchecked" }),
+			}),
+		).toBeNull();
 	});
 
 	it("warns that new agents use the active login when it is signed out", async () => {

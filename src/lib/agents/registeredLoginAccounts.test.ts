@@ -7,6 +7,7 @@ import type { AccountProfile } from "@/types";
 import type { RegisteredLoginReading } from "@/lib/usage/registeredLoginUsage";
 import {
 	accountChoices,
+	accountLoginReadings,
 	registeredLoginProfile,
 	registryKeeps,
 	unlistedLoginAccounts,
@@ -271,6 +272,65 @@ describe("accountChoices", () => {
 				reading: { signedIn: null, usage: null },
 			},
 		]);
+	});
+});
+
+describe("accountLoginReadings", () => {
+	const signedOut: RegisteredLoginReading = { signedIn: false, usage: null };
+	const snapshot = (
+		profiles: RecoveryProfile[],
+		logins: ReadonlyMap<string, RegisteredLoginReading> | null,
+		providerId = "claude",
+	) => ({ providerId, profiles, policy: null, logins });
+
+	it("gives each app account what the backend observed of its login", () => {
+		const readings = accountLoginReadings(
+			[
+				snapshot(
+					[
+						profile("acc-1", "generation-1"),
+						profile("claude-home", "generation-2"),
+					],
+					new Map([["generation-1", signedOut]]),
+				),
+			],
+			[
+				account("acc-1", "claude-work"),
+				// Registered from the CLI under its directory's name only.
+				account("acc-2", "claude-home"),
+				// Not registered on the backend yet.
+				account("acc-3", "claude-new"),
+			],
+		);
+		expect(readings).toEqual(
+			new Map([
+				["acc-1", signedOut],
+				["acc-2", { signedIn: null, usage: null }],
+			]),
+		);
+	});
+
+	it("says nothing for a provider whose backend served no observation", () => {
+		expect(
+			accountLoginReadings(
+				[snapshot([profile("acc-1", "generation-1")], null)],
+				[account("acc-1", "claude-work")],
+			).size,
+		).toBe(0);
+	});
+
+	it("keeps a provider's readings to its own accounts", () => {
+		const readings = accountLoginReadings(
+			[
+				snapshot(
+					[profile("acc-2", "generation-1", "codex")],
+					new Map([["generation-1", signedOut]]),
+					"codex",
+				),
+			],
+			[account("acc-1", "claude-work"), account("acc-2", "codex-work", "codex")],
+		);
+		expect(readings).toEqual(new Map([["acc-2", signedOut]]));
 	});
 });
 
