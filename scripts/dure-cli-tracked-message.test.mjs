@@ -387,7 +387,8 @@ test("a tracked send to a target its backend knows no Agent by says it is neithe
   const request = vi.fn();
   await expect(sendTrackedMessage({ sessionId: "mac-lead" }, "hello", { ...options, request, notAgent: "No Agent on backend local matches mac-lead." }))
     .rejects.toMatchObject({ code: "dure_send_target_unavailable", deliveryState: "not_sent", message:
-      "No Agent on backend local matches mac-lead. Looking up mac-lead as a Session ID failed too (hmux_session_query_failed), " +
-      "which a busy Host can also cause. Input was not sent." });
+      "No Agent on backend local matches mac-lead. Looking up mac-lead as a Session ID failed too (hmux_session_query_failed). " +
+      "Input was not sent. If it is a Session ID, retry: a busy Host can also fail the lookup, so this does not show that " +
+      "the Session exited." });
   expect(request).not.toHaveBeenCalled();
 });

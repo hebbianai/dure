@@ -89,8 +89,9 @@ const keepsMessagesForComputers = (backend) =>
   backend.profile.expected?.capabilities?.includes(CLIENT_OUTBOX_CAPABILITY) === true;
 
 /** The command that leaves a message for agent `name` on a computer that uses
- * `backend`, or null where it cannot work: outside an agent, on a backend that
- * keeps no such messages, or for what is no agent's name there. */
+ * `backend`, or null where it is refused without asking the backend: outside
+ * an agent, on a backend that keeps no such messages, or for what is no
+ * agent's name. Whether a computer reads them now, the command itself says. */
 export function toClientCommand(name, { backend, environment = process.env }) {
   return callerClaim(environment) && AGENT.test(name) && keepsMessagesForComputers(backend)
     ? dureCommandLine(["send", "--to-client", name]) : null;

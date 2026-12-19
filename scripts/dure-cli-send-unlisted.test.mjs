@@ -770,13 +770,14 @@ describe("dure send to an Agent its backend found", () => {
     const missing = { [SHOW]: refusal("hmux_session_query_failed") };
     const noAgent = "No Run record, managed Agent ID or bound Session on backend local matches mac-lead. List live " +
       "Sessions with dure ls --alive, or select the backend that runs it with --backend.";
-    /** What the Session lookup of `mac-lead` is told its backend said. */
-    async function told(args = [], { environment = { DURE_AGENT_ID: "agent-chat" }, capabilities = [], answers } = {}) {
-      const f = headless({ answers: { ...missing, ...answers } });
+    /** What the Session lookup of `target` is told its backend said. */
+    async function told(args = [], { target = "mac-lead", environment = { DURE_AGENT_ID: "agent-chat" },
+      capabilities = [], answers, ...rest } = {}) {
+      const f = headless({ answers: { ...missing, ...answers }, ...rest });
       f.backend.profile.expected.capabilities.push(...capabilities);
-      const c = await command(["mac-lead", ...args, "hello"], { f, environment });
+      const c = await command([target, ...args, "hello"], { f, environment });
       const [call] = [...c.sendExactSession.mock.calls, ...c.sendTracked.mock.calls];
-      expect(call[0]).toBe("mac-lead");
+      expect(call[0]).toBe(target);
       return call[2].notAgent;
     }
 
@@ -791,6 +792,12 @@ describe("dure send to an Agent its backend found", () => {
       ["on a backend that keeps no messages for a computer", {}],
     ])("names no --to-client %s", async (_case, scope) => {
       expect(await told([], scope)).toBe(noAgent);
+    });
+
+    it("names no --to-client for a Session bound to an Agent here that has no managed runtime", async () => {
+      expect(await told([], { target: "session-old", owners: { "session-old": ["agent-old"] },
+        capabilities: [CLIENT_OUTBOX_CAPABILITY] })).toBe(
+        "Session session-old is bound to Agent agent-old, which has no managed runtime on backend local.");
     });
 
     it("says nothing of an Agent when the backend cannot look one up", async () => {

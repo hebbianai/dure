@@ -21,10 +21,12 @@ function delay(milliseconds) {
 
 /** Why `target`, which names no Agent, took no input: `notAgent`, what its
  * backend said of it (send-unlisted-target.mjs), then that its Session lookup
- * failed with `error` too. */
+ * failed with `error` too. That does not prove there is no such Session (see
+ * inconclusiveLookupError), so one is worth a retry. */
 export function notAgentNorSession(notAgent, target, error, attempts = 1) {
   return `${notAgent} Looking up ${target} as a Session ID failed too (${error.remoteCode ?? error.code}` +
-    `${attempts > 1 ? ` after ${attempts} attempts` : ""}), which a busy Host can also cause. Input was not sent.`;
+    `${attempts > 1 ? ` after ${attempts} attempts` : ""}). Input was not sent. If it is a Session ID, retry: ` +
+    "a busy Host can also fail the lookup, so this does not show that the Session exited.";
 }
 
 // Hmux exits the same way for an unknown Session ID as for a read it could

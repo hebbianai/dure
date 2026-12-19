@@ -54,8 +54,8 @@ export const ambiguousSendTarget = (ambiguity) =>
 
 /** The Agent a Run name, project/name, Agent ID or Run operation ID names,
  * with its runtime observation and the name of its project. When the target
- * may still be a Session: `{ notFound }`, the backend's own sentence that it
- * has no such Agent, or `{}` when it cannot look one up. A project/name names
+ * may still be a Session: `{ notFound }`, the backend's answer that it runs
+ * no such Agent, or `{}` when it cannot look one up. A project/name names
  * no Session, so there nothing is sent. */
 async function namedAgent(target, scope, environment, retry) {
   let resolved;
@@ -69,7 +69,7 @@ async function namedAgent(target, scope, environment, retry) {
   }
   const { run, agent, error } = resolved;
   if (error?.code === "run_not_found" || CAPABILITY_MISSING.has(error?.code)) {
-    if (isDureDomainIdV1(target)) return error.code === "run_not_found" ? { notFound: error.message } : {};
+    if (isDureDomainIdV1(target)) return error.code === "run_not_found" ? { notFound: error } : {};
     throw new SendFailure("dure_send_target_not_found", isBackendRequestError(error)
       ? `${backendRequestFailure(error).message}. Nothing was sent.`
       : `${error.message ?? `The backend cannot find ${target} (${error.code}).`} Nothing was sent.`);
@@ -84,11 +84,12 @@ async function namedAgent(target, scope, environment, retry) {
     observation };
 }
 
-/** `notFound`, and the send that reaches `target` when it is an agent on a
- * computer that uses this backend, which the backend cannot know. */
-function notAgent(notFound, target, scope) {
-  const command = toClientCommand(target, scope);
-  return command ? `${notFound} If it runs on a computer that uses this backend, use ${command} instead.` : notFound;
+/** What `notFound` says of `target`, and the send that reaches it when it is
+ * an agent on a computer that uses this backend, which the backend cannot
+ * know. A Session bound to an Agent here (`agentId`) is on no computer. */
+function notAgent({ message, agentId }, target, scope) {
+  const command = agentId === target ? toClientCommand(target, scope) : null;
+  return command ? `${message} If it runs on a computer that uses this backend, use ${command} instead.` : message;
 }
 
 /** The Agent whose Chat runtime runs in Session `target`, as the backend's
@@ -145,9 +146,9 @@ function inputTarget({ agentId, observation, ...named }, backend) {
  * an agent on a computer is reached, for a lookup that does not show the
  * Session either. On a machine without a backend there is no Agent to find,
  * so the target is an exact Session as before. A backend that cannot be used
- * now, such as one still starting, cannot say whether the target is the Session a Chat agent's
- * runtime runs in, whose terminal never feeds its conversation: nothing is
- * sent, and the refusal says to retry (#1893).
+ * now, such as one still starting, cannot say whether the target is the
+ * Session a Chat agent's runtime runs in, whose terminal never feeds its
+ * conversation: nothing is sent, and the refusal says to retry (#1893).
  */
 export async function findUnlistedTarget(target, { workspace, backendSpecified }, {
   backend, requestBackend = performBackendProfileRequest, environment = process.env,
