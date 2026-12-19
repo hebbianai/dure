@@ -35,6 +35,12 @@ const CLAUDE_RELAY_COMMAND =
     ? "dure-claude-process-relay.exe"
     : "dure-claude-process-relay";
 const COMPATIBILITY_COMMANDS = ["hebbian-ade", "hebbian-ide"];
+/** The commands an install links in the person's command directory. */
+const DURE_CLI_COMMANDS = Object.freeze([
+  COMMAND,
+  CONTROL_PLANE_COMMAND,
+  ...COMPATIBILITY_COMMANDS,
+]);
 const LEGACY_METADATA_LIMIT_BYTES = 64 * 1024;
 
 function pathExists(pathname) {
@@ -226,6 +232,14 @@ function schemaTwoVersionOwnedByDure(versionRoot) {
   );
 }
 
+/** An installed version's metadata, once its bytes are the ones Dure installed
+ * there. Throws for anything else, such as a changed file or a foreign folder. */
+export function ownedVersionMetadata(versionRoot) {
+  return schemaTwoVersionOwnedByDure(versionRoot)
+    ? JSON.parse(readFileSync(join(versionRoot, "install.json"), "utf8"))
+    : validateOwnedVersion(versionRoot).metadata;
+}
+
 function verifiedLegacyCommand(commandPath, canonicalInstallRoot) {
   if (!pathExists(commandPath) || !lstatSync(commandPath).isSymbolicLink()) {
     return false;
@@ -240,11 +254,7 @@ function verifiedLegacyCommand(commandPath, canonicalInstallRoot) {
     ) {
       return false;
     }
-    try {
-      validateOwnedVersion(versionRoot);
-    } catch {
-      if (!schemaTwoVersionOwnedByDure(versionRoot)) return false;
-    }
+    ownedVersionMetadata(versionRoot);
     return true;
   } catch {
     return false;
@@ -349,9 +359,7 @@ export function promoteDureCli({
         if (dirname(source) !== versionsDirectory) {
           throw new Error("Dure CLI current pointer escaped immutable versions");
         }
-        const installed = schemaTwoVersionOwnedByDure(source)
-          ? { source, metadata: JSON.parse(readFileSync(join(source, "install.json"), "utf8")) }
-          : validateOwnedVersion(source);
+        const installed = { source, metadata: ownedVersionMetadata(source) };
         // Startup reconciliation is automatic. A backup app must not roll
         // the shared command and launcher back to an older release or backend.
         // Compare under the same mutation lock that protects promotion.
@@ -419,11 +427,7 @@ export function promoteDureCli({
       temporaryRoot = undefined;
     }
 
-    for (const command of [
-      COMMAND,
-      CONTROL_PLANE_COMMAND,
-      ...COMPATIBILITY_COMMANDS,
-    ]) {
+    for (const command of DURE_CLI_COMMANDS) {
       const commandPath = join(canonicalCommandDirectory, command);
       if (!existsSync(commandPath) || lstatSync(commandPath).isSymbolicLink()) continue;
       const rollbackRoot = join(canonicalInstallRoot, "rollback");
@@ -448,11 +452,7 @@ export function promoteDureCli({
     );
     const launcherPath = installLauncher(prepared, canonicalInstallRoot);
     installChannelCommand(canonicalInstallRoot, launcherPath);
-    for (const command of [
-      COMMAND,
-      CONTROL_PLANE_COMMAND,
-      ...COMPATIBILITY_COMMANDS,
-    ]) {
+    for (const command of DURE_CLI_COMMANDS) {
       const target =
         command !== CONTROL_PLANE_COMMAND
           ? launcherPath

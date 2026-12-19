@@ -11,9 +11,11 @@ use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 use tempfile::TempDir;
 
+use super::pinned_keys::{PinnedKey, every_key_under, keys_under};
 use super::{
     DureBackendTransportError, FileIdentity, MAX_SSH_REFERENCE_CATALOG_BYTES, ProfileAuth,
-    ProfileTrust, SshReferences, pinned_keys, ssh_route, valid_profile_id,
+    ProfileTransport, ProfileTrust, SelectedProfile, SshReferences, pinned_keys, ssh_route,
+    valid_profile_id,
 };
 
 #[cfg(test)]
@@ -382,8 +384,51 @@ fn link_identity(root: &Path, path: &Path) -> Result<PathBuf, DureBackendTranspo
     Ok(link)
 }
 
+/// The keys `selected`'s copy pins that one connection can be held to
+/// ([`keys_under`]).
+pub fn pinned_keys_of(
+    selected: &SelectedProfile,
+) -> Result<Vec<PinnedKey>, DureBackendTransportError> {
+    keys_of(selected, keys_under)
+}
+
+/// Every key the server of `selected` could prove, or none where its copy
+/// doesn't say ([`every_key_under`]).
+pub fn every_pinned_key_of(
+    selected: &SelectedProfile,
+) -> Result<Vec<PinnedKey>, DureBackendTransportError> {
+    keys_of(selected, every_key_under)
+}
+
+/// What `read` finds in `selected`'s copy under the name its `ssh` looks up,
+/// from the bytes the copy's digest is of.
+fn keys_of(
+    selected: &SelectedProfile,
+    read: fn(&[u8], &str) -> Vec<PinnedKey>,
+) -> Result<Vec<PinnedKey>, DureBackendTransportError> {
+    let (ProfileTransport::Ssh { host, port, .. }, Some(references)) =
+        (&selected.profile.transport, &selected.ssh_references)
+    else {
+        return Err(unavailable());
+    };
+    let copy = read_exact_material(&references.known_hosts_file, &|_: &Path| {})?;
+    let name = ssh_route::profile_known_hosts_name(host, *port);
+    Ok(read(&copy, &name))
+}
+
+#[cfg(test)]
 pub(crate) fn pin_with_hook(
     references: &SshReferences,
+    after_open: impl Fn(&Path),
+) -> Result<PinnedSshReferences, DureBackendTransportError> {
+    pin(references, None, after_open)
+}
+
+/// What one `ssh` is started with. `only` replaces what the profile's copy
+/// pins, for a connection that is held to part of it.
+pub(crate) fn pin(
+    references: &SshReferences,
+    only: Option<&str>,
     after_open: impl Fn(&Path),
 ) -> Result<PinnedSshReferences, DureBackendTransportError> {
     let known_hosts_source = read_exact_material(&references.known_hosts_file, &after_open)?;
@@ -399,7 +444,8 @@ pub(crate) fn pin_with_hook(
     if !owner_only_directory(&owner_metadata) {
         return Err(unavailable());
     }
-    let known_hosts_file = write_snapshot(owner.path(), KNOWN_HOSTS_NAME, &known_hosts_source)?;
+    let known_hosts = only.map_or(known_hosts_source.as_slice(), str::as_bytes);
+    let known_hosts_file = write_snapshot(owner.path(), KNOWN_HOSTS_NAME, known_hosts)?;
     let identity_file = identity
         .map(|identity| link_identity(owner.path(), &identity))
         .transpose()?;

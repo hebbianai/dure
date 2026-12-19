@@ -12,14 +12,17 @@
 // app session; its Agents' marks stay unknown, and the phone goes by its
 // own record for them.
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
-import { agentManagerBackendProfileId } from "@/lib/agents/agentManagerLinkSync";
+import {
+	type AgentChangeListener,
+	agentManagerBackendProfileId,
+	watchAgentChanges,
+} from "@/lib/agents/agentChangeWatch";
 import {
 	type AgentReadMarks,
 	unconfirmedReadMarks,
 	withReadMarks,
 	withReadThrough,
 } from "@/lib/agents/agentReadMarks";
-import { installBackendProfileFeedWatch } from "@/lib/agents/backendProfileFeedWatch";
 import {
 	AGENT_READ_BATCH,
 	type AgentReadMarkV1,
@@ -34,13 +37,6 @@ import type { Agent } from "@/types";
 
 /** How often the reads and writes that failed are tried again. */
 const READ_MARK_RETRY_MS = 60_000;
-
-/** What a backend's read feed tells this sync: these Agents' marks rose,
- * or (no Agents) any may have. */
-export type AgentReadChangeListener = (
-	profileId: string,
-	agentIds?: readonly string[],
-) => void;
 
 export interface AgentReadMarkSyncDependencies {
 	readAgents(): readonly Agent[];
@@ -60,37 +56,12 @@ export interface AgentReadMarkSyncDependencies {
 	): Promise<ReadonlyMap<string, AgentReadMarks>>;
 	write(profileId: string, mark: AgentReadMarkV1): Promise<AgentReadMarkV1>;
 	/** Follows each backend's read feed; returns the stop. */
-	watch(listener: AgentReadChangeListener): () => void;
+	watch(listener: AgentChangeListener): () => void;
 	setInterval(
 		listener: () => void,
 		intervalMs: number,
 	): ReturnType<typeof setInterval>;
 	clearInterval(timer: ReturnType<typeof setInterval>): void;
-}
-
-function profilesOf(agents: readonly Agent[]): Set<string> {
-	const profiles = new Set<string>();
-	for (const agent of agents) {
-		const profileId = agentManagerBackendProfileId(agent);
-		if (profileId) profiles.add(profileId);
-	}
-	return profiles;
-}
-
-function watchReadChanges(listener: AgentReadChangeListener) {
-	// Profiles whose feed ended: raised marks may have been missed until it
-	// reopens.
-	const gaps = new Set<string>();
-	return installBackendProfileFeedWatch({
-		profiles: (state) => profilesOf(state.agents),
-		subscribe: subscribeDureAgentReadChanges,
-		apply: (profileId, event) =>
-			listener(profileId, event.kind === "changed" ? event.agentIds : undefined),
-		opened: (profileId) => {
-			if (gaps.delete(profileId)) listener(profileId);
-		},
-		withdraw: (profileId) => gaps.add(profileId),
-	});
 }
 
 const defaultDependencies: AgentReadMarkSyncDependencies = {
@@ -108,7 +79,7 @@ const defaultDependencies: AgentReadMarkSyncDependencies = {
 	forget: (agentIds) => useAgentAttention.getState().forgetReadMarks(agentIds),
 	read: (profileId, agentIds) => readAgentReadMarks(profileId, agentIds),
 	write: (profileId, mark) => markAgentRead(profileId, mark),
-	watch: watchReadChanges,
+	watch: (listener) => watchAgentChanges(subscribeDureAgentReadChanges, listener),
 	setInterval: (listener, intervalMs) => setInterval(listener, intervalMs),
 	clearInterval: (timer) => clearInterval(timer),
 };
@@ -260,7 +231,7 @@ export function installAgentReadMarkSync(
 
 	/** A backend announced raised marks: its answers about them, or about
 	 * every Agent it keeps, are read again. */
-	const changed: AgentReadChangeListener = (profileId, agentIds) => {
+	const changed: AgentChangeListener = (profileId, agentIds) => {
 		const named = agentIds && new Set(agentIds);
 		for (const agent of deps.readAgents()) {
 			if (!named || named.has(agent.id)) {

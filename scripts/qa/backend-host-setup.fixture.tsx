@@ -12,16 +12,25 @@
 // the SSH sidebar, where removing build-box asks first, and `shared` has a
 // second Host at build-box's address, which has no backend of its own.
 // `shared-both` has the backend set up for that Host too, with its messages on
-// for build-box. `pins-one` has build-box's profile pin
+// through build-box (#2498); `shared-refused` has them turned on there after the
+// page read them, so turning them on for the other Host is refused, and
+// `remove-shared` shows the SSH sidebar, where removing build-box stops them,
+// which `shared-stopped` says on the other Host's row afterwards.
+// `gone` has build-box's server answer without Dure on it, a
+// profile of no Host whose backend is gone too, and gpu-rig's server give no
+// answer. `pins-one` has build-box's profile pin
 // no host key (#2232), `pins-many` three such profiles (one Pin again…
 // waiting on the key card, one the CLI refused, one linked to no Host), and
-// `pins-card` the corner's key card Pin again… waits on. `?lang=ko` reads it
-// in Korean.
+// `pins-card` the corner's key card Pin again… waits on. `jump-hosts` has one
+// backend for each way a jump host stops the route to it (#2458), and one
+// nothing is known about. `?lang=ko` reads it in Korean, and `?width=` sets the
+// page's width.
 import { createRoot } from "react-dom/client";
 import { BackendsPage } from "@/components/settings/BackendsPage";
 import { AddSshHostDialog } from "@/components/ssh/SshHostDialogs";
 import { SshKeyAskCorner } from "@/components/ssh/SshKeyAskCorner";
 import { SshPane } from "@/components/ssh/SshPane";
+import type { FailedJumpHost } from "@/lib/ipc/dureBackendJumpHost";
 import { ensureLangLoaded, type Lang, setLang } from "@/lib/i18n";
 import {
 	askBackendSetup,
@@ -29,6 +38,7 @@ import {
 	useBackendActionStore,
 } from "@/lib/platform/backendActions";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
+import { noteMessagesStopped } from "@/lib/settings/stoppedMessages";
 import type { BackendFailedCheck } from "@/lib/platform/backendReleaseWatch";
 import type { BackendStatus } from "@/lib/platform/backendStatus";
 import { useStore } from "@/store";
@@ -39,8 +49,16 @@ import "@/index.css";
 const query = new URLSearchParams(location.search);
 const scene = query.get("scene") ?? "page";
 const pins = scene.startsWith("pins-");
+/** Two Hosts of one backend. */
+const both = [
+	"shared-both",
+	"shared-refused",
+	"remove-shared",
+	"shared-stopped",
+].includes(scene);
 const lang = (query.get("lang") ?? "en") as Lang;
 const VERSION = "0.2.131";
+const WIDTH = Number(query.get("width") ?? 720);
 
 const host = (
 	id: string,
@@ -89,7 +107,8 @@ function backend(
 				updatedElsewhere?: { release: string; atMs: number };
 		  }
 		| { kind: "replaced"; failedCheck?: BackendFailedCheck }
-		| { kind: "unreachable" }
+		| { kind: "unreachable" | "gone" }
+		| { kind: "unreachable"; jumpHost: FailedJumpHost }
 		| { kind: "notPinned"; hostId: string | null },
 ): BackendStatus {
 	return {
@@ -101,7 +120,7 @@ function backend(
 
 /** The consents this computer's backend keeps. */
 const CONSENTS =
-	scene === "shared-both"
+	scene === "shared-both" || scene === "remove-shared"
 		? [
 			{
 				consent: {
@@ -111,6 +130,7 @@ const CONSENTS =
 					grantedAtMs: FOLLOWED_AT,
 				},
 				holds: true,
+				alsoFor: ["build-box-2"],
 				link: {
 					phase: "reading",
 					lastReadAtMs: FOLLOWED_AT,
@@ -148,6 +168,25 @@ function catalogEntry(
 }
 // A server no registered Host names: its profile was added by hand.
 const OLD_VM = host("old-vm", "old-vm", "old-vm.example.test");
+
+/** One Host for each way a jump host stops the route to it, and one with a
+ * backend that only gave no answer. */
+const JUMP_HOSTS: readonly { hostOf: SshHostConfig; jumpHost?: FailedJumpHost }[] = (
+	[
+		["build-box", { name: "bastion-2", failure: "refused" }],
+		["gpu-rig", { name: "ops@gateway.example.test:2200", failure: "timedOut" }],
+		["lab-server", { name: "lab-gate", failure: "notFound" }],
+		["staging", { name: "bastion-2", failure: "untrusted" }],
+		["ci-runner", { name: "bastion-2", failure: "hostKey" }],
+		["edge-box", { name: "edge-gate", failure: "signIn" }],
+		["nas", { name: "bastion-2", failure: "other" }],
+		["mac-mini", { failure: "unclear" }],
+		["old-laptop", undefined],
+	] as const
+).map(([name, jumpHost]) => ({
+	hostOf: host(`ssh-jump-${name}`, name, `${name}.example.test`),
+	...(jumpHost && { jumpHost }),
+}));
 
 /** The key build-box's server shows once Dure stopped trusting it. */
 const BUILD_KEY_ASK = {
@@ -202,15 +241,24 @@ bridge.invoke = (cmd, args) => {
 	}
 	if (cmd === "dure_backend_setup") return new Promise(() => {});
 	if (cmd === "dure_backend_profiles") {
-		const [build, , , , , ci, moved] = HOSTS;
+		const [build, gpu, , , , ci, moved] = HOSTS;
 		return Promise.resolve({
 			schemaVersion: 1,
 			profiles:
 				scene === "empty"
 					? []
+					: scene === "jump-hosts"
+						? JUMP_HOSTS.map(({ hostOf }) => catalogEntry(hostOf.name, hostOf))
 					: scene === "shared"
 						? [catalogEntry("build-box", build)]
-						: scene === "shared-both"
+						: scene === "gone"
+							? [
+								catalogEntry("build-box", build),
+								catalogEntry("gpu-rig", gpu),
+								catalogEntry("ci-runner", ci),
+								catalogEntry("old-vm", OLD_VM, OLD_VM.host, false),
+							]
+						: both
 							? [catalogEntry("build-box", build), catalogEntry("build-box-2", TWIN)]
 							: [
 							catalogEntry("build-box", build),
@@ -224,8 +272,19 @@ bridge.invoke = (cmd, args) => {
 						],
 		});
 	}
-	// This computer's backend keeps no consent yet, but in `shared-both`: every
-	// row says messages from its agents are off.
+	if (
+		scene === "shared-refused" &&
+		cmd === "dure_backend_request" &&
+		(args as { operation?: string } | undefined)?.operation === "client_link.consent.ask"
+	) {
+		return Promise.reject({
+			code: "client_link_consent_same_backend",
+			message: "messages from this backend are on through another of its profiles",
+			details: { throughProfileId: "build-box", disposition: "terminal" },
+		});
+	}
+	// This computer's backend keeps no consent yet, but where two Hosts share
+	// one: every row says messages from its agents are off.
 	if (
 		cmd === "dure_backend_request" &&
 		(args as { operation?: string } | undefined)?.operation === "client_link.consents"
@@ -250,8 +309,12 @@ function seed() {
 		sshHosts:
 			scene === "empty"
 				? [gpu, lab, laptop]
-				: scene === "shared" || scene === "shared-both"
+				: scene === "jump-hosts"
+					? JUMP_HOSTS.map(({ hostOf }) => hostOf)
+				: scene === "shared" || both
 					? [build, TWIN, gpu]
+					: scene === "gone"
+						? [build, gpu, lab, ci]
 					: scene === "page"
 						? [...hosts, ...REPLACED_ELSEWHERE]
 						: hosts,
@@ -278,9 +341,23 @@ function seed() {
 		backends:
 			scene === "empty"
 				? []
+				: scene === "jump-hosts"
+					? JUMP_HOSTS.map(({ hostOf, jumpHost }) =>
+						backend(hostOf.name, hostOf, {
+							kind: "unreachable",
+							...(jumpHost && { jumpHost }),
+						}),
+					)
 				: scene === "shared"
 					? [backend("build-box", build, { kind: "current", version: VERSION })]
-					: scene === "shared-both"
+					: scene === "gone"
+						? [
+							backend("build-box", build, { kind: "gone" }),
+							backend("gpu-rig", gpu, { kind: "unreachable" }),
+							backend("ci-runner", ci, { kind: "current", version: VERSION }),
+							backend("old-vm", OLD_VM, { kind: "gone" }),
+						]
+					: both
 						? [
 							backend("build-box", build, { kind: "current", version: VERSION }),
 							backend("build-box-2", TWIN, { kind: "current", version: VERSION }),
@@ -380,6 +457,13 @@ function seed() {
 			stopsAtLogout: { [lab.id]: true },
 		});
 	if (scene.startsWith("confirm-")) askBackendSetup(lab.id);
+	if (scene === "shared-stopped") {
+		noteMessagesStopped(["build-box-2"], build.name);
+		useStore.setState({ sshHosts: [TWIN, gpu] });
+		useBackendCompatibilityStore.setState(({ backends }) => ({
+			backends: backends.filter(({ profileId }) => profileId !== "build-box"),
+		}));
+	}
 	void staging;
 }
 
@@ -392,7 +476,7 @@ async function render() {
 	createRoot(document.getElementById("root") as HTMLElement).render(
 		scene === "add-host" ? (
 			<AddSshHostDialog onClose={() => {}} />
-		) : scene === "remove-host" ? (
+		) : scene === "remove-host" || scene === "remove-shared" ? (
 			<aside
 				className="bg-sidebar text-sidebar-foreground"
 				style={{ width: 300, height: 640, display: "flex" }}
@@ -407,7 +491,7 @@ async function render() {
 		) : (
 			<main
 				className="text-foreground"
-				style={{ width: 720, margin: "24px auto", padding: "0 24px" }}
+				style={{ width: WIDTH, margin: "24px auto", padding: "0 24px" }}
 				data-fixture-scene={scene}
 			>
 				<BackendsPage onClose={() => {}} />

@@ -54,6 +54,7 @@ use tempfile::TempDir;
 use tokio::sync::{Mutex, Notify, Semaphore};
 
 use super::*;
+use crate::backend_runtime_root::generation_socket_path;
 use crate::fixture_executable::write_fixture_executable;
 use convergence::{HANG_DEADLINE, eventually};
 
@@ -62,6 +63,7 @@ mod agent_conversation_history_tests;
 mod agent_conversation_recovery_tests;
 mod agent_goal_tests;
 mod agent_manager_tests;
+mod agent_mute_tests;
 mod agent_read_tests;
 mod agent_recovery_tests;
 mod agent_stake_tests;
@@ -1495,6 +1497,7 @@ async fn fixture_with_source_launch_authority(
         workspace_acquirer: Arc::new(workspace_git::GitWorkspaceAcquirer::default()),
         pull_requests: crate::pull_requests::PullRequestService::on_path(),
         hmux_identity,
+        agent_mutes: crate::agent_mute::AgentMutes::new(Arc::clone(&store)),
         store,
         credential_profiles,
         structured_runtimes: Arc::new(
@@ -1794,6 +1797,7 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         workspace_acquirer: Arc::new(workspace_git::GitWorkspaceAcquirer::default()),
         pull_requests: crate::pull_requests::PullRequestService::on_path(),
         hmux_identity: state.hmux_identity.clone(),
+        agent_mutes: crate::agent_mute::AgentMutes::new(Arc::clone(&store)),
         store,
         credential_profiles,
         structured_runtimes: Arc::new(
@@ -3583,12 +3587,32 @@ async fn initialize_structured_source_on_model(
     provider_conversation_ref: Option<&str>,
     model: Option<&str>,
 ) -> (AgentRuntimeSelectionV1, AgentInteractionBindingV1) {
+    initialize_structured_source_on_account(
+        state,
+        agent_id,
+        provider_id,
+        provider_conversation_ref,
+        model,
+        AgentExecutionProfileV1::ProviderDefault,
+    )
+    .await
+}
+
+/// A Chat source on `execution_profile`'s account.
+async fn initialize_structured_source_on_account(
+    state: &ServiceState,
+    agent_id: AgentIdV1,
+    provider_id: ProviderIdV1,
+    provider_conversation_ref: Option<&str>,
+    model: Option<&str>,
+    execution_profile: AgentExecutionProfileV1,
+) -> (AgentRuntimeSelectionV1, AgentInteractionBindingV1) {
     let source = AgentRuntimeSelectionV1 {
         schema_version: 1,
         agent_id: agent_id.clone(),
         provider_id: provider_id.clone(),
         interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
-        execution_profile: AgentExecutionProfileV1::ProviderDefault,
+        execution_profile: execution_profile.clone(),
         permission_mode: ProviderPermissionModeV1::Default,
         model: model.map(|model| dure_app::AgentSpawnModelSelectionV1::parse(model).unwrap()),
         effort: None,
@@ -3606,7 +3630,7 @@ async fn initialize_structured_source_on_model(
         interaction_session_id: AgentInteractionSessionIdV1::new("interaction-retained").unwrap(),
         agent_id: agent_id.clone(),
         provider_id: provider_id.clone(),
-        execution_profile: AgentExecutionProfileV1::ProviderDefault,
+        execution_profile,
         provider_conversation_ref: provider_conversation_ref.map(str::to_owned),
         runtime: AgentProviderRuntimeFenceV1 {
             runtime_generation: "runtime-retained".into(),

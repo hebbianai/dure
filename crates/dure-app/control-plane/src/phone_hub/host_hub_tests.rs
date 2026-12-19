@@ -3,11 +3,10 @@
 //! while a phone is paired or may pair.
 
 use super::*;
-use crate::phone_hub::notices::{PhoneNotice, PhonePart, Sender};
 use dure_hub_protocol::redemption::KnownAs;
 
 /// A copy of `dure_home`'s hub home, in a Dure home of its own.
-fn copied(dure_home: &Path) -> tempfile::TempDir {
+pub(super) fn copied(dure_home: &Path) -> tempfile::TempDir {
     let copy = tempfile::tempdir().unwrap();
     let directory = crate::ensure_owner_subdirectory(copy.path(), "phone-hub").unwrap();
     for file in std::fs::read_dir(dure_home.join("phone-hub")).unwrap() {
@@ -19,7 +18,7 @@ fn copied(dure_home: &Path) -> tempfile::TempDir {
 
 /// Turn `hub` on as a full Host's own hub at `relay`, as a computer does
 /// over SSH, and wait for the relay to take it.
-async fn turn_on_host(hub: &PhoneHubService, relay: &str) -> Value {
+pub(super) async fn turn_on_host(hub: &PhoneHubService, relay: &str) -> Value {
     operation(
         hub,
         ENABLE,
@@ -29,18 +28,18 @@ async fn turn_on_host(hub: &PhoneHubService, relay: &str) -> Value {
     wait_registered(hub).await
 }
 
-async fn refused(hub: &PhoneHubService, operation: &str, body: Value) -> String {
+pub(super) async fn refused(hub: &PhoneHubService, operation: &str, body: Value) -> String {
     hub.dispatch(operation, &body)
         .await
         .expect_err("refused")
         .code
 }
 
-async fn status_of(hub: &PhoneHubService) -> Value {
+pub(super) async fn status_of(hub: &PhoneHubService) -> Value {
     operation(hub, STATUS, json!({ "schemaVersion": 1 })).await
 }
 
-async fn link_runs(hub: &PhoneHubService) -> bool {
+pub(super) async fn link_runs(hub: &PhoneHubService) -> bool {
     hub.hosting
         .lock()
         .await
@@ -52,18 +51,17 @@ async fn link_runs(hub: &PhoneHubService) -> bool {
 }
 
 /// One step of the backend's own pace, as `host_while` takes it.
-async fn paced(hub: &PhoneHubService) {
+pub(super) async fn paced(hub: &PhoneHubService) {
     hub.follow(&Weak::new(), true, false).await.unwrap();
 }
 
-/// The computer that turned the hub on drew no code in its time.
-async fn turned_on_long_ago(hub: &PhoneHubService) {
-    hub.hosting
-        .lock()
-        .await
-        .as_mut()
-        .expect("hosting")
-        .wanted_until = None;
+/// What keeps the link up for a while is over: whoever turned the hub on drew
+/// no code in its time, and a removed phone had its moment to hear so.
+pub(super) async fn turned_on_long_ago(hub: &PhoneHubService) {
+    let mut hosting = hub.hosting.lock().await;
+    let hosting = hosting.as_mut().expect("hosting");
+    hosting.wanted_until = None;
+    hosting.last_words_until = None;
 }
 
 async fn draw(hub: &PhoneHubService) -> Value {
@@ -112,10 +110,6 @@ async fn a_hosts_own_hub_pairs_phones_by_code_alone() {
         )
         .await,
         CODES_ONLY
-    );
-    assert_eq!(
-        refused(&service, DISABLE, json!({ "schemaVersion": 1 })).await,
-        NO_SWITCH
     );
 
     let code = draw(&service).await;
@@ -283,6 +277,9 @@ async fn a_hosts_own_hubs_link_runs_only_while_a_phone_may_reach_it() {
         json!({ "schemaVersion": 1, "deviceId": code["deviceId"] }),
     )
     .await;
+    assert!(link_runs(&restarted).await, "the removed phone may ask why");
+    turned_on_long_ago(&restarted).await;
+    paced(&restarted).await;
     assert!(!link_runs(&restarted).await);
     restarted.shutdown().await;
     let unused = hosting(dure_home.path()).await;
@@ -319,22 +316,20 @@ async fn a_hosts_own_hub_keeps_the_relay_its_phones_reach() {
     service.shutdown().await;
 }
 
-/// No screen tells a full Host's own hub the person's alert rules or the
-/// agents they muted, so a computer does, and they hold across a restart.
-/// An app's home takes them from its screen alone.
+/// No screen tells a full Host's own hub the person's alert rules, so a
+/// computer does, and they hold across a restart. An app's home takes them from
+/// its screen alone.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_hosts_own_hub_takes_the_persons_choices_from_a_computer() {
-    let choices = |muted: &[&str]| {
-        json!({
-            "schemaVersion": 1, "managedAgentDone": true, "agentMessages": true, "muted": muted,
-        })
-    };
+async fn a_hosts_own_hub_takes_the_persons_rules_from_a_computer() {
+    let rules = json!({
+        "schemaVersion": 1, "managedAgentDone": true, "agentMessages": true,
+    });
     let relay = relay();
     let app_home = tempfile::tempdir().unwrap();
     let app = hosting(app_home.path()).await;
     turn_on(&app, &relay).await;
     assert_eq!(
-        refused(&app, ALERT_RULES, choices(&["agent-1"])).await,
+        refused(&app, ALERT_RULES, rules.clone()).await,
         CHOICES_FROM_SCREEN
     );
     app.shutdown().await;
@@ -342,11 +337,10 @@ async fn a_hosts_own_hub_takes_the_persons_choices_from_a_computer() {
     let dure_home = tempfile::tempdir().unwrap();
     let service = hosting(dure_home.path()).await;
     turn_on_host(&service, &relay).await;
-    assert_eq!(
-        refused(&service, ALERT_RULES, choices(&["not an id"])).await,
-        "phone_hub_request_invalid"
-    );
-    operation(&service, ALERT_RULES, choices(&["agent-1"])).await;
+    // Told before there is a phone, as by a computer that sets the hub up.
+    operation(&service, ALERT_RULES, rules).await;
+    let code = draw(&service).await;
+    Phone::redeeming(&code, "Pixel").await.unwrap();
     service.shutdown().await;
 
     let restarted = hosting(dure_home.path()).await;
@@ -358,33 +352,6 @@ async fn a_hosts_own_hub_takes_the_persons_choices_from_a_computer() {
             agent_messages: true,
         }
     );
-    assert!(alerting.muted("session-1", "agent-1"));
-    assert!(!alerting.muted("session-2", "agent-2"));
-    // An agent's notice is held as the watch's alerts are.
-    let from = |agent: &str| Sender {
-        agent_id: AgentIdV1::new(agent).unwrap(),
-        key: format!("session-of-{agent}"),
-        name: "Builder".into(),
-        project: None,
-        provider: None,
-    };
-    let notice = |sender: &Sender| {
-        restarted.notice_to_phones(PhoneNotice {
-            id: "notice-1",
-            text: "Done",
-            server: None,
-            key: Some(&sender.key),
-            sender: Some(sender),
-            told_by_host: &[],
-        })
-    };
-    assert_eq!(notice(&from("agent-1")), PhonePart::NotSent("muted"));
-    assert_eq!(
-        notice(&from("agent-2")),
-        PhonePart::NotSent("no_push_service")
-    );
-    operation(&restarted, ALERT_RULES, choices(&[])).await;
-    assert!(!alerting.muted("session-1", "agent-1"));
     restarted.shutdown().await;
 }
 
@@ -410,10 +377,17 @@ async fn a_copied_home_is_turned_on_only_as_the_kind_it_was() {
     let hosts = tempfile::tempdir().unwrap();
     let original = hosting(hosts.path()).await;
     turn_on_host(&original, &relay).await;
+    let code = draw(&original).await;
+    Phone::redeeming(&code, "Pixel").await.unwrap();
     original.shutdown().await;
     let copy = copied(hosts.path());
     let service = hosting(copy.path()).await;
     assert_eq!(status_of(&service).await["home"], "copied");
+    // Off there already. Its phones are the original's, which still has them.
+    let give_up = json!({ "schemaVersion": 1, "host": true });
+    let off = operation(&service, DISABLE, give_up).await;
+    assert_eq!(off["devices"], 1);
+    assert_eq!(off["untoldPhones"], json!([]));
     assert_eq!(
         refused(
             &service,
@@ -422,10 +396,6 @@ async fn a_copied_home_is_turned_on_only_as_the_kind_it_was() {
         )
         .await,
         CODES_ONLY
-    );
-    assert_eq!(
-        refused(&service, DISABLE, json!({ "schemaVersion": 1 })).await,
-        NO_SWITCH
     );
     assert_eq!(refused(&service, ENABLE, app).await, HOST_HOME);
     let status = operation(&service, ENABLE, host).await;

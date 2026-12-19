@@ -10,7 +10,10 @@ import {
 import { ErrorText } from "@/components/ui/error-text";
 import { Input } from "@/components/ui/input";
 import { t } from "@/lib/i18n";
-import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+import {
+	DureBackendRequestError,
+	dureBackendRefused,
+} from "@/lib/ipc/dureBackend";
 import {
 	type ClientLinkAsked,
 	type ClientLinkConsentsV1,
@@ -24,7 +27,8 @@ const REFUSALS: Readonly<Record<string, string>> = {
 	client_link_consent_paused: "paused",
 	client_link_consent_unavailable: "unavailable",
 	client_link_consent_host_mismatch: "hostMismatch",
-	client_link_consent_same_backend: "sameBackend",
+	// Named where the backend says which, as below; one before #2498 doesn't.
+	client_link_consent_same_backend: "sameBackendUnnamed",
 	client_link_profile_not_remote: "notRemote",
 	client_link_profile_unavailable: "profileUnavailable",
 	client_link_key_unavailable: "keyUnavailable",
@@ -53,10 +57,13 @@ function codeOf(error: unknown): string | undefined {
 	return error instanceof DureBackendRequestError ? error.code : undefined;
 }
 
+/** The name a backend's row shows, by its profile. */
+type NameOf = (profileId: string) => string;
+
 /** What a failure says. Only the backend's own refusal says nothing
  * changed; with its answer lost or unreadable, the change may have been
  * made, so the line is read again. */
-export function refusalText(error: unknown): string {
+export function refusalText(error: unknown, nameOf?: NameOf): string {
 	if (!(error instanceof DureBackendRequestError)) {
 		return t("settings.backends.messages.failed.transport");
 	}
@@ -66,18 +73,34 @@ export function refusalText(error: unknown): string {
 	if (error.failure.kind !== "operation") {
 		return t("settings.backends.messages.failed.transport");
 	}
+	const through = error.details?.throughProfileId;
+	if (
+		dureBackendRefused(error, "client_link_consent_same_backend") &&
+		typeof through === "string"
+	) {
+		return t("settings.backends.messages.failed.sameBackend", {
+			host: nameOf?.(through) ?? through,
+		});
+	}
 	return t(
 		`settings.backends.messages.failed.${REFUSALS[error.code] ?? "other"}`,
 	);
 }
 
-/** Why no prompt opened. A prompt the person or the system declined at
- * once did show, briefly; any other prompt on the screen is not this one. */
-function beforeAnyPromptText(error: unknown): string {
-	if (codeOf(error) === "client_link_consent_declined") {
+/** Why this dialog's prompt didn't open. A prompt the person or the system
+ * declined at once did show, briefly, and one that is busy shows for another
+ * request. Only the backend's own refusal says that none opened. */
+function beforeAnyPromptText(error: unknown, nameOf?: NameOf): string {
+	const code = codeOf(error);
+	if (code === "client_link_consent_declined") {
 		return t("settings.backends.messages.failed.closedAtOnce");
 	}
-	return `${refusalText(error)} ${t("settings.backends.messages.failed.noPrompt")}`;
+	const why = refusalText(error, nameOf);
+	if (code === "client_link_consent_busy") return why;
+	const refused =
+		error instanceof DureBackendRequestError &&
+		error.failure.kind === "operation";
+	return `${why} ${t(`settings.backends.messages.failed.${refused ? "noPrompt" : "cancelPrompt"}`)}`;
 }
 
 type Step =
@@ -97,6 +120,7 @@ export function BackendConsentDialog({
 	host,
 	hostMismatch = t("settings.backends.messages.failed.hostMismatch"),
 	asks,
+	nameOf,
 	ask,
 	put,
 	onClose,
@@ -114,6 +138,8 @@ export function BackendConsentDialog({
 	 * wording would name the wrong one. */
 	hostMismatch?: string;
 	asks: ClientLinkConsentsV1["asks"];
+	/** Names another backend that a refusal names. */
+	nameOf?: NameOf;
 	/** macOS: has the backend show its prompt. */
 	ask: () => Promise<ClientLinkAsked>;
 	/** Elsewhere: gives the consent with the host as typed. */
@@ -135,7 +161,7 @@ export function BackendConsentDialog({
 		try {
 			asked = await ask();
 		} catch (failure) {
-			setError(beforeAnyPromptText(failure));
+			setError(beforeAnyPromptText(failure, nameOf));
 			setStep({ kind: "choose" });
 			return;
 		}
@@ -173,7 +199,7 @@ export function BackendConsentDialog({
 		try {
 			given = await put(typed.trim());
 		} catch (failure) {
-			setError(refusalText(failure));
+			setError(refusalText(failure, nameOf));
 			setStep({ kind: "choose" });
 			// A lost answer may hide a change: show what the backend holds.
 			await onRefresh().catch(() => undefined);

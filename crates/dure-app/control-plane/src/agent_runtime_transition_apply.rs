@@ -48,7 +48,7 @@ pub(super) use request_replay::{apply, apply_locked};
 pub(super) mod native;
 mod replacement;
 mod session_settings;
-mod source_background_work;
+pub(super) mod source_background_work;
 mod successor_prompt;
 #[cfg(test)]
 pub(crate) use successor_prompt::inbox_message_ids;

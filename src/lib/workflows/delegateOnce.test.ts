@@ -88,21 +88,21 @@ function begin(memory: DelegateOnceIntentStorage) {
 }
 
 describe("delegate-once intent", () => {
-	it("persists every input before adding the exact binding generation", () => {
+	it("persists every input before adding the exact binding generation", async () => {
 		const memory = storage();
-		const intent = begin(memory);
+		const intent = await begin(memory);
 		expect(readDelegateOnceIntents(memory)).toEqual([intent]);
 		expect(intent.contributionId).toBe("dure.core.delegate-once");
-		const bound = recordDelegateOnceBinding(intent, 3, memory);
+		const bound = await recordDelegateOnceBinding(intent, 3, memory);
 		expect(readDelegateOnceIntents(memory)[0]).toEqual(bound);
 		expect(bound.coordinator.bindingGeneration).toBe(3);
-		completeDelegateOnceIntent(intent.idempotencyKey, memory);
+		await completeDelegateOnceIntent(intent.idempotencyKey, memory);
 		expect(readDelegateOnceIntents(memory)).toEqual([]);
 	});
 
-	it("maps legacy schema-v1 journals to the bundled core contribution", () => {
+	it("maps legacy schema-v1 journals to the bundled core contribution", async () => {
 		const memory = storage();
-		begin(memory);
+		await begin(memory);
 		const journal = JSON.parse(
 			memory.getItem(delegateOnceIntentStorageKey) ?? "null",
 		) as { intents: Array<{ contributionId?: string }> };
@@ -112,29 +112,27 @@ describe("delegate-once intent", () => {
 		expect(delegateOnceContributionId(legacy)).toBe("dure.core.delegate-once");
 	});
 
-	it("reads a legacy route-less journal and persists its first exact lease once", () => {
+	it("reads a legacy route-less journal and persists its first exact lease once", async () => {
 		const memory = storage();
-		const legacy = begin(memory);
+		const legacy = await begin(memory);
 		expect(legacy.routeAuthority).toBeUndefined();
 		const route = testDureBackendRouteAuthority("backend-a", "generation-a");
-		const leased = recordDelegateOnceRouteAuthority(legacy, route, memory);
+		const leased = await recordDelegateOnceRouteAuthority(legacy, route, memory);
 		expect(readDelegateOnceIntents(memory)[0]?.routeAuthority).toEqual(route);
-		expect(recordDelegateOnceRouteAuthority(leased, route, memory)).toEqual(
+		expect(await recordDelegateOnceRouteAuthority(leased, route, memory)).toEqual(
 			leased,
 		);
-		expect(() =>
-			recordDelegateOnceRouteAuthority(
+		await expect(recordDelegateOnceRouteAuthority(
 				leased,
 				testDureBackendRouteAuthority("backend-b", "generation-b"),
 				memory,
-			),
-		).toThrow();
+			)).rejects.toThrow();
 	});
 
-	it("returns the same pending intent instead of creating a second dispatch", () => {
+	it("returns the same pending intent instead of creating a second dispatch", async () => {
 		const memory = storage();
-		const first = begin(memory);
-		const second = beginDelegateOnceIntent(
+		const first = await begin(memory);
+		const second = await beginDelegateOnceIntent(
 			{
 				contributionId: "dure.core.delegate-once",
 				desktopId: "desktop-1",
@@ -148,14 +146,14 @@ describe("delegate-once intent", () => {
 		expect(readDelegateOnceIntents(memory)).toHaveLength(1);
 	});
 
-	it("fails closed on a malformed journal", () => {
+	it("fails closed on a malformed journal", async () => {
 		const memory = storage();
 		memory.setItem(
 			delegateOnceIntentStorageKey,
 			'{"schemaVersion":1,"intents":[null]}',
 		);
 		expect(() => readDelegateOnceIntents(memory)).toThrow(/형식/);
-		expect(() => begin(memory)).toThrow(/형식/);
+		await expect(begin(memory)).rejects.toThrow(/형식/);
 		memory.setItem(
 			delegateOnceIntentStorageKey,
 			'{"schemaVersion":1,"intents":[],"unexpected":true}',
@@ -163,9 +161,9 @@ describe("delegate-once intent", () => {
 		expect(() => readDelegateOnceIntents(memory)).toThrow(/형식/);
 	});
 
-	it("projects the exact worker generation once and rejects identity collisions", () => {
+	it("projects the exact worker generation once and rejects identity collisions", async () => {
 		const memory = storage();
-		const intent = begin(memory);
+		const intent = await begin(memory);
 		const receipt = {
 			...activeReceipt(),
 			idempotencyKey: intent.idempotencyKey,

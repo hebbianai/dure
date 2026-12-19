@@ -26,9 +26,7 @@
  */
 
 import { ArrowRight, TriangleAlert } from "lucide-react";
-import { Alert } from "@/components/ui/alert";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { DialogActionFooter } from "@/components/common/DialogActionFooter";
 import { useCopyFeedback } from "@/components/common/useCopyFeedback";
 import { PageTitle } from "@/components/settings/PageTitle";
 import { DeviceList } from "@/components/settings/PairedDeviceList";
@@ -37,29 +35,35 @@ import {
 	PhoneConnectionNotice,
 } from "@/components/settings/PhoneConnectionNotice";
 import { PairingCodePanel, QrPanel } from "@/components/settings/PairingCodePanel";
-import { usePairingCodeState } from "@/components/settings/usePairingCodeState";
-import { Button } from "@/components/ui/button";
 import {
-	Dialog,
-	DialogContent,
-	DialogDescription,
-	DialogHeader,
-	DialogTitle,
-} from "@/components/ui/dialog";
+	SentenceWithLink,
+	Step,
+	StepCounter,
+} from "@/components/settings/PairingSteps";
+import { ServerPairStep } from "@/components/settings/ServerPairStep";
+import { ServerPhones } from "@/components/settings/ServerPhones";
+import { StillBeingRemoved } from "@/components/settings/StillBeingRemoved";
+import { usePairingCodeState } from "@/components/settings/usePairingCodeState";
+import { useRemovals } from "@/components/settings/useRemovals";
+import { useServerPhones } from "@/components/settings/useServerPhones";
+import { Button } from "@/components/ui/button";
 import { ErrorText } from "@/components/ui/error-text";
 import { Segmented } from "@/components/ui/segmented";
 import { useHubHostState } from "@/lib/hub/useHubHostState";
 import { t } from "@/lib/i18n";
 import {
-	type HubDeviceRevokeFailure,
+	type AskedServer,
 	type PairedDevice,
 	type QrMatrix,
 	homeDir,
 	hubCodeWithdraw,
+	hubConnectionOn,
 	hubDeviceRevoke,
 	hubDevices,
 	hubPairingOffer,
 	hubPushService,
+	hubRemovalRetry,
+	hubRemovalStop,
 	mobilePairingNetworks,
 	mobilePairingQr,
 } from "@/lib/ipc";
@@ -70,12 +74,17 @@ import {
 	ONE_TIME_CODES_SINCE,
 	type PairingCode,
 	mobilePageBody,
+	momentAfter,
 	momentNow,
 	preferredPairingAddress,
 	type PushServiceLine,
 	pushServiceLine,
-	splitAroundPlaceholder,
 } from "@/lib/settings/mobilePairing";
+import {
+	type PhoneServer,
+	SERVER_PHONES_SINCE,
+	serversToAsk,
+} from "@/lib/settings/serverPhones";
 import { cn } from "@/lib/utils";
 
 /**
@@ -93,7 +102,12 @@ interface Offer extends PairingCode {
 	lifetimeMinutes?: number;
 }
 
-export function MobileConnectivityPage() {
+export function MobileConnectivityPage({
+	onShowBackend,
+}: {
+	/** Open one server's row in Settings → Backends. */
+	onShowBackend?: (profileId: string) => void;
+} = {}) {
 	const host = useHubHostState();
 	const [devices, setDevices] = useState<PairedDevice[]>([]);
 	/** 목록을 한 번은 읽었는지. 읽기 전에 마법사를 그리면 등록된 폰이 있는
@@ -110,15 +124,20 @@ export function MobileConnectivityPage() {
 	 *  for the reason `offerRef` gives. */
 	const [olderApp, setOlderApp] = useState(false);
 	const olderAppRef = useRef(false);
-	/** `unusedCode`: the keys came from a code no phone redeemed, so no device
-	 *  is registered for them. */
-	const [revokeFailure, setRevokeFailure] = useState<
-		| { deviceId: string; failures: HubDeviceRevokeFailure[]; unusedCode?: true }
-		| undefined
-	>();
-	const [confirmForget, setConfirmForget] = useState(false);
-	/** 지금 해지가 도는 기기. 서버들을 ssh 로 도는 동안 화면이 멈춘 것처럼
-	 *  보이면 안 되고, 그 사이 다른 줄이 눌려서도 안 된다. */
+	/** The server a phone is being paired with, in place of this computer. */
+	const [pairingServer, setPairingServer] = useState<PhoneServer | undefined>();
+	const servers = useServerPhones(SERVER_PHONES_SINCE !== undefined);
+	/** The servers to ask when a phone of this computer is removed. A ref, for
+	 *  the reason `offerRef` gives. */
+	const serversOf = useRef<(deviceId: string) => AskedServer[]>(() => []);
+	serversOf.current = (deviceId) => {
+		const phone = devices.find(({ device_id }) => device_id === deviceId);
+		return serversToAsk(phone ?? { device_id: deviceId, label: "" }, servers.rows);
+	};
+	/** The servers whose own lists are read again once a removal asked them, by
+	 *  the device that was removed. */
+	const askedOf = useRef(new Map<string, readonly AskedServer[]>());
+	/** The phone that is being removed here: no other row is pressed meanwhile. */
 	const [revoking, setRevoking] = useState<string | undefined>();
 	const alive = useRef(true);
 	/**
@@ -160,18 +179,36 @@ export function MobileConnectivityPage() {
 		};
 	}, []);
 
+	const reload = useCallback(() => void load(), [load]);
 	// The list lives where the hub does, so a handover reads it again.
 	useEffect(() => {
 		void load();
 	}, [load, host.route]);
 
-	/** Name the servers that kept a key of a code no phone redeemed. */
-	const showLeftKeys = useCallback(
-		(deviceId: string, failures: HubDeviceRevokeFailure[]) => {
-			if (failures.length > 0) setRevokeFailure({ deviceId, failures, unusedCode: true });
+	const { removals, read: readRemovals } = useRemovals(reload);
+
+	/** Remove a device here. Its servers follow by themselves, and the page
+	 *  lists what is left (`StillBeingRemoved`). */
+	const removeHere = useCallback(
+		async (deviceId: string, label?: string) => {
+			const asked = serversOf.current(deviceId);
+			await hubDeviceRevoke(deviceId, label, asked);
+			askedOf.current.set(deviceId, asked);
+			await readRemovals();
 		},
-		[],
+		[readRemovals],
 	);
+
+	// Each server's own row follows once it was asked.
+	const { read: readServer } = servers;
+	useEffect(() => {
+		for (const [deviceId, asked] of askedOf.current) {
+			const removal = removals.find((one) => one.deviceId === deviceId);
+			if (removal && removal.left.length === 0 && removal.unsure === null) continue;
+			askedOf.current.delete(deviceId);
+			for (const { profileId } of asked) void readServer(profileId);
+		}
+	}, [removals, readServer]);
 
 	/**
 	 * 제안 하나를 만든다.
@@ -202,29 +239,17 @@ export function MobileConnectivityPage() {
 		setOffer(undefined);
 		try {
 			if (previous && previousOneTime) {
-				const taken = await hubCodeWithdraw(previous);
-				if (taken.outcome === "redeemed") {
+				if ((await hubCodeWithdraw(previous)) === "redeemed") {
+					// Another object, so the page looks for that phone again also
+					// where it had stopped.
+					if (offerRef.current) offerRef.current = { ...offerRef.current, used: true };
 					if (alive.current) setOffer(offerRef.current);
 					return;
 				}
-				if (alive.current) showLeftKeys(previous, taken.failures);
 			} else if (previous) {
-				const cleanup = await hubDeviceRevoke(previous);
-				if (!cleanup.revoked && cleanup.failures.length > 0) {
-					if (alive.current) {
-						setOffer(offerRef.current);
-						setRevokeFailure({
-							deviceId: previous,
-							failures: cleanup.failures,
-						});
-					}
-					return;
-				}
-				setRevokeFailure((failure) =>
-					failure?.deviceId === previous ? undefined : failure,
-				);
+				await removeHere(previous);
 			}
-			// Retire this identity only after cleanup succeeds, so retries target it.
+			// Only once it no longer works here, so another try takes back the same.
 			offerRef.current = undefined;
 			const networks = await mobilePairingNetworks();
 			if (!alive.current || (oneTime && !pairing.current)) return;
@@ -237,6 +262,7 @@ export function MobileConnectivityPage() {
 				"",
 				oneTime,
 			);
+			const answered = momentNow();
 			const matrix = await mobilePairingQr(made.payload);
 			const left = made.redeemable_for_ms;
 			if (left !== null && !pairing.current) {
@@ -250,7 +276,8 @@ export function MobileConnectivityPage() {
 				matrix,
 				payload: made.payload,
 				...(left !== null && {
-					endsAt: { wallMs: asked.wallMs + left, monoMs: asked.monoMs + left },
+					endsAt: momentAfter(asked, left),
+					takenUntil: momentAfter(answered, left),
 					lifetimeMinutes: Math.round(left / 60_000),
 				}),
 			};
@@ -264,7 +291,7 @@ export function MobileConnectivityPage() {
 		} finally {
 			minting.current = false;
 		}
-	}, [showLeftKeys]);
+	}, [removeHere]);
 
 	/**
 	 * The pairing step is on screen until the returned function runs: the
@@ -284,13 +311,10 @@ export function MobileConnectivityPage() {
 			setOffer(undefined);
 			leaving.current = (async () => {
 				try {
-					const taken = await hubCodeWithdraw(code.deviceId);
-					if (taken.outcome === "redeemed") {
+					if ((await hubCodeWithdraw(code.deviceId)) === "redeemed") {
 						// Back on this step, the person sees the phone that used it.
 						offerRef.current = code;
 						setOffer(code);
-					} else if (alive.current) {
-						showLeftKeys(code.deviceId, taken.failures);
 					}
 				} catch {
 					// The app takes it back itself once its time is up.
@@ -299,37 +323,19 @@ export function MobileConnectivityPage() {
 				}
 			})();
 		};
-	}, [mintOffer, showLeftKeys]);
+	}, [mintOffer]);
 
-	/**
-	 * 기기 하나를 지운다.
-	 *
-	 * 허브 토큰만 지우는 일이 아니다 — 같은 짝짓기가 서버마다 심어 둔 강제 명령
-	 * 키를 ssh 로 하나씩 거둬들이므로 서버 수만큼 시간이 걸리고, 서버 하나가
-	 * 꺼져 있으면 실패한다. 그래서 도는 동안 그 줄을 잠그고, hmux가 돌려준
-	 * 서버 이름과 원인은 재시도 및 명시적인 기록 포기 선택과 함께 보여준다.
-	 */
-	const revoke = (deviceId: string, forgetUnreachable = false) => {
+	/** Remove a phone. It gets in here no more as soon as this is done, whatever
+	 *  its servers say. One that could not be removed stays on the list. */
+	const revoke = ({ device_id: deviceId, label }: PairedDevice) => {
 		if (revoking) return;
 		setRevoking(deviceId);
 		setError(undefined);
 		void (async () => {
 			let removed = false;
 			try {
-				const outcome = await hubDeviceRevoke(deviceId, forgetUnreachable);
-				if (alive.current) {
-					if (
-						!forgetUnreachable &&
-						!outcome.revoked &&
-						outcome.failures.length > 0
-					) {
-						setRevokeFailure({ deviceId, failures: outcome.failures });
-					} else {
-						removed = true;
-						setRevokeFailure(undefined);
-						setConfirmForget(false);
-					}
-				}
+				await removeHere(deviceId, label);
+				removed = true;
 			} catch (cause) {
 				if (alive.current) setError(String(cause));
 			}
@@ -337,41 +343,18 @@ export function MobileConnectivityPage() {
 			if (alive.current) setRevoking(undefined);
 			// The phone that used the code on screen is gone, so is the code.
 			if (removed && alive.current && offerRef.current?.deviceId === deviceId) {
-				if (pairing.current) {
-					void mintOffer(true);
-				} else {
-					offerRef.current = undefined;
-					setOffer(undefined);
-				}
+				offerRef.current = undefined;
+				setOffer(undefined);
+				if (pairing.current) void mintOffer();
 			}
 		})();
 	};
 
-	/** Try again the servers the notice names, or give them up. */
-	const finishRemoval = (forgetUnreachable = false) => {
-		if (!revokeFailure) return;
-		const { deviceId, unusedCode } = revokeFailure;
-		if (!unusedCode) {
-			revoke(deviceId, forgetUnreachable);
-			return;
-		}
-		if (revoking) return;
-		setRevoking(deviceId);
-		setError(undefined);
-		void (async () => {
-			try {
-				const { failures } = await hubCodeWithdraw(deviceId, forgetUnreachable);
-				if (!alive.current) return;
-				setRevokeFailure(undefined);
-				if (!forgetUnreachable) showLeftKeys(deviceId, failures);
-				setConfirmForget(false);
-			} catch (cause) {
-				if (alive.current) setError(String(cause));
-			} finally {
-				if (alive.current) setRevoking(undefined);
-			}
-		})();
-	};
+	const removalRows = removals.map((removal) => ({
+		removal,
+		retry: () => hubRemovalRetry(removal.deviceId),
+		stop: () => hubRemovalStop(removal.deviceId),
+	}));
 
 	const body = mobilePageBody({
 		host,
@@ -381,55 +364,33 @@ export function MobileConnectivityPage() {
 		readFailed: readError !== undefined,
 	});
 
+	if (pairingServer)
+		return (
+			<>
+				<PageTitle title={t("settings.mobilePairing.title")} />
+				<ServerPairStep
+					server={pairingServer}
+					readDevices={servers.devices}
+					onClose={() => {
+						servers.expectChange(pairingServer.profileId);
+						setPairingServer(undefined);
+					}}
+					onLeft={servers.read}
+				/>
+			</>
+		);
+
 	return (
 		<>
 			<PageTitle title={t("settings.mobilePairing.title")} desc={t("settings.mobile.subtitle")}>
 				{body !== "notice" && <PushServiceNote route={host.route} />}
+				{body !== "notice" && loaded && !readError && devices.length === 0 && !offer && (
+					<ConnectionOffNote route={host.route} />
+				)}
 			</PageTitle>
 			{host.notice && <PhoneConnectionNotice notice={host.notice} />}
 			{body !== "notice" && body !== "readFailed" && (error ?? readError) && (
 				<ErrorText className="text-sm">{error ?? readError}</ErrorText>
-			)}
-			{body !== "notice" && revokeFailure && (
-				<Alert icon={false} tone="warn" role="alert" className="grid gap-2 text-sm">
-					<div className="grid gap-1">
-						<p className="font-medium">
-							{t("settings.mobile.devices.revokeFailed")}
-						</p>
-						{!revokeFailure.unusedCode && (
-							<p className="text-muted-foreground">
-								{t("settings.mobile.devices.recordKept")}
-							</p>
-						)}
-					</div>
-					<ul className="grid list-disc gap-1 pl-5 font-mono text-xs break-words">
-						{revokeFailure.failures.map((failure) => (
-							<li key={`${failure.name}:${failure.failure}`}>
-								{failure.name}: {failure.failure}
-							</li>
-						))}
-					</ul>
-					<div className="flex flex-wrap gap-2">
-						<Button
-							type="button"
-							variant="outline"
-							size="sm"
-							disabled={revoking !== undefined}
-							onClick={() => finishRemoval()}
-						>
-							{t("common.retry")}
-						</Button>
-						<Button
-							type="button"
-							variant="ghost"
-							size="sm"
-							disabled={revoking !== undefined}
-							onClick={() => setConfirmForget(true)}
-						>
-							{t("settings.mobile.devices.forget")}
-						</Button>
-					</div>
-				</Alert>
 			)}
 			{body === "notice" || body === "loading" ? null : body === "readFailed" ? (
 				<MobileNotice
@@ -458,7 +419,7 @@ export function MobileConnectivityPage() {
 					olderApp={olderApp}
 					onOpen={openPairing}
 					onNew={() => void mintOffer(true)}
-					onRemove={(deviceId) => revoke(deviceId)}
+					onRemove={revoke}
 					onOlderApp={(older) => {
 						if (minting.current) return;
 						olderAppRef.current = older;
@@ -475,31 +436,18 @@ export function MobileConnectivityPage() {
 					}}
 				/>
 			)}
-			<Dialog
-				open={confirmForget}
-				onOpenChange={(open) => {
-					if (!open && revoking === undefined) setConfirmForget(false);
-				}}
-			>
-				<DialogContent showCloseButton={false}>
-					<DialogHeader>
-						<DialogTitle>
-							{t("settings.mobile.devices.forgetTitle")}
-						</DialogTitle>
-						<DialogDescription>
-							{t("settings.mobile.devices.forgetDescription")}
-						</DialogDescription>
-					</DialogHeader>
-					<DialogActionFooter
-						onCancel={() => setConfirmForget(false)}
-						confirmLabel={t("settings.mobile.devices.forgetConfirm")}
-						busyLabel={t("settings.mobile.devices.revoking")}
-						busy={revoking !== undefined}
-						variant="destructive"
-						onConfirm={() => finishRemoval(true)}
-					/>
-				</DialogContent>
-			</Dialog>
+			<StillBeingRemoved rows={removalRows} />
+			{/* Whatever this computer's own list says: a phone on a server doesn't
+			    depend on it. */}
+			{SERVER_PHONES_SINCE !== undefined && body !== "pair" && body !== "loading" && (
+				<ServerPhones
+					servers={servers}
+					// A code names this computer's own hub, which has to be put right
+					// first: the notice above says how.
+					onPair={body === "notice" ? undefined : setPairingServer}
+					onShowBackend={onShowBackend}
+				/>
+			)}
 		</>
 	);
 }
@@ -541,53 +489,38 @@ function PushServiceNote({ route }: { route: string }) {
 	);
 }
 
-/** 시안의 "1/2" — 단계 수를 세는 줄. */
-function StepCounter({ index, total }: { index: number; total: number }) {
-	return (
-		<span className="text-xs font-medium text-muted-foreground">
-			{t("settings.mobile.step.counter", { index, total })}
-		</span>
-	);
-}
+/** How often the line below reads the connection, while no phone is paired and
+ *  this page is open. */
+const CONNECTION_READ_MS = 5_000;
 
-/** 번호가 붙은 한 단계. 원은 24px, 본문은 15/22 — 시안의 값 그대로. */
-function Step({ index, children }: { index: number; children: React.ReactNode }) {
-	return (
-		<li className="flex w-full items-start gap-3.5">
-			<span className="grid size-6 shrink-0 place-items-center rounded-full border border-border text-[12.5px] font-semibold text-foreground shadow-xs">
-				{index}
-			</span>
-			<div className="flex min-w-0 flex-1 flex-col gap-2.5 pt-0.5 text-[15px] leading-[22px] text-foreground">
-				{children}
-			</div>
-		</li>
-	);
-}
-
-/** A quiet sentence with one action where it says `{link}`. */
-function SentenceWithLink({
-	sentence,
-	link,
-	onClick,
-}: {
-	sentence: string;
-	link: string;
-	onClick: () => void;
-}) {
-	const { before, after } = splitAroundPlaceholder(sentence);
-	return (
-		<p className="text-xs text-muted-foreground">
-			{before}
-			<button
-				type="button"
-				onClick={onClick}
-				className="font-medium text-muted-foreground underline underline-offset-4"
-			>
-				{link}
-			</button>
-			{after}
-		</p>
-	);
+/**
+ * One quiet line while the phone connection is off. Read from the connection
+ * itself, not from the empty list: it outlives the last phone by a moment, and
+ * a pairing turns it on before there is a phone.
+ */
+function ConnectionOffNote({ route }: { route: string }) {
+	const [off, setOff] = useState(false);
+	useEffect(() => {
+		let alive = true;
+		const read = () =>
+			hubConnectionOn().then(
+				(on) => {
+					if (alive) setOff(!on);
+				},
+				// A note only: without an answer the page says nothing of it.
+				() => {
+					if (alive) setOff(false);
+				},
+			);
+		void read();
+		const reading = setInterval(() => void read(), CONNECTION_READ_MS);
+		return () => {
+			alive = false;
+			clearInterval(reading);
+		};
+	}, [route]);
+	if (!off) return null;
+	return <p className="text-sm text-muted-foreground">{t("settings.mobile.connectionOff")}</p>;
 }
 
 /** 1/2 — 앱 받기. QR은 고른 플랫폼의 설치 페이지를 나른다. */
@@ -625,8 +558,8 @@ function InstallStep({ onContinue }: { onContinue: () => void }) {
 					{t("settings.mobile.install.heading")}
 				</h3>
 			</div>
-			<div className="flex items-start gap-10 pt-4">
-				<ol className="flex min-w-0 flex-1 list-none flex-col gap-6">
+			<div className="flex flex-wrap items-start gap-10 pt-4">
+				<ol className="flex min-w-[min(100%,18rem)] flex-1 list-none flex-col gap-6">
 					<Step index={1}>
 						<p>{t("settings.mobile.install.step1")}</p>
 						<div className="flex flex-col gap-2">
@@ -691,7 +624,7 @@ function PairStep({
 	onNew: () => void;
 	onOlderApp: (older: boolean) => void;
 	/** Remove the phone that used the code; a new code follows. */
-	onRemove: (deviceId: string) => void;
+	onRemove: (device: PairedDevice) => void;
 	onBack: () => void;
 	onDone: () => void;
 }) {
@@ -719,12 +652,12 @@ function PairStep({
 				</h3>
 				<p className="text-sm text-muted-foreground">{t("settings.mobile.pair.desc")}</p>
 			</div>
-			<div className="flex items-start gap-10 pt-4">
+			<div className="flex flex-wrap items-start gap-10 pt-4">
 				{/* Once a phone has used the code the steps are behind the person, and
 				    asking for another kind of code would remove that phone. */}
 				<ol
 					className={cn(
-						"flex min-w-0 flex-1 list-none flex-col gap-6",
+						"flex min-w-[min(100%,18rem)] flex-1 list-none flex-col gap-6",
 						taken && "opacity-50",
 					)}
 				>
@@ -775,7 +708,7 @@ function PairStep({
 					state={state}
 					onNew={onNew}
 					onRemove={() => {
-						if (offer) onRemove(offer.deviceId);
+						if (state.kind === "used" || state.kind === "paired") onRemove(state.device);
 					}}
 				/>
 			</div>

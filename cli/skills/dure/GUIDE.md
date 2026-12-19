@@ -357,6 +357,10 @@ same way at Codex's sign-in screen, with `agent_spawn_prompt_behind_login`
 and a `login` startup gate. A Claude Run on such an account gets the same
 error and gate after Claude fails the prompt's turn at sign-in; Claude does not
 retry that turn, so send the prompt again after signing in with `/login`.
+A Codex Run with a hook that is new or changed stops at Codex's question about
+it ("Hooks need review"), with `agent_spawn_prompt_behind_hook_review` and the
+gate `hook_review`: the person answers it in the session, and Codex then submits
+the prompt.
 With `--json` the receipt's `summary.startupGate` names the gate.
 
 Generated worktrees inside a checkout are excluded through Git's local
@@ -970,6 +974,12 @@ nothing prompts, and no jump host forwards an agent or ports or runs a local
 command. An alias the SSH config lost, or one that now leads elsewhere for
 another account, is refused with `backend_transport_ssh_route_refused`, and an
 Hmux too old to follow routes with `backend_transport_ssh_route_unsupported`.
+A route that stops on the way fails with `backend_transport_ssh_route_failed`
+and names the jump host it didn't get past, as the SSH config writes it, and
+why. Most commands' `--json` error has both as `jumpHost`, with a `failure` of
+`refused`, `timedOut`, `notFound`, `untrusted`, `hostKey`, `signIn` or `other`.
+Where nothing proves whether a jump host or the server stopped it, the message
+says so and names none.
 A profile added before this follows nothing until `profiles add` runs again
 with the same ID and `--host`. A failed connection names the saved
 `user@host:port`, the alias it follows and how ssh exited. `dure attach` takes

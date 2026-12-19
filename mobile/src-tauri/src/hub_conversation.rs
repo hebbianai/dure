@@ -1295,7 +1295,7 @@ mod tests {
         let input: AgentChatActionInput = serde_json::from_value(serde_json::json!({
             "kind": "answer", "boxId": "box-1", "agentId": "agent-1", "actionId": "press-1",
             "requestId": "request-1",
-            "answer": {"kind": "permission", "allow": true, "shown": {"scope": "turn"}},
+            "answer": {"kind": "permission", "allow": true, "shown": {"scope": "turn", "files": true}},
         }))
         .expect("reads");
         let HubRequest::AgentChatAnswerV1 {
@@ -1313,6 +1313,7 @@ mod tests {
                     scope: "turn".to_string(),
                     partial: false,
                     rule: None,
+                    files: true,
                 }),
             }
         );

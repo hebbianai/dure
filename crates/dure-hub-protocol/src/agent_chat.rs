@@ -28,8 +28,9 @@
 //! What the person is asked crosses while it waits, because it cannot be
 //! answered unseen: a question with its choices, and a permission request with
 //! what it asks to run ([`AgentChatPendingKind::Permission`]), bounded, as a
-//! terminal agent's does. Neither goes into a push payload or a log, and
-//! nothing of it stays once it is answered.
+//! terminal agent's does, and the files it changes ([`AgentChatFile`]).
+//! Neither goes into a push payload or a log, and nothing of it stays once it
+//! is answered.
 //!
 //! # Being told of a change
 //!
@@ -89,6 +90,9 @@ pub const MAX_AGENT_CHAT_QUEUED: usize = 32;
 /// The longest identifier the phone may send: an action id becomes part of the
 /// backend's turn and message ids, which are bounded at 160 bytes.
 pub const MAX_AGENT_CHAT_ACTION_ID_BYTES: usize = 64;
+
+/// The files a permission request lists at most.
+pub const MAX_AGENT_CHAT_FILES: usize = 20;
 
 /// Room kept free for the fields around the items when they are fitted.
 const FRAME_SLACK_BYTES: usize = 1024;
@@ -434,6 +438,46 @@ pub struct AgentChatQuestion {
     pub is_secret: bool,
 }
 
+/// What a request does to one file.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentChatFileChange {
+    Add,
+    Update,
+    Delete,
+    #[serde(other)]
+    Unknown,
+}
+
+/// A file a request changes (#2569). The computer says where it is, with links
+/// followed, and has made every character of its paths visible.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AgentChatFile {
+    pub path: String,
+    pub change: AgentChatFileChange,
+    /// Where the file is moved to, with links followed when they lead outside
+    /// the workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_to: Option<String>,
+    /// Where the path leads, when a link in it leads somewhere else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// It is, or ends up, outside the workspace, or the computer cannot tell.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub outside_workspace: bool,
+}
+
+impl fmt::Debug for AgentChatFile {
+    /// A path is the person's own: diagnostics leave it out.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("AgentChatFile")
+            .field("change", &self.change)
+            .field("outside_workspace", &self.outside_workspace)
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AgentChatPendingKind {
@@ -456,6 +500,21 @@ pub enum AgentChatPendingKind {
         /// phone offers no Allow for a scope it does not know.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         allow_scope: Option<String>,
+        /// The files it changes, those outside the workspace first, up to
+        /// [`MAX_AGENT_CHAT_FILES`].
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<AgentChatFile>,
+        /// How many more files it changes. All of them are in the workspace
+        /// when the request is `whole` or `whole_with_files`.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        more_files: u32,
+        /// `whole`, but for files outside the workspace, each of them in
+        /// `files`. A phone offers Allow with it only when its card shows
+        /// them, and says so ([`AllowShown::files`]). Never with `whole`, so a
+        /// phone that predates it offers no Allow, and only for an Allow that
+        /// holds for this once.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        whole_with_files: bool,
     },
     Question {
         questions: Vec<AgentChatQuestion>,
@@ -475,6 +534,9 @@ impl fmt::Debug for AgentChatPendingKind {
                 summary,
                 whole,
                 allow_scope,
+                files,
+                more_files,
+                whole_with_files,
             } => formatter
                 .debug_struct("Permission")
                 .field("tool_name", tool_name)
@@ -482,6 +544,9 @@ impl fmt::Debug for AgentChatPendingKind {
                 .field("summary_len", &summary.as_ref().map(String::len))
                 .field("whole", whole)
                 .field("allow_scope", allow_scope)
+                .field("files", files)
+                .field("more_files", more_files)
+                .field("whole_with_files", whole_with_files)
                 .finish(),
             Self::Question { questions } => formatter
                 .debug_struct("Question")
@@ -490,6 +555,10 @@ impl fmt::Debug for AgentChatPendingKind {
             Self::Unknown => formatter.write_str("Unknown"),
         }
     }
+}
+
+fn is_zero(count: &u32) -> bool {
+    *count == 0
 }
 
 /// A request waiting for the person.
@@ -961,6 +1030,9 @@ mod tests {
                         summary: Some("npm test".to_string()),
                         whole: true,
                         allow_scope: None,
+                        files: Vec::new(),
+                        more_files: 0,
+                        whole_with_files: false,
                     },
                 },
                 AgentChatPending {
@@ -1044,6 +1116,9 @@ mod tests {
                 summary: None,
                 whole: false,
                 allow_scope: None,
+                files: Vec::new(),
+                more_files: 0,
+                whole_with_files: false,
             }
         );
         assert_eq!(
@@ -1053,6 +1128,33 @@ mod tests {
         let logged = format!("{:?}", timeline(Vec::new()).pending);
         assert!(!logged.contains("npm test"), "{logged}");
         assert!(logged.contains("summary_len: Some(8)"), "{logged}");
+    }
+
+    /// The wire names of the files a request changes. A diagnostic line names
+    /// what happens to them, never where they are.
+    #[test]
+    fn a_request_names_the_files_it_changes_but_a_diagnostic_does_not() {
+        let wire = serde_json::json!({
+            "request_id": "r", "kind": "permission", "summary": "[]",
+            "files": [
+                {"path": "/private/a", "change": "update", "moved_to": "/private/b", "outside_workspace": true},
+                {"path": "link/c", "change": "delete", "target": "/private/c", "outside_workspace": true},
+                {"path": "d", "change": "add"},
+            ],
+            "more_files": 2, "whole_with_files": true,
+        });
+        let pending: AgentChatPending = serde_json::from_value(wire.clone()).expect("reads");
+        assert_eq!(serde_json::to_value(&pending).expect("to value"), wire);
+        let logged = format!("{pending:?}");
+        assert!(
+            !logged.contains("private") && !logged.contains("link"),
+            "{logged}"
+        );
+        assert!(logged.contains("change: Update"), "{logged}");
+        let later: AgentChatFile =
+            serde_json::from_value(serde_json::json!({"path": "a", "change": "link", "more": 1}))
+                .expect("reads");
+        assert_eq!(later.change, AgentChatFileChange::Unknown);
     }
 
     /// A row or request kind a later build adds does not break the answer.

@@ -64,7 +64,8 @@ describe("dure profiles messages", () => {
       expect(sent(reset.request)).toEqual([{
         operation: "client_link.consents.reset", body: { schemaVersion: 1 }, requiredCapabilities: [CLIENT_LINK_CAPABILITY],
       }]);
-      expect(reset.output).toEqual([said]);
+      expect(reset.output).toEqual([`${said}This computer also forgot which of its agents were introduced to each ` +
+        "backend: consent for those alone reaches an agent again once it starts a Run or sends a message there.\n"]);
     }
   });
 
@@ -124,6 +125,48 @@ describe("dure profiles messages", () => {
     await off.result;
     expect(off.output.join("")).toBe("No consent to messages from agents on build-box.\n");
     expect(off.request.mock.calls[0][1]).toMatchObject({ operation: "client_link.consent.remove", body: { profileId: "build-box" } });
+  });
+
+  it("names the other profiles of one backend, whose messages are on or off together (#2498)", async () => {
+    const consents = [{ consent, holds: true, alsoFor: ["build-box-lan"] }];
+    const said = async (rest, overrides) => {
+      const ran = run(rest, overrides);
+      await ran.result;
+      return ran.output.join("");
+    };
+    const given = await said(["build-box"], { consents: [{ consent, holds: true }] });
+    expect(await said(["build-box"], { consents })).toBe(
+      `${given}Turning them off on build-box also turns them off on build-box-lan, which reaches the same backend.\n`);
+    expect(await said(["build-box-lan"], { consents })).toBe(
+      "Messages from agents on build-box-lan are on through build-box.\n" +
+      `Turning them off on build-box-lan also turns them off on build-box, which reaches the same backend.\n${given}`);
+    // Three profiles of one backend, two of them with consent: every one is named.
+    const vpn = { ...consents[0], alsoFor: ["build-box-lan", "build-box-vpn"] };
+    const both = [vpn, { consent: { ...consent, profileId: "build-box-vpn" }, holds: true, alsoFor: ["build-box", "build-box-lan"] }];
+    expect(await said(["build-box-lan"], { consents: [vpn] })).toContain(
+      "also turns them off on build-box and build-box-vpn, which reach the same backend.");
+    expect(await said(["build-box-lan"], { consents: both })).toMatch(
+      /^Messages from agents on build-box-lan are on through build-box and build-box-vpn\.\n[^]*Consent to messages from agents on build-box for[^]*Consent to messages from agents on build-box-vpn for/);
+    // Its own consent lapsed: the other's is the one that counts.
+    const lapsed = { consent: { ...consent, profileId: "build-box-lan" }, holds: false, lapsed: "moved" };
+    expect(await said(["build-box-lan"], { consents: [lapsed, ...consents] })).toMatch(/^Messages .* are on through build-box\.\n/);
+    expect(await said(["gpu-box"], { consents })).toBe("No consent to messages from agents on gpu-box.\n");
+    const removed = (alsoFor) => ({ request: vi.fn(async () => ({ result: { removed: true, othersStopped: false, alsoFor } })) });
+    expect(await said(["build-box-lan", "off"], removed(["build-box"]))).toBe(
+      "No consent to messages from agents on build-box-lan, nor on build-box: they are on or off together.\n");
+    expect(await said(["build-box-lan", "off"], removed(["build-box", "build-box-vpn"]))).toBe(
+      "No consent to messages from agents on build-box-lan, nor on build-box and build-box-vpn: they are on or off together.\n");
+  });
+
+  it("names the profile a second consent is refused for (#2498)", async () => {
+    const on = run(["build-box", "on"], { request: vi.fn(async (_profile, { operation }) => {
+      if (operation === "client_link.consents") return { result: { asks: "terminal", consents: [] } };
+      throw new BackendTransportError("backend_transport_remote_error",
+        { details: { code: "client_link_consent_same_backend", throughProfileId: "build-box-lan" } });
+    }) });
+    await expect(on.result).rejects.toMatchObject({ code: "profile_messages_same_backend",
+      message: "Messages from the backend build-box reaches are on through build-box-lan. Turn them off there first: " +
+        "dure profiles messages build-box-lan off. Nothing was changed." });
   });
 
   it("leaves the asking to this Mac's prompt, and shows the backend's code once the prompt is showing", async () => {

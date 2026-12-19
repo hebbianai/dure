@@ -51,6 +51,52 @@ function DeviceAlerts({ alerts }: { alerts: PairedDevice["alerts"] }) {
 	);
 }
 
+/** One paired phone, wherever it is paired: this computer's list, or a
+ *  server's (#2247). */
+export function DeviceRow({
+	device,
+	remove,
+	removing,
+}: {
+	device: PairedDevice;
+	/** What Remove does, and its name where a page has several lists. Absent
+	 *  where the phone can't be removed now. */
+	remove: { run: () => void; label?: string } | undefined;
+	/** The phone that is being removed, if any: no other goes meanwhile. */
+	removing: string | undefined;
+}) {
+	return (
+		<>
+			<Smartphone className="size-4 shrink-0 text-muted-foreground" />
+			{/* A long id is no help where a name will do (#1351), so it stays
+			    only in the Remove call. */}
+			<span className="flex min-w-0 flex-1 flex-col gap-0.5">
+				{/* Where both don't fit, the time goes under the whole name. */}
+				<span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+					<span className="min-w-0 text-sm font-medium break-words text-foreground">
+						{device.label}
+					</span>
+					{device.redeemed && <RedeemedAt redeemed={device.redeemed} />}
+				</span>
+				<DeviceAlerts alerts={device.alerts} />
+			</span>
+			{remove && (
+				<button
+					type="button"
+					onClick={remove.run}
+					aria-label={remove.label}
+					disabled={removing !== undefined}
+					className="shrink-0 text-xs text-muted-foreground underline-offset-4 hover:underline disabled:opacity-50 disabled:hover:no-underline"
+				>
+					{removing === device.device_id
+						? t("settings.mobile.devices.revoking")
+						: t("settings.mobile.devices.revoke")}
+				</button>
+			)}
+		</>
+	);
+}
+
 /** 등록된 기기. 한 줄에 하나, 마지막 줄만 아래 테두리가 없다. */
 export function DeviceList({
 	devices,
@@ -60,7 +106,7 @@ export function DeviceList({
 }: {
 	devices: readonly PairedDevice[];
 	onAdd: () => void;
-	onRevoke: (deviceId: string) => void;
+	onRevoke: (device: PairedDevice) => void;
 	revoking: string | undefined;
 }) {
 	return (
@@ -80,28 +126,11 @@ export function DeviceList({
 						key={device.device_id}
 						className="flex items-center gap-3 border-b border-border px-4 py-3.5 last:border-b-0"
 					>
-						<Smartphone className="size-4 shrink-0 text-muted-foreground" />
-						{/* A long id is no help where a name will do (#1351), so it stays
-						    only in the Remove call. */}
-						<span className="flex min-w-0 flex-1 flex-col gap-0.5">
-							<span className="flex min-w-0 items-baseline gap-2">
-								<span className="truncate text-sm font-medium text-foreground">
-									{device.label}
-								</span>
-								{device.redeemed && <RedeemedAt redeemed={device.redeemed} />}
-							</span>
-							<DeviceAlerts alerts={device.alerts} />
-						</span>
-						<button
-							type="button"
-							onClick={() => onRevoke(device.device_id)}
-							disabled={revoking !== undefined}
-							className="shrink-0 text-xs text-muted-foreground underline-offset-4 hover:underline disabled:opacity-50 disabled:hover:no-underline"
-						>
-							{revoking === device.device_id
-								? t("settings.mobile.devices.revoking")
-								: t("settings.mobile.devices.revoke")}
-						</button>
+						<DeviceRow
+							device={device}
+							remove={{ run: () => onRevoke(device) }}
+							removing={revoking}
+						/>
 					</li>
 				))}
 			</ul>

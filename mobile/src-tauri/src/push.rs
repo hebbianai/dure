@@ -14,7 +14,7 @@ use dure_hub_protocol::{
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 use tauri::{ipc::Channel, Manager};
 use tauri_plugin_notification::{Action, ActionType, NotificationExt};
 
@@ -452,11 +452,11 @@ async fn reply_here(
 async fn catalog_of(app: &tauri::AppHandle, hub: &str) -> Option<HubProbe> {
     let generation = crate::device_reset::current_generation();
     let entry = crate::hub_target(app, hub).ok()?;
-    let probe = tauri::async_runtime::spawn_blocking(move || crate::connect_to(&entry))
+    let mut probe = tauri::async_runtime::spawn_blocking(move || crate::connect_to(&entry))
         .await
         .ok()?
         .ok()?;
-    crate::remember_push_registration(app, &probe, generation);
+    crate::remember_catalog(app, &mut probe, generation);
     Some(probe)
 }
 
@@ -618,7 +618,7 @@ pub struct PushSyncResult {
 
 /// One computer's part of a sync, as the screen reports it. Built by
 /// [`crate::push_sync`].
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct HubPushOutcome {
     pub(crate) id: String,
     /// The computer's name, for the note that says which computer it was.
@@ -660,82 +660,126 @@ fn registered_preference(
     preference.filter(|_| !hubs.is_empty())
 }
 
+/// Register this phone's alerts with each paired computer, or stop them, and then
+/// tell each which Hosts the phone holds ([`crate::held_hosts`]). The answer is
+/// the alerts' alone.
 #[tauri::command]
 pub async fn sync_push_notifications(
     app: tauri::AppHandle,
     preference: Option<PushPreference>,
     language: PushLanguage,
 ) -> Result<PushSyncResult, CommandError> {
-    #[cfg(not(target_os = "ios"))]
-    {
-        let _ = (app, preference, language);
-        Ok(PushSyncResult {
-            supported: false,
-            outcomes: Vec::new(),
-        })
-    }
-    #[cfg(target_os = "ios")]
-    {
-        let error = |message: String| CommandError {
-            code: "push_registration_failed".into(),
-            message,
-        };
-        let generation = crate::device_reset::current_generation();
-        let hubs = crate::hub_store::load(&crate::hub_store_path(&app)?)?.hubs;
-        let subscription = match registered_preference(preference, &hubs) {
-            Some(preference) => {
-                let (token, environment) = crate::push_ios::register(&app).await.map_err(error)?;
-                Some(dure_hub_protocol::push::PushSubscription {
-                    token,
-                    environment,
-                    preference,
-                    language,
-                })
+    let generation = crate::device_reset::current_generation();
+    let synced = sync_alerts(&app, preference, language, generation).await;
+    // Also without alerts, or where they failed.
+    let outcomes = synced.as_ref().map(|synced| synced.outcomes.clone());
+    tell_held_hosts(&app, generation, outcomes.unwrap_or_default());
+    synced
+}
+
+/// Nobody waits for it: a computer that is away takes its time, and what fails is
+/// told by the next sync.
+fn tell_held_hosts(
+    app: &tauri::AppHandle,
+    generation: crate::device_reset::ConfigGeneration,
+    outcomes: Vec<HubPushOutcome>,
+) {
+    let Ok(store) = crate::hub_store_path(app) else {
+        return;
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        // One after the other, so the last list a computer hears is the last one.
+        static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+        let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        crate::held_hosts::tell_all(
+            &store,
+            || crate::device_reset::mutation_guard(generation),
+            &outcomes,
+            crate::hub_client::dial,
+        );
+    });
+}
+
+/// Only iPhones take alerts from a computer.
+#[cfg(not(target_os = "ios"))]
+async fn sync_alerts(
+    _: &tauri::AppHandle,
+    _: Option<PushPreference>,
+    _: PushLanguage,
+    _: crate::device_reset::ConfigGeneration,
+) -> Result<PushSyncResult, CommandError> {
+    Ok(PushSyncResult {
+        supported: false,
+        outcomes: Vec::new(),
+    })
+}
+
+#[cfg(target_os = "ios")]
+async fn sync_alerts(
+    app: &tauri::AppHandle,
+    preference: Option<PushPreference>,
+    language: PushLanguage,
+    generation: crate::device_reset::ConfigGeneration,
+) -> Result<PushSyncResult, CommandError> {
+    let error = |message: String| CommandError {
+        code: "push_registration_failed".into(),
+        message,
+    };
+    let hubs = crate::hub_store::load(&crate::hub_store_path(app)?)?.hubs;
+    let subscription = match registered_preference(preference, &hubs) {
+        Some(preference) => {
+            let (token, environment) = crate::push_ios::register(app).await.map_err(error)?;
+            Some(dure_hub_protocol::push::PushSubscription {
+                token,
+                environment,
+                preference,
+                language,
+            })
+        }
+        None => {
+            crate::push_ios::unregister(app).map_err(error)?;
+            None
+        }
+    };
+    let push_root = crate::push_root(app)?;
+    let app = app.clone();
+    let outcomes = tauri::async_runtime::spawn_blocking(move || {
+        // Loaded and readied under the reset guard, so a key or epoch
+        // written after a reset cannot undo it, and a forget's epoch rise
+        // is never read half done.
+        let key = match &subscription {
+            Some(subscription) => {
+                let _guard = crate::device_reset::mutation_guard(generation)
+                    .map_err(|failure| error(failure.to_string()))?;
+                let mut key =
+                    crate::push_key::PushKey::load_or_create(&push_root).map_err(error)?;
+                key.prepare_grants(&push_root, subscription.preference)
+                    .map_err(error)?;
+                Some(key)
             }
-            None => {
-                crate::push_ios::unregister(&app).map_err(error)?;
-                None
-            }
+            None => None,
         };
-        let push_root = crate::push_root(&app)?;
-        let outcomes = tauri::async_runtime::spawn_blocking(move || {
-            // Loaded and readied under the reset guard, so a key or epoch
-            // written after a reset cannot undo it, and a forget's epoch rise
-            // is never read half done.
-            let key = match &subscription {
-                Some(subscription) => {
-                    let _guard = crate::device_reset::mutation_guard(generation)
-                        .map_err(|failure| error(failure.to_string()))?;
-                    let mut key =
-                        crate::push_key::PushKey::load_or_create(&push_root).map_err(error)?;
-                    key.prepare_grants(&push_root, subscription.preference)
-                        .map_err(error)?;
-                    Some(key)
-                }
-                None => None,
-            };
-            let alerts = subscription
-                .as_ref()
-                .zip(key.as_ref())
-                .map(|(subscription, key)| crate::push_sync::Alerts { subscription, key });
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |elapsed| elapsed.as_secs());
-            let challenges = app.state::<crate::push_sync::PushChallenges>();
-            Ok::<_, CommandError>(crate::push_sync::synchronize(
-                &hubs,
-                alerts,
-                &challenges,
-                now,
-            ))
-        })
-        .await
-        .map_err(|_| error("Push synchronization was interrupted".into()))??;
-        Ok(PushSyncResult {
-            supported: true,
-            outcomes,
-        })
-    }
+        let alerts = subscription
+            .as_ref()
+            .zip(key.as_ref())
+            .map(|(subscription, key)| crate::push_sync::Alerts { subscription, key });
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs());
+        let challenges = app.state::<crate::push_sync::PushChallenges>();
+        Ok::<_, CommandError>(crate::push_sync::synchronize(
+            &hubs,
+            alerts,
+            &challenges,
+            now,
+        ))
+    })
+    .await
+    .map_err(|_| error("Push synchronization was interrupted".into()))??;
+    Ok(PushSyncResult {
+        supported: true,
+        outcomes,
+    })
 }
 
 #[cfg(test)]
@@ -763,6 +807,9 @@ mod tests {
             push_registration: None,
             account: None,
             device_id: None,
+            boxes: Vec::new(),
+            held_hosts: false,
+            told_hosts: Vec::new(),
         }]
     }
 

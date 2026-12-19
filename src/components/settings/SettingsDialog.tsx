@@ -76,6 +76,12 @@ export function SettingsDialog({
   // still reach it via initialPage.
   const [page, setPage] = useState<PageId>(firstPage ?? "general");
   const [query, setQuery] = useState("");
+  /** The backend another page sent the person to, until they go elsewhere. */
+  const [shownBackend, setShownBackend] = useState<string | undefined>();
+  const goTo = (next: PageId) => {
+    setShownBackend(undefined);
+    setPage(next);
+  };
 
   const basicFolded = useBasicFoldedSettingsPages();
   const foldedPages = useMemo(
@@ -106,7 +112,7 @@ export function SettingsDialog({
     if (navItems.length === 0) return;
     const index = navItems.findIndex((item) => item.id === page);
     const next = navItems[(index + delta + navItems.length) % navItems.length];
-    setPage(next.id);
+    goTo(next.id);
     requestAnimationFrame(() => document.getElementById(`settings-nav-${next.id}`)?.focus());
   };
 
@@ -153,7 +159,7 @@ export function SettingsDialog({
                   moveNav(-1);
                 } else if (e.key === "Enter" && navItems.length > 0) {
                   e.preventDefault();
-                  setPage(navItems[0].id);
+                  goTo(navItems[0].id);
                   document.getElementById(`settings-nav-${navItems[0].id}`)?.focus();
                 }
               }}
@@ -182,7 +188,7 @@ export function SettingsDialog({
                         moveNav(-1);
                       }
                     }}
-                    onClick={() => setPage(it.id)}
+                    onClick={() => goTo(it.id)}
                     className={cn(
                       "group/label flex h-8 items-center gap-2 rounded-md px-2 text-left",
                       // The sidebar's own row rules (SidebarItems): muted at rest,
@@ -256,13 +262,21 @@ export function SettingsDialog({
             {page === "shortcuts" && <ShortcutsPage />}
             {page === "storage" && <StoragePage />}
             {page === "environments" && <EnvironmentsPage />}
-            {page === "backends" && <BackendsPage onClose={onClose} />}
+            {page === "backends" && <BackendsPage onClose={onClose} shown={shownBackend} />}
             {page === "usage" && <StatsPage />}
             {page === "agentTooling" && <AgentToolingPage />}
             {page === "providers" && <ProvidersPage onClose={onClose} />}
             {page === "notifications" && <NotificationsPage />}
             {macPlatform && page === "macos" && <MacosPermsPage />}
-            {page === "mobile" && <MobileConnectivityPage />}
+            {page === "mobile" && (
+              <MobileConnectivityPage
+                onShowBackend={(profileId) => {
+                  setQuery("");
+                  setShownBackend(profileId);
+                  setPage("backends");
+                }}
+              />
+            )}
             {page === "workspaces" && !absent.has(page) && (
               <TeamWorkspacesSettings onClose={onClose} />
             )}

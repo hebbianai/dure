@@ -934,6 +934,30 @@ describe("Dure backend profile transport", () => {
     expect(JSON.stringify(report)).not.toContain("/Users/name");
   });
 
+  it.each([["build-box-lan", true], ["a server\nname", false], [7, false]])(
+    "keeps the profile a second consent is refused for only as a profile ID: %s", (throughProfileId, kept) => {
+      const profile = localProfile();
+      const response = responseFor(profile, "request-same-backend", {
+        kind: "dure.backend.error",
+        error: {
+          code: "client_link_consent_same_backend", message: "refused",
+          details: { throughProfileId, disposition: "terminal" },
+        },
+      });
+      delete response.result;
+      let refusal;
+      try {
+        parseBackendTransportResponse(Buffer.from(JSON.stringify(response)), {
+          nowMs: 1_000, profile, requestId: "request-same-backend",
+        });
+      } catch (error) {
+        refusal = error;
+      }
+      expect(refusal.details.code).toBe("client_link_consent_same_backend");
+      expect(refusal.details.throughProfileId).toBe(kept ? throughProfileId : undefined);
+    },
+  );
+
   it("keeps a busy refusal's bounded background work and drops a malformed one", async () => {
     const profile = localProfile();
     const refusal = (backgroundWork) => {

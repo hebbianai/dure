@@ -57,7 +57,7 @@ import { localBackendServiceEnvironment } from "./local-backend-environment.mjs"
 import { LocalBackendError } from "./local-backend-error.mjs";
 import { parseLocalExecutableIdentity } from "./local-backend-executable-identity.mjs";
 import { readOwnerFile } from "./owner-file-read.mjs";
-import { startedProcess, untilServiceReady } from "./local-backend-service-wait.mjs";
+import { SERVICE_ANSWER_MS, startedProcess, untilServiceReady } from "./local-backend-service-wait.mjs";
 import {
   activateStagedTarget,
   controlPlaneBuildSequence,
@@ -67,7 +67,7 @@ import {
   localBackendReplacementIntentExists,
   removeLocalBackendReplacementIntent,
   replacementConfirmationForDescriptor,
-  sourceGone,
+  stopSource,
 } from "./local-backend-replacement.mjs";
 import { currentChannelLauncher } from "./runtime-diagnostics.mjs";
 
@@ -664,6 +664,7 @@ async function pingObservation(descriptor) {
         body: { schemaVersion: 1 },
         operation: "backend.ping",
       },
+      { deadlineMs: SERVICE_ANSWER_MS },
     );
     return response.backend;
   } catch {
@@ -742,27 +743,17 @@ function shutdownBody(descriptor, target) {
   };
 }
 
-async function shutdownOwnedService(descriptor, target, proof) {
-  let deliveryError;
-  try {
-    const response = await performBackendProfileRequest(
+function shutdownOwnedService(descriptor, target, proof) {
+  return stopSource({
+    ...proof,
+    generation: descriptor.generation,
+    answers: () => pingObservation(descriptor),
+    requestStop: (deadlineMs) => performBackendProfileRequest(
       profileForDescriptor(descriptor, []),
-      {
-        body: shutdownBody(descriptor, target),
-        operation: "backend.shutdown",
-      },
-    );
-    if (response.result?.status !== "stopping") {
-      fail("local_backend_upgrade_rejected");
-    }
-  } catch (error) {
-    if (error instanceof LocalBackendError) throw error;
-    deliveryError = error;
-  }
-  const answers = () => pingObservation(descriptor);
-  if (!(await sourceGone({ ...proof, generation: descriptor.generation, answers }))) {
-    fail("local_backend_upgrade_rejected", { cause: deliveryError });
-  }
+      { body: shutdownBody(descriptor, target), operation: "backend.shutdown" },
+      { deadlineMs },
+    ),
+  });
 }
 
 function sourceDescriptorFromIntent(intent, root) {
@@ -1089,7 +1080,7 @@ async function confirmActivatedReplacement({
     await shutdownOwnedService(sourceDescriptor, intent.target, { executable, root, environment });
   } catch (error) {
     if (await pingObservation(activated)) {
-      fail("recovering", { cause: error });
+      fail("recovering", { cause: error, previousRunning: error.previousRunning });
     }
     throw error;
   }

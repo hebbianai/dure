@@ -70,6 +70,22 @@ describe("agent status mark", () => {
 		});
 	});
 
+	it("holds a breath that can't move, so working keeps a shape of its own", () => {
+		const motion = (state: AgentDisplayState) =>
+			agentStatusMarkData(state, { held: true })["data-agent-motion"];
+		expect(STATES.filter((state) => motion(state) === "held")).toEqual([
+			"working",
+		]);
+		// Every other state stands still, as connecting does half-filled.
+		expect(new Set(STATES.map(motion))).toEqual(new Set(["held", "still"]));
+		// A summary stands for several agents: no ring, held or not.
+		expect(
+			agentStatusMarkData("working", { still: true, held: true })[
+				"data-agent-motion"
+			],
+		).toBe("still");
+	});
+
 	it("locks a breath to the document clock", () => {
 		expect(agentBreathStyle(AGENT_BREATH_MS * 3 + 700)).toEqual({
 			"--agent-status-breath-period": `${AGENT_BREATH_MS}ms`,

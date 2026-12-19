@@ -15,7 +15,7 @@ import {
 } from "@/components/agents/useAgentRelations";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { agentAccountName } from "@/lib/agents/agentLaunchCredential";
-import { agentManagerBackendProfileId } from "@/lib/agents/agentManagerLinkSync";
+import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
 import type { AgentRowFacts } from "@/lib/agents/agentRowModel";
 import { agentTitle } from "@/lib/agents/agentTitle";
 import { pendingApproval } from "@/lib/agents/approvalRequest";
@@ -121,8 +121,11 @@ function useRunsElsewhere(
 		state.backends.some(
 			(backend) =>
 				backend.profileId === elsewhere &&
-				// A profile that pins no host key reaches nothing either.
-				(backend.kind === "unreachable" || backend.kind === "notPinned"),
+				// A backend that is gone, and a profile that pins no host key,
+				// reach nothing either.
+				(backend.kind === "unreachable" ||
+					backend.kind === "gone" ||
+					backend.kind === "notPinned"),
 		),
 	);
 	if (elsewhere === undefined) return undefined;

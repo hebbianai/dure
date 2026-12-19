@@ -21,6 +21,8 @@
 //! 말하고, 사용자가 지우고 다시 스캔하는 것이 유일한 회복이다.
 
 use crate::credential_store::{self, CredentialKind, CredentialStore, Holder};
+use dure_hub_protocol::catalog::HubBox;
+use dure_hub_protocol::held_hosts::HeldHost;
 use dure_hub_protocol::offer::HostMachine;
 use dure_hub_protocol::redemption::KnownAs;
 use serde::{Deserialize, Serialize};
@@ -82,6 +84,21 @@ pub struct HubEntry {
     /// teaches it again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_id: Option<String>,
+    /// The boxes this computer reaches and the account it reached each as
+    /// (`HubCatalog::boxes`, #2247), with what it last said of one it could
+    /// not read ([`learn`]). An older build drops it on rewrite and the next
+    /// catalog teaches it again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub boxes: Vec<HubBox>,
+    /// This computer takes the list of Hosts this phone holds itself
+    /// (`HubCatalog::held_hosts`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held_hosts: bool,
+    /// The last such list this computer may have. While it names a Host, the
+    /// computer still has to hear when the phone holds none
+    /// ([`crate::held_hosts`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub told_hosts: Vec<HeldHost>,
 }
 
 /// 토큰을 찍지 않는다. 그 값을 가진 쪽은 이 폰인 척할 수 있다.
@@ -99,6 +116,9 @@ impl std::fmt::Debug for HubEntry {
             .field("push_registration", &self.push_registration)
             .field("account", &self.account)
             .field("device_id", &self.device_id)
+            .field("boxes", &self.boxes)
+            .field("held_hosts", &self.held_hosts)
+            .field("told_hosts", &self.told_hosts)
             .finish()
     }
 }
@@ -325,12 +345,18 @@ pub fn upsert(document: &mut HubDocument, entry: HubEntry) -> Result<(), HubStor
     Ok(())
 }
 
-/// What one answer of a computer teaches this phone about it: the push
-/// registration its catalog advertised, and the device it knows this phone
-/// by.
+/// What one answer of a computer teaches this phone about it.
 pub struct Learned<'a> {
+    /// The push registration its catalog advertised.
     pub push_registration: Option<u16>,
+    /// The device it knows this phone by.
     pub device_id: &'a str,
+    /// It takes the list of Hosts this phone holds.
+    pub held_hosts: bool,
+    /// The boxes it named.
+    pub boxes: &'a [HubBox],
+    /// The boxes its sessions are on, whether it named them or not.
+    pub used_boxes: &'a [&'a str],
 }
 
 /// Records what an answer of computer `id` taught. `true` when a stored
@@ -341,10 +367,57 @@ pub fn learn(document: &mut HubDocument, id: &str, learned: Learned<'_>) -> bool
         return false;
     };
     let device_id = Some(learned.device_id.to_string()).filter(|device_id| !device_id.is_empty());
-    let changed = row.push_registration != learned.push_registration || row.device_id != device_id;
+    // A computer names a box only when it could read it, and lists the box's
+    // chat agents also when it could not: one failed read takes back nothing.
+    let named = learned.boxes;
+    let before = row.boxes.iter().filter(|known| {
+        learned.used_boxes.contains(&known.box_id.as_str())
+            && !named.iter().any(|now| now.box_id == known.box_id)
+    });
+    let boxes: Vec<HubBox> = named.iter().chain(before).cloned().collect();
+    let changed = row.push_registration != learned.push_registration
+        || row.device_id != device_id
+        || row.held_hosts != learned.held_hosts
+        || row.boxes != boxes;
     row.push_registration = learned.push_registration;
     row.device_id = device_id;
+    row.held_hosts = learned.held_hosts;
+    row.boxes = boxes;
     changed
+}
+
+/// Records the list of Hosts computer `id` may have from this phone. `true`
+/// when it changed.
+pub fn note_told(document: &mut HubDocument, id: &str, hosts: &[HeldHost]) -> bool {
+    match document.hubs.iter_mut().find(|row| row.id == id) {
+        Some(row) if row.told_hosts != hosts => {
+            row.told_hosts = hosts.to_vec();
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Changes the list at `path` under `guard`, and writes it only when `change`
+/// says something changed. `false` when the change could not be kept: the
+/// device was reset, or the file could not be read or written.
+pub fn change<G, E>(
+    path: &Path,
+    guard: impl FnOnce() -> Result<G, E>,
+    change: impl FnOnce(&mut HubDocument) -> bool,
+) -> bool {
+    let Ok(_guard) = guard() else {
+        return false;
+    };
+    let Ok(mut document) = load(path) else {
+        return false;
+    };
+    if !change(&mut document) {
+        return true;
+    }
+    save(path, &document)
+        .inspect_err(|error| eprintln!("Could not keep what a computer said: {error}"))
+        .is_ok()
 }
 
 /// Who this phone is at the computer whose certificate is `computer`, when
@@ -385,6 +458,9 @@ mod tests {
             push_registration: None,
             account: None,
             device_id: None,
+            boxes: Vec::new(),
+            held_hosts: false,
+            told_hosts: Vec::new(),
         }
     }
 
@@ -393,6 +469,9 @@ mod tests {
         Learned {
             push_registration,
             device_id: "",
+            held_hosts: false,
+            boxes: &[],
+            used_boxes: &[],
         }
     }
 
@@ -406,8 +485,8 @@ mod tests {
         upsert(&mut document, entry("SHA256:b", "Desktop")).unwrap();
         assert_eq!(known_at(&document, "SHA256:a"), None);
         let said = || Learned {
-            push_registration: None,
             device_id: "device_0123456789abcdef",
+            ..pushed(None)
         };
         assert!(learn(&mut document, "SHA256:a", said()));
         assert!(!learn(&mut document, "SHA256:a", said()));
@@ -420,6 +499,39 @@ mod tests {
         );
         assert_eq!(known_at(&document, "SHA256:b"), None);
         assert_eq!(known_at(&document, "SHA256:c"), None);
+    }
+
+    /// What a computer said of a box it could not read this time stays while it
+    /// lists agents there, and goes with them.
+    #[test]
+    fn the_boxes_a_computer_reaches_outlive_one_failed_read() {
+        let reached = |box_id: &str, user: &str| HubBox {
+            box_id: box_id.into(),
+            account: HostMachine {
+                user: user.into(),
+                host_key_fingerprints: vec![format!("SHA256:{}", "A".repeat(43))],
+            },
+        };
+        let (build, gate) = (reached("ssh:build", "dev"), reached("ssh:gate", "dev"));
+        let mut document = HubDocument::default();
+        upsert(&mut document, entry("SHA256:a", "Laptop")).unwrap();
+        let mut said = |boxes: &[HubBox], used_boxes: &[&str]| {
+            let learned = Learned {
+                boxes,
+                used_boxes,
+                ..pushed(None)
+            };
+            let changed = learn(&mut document, "SHA256:a", learned);
+            (changed, document.hubs[0].boxes.clone())
+        };
+        let both = [build.clone(), gate.clone()];
+        assert_eq!(said(&both, &[]), (true, both.to_vec()));
+        let now = [reached("ssh:gate", "root")];
+        let used = ["ssh:build", "ssh:gate"];
+        assert_eq!(said(&now, &used), (true, vec![now[0].clone(), build]));
+        assert_eq!(said(&now, &["ssh:gate"]), (true, now.to_vec()));
+        assert_eq!(said(&[], &["ssh:gate"]), (false, now.to_vec()));
+        assert_eq!(said(&[], &[]), (true, Vec::new()));
     }
 
     /// Learned from each catalog, written only when it changed, and readable

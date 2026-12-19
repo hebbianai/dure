@@ -51,6 +51,10 @@ use terminal_state_protocol::{
     encode_record_for_minor, input_intent, input_receipt, resize_receipt, terminal_state_record,
 };
 
+#[cfg(feature = "terminal-state-stream")]
+#[path = "../../hmux-host/src/terminal_replay/view_projection/random_output.rs"]
+mod random_output;
+
 const SEMANTIC_AGENT_SESSION_NAME: &str = "semantic-state-canary";
 const TERMINAL_TEXT_AUTHORITY_SESSION_NAME: &str = "terminal-text-authority-canary";
 const OSC7_CWD_AUTHORITY_SESSION_NAME: &str = "osc7-cwd-authority-canary";
@@ -2152,6 +2156,194 @@ fn terminal_surface_attaches_to_a_complete_viewport_larger_than_one_envelope() {
     fixture.terminate_and_verify();
 }
 
+/// A wide terminal with more history than the Host copies at once, and a last
+/// screen of colors and long links. Nothing a person does there may cost them
+/// the view.
+#[cfg(feature = "terminal-state-stream")]
+#[test]
+fn a_wide_terminal_keeps_its_view_through_long_links_and_long_scrolls() {
+    const COLUMNS: usize = 800;
+    const ROWS: usize = 120;
+    const LINKS: usize = 1_000;
+
+    let state = tempfile::tempdir().unwrap();
+    let output = state.path().join("output");
+    // A row costs the same to copy however short its text is.
+    let mut written = "h\r\n".repeat(5_000);
+    for cell in 0..COLUMNS * (ROWS - 1) {
+        // The first 1,000 cells link to 1,000 addresses, 2 MB in total.
+        if cell < LINKS {
+            written += &format!(
+                "\x1b]8;;https://example.invalid/{cell}/{}\x1b\\",
+                "a".repeat(1_950)
+            );
+        } else if cell == LINKS {
+            written += "\x1b]8;;\x1b\\";
+        }
+        written += &format!("\x1b[38;2;{};{};7mc", cell & 255, cell >> 8);
+    }
+    written += "\x1b[0m\r\nWIDE_VIEW_READY";
+    fs::write(&output, written).unwrap();
+    let mut fixture = IdleRetirementFixture::create(
+        &state,
+        "standalone-wide-view",
+        vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            format!(
+                "stty -echo; printf SURFACE_READY; IFS= read -r line; cat '{}'; sleep 60",
+                output.display()
+            ),
+        ],
+    );
+    wait_for_replay_snapshot(&fixture.session, b"SURFACE_READY");
+    let attach = || {
+        let connection = fixture
+            .session
+            .connect_with_options(TerminalSurfaceAttachment::connection_options(
+                TerminalSurfaceAccess::Writer,
+                None,
+            ))
+            .expect("the Host shows the view");
+        TerminalSurfaceAttachment::from_connection(connection).unwrap()
+    };
+    let cells_of = |surface: &TerminalSurfaceAttachment, character: char| {
+        surface.current_frame().text().matches(character).count()
+    };
+
+    let mut surface = attach();
+    surface
+        .send_resize_confirmed(COLUMNS as u32, ROWS as u32, Duration::from_secs(10))
+        .unwrap();
+    surface
+        .send_text_confirmed("go\n".into(), Duration::from_secs(3))
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !surface.current_frame().text().contains("WIDE_VIEW_READY") {
+        assert!(Instant::now() < deadline, "the last screen never arrived");
+        surface.read_event().expect("the view stays open");
+    }
+    assert_eq!(cells_of(&surface, 'c'), COLUMNS * (ROWS - 1));
+    let links = &surface
+        .current_frame()
+        .viewport()
+        .tables
+        .as_ref()
+        .unwrap()
+        .hyperlinks;
+    assert!(
+        !links.is_empty() && links.len() < LINKS,
+        "{} links",
+        links.len()
+    );
+
+    // Up past the rows the Host keeps at hand, then down further than it can
+    // copy at once. The view stays where it was, or lands where it should when
+    // the rows in between are still at hand. It never closes.
+    for _ in 0..2 {
+        surface
+            .scroll_rows_confirmed(2_040, Duration::from_secs(10))
+            .unwrap();
+    }
+    surface
+        .scroll_rows_confirmed(800, Duration::from_secs(10))
+        .unwrap();
+    let place = |surface: &TerminalSurfaceAttachment| {
+        surface.current_frame().viewport().rows[0].logical_line_id
+    };
+    let before = place(&surface);
+    surface
+        .scroll_rows_confirmed(-2_048, Duration::from_secs(10))
+        .expect("a scroll that is too long doesn't end the view");
+    let landed = place(&surface);
+    assert!(
+        [before, before + 2_048].contains(&landed),
+        "from {before} to {landed}"
+    );
+    surface
+        .scroll_rows_confirmed(-500, Duration::from_secs(10))
+        .unwrap();
+    assert_eq!(place(&surface), landed + 500);
+    surface
+        .follow_tail_confirmed(Duration::from_secs(10))
+        .unwrap();
+    surface.detach().unwrap();
+
+    let surface = attach();
+    assert_eq!(cells_of(&surface, 'c'), COLUMNS * (ROWS - 1));
+    surface.detach().unwrap();
+    fixture.terminate_and_verify();
+}
+
+/// Whatever a program prints, a person who attaches sees the terminal. Every
+/// round prints random output and then a line that a new attach must show.
+#[cfg(feature = "terminal-state-stream")]
+#[test]
+fn every_attach_shows_the_terminal_whatever_was_printed() {
+    const ROUNDS: usize = 60;
+    const COLUMNS: u32 = 120;
+    const ROWS: u32 = 40;
+
+    let state = tempfile::tempdir().unwrap();
+    let folder = state.path().canonicalize().unwrap();
+    let mut random = random_output::RandomOutput::new(2_522);
+    let marker = |round: usize| format!("SHOWN-{round}-END");
+    for round in 0..ROUNDS {
+        fs::write(
+            folder.join(format!("output.{round}")),
+            random.round(6, (COLUMNS * ROWS) as usize, &marker(round)),
+        )
+        .unwrap();
+    }
+    // The terminal answers some sequences, so something has to read them.
+    let mut fixture = IdleRetirementFixture::create(
+        &state,
+        "standalone-random-output",
+        vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            format!(
+                "stty raw -echo; cat > /dev/null < /dev/tty & cd '{}'; \
+                 for round in $(seq 0 {}); do \
+                 while [ ! -e go.$round ]; do sleep 0.01; done; cat output.$round; done; sleep 60",
+                folder.display(),
+                ROUNDS - 1
+            ),
+        ],
+    );
+    let attach = |access| {
+        fixture
+            .session
+            .connect_with_options(TerminalSurfaceAttachment::connection_options(access, None))
+            .and_then(TerminalSurfaceAttachment::from_connection)
+    };
+    let mut surface = attach(TerminalSurfaceAccess::Writer).unwrap();
+    surface
+        .send_resize_confirmed(COLUMNS, ROWS, Duration::from_secs(5))
+        .unwrap();
+    surface.detach().unwrap();
+
+    for round in 0..ROUNDS {
+        fs::write(folder.join(format!("go.{round}")), "").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let surface = attach(TerminalSurfaceAccess::ReadOnly)
+                .unwrap_or_else(|error| panic!("round {round} refuses an attach: {error:?}"));
+            let text = surface.current_frame().text().replace('\n', "");
+            surface.detach().unwrap();
+            if text.contains(&marker(round)) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "round {round} doesn't show its last line: {text}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    fixture.terminate_and_verify();
+}
+
 #[cfg(feature = "terminal-state-stream")]
 #[test]
 fn old_terminal_surface_gets_typed_oversize_failure_without_losing_the_provider() {
@@ -3129,12 +3321,19 @@ fn viewport_attach_commits_seed_before_async_projection_work() {
     fixture.wait_for_retirement();
 }
 
+/// A client whose viewport worker is held in the middle of its job.
 #[cfg(feature = "terminal-state-stream")]
-#[test]
-fn viewport_projection_completion_waits_for_attachment_worker() {
-    let state = tempfile::tempdir().unwrap();
+struct PausedViewportWorker {
+    release: ViewportProjectionPauseRelease,
+    paused_marker: std::path::PathBuf,
+    surface: TerminalSurfaceAttachment,
+    fixture: IdleRetirementFixture,
+}
+
+#[cfg(feature = "terminal-state-stream")]
+fn pause_viewport_worker(state: &tempfile::TempDir, session_name: &str) -> PausedViewportWorker {
     let (runtime, paused_marker) = runtime_fault_wrapper(
-        &state,
+        state,
         "viewport-projection-work-hook",
         "HMUX_RUNTIME_TEST_VIEWPORT_PROJECTION_WORK_MARKER",
         "paused",
@@ -3143,10 +3342,9 @@ fn viewport_projection_completion_waits_for_attachment_worker() {
     let arm_marker = paused_marker.with_extension("arm");
     let release_marker = paused_marker.with_extension("release");
     let release = ViewportProjectionPauseRelease(release_marker);
-    let captures_marker = paused_marker.with_extension("captures");
-    let mut fixture = IdleRetirementFixture::create_with_runtime(
-        &state,
-        "standalone-viewport-projection-completion",
+    let fixture = IdleRetirementFixture::create_with_runtime(
+        state,
+        session_name,
         vec![
             std::env::current_exe()
                 .unwrap()
@@ -3189,6 +3387,25 @@ fn viewport_projection_completion_waits_for_attachment_worker() {
         );
         std::thread::sleep(Duration::from_millis(5));
     }
+    PausedViewportWorker {
+        release,
+        paused_marker,
+        surface,
+        fixture,
+    }
+}
+
+#[cfg(feature = "terminal-state-stream")]
+#[test]
+fn viewport_projection_completion_waits_for_attachment_worker() {
+    let state = tempfile::tempdir().unwrap();
+    let PausedViewportWorker {
+        release,
+        paused_marker,
+        surface,
+        mut fixture,
+    } = pause_viewport_worker(&state, "standalone-viewport-projection-completion");
+    let captures_marker = paused_marker.with_extension("captures");
 
     std::thread::sleep(Duration::from_millis(300));
     let captures_while_worker_paused = fs::read_to_string(&captures_marker)
@@ -3207,6 +3424,46 @@ fn viewport_projection_completion_waits_for_attachment_worker() {
         "Host-wide completion escaped the busy attachment worker and recaptured source for \
          generations {captures_while_worker_paused:?}"
     );
+}
+
+#[cfg(feature = "terminal-state-stream")]
+#[test]
+fn a_client_that_left_is_not_counted_once_its_viewport_worker_ends() {
+    let state = tempfile::tempdir().unwrap();
+    let PausedViewportWorker {
+        release,
+        surface,
+        mut fixture,
+        ..
+    } = pause_viewport_worker(&state, "standalone-viewport-closing-record");
+
+    // The client does not wait for the worker. The pause gives a Host that does
+    // not wait either the time to count the place the worker still holds.
+    surface.detach_confirmed(Duration::from_secs(3)).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    drop(release);
+
+    let diagnostics = state
+        .path()
+        .join("discovery/.diagnostics/runtime-v1/runtime.jsonl");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let newest = fs::read_to_string(&diagnostics)
+            .unwrap()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .rfind(|record| record.get("activeConnections").is_some())
+            .unwrap();
+        if ["activeConnections", "connectionWorkers", "queuedBytes"]
+            .iter()
+            .all(|count| newest[count] == 0)
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "still counted: {newest}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    fixture.terminate_and_verify();
 }
 
 #[cfg(feature = "terminal-state-stream")]

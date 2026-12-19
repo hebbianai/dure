@@ -12,11 +12,16 @@ pub(crate) use backend_hub::{BackendHosting, BackendHub, BackendHubError, PhoneH
 pub mod commands;
 pub mod desktop_host;
 pub mod host;
+mod host_account;
+pub mod host_commands;
 mod host_hub;
 pub mod host_state;
+mod kept;
+mod last_phone;
 mod linked;
 mod open_codes;
 mod phones;
+mod removed_phones;
 mod screen;
 mod screen_answers;
 pub mod team_commands;

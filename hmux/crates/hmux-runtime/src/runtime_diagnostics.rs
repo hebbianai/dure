@@ -1,5 +1,6 @@
 use fs2::FileExt;
-use hmux_host::local_protocol::SessionFence;
+use hmux_host::local_protocol::{ErrorCode, SessionFence};
+use hmux_local_platform::panic_evidence;
 use serde::Serialize;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
@@ -99,6 +100,15 @@ pub(crate) enum RuntimeDiagnosticEvent {
     HostPanic,
 }
 
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(untagged)]
+pub(crate) enum FailureCode {
+    /// A failure only the Host names.
+    Host(&'static str),
+    /// The typed error the client was answered with.
+    Refusal(ErrorCode),
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RuntimeDiagnosticFields {
@@ -119,7 +129,7 @@ pub(crate) struct RuntimeDiagnosticFields {
     #[serde(skip_serializing_if = "Option::is_none")]
     dropped_bytes: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    failure_code: Option<&'static str>,
+    failure_code: Option<FailureCode>,
     #[serde(skip_serializing_if = "Option::is_none")]
     os_error: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -160,6 +170,7 @@ pub(crate) struct RuntimeDiagnosticFields {
     panic_thread: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     panic_location: Option<String>,
+    /// Only a text written in the program's source.
     #[serde(skip_serializing_if = "Option::is_none")]
     panic_message: Option<String>,
 }
@@ -213,7 +224,7 @@ impl RuntimeDiagnosticFields {
     pub(crate) fn listener_accept_failed(error: &io::Error) -> Self {
         Self {
             transport_state: Some("retrying"),
-            failure_code: Some("listener_accept_failed"),
+            failure_code: Some(FailureCode::Host("listener_accept_failed")),
             os_error: error.raw_os_error(),
             ..Self::default()
         }
@@ -241,17 +252,22 @@ impl RuntimeDiagnosticFields {
         }
     }
 
-    pub(crate) fn attach_failed(code: &'static str) -> Self {
+    pub(crate) fn attach_failed(code: FailureCode) -> Self {
         Self {
             failure_code: Some(code),
             ..Self::default()
         }
     }
 
-    pub(crate) fn attach_detached(mode: &'static str, subscriber_count: Option<usize>) -> Self {
+    pub(crate) fn attach_detached(
+        mode: &'static str,
+        subscriber_count: Option<usize>,
+        failure_code: Option<FailureCode>,
+    ) -> Self {
         Self {
             attach_mode: Some(mode),
             subscriber_count,
+            failure_code,
             ..Self::default()
         }
     }
@@ -285,14 +301,14 @@ impl RuntimeDiagnosticFields {
     ) -> Self {
         Self {
             output_sequence: Some(output_sequence.to_string()),
-            failure_code: Some(failure_code),
+            failure_code: Some(FailureCode::Host(failure_code)),
             ..Self::default()
         }
     }
 
     pub(crate) fn terminal_resize_failed(stage: &'static str, failure_code: &'static str) -> Self {
         Self {
-            failure_code: Some(failure_code),
+            failure_code: Some(FailureCode::Host(failure_code)),
             failure_stage: Some(stage),
             ..Self::default()
         }
@@ -307,7 +323,7 @@ impl RuntimeDiagnosticFields {
     ) -> Self {
         Self {
             output_sequence: Some(output_sequence.to_string()),
-            failure_code,
+            failure_code: failure_code.map(FailureCode::Host),
             checkpoint_state: Some(state),
             checkpoint_phase: phase,
             attempt_count: Some(attempts.to_string()),
@@ -316,12 +332,6 @@ impl RuntimeDiagnosticFields {
     }
 
     pub(crate) fn host_panic(info: &std::panic::PanicHookInfo<'_>) -> Self {
-        let payload = info.payload();
-        let message = payload
-            .downcast_ref::<&str>()
-            .map(|message| (*message).to_string())
-            .or_else(|| payload.downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "non-string panic payload".to_string());
         Self {
             panic_thread: Some(
                 std::thread::current()
@@ -329,10 +339,9 @@ impl RuntimeDiagnosticFields {
                     .unwrap_or("unnamed")
                     .to_string(),
             ),
-            panic_location: info
-                .location()
-                .map(|location| format!("{}:{}", location.file(), location.line())),
-            panic_message: Some(truncate_for_record(message, PANIC_MESSAGE_BYTES)),
+            panic_location: info.location().map(panic_evidence::place),
+            panic_message: panic_evidence::fixed_message(info)
+                .map(|message| truncate_for_record(message.to_string(), PANIC_MESSAGE_BYTES)),
             ..Self::default()
         }
     }
@@ -688,6 +697,50 @@ mod tests {
         }));
     }
 
+    /// A message built while the Host runs can carry data, so only the place of
+    /// such a panic is kept (#2570).
+    #[test]
+    fn a_panic_over_a_text_leaves_its_place_and_not_the_text() {
+        let root = tempfile::tempdir().unwrap();
+        let diagnostics =
+            RuntimeDiagnostics::open_with_limits(root.path(), context(), MAX_FILE_BYTES, 1)
+                .unwrap();
+        let hook_before = std::panic::take_hook();
+        diagnostics.install_panic_hook();
+        let panic_in = |thread: &str, crash: fn(String)| {
+            let text = String::from("a-marker-in-a-text\u{20ac}");
+            let worker = std::thread::Builder::new().name(thread.into());
+            worker.spawn(move || crash(text)).unwrap().join().unwrap_err();
+        };
+        panic_in("cuts-a-text", |text| {
+            std::hint::black_box(&text[..text.len() - 1]);
+        });
+        // Rust leaves the text out of that message today. Not out of this one.
+        panic_in("says-the-text", |text| panic!("could not use {text}"));
+        panic_in("says-a-fixed-text", |_| panic!("a text of our own"));
+        std::panic::set_hook(hook_before);
+
+        let file = fs::read_to_string(runtime_file(root.path())).unwrap();
+        assert!(!file.contains("a-marker-in-a-text"), "{file}");
+        let of = |thread: &str| -> serde_json::Value {
+            file.lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .find(|record: &serde_json::Value| record["panicThread"] == thread)
+                .unwrap()
+        };
+        for thread in ["cuts-a-text", "says-the-text"] {
+            let built = of(thread);
+            assert_eq!(built["event"], "host_panic");
+            assert!(built.get("panicMessage").is_none(), "{built}");
+            let place = built["panicLocation"].as_str().unwrap();
+            assert!(!place.is_empty() && !place.starts_with('/'), "{place}");
+        }
+        let fixed = of("says-a-fixed-text");
+        assert_eq!(fixed["panicMessage"], "a text of our own");
+        let place = fixed["panicLocation"].as_str().unwrap();
+        assert!(place.contains("hmux-runtime/src/runtime_diagnostics.rs:"), "{place}");
+    }
+
     #[test]
     fn unsafe_or_unwritable_destination_disables_diagnostics_without_panicking() {
         let root = tempfile::tempdir().unwrap();
@@ -786,10 +839,13 @@ mod tests {
     fn resource_records_expose_only_bounded_counters_and_rejection_codes() {
         let root = tempfile::tempdir().unwrap();
         let diagnostics = RuntimeDiagnostics::open(root.path(), context());
-        assert!(diagnostics.record(
-            RuntimeDiagnosticEvent::ConnectionRejected,
-            RuntimeDiagnosticFields::attach_failed("pending_connection_limit").with_resources(
-                HostResourceSnapshot {
+        assert!(
+            diagnostics.record(
+                RuntimeDiagnosticEvent::ConnectionRejected,
+                RuntimeDiagnosticFields::attach_failed(FailureCode::Host(
+                    "pending_connection_limit"
+                ))
+                .with_resources(HostResourceSnapshot {
                     connection_workers: 17,
                     peak_connection_workers: 17,
                     pending_connections: 16,
@@ -801,9 +857,9 @@ mod tests {
                     queued_bytes: 1024,
                     peak_queued_bytes: 2048,
                     rejected_queue_pushes: 2,
-                },
-            ),
-        ));
+                },),
+            )
+        );
         let file = root
             .path()
             .join(DIAGNOSTICS_DIRECTORY)
@@ -849,6 +905,7 @@ mod tests {
                             || RuntimeDiagnosticFields::attach_detached(
                                 "observer",
                                 Some(subscribers.load(Ordering::Relaxed)),
+                                None,
                             ),
                             &resources,
                         ));

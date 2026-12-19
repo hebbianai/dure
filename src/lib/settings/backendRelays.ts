@@ -6,9 +6,9 @@
 
 import type {
 	ClientLinkConsentsV1,
+	ClientLinkConsentViewV1,
 	ClientLinkRelayViewV1,
 } from "@/lib/ipc/dureClientLinkConsents";
-import { type SshAddress, sameSshAddress } from "@/lib/ssh/sshAddress";
 
 /** One relay as a card shows it: from its backend (`from`) or to it
  * (`to`); whether it passes now; and, when it doesn't, whether it can be
@@ -43,28 +43,38 @@ function messagesOn(consents: ClientLinkConsentsV1, profileId: string) {
 	);
 }
 
-/** The other profile of `profileId`'s own backend, at the same address, whose
- * messages are on while this one's are off. This computer keeps what it
- * delivers by profile, so one backend read over two would deliver a message
- * twice: its messages are on through one of them at a time. */
-export function messagesOnThroughOther(
+/** Who has the messages of one backend on, as one of its profiles sees it. */
+export interface BackendMessagesOn {
+	/** The consents that hold for the backend: the profile's own first. */
+	readonly through: readonly ClientLinkConsentViewV1[];
+	/** The other profiles of the backend: off on one is off on all. */
+	readonly others: readonly string[];
+}
+
+/** Who has the messages of `profileId`'s backend on, as this computer's
+ * backend says; nobody while they are off. Two can hold: consent given before
+ * one backend had one, or before its Hosts were known to be one. */
+export function messagesOnFor(
 	profileId: string,
 	consents: ClientLinkConsentsV1,
-	backends: readonly {
-		readonly profileId: string;
-		readonly remote: SshAddress | null;
-	}[],
-): string | undefined {
-	if (messagesOn(consents, profileId)) return undefined;
-	const own = backends.find((backend) => backend.profileId === profileId);
-	return backends.find(
-		({ profileId: other, remote }) =>
-			other !== profileId &&
-			own?.remote &&
-			remote &&
-			sameSshAddress(own.remote, remote) &&
-			messagesOn(consents, other),
-	)?.profileId;
+): BackendMessagesOn {
+	const own = (consent: ClientLinkConsentViewV1) =>
+		consent.profileId === profileId;
+	const through = consents.consents
+		.filter(
+			(consent) =>
+				messagesOn(consents, consent.profileId) &&
+				(own(consent) || consent.alsoFor?.includes(profileId)),
+		)
+		.sort((left, right) => Number(own(right)) - Number(own(left)));
+	const reached = through.flatMap((consent) => [
+		consent.profileId,
+		...(consent.alsoFor ?? []),
+	]);
+	return {
+		through,
+		others: [...new Set(reached)].filter((other) => other !== profileId),
+	};
 }
 
 /** The relays from and to `profileId`'s backend: from it first, then to it,

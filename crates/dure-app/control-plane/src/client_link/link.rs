@@ -1,7 +1,7 @@
 //! The links this computer keeps to the remote backends it consented to
-//! (#1799, slice 3b). One link for each consent that holds, while this
-//! backend is the mutation authority. A link belongs to the one consent it
-//! connected under: it reaches the backend that consent names, over its
+//! (#1799, slice 3b). One link for each backend, under one of the consents
+//! that hold for it (#2498), while this backend is the mutation authority. A
+//! link belongs to the one consent it connected under: it reaches the backend that consent names, over its
 //! profile's SSH, and waits on that backend's outbox
 //! (`client_outbox.read`), checking before every read that this same
 //! consent still holds. A replaced or withdrawn consent stops its link at
@@ -14,8 +14,9 @@
 //! read ended, across reconnects, so an entry is fetched once; it reads no
 //! more while it holds enough, and an idle link only waits on the remote:
 //! no timer wakes it unless something is held. A link that can't go on
-//! parks until the keeper next wakes, on a consent change or the slow
-//! sweep; a sweep gives it one try.
+//! parks until a consent change or the slow sweep; a sweep gives it one try.
+//! Where another profile of its backend has consent too, that one's link
+//! takes over meanwhile.
 //!
 //! The remote is not trusted: its answer is bounded in size and its page in
 //! entries; every entry it hands out spends its profile's budget, whatever
@@ -29,6 +30,7 @@ use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::task::Poll;
 use std::time::Duration;
 
 use dure_app::{
@@ -37,14 +39,15 @@ use dure_app::{
     CLIENT_OUTBOX_MAX_PAGE_ENTRIES_V1, CLIENT_OUTBOX_MAX_SETTLEMENTS_V1,
     CLIENT_OUTBOX_MAX_WAIT_MS_V1, CLIENT_OUTBOX_MESSAGE_KIND_V1, CLIENT_OUTBOX_RELAY_FEATURE_V1,
     CLIENT_OUTBOX_SCHEMA_VERSION_V1, ClientLinkConsentV1, ClientLinkDestinationV1,
-    ClientOutboxClientV1, ClientOutboxContentV1, ClientOutboxEntryV1, ClientOutboxOutcomeV1,
-    ClientOutboxPageV1, ClientOutboxReadRequestV1, ClientOutboxSettleRequestV1,
-    ClientOutboxSettleResultV1, ClientOutboxSettlementV1,
+    ClientLinkScopeV1, ClientOutboxClientV1, ClientOutboxContentV1, ClientOutboxEntryV1,
+    ClientOutboxOutcomeV1, ClientOutboxPageV1, ClientOutboxReadRequestV1,
+    ClientOutboxSettleRequestV1, ClientOutboxSettleResultV1, ClientOutboxSettlementV1,
 };
 use dure_backend_client::{
-    BACKEND_ERROR_KIND, BACKEND_PROTOCOL_API, PersistentConnection, RuntimeConfig, SelectedProfile,
-    WireResponse, effective_connect_timeout_ms, parse_response, request_id, require_ssh_agent_at,
-    required_capabilities, selected_profile, serialize_request, validate_wire_backend,
+    BACKEND_ERROR_KIND, BACKEND_PROTOCOL_API, DureBackendTransportError, PersistentConnection,
+    RuntimeConfig, SelectedProfile, WireResponse, effective_connect_timeout_ms, parse_response,
+    request_id, require_ssh_agent_at, required_capabilities, selected_profile, serialize_request,
+    validate_wire_backend,
 };
 use futures_util::FutureExt as _;
 use serde::Serialize;
@@ -55,6 +58,7 @@ use tokio::time::Instant;
 use super::budget::{Budgets, Rates, RelayRecipients};
 use super::deliver::{Decision, Held, Lane, RECHECK, decide, refuse};
 use super::message::Kind;
+use super::reach::{Reached, profile_in};
 use crate::ServiceState;
 use crate::capability_wire::{clock, random_id};
 
@@ -212,6 +216,20 @@ pub(crate) struct Links {
     gates: Mutex<HashMap<String, Arc<RwLock<u64>>>>,
     /// The budgets of the agents relays go to, shared by every profile.
     relay_recipients: Mutex<RelayRecipients>,
+    /// The entries being decided, by digest.
+    deciding: Mutex<HashSet<String>>,
+}
+
+/// An entry taken by [`Links::decide_alone`], until this is dropped.
+pub(crate) struct Deciding<'a> {
+    links: &'a Links,
+    digest: String,
+}
+
+impl Drop for Deciding<'_> {
+    fn drop(&mut self) {
+        self.links.entries_being_decided().remove(&self.digest);
+    }
 }
 
 /// A profile's consent generation, held while one message is delivered.
@@ -234,7 +252,23 @@ impl Links {
             budgets: Mutex::new(HashMap::new()),
             gates: Mutex::new(HashMap::new()),
             relay_recipients: Mutex::new(RelayRecipients::new(rates)),
+            deciding: Mutex::new(HashSet::new()),
         }
+    }
+
+    fn entries_being_decided(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
+        self.deciding.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Takes the entry `digest` names to decide what becomes of it; `None`
+    /// while another link has it.
+    pub(crate) fn decide_alone(&self, digest: &str) -> Option<Deciding<'_>> {
+        self.entries_being_decided()
+            .insert(digest.to_owned())
+            .then(|| Deciding {
+                links: self,
+                digest: digest.to_owned(),
+            })
     }
 
     /// The gate of the relay from `from` to `to`: its consent's generation.
@@ -362,15 +396,17 @@ impl Links {
         }
     }
 
-    fn forget(&self, profile_id: &str) {
+    /// Forgets what the links of every profile but those `stays` names were
+    /// doing and kept.
+    fn forget_but(&self, stays: impl Fn(&str) -> bool) {
         self.states
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .remove(profile_id);
+            .retain(|profile_id, _| stays(profile_id));
         self.slots
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .remove(profile_id);
+            .retain(|profile_id, _| stays(profile_id));
     }
 
     /// What a link under `consent_id` starts from: what the profile's last
@@ -473,114 +509,208 @@ impl Drop for Running {
     }
 }
 
-/// Keeps one link for each consent that holds, while this backend is the
-/// mutation authority. Each link belongs to one consent: a replaced consent
-/// is a new link. The keeper looks again when the consents change or a link
-/// stops, when it starts, and on a slow sweep; between those it sleeps.
-/// When it looks, a link whose consent no longer holds is stopped at once,
-/// its read in flight with it, and that profile's messages that still wait
-/// to start a Chat agent's turn are taken back; a parked one begins again:
-/// fresh after a consent change, with its failures kept after a sweep. When
-/// the consents can't be read, it changes nothing until it looks again.
+/// What names a link: its profile and its consent. A replaced consent is a
+/// new link.
+type LinkKey = (String, String);
+
+fn key_of(consent: &ClientLinkConsentV1) -> LinkKey {
+    (consent.profile_id.clone(), consent.consent_id.clone())
+}
+
+/// The consents links run under: one for each backend, so that what its
+/// outbox holds is read once, whichever of its profiles have consent. A link
+/// only stands in for a profile that its server proved itself to
+/// ([`Reached::serves`]), so the one that pins fewer keys goes first: it
+/// stands in for the other, and not the other way round. Of two that pin the
+/// same, the one that runs stays, else the wider scope goes first, then the
+/// older consent. One whose link parked is passed over, so another of its
+/// backend takes over, under its own scope; that one reads on until a link
+/// that stands in for it reads again.
+fn one_for_each_backend(
+    home: &Path,
+    links: &Links,
+    holding: &[ClientLinkConsentV1],
+    running: &HashMap<LinkKey, Running>,
+    parked: &HashSet<LinkKey>,
+) -> BTreeMap<LinkKey, ClientLinkConsentV1> {
+    let runs = |consent: &ClientLinkConsentV1| running.contains_key(&key_of(consent));
+    let reads = |consent: &ClientLinkConsentV1| {
+        runs(consent)
+            && links
+                .state(&consent.profile_id)
+                .is_some_and(|link| link.phase == LinkPhase::Reading)
+    };
+    let mut candidates: Vec<(&ClientLinkConsentV1, Option<Reached>)> = holding
+        .iter()
+        .filter(|consent| !parked.contains(&key_of(consent)))
+        .map(|consent| (consent, profile_in(home, &consent.profile_id).ok()))
+        .collect();
+    candidates.sort_by_key(|(consent, reached)| {
+        (
+            reached.as_ref().map(Reached::pins),
+            !runs(consent),
+            consent.scope != ClientLinkScopeV1::Any,
+            consent.granted_at_ms,
+        )
+    });
+    let mut chosen: Vec<(&ClientLinkConsentV1, Option<Reached>)> = Vec::new();
+    for (consent, reached) in candidates {
+        let served = chosen.iter().any(|(other, link)| {
+            link.as_ref()
+                .zip(reached.as_ref())
+                .is_some_and(|(link, reached)| {
+                    link.serves(reached) && (reached.serves(link) || reads(other) || !runs(consent))
+                })
+        });
+        if !served {
+            chosen.push((consent, reached));
+        }
+    }
+    chosen
+        .into_iter()
+        .map(|(consent, _)| (key_of(consent), consent.clone()))
+        .collect()
+}
+
+/// The first of `running` to end, and how. One that panicked parks.
+async fn first_ended(running: &mut HashMap<LinkKey, Running>) -> (LinkKey, LinkEnd) {
+    std::future::poll_fn(|context| {
+        for (key, link) in running.iter_mut() {
+            if let Poll::Ready(end) = link.0.poll_unpin(context) {
+                return Poll::Ready((key.clone(), end.unwrap_or(LinkEnd::Parked)));
+            }
+        }
+        Poll::Pending
+    })
+    .await
+}
+
+/// Keeps one link for each backend with a consent that holds
+/// ([`one_for_each_backend`]), while this backend is the mutation authority.
+/// The keeper looks again when the consents change or a link ends, when it
+/// starts, and on a slow sweep; between those it sleeps. When it looks, a
+/// link whose consent no longer holds is stopped at once, its read in flight
+/// with it, and that profile's messages that still wait to start a Chat
+/// agent's turn are taken back. A parked one begins again after a consent
+/// change, fresh, or a sweep, with its failures kept. When the consents can't
+/// be read, it changes nothing until it looks again.
 pub(crate) async fn keep(state: Arc<ServiceState>) {
     // A backend staged to replace another serves before it is the
     // authority; it links as soon as it is.
     state.wait_for_mutation_authority().await;
+    super::forget_missing_profiles(&state).await;
     let links = Arc::clone(&state.client_links);
-    let mut running: HashMap<(String, String), Running> = HashMap::new();
+    let mut running: HashMap<LinkKey, Running> = HashMap::new();
+    // The links that parked since the consents last changed or a sweep.
+    let mut parked: HashSet<LinkKey> = HashSet::new();
     let mut fresh = true;
+    let mut sweep_at = Instant::now() + links.timing.sweep;
     loop {
         let changed = links.changed.notified();
         tokio::pin!(changed);
-        changed.as_mut().enable();
-        let authority = state.is_mutation_authority();
-        let holding = if authority {
-            super::try_holding_consents(&state).await
-        } else {
-            Ok(Vec::new())
-        };
-        let Ok(holding) = holding else {
-            fresh = tokio::select! {
-                () = &mut changed => true,
-                () = tokio::time::sleep(links.timing.sweep) => false,
-            };
-            continue;
-        };
-        let wanted: BTreeMap<(String, String), ClientLinkConsentV1> = holding
-            .into_iter()
-            .map(|consent| {
-                (
-                    (consent.profile_id.clone(), consent.consent_id.clone()),
-                    consent,
-                )
-            })
-            .collect();
-        // What became of entries is kept only while a remote may hand them
-        // out again.
-        if let Ok(now_ms) = clock() {
-            let _ = state
-                .store
-                .forget_client_link_deliveries(
-                    now_ms.saturating_sub(CLIENT_LINK_DELIVERY_KEPT_MS_V1),
-                )
-                .await;
+        // Changed since the last look: whatever else ends meanwhile, every
+        // link begins again.
+        if changed.as_mut().enable() {
+            parked.clear();
+            fresh = true;
         }
-        for key in running.keys().cloned().collect::<Vec<_>>() {
-            if !wanted.contains_key(&key) {
-                if let Some(link) = running.remove(&key) {
-                    link.stop().await;
-                }
-            } else if running
-                .get_mut(&key)
-                .is_some_and(|link| (&mut link.0).now_or_never().is_some())
-            {
+        let look_again_at = if look(&state, &mut running, &parked, fresh).await {
+            sweep_at
+        } else {
+            sweep_at.min(Instant::now() + RECONCILE_AGAIN)
+        };
+        let restart = tokio::select! {
+            biased;
+            (key, end) = first_ended(&mut running) => {
                 running.remove(&key);
+                match end {
+                    LinkEnd::Parked => {
+                        parked.insert(key);
+                        None
+                    }
+                    // Its consent changed: there may be a link to begin.
+                    LinkEnd::Stopped => Some(true),
+                }
             }
-        }
-        // What a profile without a holding consent still has waiting to
-        // start a turn is taken back, now that no link of it can queue more:
-        // on every pass, the first after a start too, and again soon after a
-        // pass that couldn't. A backend that isn't the authority changes
-        // nothing.
-        let reconciled = !authority || {
-            let profiles: Vec<&str> = wanted.keys().map(|(profile, _)| profile.as_str()).collect();
-            super::withdraw_queued_inputs(&state, &profiles).await
+            () = &mut changed => Some(true),
+            () = tokio::time::sleep_until(look_again_at) => Some(false),
         };
-        let linked: Vec<String> = wanted
-            .keys()
-            .map(|(profile_id, _)| profile_id.clone())
-            .collect();
-        let stale: Vec<String> = links
-            .states
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .keys()
-            .filter(|profile_id| !linked.contains(profile_id))
-            .cloned()
-            .collect();
-        for profile_id in stale {
-            links.forget(&profile_id);
+        if let Some(after_a_change) = restart {
+            parked.clear();
+            fresh = after_a_change;
+            sweep_at = Instant::now() + links.timing.sweep;
         }
-        for (key, consent) in wanted {
-            if running.contains_key(&key) {
-                continue;
-            }
-            links.begin(&key.0, fresh);
-            running.insert(
-                key,
-                Running(tokio::spawn(link(Arc::clone(&state), consent))),
-            );
-        }
-        let next = if reconciled {
-            links.timing.sweep
-        } else {
-            RECONCILE_AGAIN
-        };
-        fresh = tokio::select! {
-            () = &mut changed => true,
-            () = tokio::time::sleep(next) => false,
-        };
     }
+}
+
+/// One look of [`keep`]: stops the links that shouldn't run and begins those
+/// that should. `false` where it couldn't take back what a stopped consent
+/// left waiting.
+async fn look(
+    state: &Arc<ServiceState>,
+    running: &mut HashMap<LinkKey, Running>,
+    parked: &HashSet<LinkKey>,
+    fresh: bool,
+) -> bool {
+    let links = &state.client_links;
+    let authority = state.is_mutation_authority();
+    let holding = if authority {
+        // A profile removed and added again shares nothing with its backend's
+        // others until what it left is settled.
+        let _ = super::consents(state).await;
+        super::try_holding_consents(state).await
+    } else {
+        Ok(Vec::new())
+    };
+    let Ok(holding) = holding else {
+        return true;
+    };
+    let wanted = one_for_each_backend(&state.home, links, &holding, running, parked);
+    // What became of entries is kept only while a remote may hand them
+    // out again.
+    if let Ok(now_ms) = clock() {
+        let _ = state
+            .store
+            .forget_client_link_deliveries(now_ms.saturating_sub(CLIENT_LINK_DELIVERY_KEPT_MS_V1))
+            .await;
+    }
+    for key in running.keys().cloned().collect::<Vec<_>>() {
+        if !wanted.contains_key(&key)
+            && let Some(link) = running.remove(&key)
+        {
+            link.stop().await;
+        }
+    }
+    // What a profile without a holding consent still has waiting to
+    // start a turn is taken back, now that no link of it can queue more:
+    // on every look, the first after a start too, and again soon after a
+    // look that couldn't. A backend that isn't the authority changes
+    // nothing.
+    let reconciled = !authority || {
+        let profiles: Vec<&str> = holding
+            .iter()
+            .map(|consent| consent.profile_id.as_str())
+            .collect();
+        super::withdraw_queued_inputs(state, &profiles).await
+    };
+    // What a link is doing stays to be read while it runs, or while it is
+    // parked under a consent that holds.
+    links.forget_but(|profile_id| {
+        let names = |key: &LinkKey| key.0 == profile_id;
+        wanted.keys().any(names)
+            || (parked.iter().any(names)
+                && holding
+                    .iter()
+                    .any(|consent| consent.profile_id == profile_id))
+    });
+    for (key, consent) in wanted {
+        if running.contains_key(&key) {
+            continue;
+        }
+        links.begin(&key.0, fresh);
+        running.insert(key, Running(tokio::spawn(link(Arc::clone(state), consent))));
+    }
+    reconciled
 }
 
 /// How soon the keeper looks again after it couldn't take back what a
@@ -650,10 +780,6 @@ async fn link(state: Arc<ServiceState>, consent: ClientLinkConsentV1) -> LinkEnd
         retry = (retry * 2).min(timing.longest_retry);
     };
     links.put_slot(profile_id, slot);
-    if end == LinkEnd::Stopped {
-        // Its consent changed: the keeper may have a link to begin.
-        links.consents_changed();
-    }
     end
 }
 
@@ -1061,6 +1187,12 @@ pub(crate) struct ProfileLink {
     released: bool,
 }
 
+/// What is kept and told of a backend that could not be reached: this one word.
+/// The error can name the person's jump hosts and addresses.
+fn unreachable(_: DureBackendTransportError) -> LinkFailure {
+    LinkFailure::Unreachable
+}
+
 /// How much longer than its wait a read may take to come back.
 const READ_SLACK: Duration = Duration::from_secs(15);
 
@@ -1082,11 +1214,11 @@ impl ProfileLink {
         holds: impl FnOnce(&ClientLinkDestinationV1, &str) -> bool,
         capability: &'static str,
     ) -> Result<Self, LinkFailure> {
-        let selected = selected_profile(home, config, Some(profile_id))
-            .map_err(|_| LinkFailure::Unreachable)?;
+        let selected = selected_profile(home, config, Some(profile_id)).map_err(unreachable)?;
         // Only where the consent was given for: the host, port and user, the
-        // endpoint dialed there, the backend expected, the key pinned.
-        if !super::pointed(&selected).is_some_and(|(destination, pin)| holds(&destination, &pin)) {
+        // endpoint dialed there, or a later generation's in the same folder,
+        // the backend expected, the key pinned.
+        if !Reached::of(&selected).is_some_and(|now| holds(&now.destination, &now.host_key_pin)) {
             return Err(LinkFailure::Moved);
         }
         let required =
@@ -1096,7 +1228,7 @@ impl ProfileLink {
             Instant::now() + Duration::from_millis(effective_connect_timeout_ms(&selected.profile));
         let connection = PersistentConnection::connect(&selected, config, deadline)
             .await
-            .map_err(|_| LinkFailure::Unreachable)?;
+            .map_err(unreachable)?;
         Ok(Self {
             selected,
             required,
@@ -1121,7 +1253,7 @@ impl ProfileLink {
             .connection
             .exchange(&source, deadline)
             .await
-            .map_err(|_| LinkFailure::Unreachable)?;
+            .map_err(unreachable)?;
         if answer.len() > MAX_ANSWER_BYTES {
             return Err(LinkFailure::Malformed);
         }
@@ -1220,6 +1352,27 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_links_failure_does_not_name_the_jump_host_that_stopped_it() {
+        let stopped = DureBackendTransportError::with_details(
+            "backend_transport_ssh_route_failed",
+            "the connection to the jump host bastion-2 was refused",
+            Some(json!({ "jumpHost": { "name": "bastion-2", "failure": "refused" } })),
+        );
+        let state = LinkState {
+            phase: LinkPhase::Retrying,
+            last_read_at_ms: None,
+            delivered: 0,
+            not_delivered: 0,
+            held: 0,
+            failures_in_a_row: 1,
+            last_failure: Some(unreachable(stopped)),
+        };
+        let kept = serde_json::to_value(&state).unwrap();
+        assert_eq!(kept["lastFailure"], "unreachable");
+        assert!(!kept.to_string().contains("bastion-2"), "{kept}");
+    }
 
     fn frame(selected: &SelectedProfile, kind: &str, code: &str) -> Vec<u8> {
         let expected = &selected.profile.expected;

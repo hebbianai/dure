@@ -244,6 +244,16 @@ pub trait FrameWriter: Send {
         Err(TransportError::WriteNotStarted)
     }
 
+    /// Writes one frame, giving a peer without room for it at most `wait`.
+    ///
+    /// For a last word to a peer that must not hold the writer up. Unlike a
+    /// deadline, `wait` limits the peer and not this process: where the carrier
+    /// can tell, the first attempt is made however late it comes, because a
+    /// frame the peer has room for never blocks. By default `wait` starts now.
+    fn write_frame_within(&mut self, encoded: &[u8], wait: Duration) -> Result<(), TransportError> {
+        self.write_frame_before(encoded, Some(Instant::now() + wait))
+    }
+
     /// Signals end-of-write to the peer, where the transport has a notion of
     /// one. Readers may still drain what is in flight.
     fn close_write(&mut self) -> Result<(), TransportError>;

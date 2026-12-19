@@ -7,16 +7,17 @@
 //! on either screen said why, because from the laptop's point of view nothing
 //! had failed.
 //!
-//! So this records the choice, not the state. It is written when somebody turns
-//! the hub on, by pairing a phone, which is the whole reason it can be replayed
-//! without asking again: replaying it opens nothing the person did not already
-//! open.
+//! So this records the choice, not whether the hub runs. It is written when
+//! somebody turns the hub on, by pairing a phone, which is the whole reason it can
+//! be replayed without asking again: replaying it opens nothing the person did not
+//! already open. Removing the last phone is the choice to turn it off again.
 //!
 //! The relay endpoint rides along for the same reason. A hub that comes back
 //! without its relay registration is reachable on the desk and nowhere else,
 //! and "my phone works at home but not outside" is a worse failure than the one
 //! this file exists to remove.
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -36,6 +37,11 @@ pub(crate) struct Autostart {
     /// Set only while the relay was also on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) relay_endpoint: Option<String>,
+    /// The hub turned itself off, with the last phone (#2485). A device list
+    /// that can't be read then keeps nothing on. A phone that pairs ends it, and
+    /// so does a code that is drawn, since its phone is seen only when it ends.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) turned_off: bool,
 }
 
 #[must_use]
@@ -69,9 +75,24 @@ pub(crate) fn remember_hub(root: &Path, address: &str) -> std::io::Result<()> {
         &Autostart {
             hub_autostart_version: AUTOSTART_VERSION,
             address: address.to_string(),
+            turned_off: previous.as_ref().is_some_and(|record| record.turned_off),
             relay_endpoint: previous.and_then(|record| record.relay_endpoint),
         },
     )
+}
+
+/// Remember whether the hub turned itself off with its last phone.
+pub(crate) fn remember_turned_off(root: &Path, turned_off: bool) -> std::io::Result<()> {
+    match load(root) {
+        Some(record) if record.turned_off != turned_off => write(
+            root,
+            &Autostart {
+                turned_off,
+                ..record
+            },
+        ),
+        _ => Ok(()),
+    }
 }
 
 /// Remember that the relay is registered, at this endpoint.
@@ -92,9 +113,12 @@ pub(crate) fn remember_relay(root: &Path, endpoint: &str) -> std::io::Result<()>
 }
 
 fn write(root: &Path, record: &Autostart) -> std::io::Result<()> {
-    let bytes = serde_json::to_vec_pretty(record)
-        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-    std::fs::write(path(root), bytes)
+    // Whole or not at all: without it the hub does not come back for its phones.
+    let mut temporary = tempfile::NamedTempFile::new_in(root)?;
+    temporary.write_all(&serde_json::to_vec_pretty(record)?)?;
+    temporary.as_file().sync_all()?;
+    temporary.persist(path(root)).map_err(|error| error.error)?;
+    Ok(())
 }
 
 /// The address to bring the hub back on.
@@ -139,8 +163,29 @@ mod tests {
                 hub_autostart_version: AUTOSTART_VERSION,
                 address: "100.64.0.1".to_string(),
                 relay_endpoint: None,
+                turned_off: false,
             })
         );
+    }
+
+    /// Turning the hub on begins a pairing, which may fail, so only a phone or a
+    /// code ends that it turned itself off.
+    #[test]
+    fn a_hub_that_turned_itself_off_is_remembered_until_a_phone_pairs() {
+        let root = tempfile::tempdir().unwrap();
+        remember_turned_off(root.path(), true).unwrap();
+        assert_eq!(load(root.path()), None, "there was no hub to turn off");
+        remember_hub(root.path(), "192.168.0.2").unwrap();
+        let on = std::fs::read_to_string(path(root.path())).unwrap();
+        assert!(!on.contains("turned_off"), "as an older app writes it");
+        remember_turned_off(root.path(), true).unwrap();
+        remember_hub(root.path(), "192.168.0.3").unwrap();
+        remember_relay(root.path(), "relay:1").unwrap();
+        assert!(load(root.path()).unwrap().turned_off);
+        remember_turned_off(root.path(), false).unwrap();
+        let record = load(root.path()).unwrap();
+        assert!(!record.turned_off);
+        assert_eq!(record.relay_endpoint.as_deref(), Some("relay:1"));
     }
 
     /// 허브 없이 릴레이만 기억되는 상태는 만들 수 없다.

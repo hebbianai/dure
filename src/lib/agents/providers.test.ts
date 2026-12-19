@@ -17,10 +17,10 @@ import {
   remoteAccountDir,
   remoteLoginCmd,
 } from "@/lib/agents/providers";
-import { detectDesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 import { useStore } from "@/store";
 import { PROVIDER_IDS, PROVIDERS } from "@/lib/agents/providerCatalog";
 import { agentFixture } from "@/test/agentFixtures";
+import { setDesktopPlatform } from "@/test/desktopPlatform";
 import type { AccountProfile, Agent, Provider } from "@/types";
 
 const work: AccountProfile = {
@@ -295,12 +295,10 @@ describe("명령을 다 모르는 에이전트", () => {
   });
 
   it("계정 UI에는 per-process adapter(alias/overlay) 프로바이더만 올린다", () => {
+		expect(accountProviders()).toEqual(["claude", "codex", "kimi", "antigravity"]);
 		// Antigravity accounts need Dure's POSIX launcher.
-		expect(accountProviders()).toEqual(
-			detectDesktopPlatform() === "windows"
-				? ["claude", "codex", "kimi"]
-				: ["claude", "codex", "kimi", "antigravity"],
-		);
+		setDesktopPlatform("windows");
+		expect(accountProviders()).toEqual(["claude", "codex", "kimi"]);
   });
 
 	it("keeps Antigravity on its own login on Windows, where Dure's launcher can't run", () => {

@@ -46,6 +46,7 @@ import {
   toolRunCall,
   turnFailures,
 } from "./agentChat";
+import { requestFiles, showsFilesOutside } from "./agentChatFiles";
 import { parseAgentApprovalRequest } from "@/lib/agents/approvalRequest";
 import iconChevronLeft from "./assets/icon-chevron-left.svg";
 import type { CopyText } from "./chatCodeBlock";
@@ -368,22 +369,27 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   const permissionCard = (pending: AgentChatPending & { kind: "permission" }) => {
     const card = element("div", "agent-chat__card");
     const name = pending.tool_name?.trim() || pending.display_name?.trim();
+    const files = requestFiles(pending);
+    const scope = pending.allow_scope ?? "once";
+    const withFiles = showsFilesOutside(pending) && scope === "once";
     // Read as a terminal agent's request is: what it can't show is not whole.
     const request = parseAgentApprovalRequest({
       toolName: name || t("agentChat.permission.unnamed"),
       summary: pending.summary ?? undefined,
       choices: [],
-      whole: pending.whole,
+      whole: pending.whole === true || withFiles,
     });
-    const scope = pending.allow_scope ?? "once";
     const allowLabel = ALLOW_LABELS.get(scope);
     const allowable = request?.whole === true && request.summary !== undefined && allowLabel !== undefined;
     card.append(
       element(
         "p",
         "agent-chat__card-title",
-        name ? t("agentChat.permission.named", { tool: request?.toolName ?? name }) : t("agentChat.permission.unnamed"),
+        name
+          ? t("agentChat.permission.named", { tool: request?.toolName ?? name })
+          : t(files.length > 0 ? "agentChat.permission.files" : "agentChat.permission.unnamed"),
       ),
+      ...files,
     );
     if (request?.summary) card.append(element("pre", "chat__approval-summary", request.summary));
     if (!allowable) card.append(element("p", "agent-chat__card-hint", t("agentChat.permission.hint")));
@@ -397,7 +403,9 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
           actionId: actionId(),
           requestId: pending.request_id,
           // The computer takes Allow only with what the card showed.
-          answer: allow ? { kind: "permission", allow, shown: { scope } } : { kind: "permission", allow },
+          answer: allow
+            ? { kind: "permission", allow, shown: withFiles ? { scope, files: true } : { scope } }
+            : { kind: "permission", allow },
         });
       });
       actions.append(button);

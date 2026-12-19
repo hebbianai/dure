@@ -29,7 +29,7 @@ export function exportWorktreePresentation(
 			if (raw === null) throw new Error("worktree_presentation_source_absent");
 			return validatePresentationValue(raw);
 		},
-		transferRunOptions,
+		{ ...transferRunOptions, turn: "read" },
 	);
 }
 

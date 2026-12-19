@@ -70,12 +70,35 @@ export const BACKEND_COMMANDS = Object.freeze({
       usage: ["dure backend prepare [--json]"],
       summary: ["Download the Claude chat runtime this host's agents need now"],
     },
+    {
+      name: "releases",
+      usage: ["dure backend releases [prune [--yes]] [--json]"],
+      summary: [
+        "List the Dure releases installed on this Linux computer and why each",
+        "stays; prune --yes moves approved integrations to this release, then",
+        "removes the unused ones",
+      ],
+    },
     // A maintainer's offer of team chat for an internal trial (#1286), left
     // out of the listing and the docs on purpose.
     {
       name: "team-trial",
       usage: ["dure backend team-trial [offer|withdraw|status] [--json]"],
       summary: ["Offer team chat to this computer for an internal trial"],
+      unlisted: true,
+    },
+    // A person decides whether to end a process, so only the message of an
+    // activation that waits for it, and the app's Settings, lead here (#1995).
+    {
+      name: "previous",
+      usage: ["dure backend previous [--json]"],
+      summary: ["Show the older backend on this computer that the current one waits for"],
+      unlisted: true,
+    },
+    {
+      name: "end-previous",
+      usage: ["dure backend end-previous --process TOKEN [--json]"],
+      summary: ["End the process `dure backend previous` showed, and no other"],
       unlisted: true,
     },
   ],

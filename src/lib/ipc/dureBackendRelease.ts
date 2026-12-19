@@ -2,10 +2,15 @@ import {
 	createDureBackendRequester,
 	type DureBackendInvoke,
 	dureBackendCapabilityMissing,
+	dureBackendGatewayNotFound,
 	dureBackendNotPinned,
 	dureBackendReplaced,
 	dureBackendUnreachable,
 } from "@/lib/ipc/dureBackend";
+import {
+	type FailedJumpHost,
+	failedJumpHostOf,
+} from "@/lib/ipc/dureBackendJumpHost";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 
 // The Dure release a backend runs (#1133). A backend runs the release last
@@ -14,14 +19,20 @@ import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 
 /** What a backend says about its release: `reported` with its version,
  * `unreported` when it answers but predates the report, `unreachable` when
- * the app got no answer from it, `replaced` when another generation of it
- * runs there now and the profile must be pinned again, `notPinned` when the
- * profile pins no host key, so nothing was asked (#2232), `unknown` when its
- * answer could not be read. */
+ * the app got no answer from it (`gatewayNotFound` when the server answered
+ * and its login shell found no Dure gateway to run; with the jump host that
+ * stopped the way there when one did, #2458), `replaced` when another
+ * generation of it runs there now and the profile must be pinned again,
+ * `notPinned` when the profile pins no host key, so nothing was asked (#2232),
+ * `unknown` when its answer could not be read. */
 export type DureBackendReleaseObservation =
 	| { readonly state: "reported"; readonly version: string }
 	| { readonly state: "unreported" }
-	| { readonly state: "unreachable" }
+	| {
+			readonly state: "unreachable";
+			readonly gatewayNotFound?: true;
+			readonly jumpHost?: FailedJumpHost;
+	  }
 	| { readonly state: "replaced" }
 	| { readonly state: "notPinned" }
 	| { readonly state: "unknown" };
@@ -37,8 +48,9 @@ export const isBackendReleaseVersion = (value: unknown): value is string =>
 const UNKNOWN: DureBackendReleaseObservation = Object.freeze({
 	state: "unknown",
 });
-const UNREACHABLE: DureBackendReleaseObservation = Object.freeze({
+const GATEWAY_NOT_FOUND: DureBackendReleaseObservation = Object.freeze({
 	state: "unreachable",
+	gatewayNotFound: true,
 });
 const REPLACED: DureBackendReleaseObservation = Object.freeze({
 	state: "replaced",
@@ -60,7 +72,11 @@ export function failedReleaseObservation(
 	error: unknown,
 ): DureBackendReleaseObservation {
 	if (dureBackendNotPinned(error)) return NOT_PINNED;
-	if (dureBackendUnreachable(error)) return UNREACHABLE;
+	if (dureBackendGatewayNotFound(error)) return GATEWAY_NOT_FOUND;
+	if (dureBackendUnreachable(error)) {
+		const jumpHost = failedJumpHostOf(error);
+		return { state: "unreachable", ...(jumpHost && { jumpHost }) };
+	}
 	return dureBackendReplaced(error) ? REPLACED : UNKNOWN;
 }
 

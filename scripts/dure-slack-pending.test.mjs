@@ -212,6 +212,27 @@ test("a request says its reason, its place and its description, and a command on
   assert.equal(other.calls.writes[0].text.split("npm test").length, 2);
 });
 
+test("a request names the files it changes, and offers Allow only when the backend says it names them all", async (t) => {
+  const outside = { path: "/etc/a", change: "add", outsideWorkspace: true };
+  const inside = { path: "/qa/b", change: "update" };
+  const input = { changes: [{ path: "/etc/a", kind: { type: "add" }, diff: "1" }] };
+  const both = ["Deny", "Allow once"];
+  for (const [presentation, said, offered] of [
+    [{ files: [outside, inside], wholeWithFiles: true }, "Files outside the working folder:\n/etc/a\n\nFiles in the working folder:\n/qa/b\n\n", both],
+    [{ files: [{ ...outside, path: "/qa/link", target: "/etc/a" }, { ...outside, movedTo: "/qa/link/c", movedToTarget: "/etc/c" }], wholeWithFiles: true },
+      "/qa/link\n  actual location: /etc/a\n/etc/a\n  new location: /qa/link/c\n  actual new location: /etc/c\n\n", both],
+    [{ files: [inside], moreFilesInside: 2, whole: true }, "Files in the working folder:\n/qa/b\nand 2 more\n\n", both],
+    [{ files: [outside], moreFilesOutside: 2 }, "/etc/a\nand 2 more\n\n", ["Deny"]],
+    [{ files: [] }, "Dure could not tell which files this changes.\n\n", ["Deny"]],
+    // A backend that predates the list.
+    [{ whole: true }, "Dure could not tell which files this changes.\n\n", ["Deny"]],
+  ]) {
+    const f = await fixture(t, permission({ input, presentation, providerRequest: { method: "item/fileChange/requestApproval" } }));
+    assert.deepEqual(answersOffered(f), offered, JSON.stringify(presentation));
+    assert.ok(f.calls.writes[0].text.includes(said), f.calls.writes[0].text);
+  }
+});
+
 test("characters that are not drawn are written as codes, and emoji stay", async (t) => {
   const code = (point) => String.fromCodePoint(point);
   const hidden = [0x7, 0x9, 0xad, 0xa0, 0x61c, 0x200b, 0x200d, 0x2028, 0x202e, 0x2066, 0x2800, 0x3000, 0x3164, 0xfe0f, 0xfeff, 0xfffc, 0xe0041];

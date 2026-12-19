@@ -4,6 +4,7 @@ import {
 	type BackendNotice,
 	backendNotices,
 } from "@/lib/platform/backendNotices";
+import { usePreviousBackendStore } from "@/lib/platform/previousBackend";
 import { openSettingsPage } from "@/lib/settings/settingsBus";
 import { cn } from "@/lib/utils";
 
@@ -11,11 +12,13 @@ import { cn } from "@/lib/utils";
  *  skew를 조용히 겪으면 pane 이동·attach가 원인 불명으로 깨져 보인다는 것이
  *  2026-07-28 사건의 교훈: 상태를 보이게 하고 처방(재시작)을 tooltip에 싣는다.
  *  A replaced or an outdated SSH backend gets its own chip, which opens
- *  Settings → Backends (#1751, #1932). */
+ *  Settings → Backends (#1751, #1932). So does an older backend in the way of
+ *  this computer's own (#1995). */
 export function BackendNoticeChips() {
 	const compatibility = useBackendCompatibilityStore((s) => s.compatibility);
 	const backends = useBackendCompatibilityStore((s) => s.backends);
-	return backendNotices(compatibility, backends).map((notice) => (
+	const previous = usePreviousBackendStore((s) => s.shown);
+	return backendNotices(compatibility, backends, previous).map((notice) => (
 		<BackendNoticeChip key={notice.id} notice={notice} />
 	));
 }

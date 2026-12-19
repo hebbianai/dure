@@ -64,9 +64,11 @@ mod chats;
 mod home;
 mod inbox_wakes;
 mod kept_boxes;
+mod kept_file;
 mod kept_layout;
 mod live_states;
 mod local_box;
+mod mutes;
 pub(crate) mod notices;
 mod reads;
 mod recorded_conversations;
@@ -86,18 +88,17 @@ use crate::team::{self, TeamHome, TeamHost};
 use crate::{BackendDispatchError, HmuxToolchainIdentity, ServiceState};
 use alerts::AlertOwner;
 use dure_agent_transcripts::TranscriptLocations;
-use dure_app::AgentIdV1;
 use dure_hub_protocol::push::PushId;
 use dure_phone_hub::agent_chat::BackendAgentChats;
 use dure_phone_hub::agent_read::AgentReads;
 use dure_phone_hub::alerts::{AgentFacts, Alert, AlertRules, Producer, Raised};
 use dure_phone_hub::conversation::LocalConversations;
-use dure_phone_hub::devices::DeviceRegistry;
+use dure_phone_hub::devices::{DeviceRegistry, REMOVAL_UNSAVED};
 use dure_phone_hub::host::{
     AgentRecovery, ChatAgents, LocalBox, THIS_BOX_ID, UnplacedAgents, this_box_label,
 };
 use dure_phone_hub::layout::LayoutState;
-use dure_phone_hub::pairing_codes::{self, PairingCodes};
+use dure_phone_hub::pairing_codes::{self, PairingCodes, Whom};
 use dure_phone_hub::push::{PushEvent, PushService};
 use dure_phone_hub::relay_dial::{self, RelayLink, RelayStatus};
 use dure_phone_hub::roundtrip::ROUND_TRIP_DEADLINE;
@@ -106,10 +107,12 @@ use dure_phone_hub::screen_link::hub::HubLink;
 use dure_phone_hub::screen_link::remote_boxes::ScreenBoxes;
 use dure_phone_hub::server::{GatewayProcess, HubServices, LocalSessions};
 use dure_phone_hub::session_file::{LocalPastes, PasteBudget};
+use dure_phone_hub::untold::Untold;
 use dure_phone_hub::watched_rows::{self, WatchedRows};
 pub(crate) use home::HostLock;
 use home::{Adoption, HomeOwner, HomeState, HostedIdentity, HubHome};
-use kept_boxes::{KeptBoxes, Switch};
+use kept_boxes::KeptBoxes;
+use kept_file::Switch;
 use kept_layout::KeptLayout;
 pub(crate) use live_states::LiveStates;
 use local_box::NudgedConversations;
@@ -155,12 +158,20 @@ pub(crate) const CAPABILITY: &str = "phone_hub.v1";
 ///   readings of its Host and recovery's records (`live_states.rs`, #1246
 ///   S4). It does while a paired phone takes alerts or asked for the
 ///   catalog in the last day. No request needs it.
-pub(crate) const FEATURES: [&str; 6] = [
+/// - `host_off.v1`: a full Host's own hub can be turned off, which gives up all
+///   its phones, and the status names those that have not heard so (#2247).
+/// - `held_mutes.v1`: it goes by the mutes this backend holds for the agents it
+///   runs (`agent_mute.v1`, #2247), and a phone changes one through it with no
+///   screen. A computer pairs a phone with a full Host only where its hub does:
+///   otherwise an agent the person muted would alert from there.
+pub(crate) const FEATURES: [&str; 8] = [
     "host.v1",
     "screen.v1",
     "alerts.v1",
     "one_time_codes.v1",
     "host_hub.v1",
+    "host_off.v1",
+    "held_mutes.v1",
     live_states::FEATURE,
 ];
 
@@ -214,8 +225,8 @@ const TEAM_LINK_SET: &str = "phone_hub.team_link";
 /// A maintainer offers this computer the switch for an internal trial, takes
 /// the offer back, or asks how it stands.
 const TEAM_TRIAL: &str = "phone_hub.team_trial";
-/// A computer tells a full Host's own hub the person's alert rules and the
-/// agents they muted, which no screen tells it (#2247).
+/// A computer tells a full Host's own hub the person's alert rules, which no
+/// screen tells it (#2247).
 const ALERT_RULES: &str = "phone_hub.alert_rules";
 
 /// Refused: a full Host's own hub where an app's home is, or in a Dure home
@@ -226,13 +237,10 @@ const APP_HOME: &str = "phone_hub_home_used_by_app";
 const HOST_HOME: &str = "phone_hub_home_is_a_host_hub";
 /// Refused: a phone registered without a code, on a full Host's own hub.
 const CODES_ONLY: &str = "phone_hub_pairs_by_code";
+/// Refused: giving up the phones of a hub whose device list is lost.
+const PHONES_UNKNOWN: &str = "phone_hub_phones_unknown";
 /// Refused: alert choices told to a hub that its screen tells them.
 const CHOICES_FROM_SCREEN: &str = "phone_hub_choices_from_screen";
-/// Refused: turning a full Host's own hub off, whose link follows its phones.
-const NO_SWITCH: &str = "phone_hub_host_hub_has_no_switch";
-
-/// The most muted agents one request names.
-const MOST_MUTED: usize = 4_096;
 
 /// The operations this service answers.
 pub(crate) const OPERATIONS: [&str; 20] = [
@@ -262,6 +270,11 @@ pub(crate) const OPERATIONS: [&str; 20] = [
 /// they grow to.
 const FIRST_REST: Duration = Duration::from_secs(1);
 const LONGEST_REST: Duration = Duration::from_secs(30);
+
+/// How long the relay link outlives a phone's removal. A phone that was connected
+/// is cut off at once and comes back within seconds; only then does it hear that
+/// it was removed (#1413). Nobody else is let in meanwhile.
+const LAST_WORDS: Duration = Duration::from_secs(45);
 
 /// How often the hub looks whether this backend is still the authority, and
 /// tries the host lock while another process holds it. A replaced backend
@@ -331,14 +344,19 @@ struct Alerting {
     rows: Arc<WatchedRows>,
     /// The phones the push service has not taken yet.
     registrations: Arc<Registrations>,
+    /// The service that holds the mutes of the agents it runs.
+    backend: Weak<ServiceState>,
 }
 
 impl Alerting {
-    /// Whether the person muted the agent `agent_id`, listed under `key`: by
-    /// its seat in the screen's sidebar, or as a computer told a full Host's
-    /// own hub, which no screen attaches to.
+    /// Whether the person muted the agent `agent_id`, listed under `key`: as
+    /// this backend holds it, where anybody set it here. Otherwise, as for an
+    /// agent of another backend, by its seat in the screen's sidebar.
     fn muted(&self, key: &str, agent_id: &str) -> bool {
-        watch::muted(&self.layout.get(), key, agent_id) || self.owner.told_muted(agent_id)
+        self.backend
+            .upgrade()
+            .and_then(|backend| backend.agent_mutes.held(agent_id))
+            .unwrap_or_else(|| watch::muted(&self.layout.get(), key, agent_id))
     }
 }
 
@@ -380,11 +398,21 @@ struct Hosting {
     screen: ScreenHost,
     /// The one-time codes drawn while this backend hosts.
     codes: Arc<PairingCodes>,
+    /// The phones removed while this backend hosts that have not heard so.
+    untold: Arc<Untold>,
     /// Each phone's paste budget while this backend hosts.
     pastes: Arc<PasteBudget>,
-    /// Until when a full Host's own hub's link stays up for the code that the
-    /// computer that turned it on draws next. A drawn code ends it.
+    /// Until when the link stays up for the code that whoever turned the hub on
+    /// draws next. A drawn code ends it.
     wanted_until: Option<Instant>,
+    /// Until when the link stays up for a phone that was removed while it ran,
+    /// which comes back to hear so ([`LAST_WORDS`]).
+    last_words_until: Option<Instant>,
+    /// Whether the phone list held none when it was last read. The home notes
+    /// it too, for the next host.
+    no_phone: bool,
+    /// The home could not note it, which was said once.
+    note_failed: bool,
     /// The service this hub answers for.
     backend: Weak<ServiceState>,
     /// Last, so that it goes last: whatever above still writes to the home does
@@ -393,37 +421,142 @@ struct Hosting {
 }
 
 impl Hosting {
+    /// Remove the phones `whom` names, with the codes drawn for them. Each is cut
+    /// off at once, and the link stays for it to come back and hear so
+    /// ([`LAST_WORDS`]). Whether there was anything to remove.
+    ///
+    /// Fails with [`REMOVAL_UNSAVED`] when all that is done and the list could
+    /// not be saved.
+    fn remove_phones(&mut self, whom: Whom<'_>) -> Result<bool, BackendDispatchError> {
+        let registry = &hosted(self)?.registry;
+        let revoked = self
+            .untold
+            .removing(|| self.codes.revoke(registry, whom))
+            .map_err(|error| BackendDispatchError::from(error.to_string()))?;
+        // Also one the list no longer named.
+        if let Whom::One(device_id) = whom {
+            self.link.disconnect_device(device_id);
+        }
+        for phone in &revoked.phones {
+            self.link.disconnect_device(&phone.device_id);
+        }
+        // Whatever it was turned on for has come and gone, or is not wanted.
+        if revoked.any() || matches!(whom, Whom::Everyone) {
+            self.wanted_until = None;
+        }
+        if revoked.any() && self.link.status().running {
+            self.last_words_until = Some(Instant::now() + LAST_WORDS);
+        }
+        if !hosted(self)?.registry.is_saved() {
+            return Err(BackendDispatchError::from(REMOVAL_UNSAVED));
+        }
+        Ok(revoked.any())
+    }
+
     /// Read the home again, after something changed it.
     fn read(&mut self, home: &HubHome) {
         self.state = home.state(&self.lock);
         self.retired = home.retired(&self.lock);
+        self.look_for_phones(home);
         // Before a screen may attach, which tells it at once.
-        self.tend_boxes();
+        self.tend_kept();
         self.screen.link.set_owner(self.screen_channel());
     }
 
-    /// Keep how servers are reached exactly while somebody may use it: the
-    /// person keeps the hub on, and a phone is paired or may still redeem a
-    /// code. Phones come and go without the hub being asked, so this is looked
-    /// at again after every request and at the backend's own pace.
-    fn tend_boxes(&self) {
-        self.boxes.tend(self.boxes_switch());
+    /// See whether a phone is paired, while the list says so. One that is gone or
+    /// can't be read changes nothing: it counts as it last was. A phone may also
+    /// pair over a link that runs while the home reads broken.
+    fn look_for_phones(&mut self, home: &HubHome) {
+        let list = match &self.state {
+            HomeState::Absent => return,
+            HomeState::Broken(_) => {
+                if !kept_file::is_own_folder(&home.directory()).unwrap_or(false) {
+                    return;
+                }
+                home.devices.recorded()
+            }
+            HomeState::Hosted(identity) => identity.registry.recorded(),
+        };
+        if let Ok(Some(list)) = list {
+            self.no_phone = list.devices.is_empty();
+        }
+        // Nothing is written into a home that can't be read.
+        if matches!(self.state, HomeState::Broken(_)) || home.notes_no_phone() == self.no_phone {
+            return;
+        }
+        let noted = home.note_no_phone(&self.lock, self.no_phone);
+        if let (Err(error), false) = (&noted, self.note_failed) {
+            eprintln!("[phone-hub] Could not note whether a phone is paired: {error}");
+        }
+        self.note_failed = noted.is_err();
     }
 
-    fn boxes_switch(&self) -> Switch {
-        if matches!(self.state, HomeState::Broken(_)) {
+    /// Whether a phone is paired with this identity. A list that is gone or can't
+    /// be read holds one unless it last held none: an error ends nothing, and
+    /// opens nothing that was turned off.
+    fn paired(&self, identity: &HostedIdentity) -> bool {
+        match identity.registry.recorded() {
+            Ok(Some(list)) => !list.devices.is_empty(),
+            Ok(None) | Err(_) => !self.no_phone,
+        }
+    }
+
+    /// Whether the home can't say what to do for its phones, while it may have
+    /// one: it reads broken, or it has no record. A copy of a home has none
+    /// either: its phones come once the person turns it on here, and go by what
+    /// was kept for them. Then everything stays as it is.
+    fn cannot_say(&self) -> bool {
+        match &self.state {
+            HomeState::Absent => false,
+            HomeState::Broken(_) => !self.no_phone,
+            HomeState::Hosted(identity) => identity.record.is_none() && self.paired(identity),
+        }
+    }
+
+    /// The relay a full Host's own hub keeps once a phone is paired: its phones
+    /// reach it there, and a second computer that turns it on uses the same one.
+    fn kept_relay(&self, identity: &HostedIdentity, owner: &HomeOwner) -> Option<String> {
+        let record = identity.record.as_ref()?;
+        (owner.is_host() && self.paired(identity))
+            .then(|| record.relay_endpoint.clone())
+            .flatten()
+    }
+
+    /// Keep what is there for phones alone exactly while one may come: the
+    /// sidebar, the person's alert choices and how servers are reached (#2485).
+    /// Phones come and go without the hub being asked, so this is looked at
+    /// again after every request and at the backend's own pace.
+    fn tend_kept(&self) {
+        let switch = self.kept_switch();
+        self.kept.tend(switch);
+        // A computer tells a full Host's own hub its choices once and is gone.
+        let told_here = self.is_host() || self.screen.link.attached();
+        self.alerts.tend(switch, told_here);
+        // No screen tells a full Host's own hub of servers, and what a copy says
+        // of them is another computer's.
+        let copied = matches!(&self.state, HomeState::Hosted(identity) if identity.copied);
+        let servers = if copied || (switch == Switch::On && self.is_host()) {
+            Switch::Off
+        } else {
+            switch
+        };
+        self.boxes.tend(servers);
+    }
+
+    /// Whether anything may be kept for phones.
+    fn kept_switch(&self) -> Switch {
+        let broken = matches!(self.state, HomeState::Broken(_));
+        if self.cannot_say() || (broken && self.codes.any_open()) {
             Switch::Unknown
-        } else if self.phone_may_come() && !self.is_host() {
+        } else if self.phone_may_come() {
             Switch::On
         } else {
-            // Also a full Host's own hub: no screen tells it of servers.
             Switch::Off
         }
     }
 
     /// Whether a phone may come to this hub: the hub is on, and a phone is
-    /// paired or may still redeem a code drawn here. A phone list that can't be
-    /// read counts as one with a phone, so a read error never ends anything.
+    /// paired or may still redeem a code drawn here ([`Self::paired`]).
     fn phone_may_come(&self) -> bool {
         let HomeState::Hosted(identity) = &self.state else {
             return false;
@@ -433,7 +566,7 @@ impl Hosting {
             .record
             .as_ref()
             .is_some_and(|record| record.relay_endpoint.is_some());
-        on && (self.codes.any_open() || paired(identity))
+        on && (self.codes.any_open() || self.paired(identity))
     }
 
     /// Whose home this is, as its record names it, also for a copy.
@@ -461,21 +594,19 @@ impl Hosting {
         self.owner().is_some_and(HomeOwner::is_host)
     }
 
-    /// Whether the relay link should run now. An app's home's runs while
-    /// the person keeps the hub on. A full Host's own hub, which no screen
-    /// turns off, keeps one only while a phone is paired, a code drawn here
-    /// may still be redeemed, or a computer turned it on to draw one: so
-    /// an unused hub holds no place at the relay.
+    /// Whether the relay link should run now: while a phone may come, while
+    /// whoever turned the hub on may draw a code, and for a moment after a phone
+    /// was removed. Removing the last phone is what turns the connection off
+    /// (#2485), and an unused hub holds no place at the relay.
     fn link_wanted(&self) -> bool {
-        if !matches!(self.state, HomeState::Hosted(_)) {
-            return false;
-        }
-        if !self.is_host() {
-            return true;
-        }
-        self.wanted_until
-            .is_some_and(|until| Instant::now() < until)
-            || self.phone_may_come()
+        let still = |until: Option<Instant>| until.is_some_and(|until| Instant::now() < until);
+        let may_come = match self.state {
+            HomeState::Absent => return false,
+            // Nothing is started there, and it had no phone (`tend_link`).
+            HomeState::Broken(_) => self.codes.any_open(),
+            HomeState::Hosted(_) => self.phone_may_come(),
+        };
+        may_come || still(self.wanted_until) || still(self.last_words_until)
     }
 
     /// Stop the relay link and wait for it. The threads that serve phones may
@@ -595,6 +726,7 @@ impl PhoneHubService {
                 screen: Arc::clone(&hosting.screen.link),
                 rows: Arc::clone(&hosting.rows),
                 registrations: Arc::clone(&hosting.registrations),
+                backend: Weak::clone(&hosting.backend),
             }),
             _ => None,
         });
@@ -652,7 +784,7 @@ impl PhoneHubService {
             self.stopped_unsaved.notify_one();
         }
         self.tend_link(hosting).await;
-        hosting.tend_boxes();
+        hosting.tend_kept();
         // What changed the hub changes how members reach this host.
         self.refresh_team(hosting).await;
         self.hold_alerting(Some(hosting));
@@ -785,16 +917,19 @@ impl PhoneHubService {
             }
             ENABLE => self.enable(hosting, body).await,
             DISABLE => {
-                expect_schema(body)?;
-                // Its link follows its phones: no screen turns it on again.
-                if hosting.is_host() {
-                    return Err(BackendDispatchError::from(NO_SWITCH));
-                }
+                let request: DisableRequest = parse(body)?;
                 // One put right since it was last read is off only once its
                 // record says so. One that was good is gone by as it was: it
                 // may have broken since, and its record still has to.
                 if matches!(hosting.state, HomeState::Broken(_)) {
                     hosting.read(&self.home);
+                }
+                if request.host {
+                    self.give_up_phones(hosting)?;
+                    return Ok(status(hosting, &self.push));
+                }
+                if hosting.is_host() {
+                    return Err(BackendDispatchError::from(HOST_HOME));
                 }
                 hosting.stop_link().await;
                 // Without a record there is no relay to forget. A copy has
@@ -831,12 +966,9 @@ impl PhoneHubService {
                 let begun = self.home.start_over(&hosting.lock, &owner);
                 // The notices were read under the identity that is gone.
                 self.notices.store.clear();
+                // No phone comes with it: what is kept for them begins with the
+                // next one that pairs.
                 hosting.read(&self.home);
-                // Also when it failed: the old home, and the sidebar kept in
-                // it, may have gone aside before the new one could be made.
-                // Until there is a home, the write waits for the next one.
-                hosting.kept.home_is_new();
-                hosting.alerts.home_is_new();
                 begun.map_err(storage_failure)?;
                 Ok(status(hosting, &self.push))
             }
@@ -898,6 +1030,8 @@ impl PhoneHubService {
                 let mut answer = computer(hosting, identity);
                 answer["deviceId"] = json!(device.device_id);
                 answer["token"] = json!(device.token);
+                // It was turned on for this phone, which keeps it on from now.
+                hosting.wanted_until = None;
                 Ok(answer)
             }
             DRAW_CODE => {
@@ -907,8 +1041,8 @@ impl PhoneHubService {
                     .codes
                     .draw(request.label)
                     .map_err(|error| BackendDispatchError::from(error.to_string()))?;
-                // A full Host's own hub that nobody reached for a while has
-                // no link: the code names the relay it registers with now.
+                // A hub without a phone has no link: the code names the relay it
+                // registers with now.
                 self.start_wanted_link(hosting);
                 let mut answer = computer(hosting, identity);
                 answer["deviceId"] = json!(code.device_id);
@@ -916,7 +1050,7 @@ impl PhoneHubService {
                 answer["redeemableForMs"] = json!(
                     u64::try_from(pairing_codes::CODE_LIFETIME.as_millis()).unwrap_or(u64::MAX)
                 );
-                // From now on the code keeps a full Host's own hub's link up.
+                // From now on the code keeps the link up.
                 hosting.wanted_until = None;
                 Ok(answer)
             }
@@ -942,30 +1076,15 @@ impl PhoneHubService {
                 if !hosting.is_host() {
                     return Err(BackendDispatchError::from(CHOICES_FROM_SCREEN));
                 }
-                if request.muted.len() > MOST_MUTED
-                    || request
-                        .muted
-                        .iter()
-                        .any(|agent_id| AgentIdV1::new(agent_id).is_err())
-                {
-                    return Err(BackendDispatchError::from("phone_hub_request_invalid"));
-                }
-                hosting.alerts.follow_choices(
-                    AlertRules {
-                        managed_agent_done: request.managed_agent_done,
-                        agent_messages: request.agent_messages,
-                    },
-                    request.muted.into_iter().collect(),
-                );
+                hosting.alerts.follow_choices(AlertRules {
+                    managed_agent_done: request.managed_agent_done,
+                    agent_messages: request.agent_messages,
+                });
                 Ok(json!({ "schemaVersion": 1 }))
             }
             REVOKE => {
                 let request: RevokeRequest = parse(body)?;
-                let revoked = hosting
-                    .codes
-                    .revoke(&hosted(hosting)?.registry, &request.device_id)
-                    .map_err(|error| BackendDispatchError::from(error.to_string()))?;
-                hosting.link.disconnect_device(&request.device_id);
+                let revoked = hosting.remove_phones(Whom::One(&request.device_id))?;
                 Ok(json!({ "schemaVersion": 1, "revoked": revoked }))
             }
             _ => Err(BackendDispatchError::from("phone_hub_operation_unknown")),
@@ -1050,17 +1169,19 @@ impl PhoneHubService {
             self.shutdown().await;
         } else if let Some(hosting) = self.hosting.lock().await.as_mut() {
             self.tend_link(hosting).await;
-            hosting.tend_boxes();
+            hosting.tend_kept();
         }
         Ok(())
     }
 
-    /// Keep a full Host's own hub's relay link up exactly while it is wanted
+    /// Keep the relay link up exactly while it is wanted
     /// ([`Hosting::link_wanted`]): a code runs out and a phone is removed
-    /// with nobody asking the hub anything. The relay stays in its record.
-    /// An app's home's link is the person's to turn on and off.
+    /// with nobody asking the hub anything. The relay stays in its record, so
+    /// the next pairing goes where the last one did. Where the home can't say
+    /// ([`Hosting::cannot_say`]), the link goes on as it is.
     async fn tend_link(&self, hosting: &mut Hosting) {
-        if !hosting.is_host() {
+        hosting.look_for_phones(&self.home);
+        if hosting.cannot_say() {
             return;
         }
         if hosting.link_wanted() {
@@ -1098,7 +1219,8 @@ impl PhoneHubService {
     }
 
     /// Host for `backend` unless another process holds the host lock: open
-    /// the home and restore what it records. Whether it hosts now.
+    /// the home and restore what it records. Whether it hosts now. It doesn't
+    /// while the person's mutes can't be read: it would alert about them all.
     async fn try_host(&self, backend: &Weak<ServiceState>) -> Result<bool, String> {
         let Some(lock) = self
             .home
@@ -1107,6 +1229,10 @@ impl PhoneHubService {
         else {
             return Ok(false);
         };
+        if let Some(backend) = backend.upgrade() {
+            let recalled = backend.agent_mutes.recall().await;
+            recalled.map_err(|error| format!("the muted agents can't be read: {error}"))?;
+        }
         self.begin(lock, Weak::clone(backend)).await;
         Ok(true)
     }
@@ -1128,15 +1254,9 @@ impl PhoneHubService {
 
     async fn begin(&self, lock: HostLock, backend: Weak<ServiceState>) {
         let directory = self.home.directory();
-        let boxes = Arc::new(KeptBoxes::new(&directory));
-        let (kept, alerts) = tokio::task::spawn_blocking(move || {
-            (
-                Arc::new(KeptLayout::open(&directory)),
-                AlertOwner::open(&directory),
-            )
-        })
-        .await
-        .expect("opening the kept layout and the alert record does not panic");
+        let boxes = Arc::new(KeptBoxes::new(&directory, Box::new(|_| {})));
+        let kept = Arc::new(KeptLayout::new(&directory));
+        let alerts = AlertOwner::new(&directory);
         let team = Arc::new(TeamHost::open(
             self.team.clone(),
             &lock,
@@ -1177,10 +1297,23 @@ impl PhoneHubService {
             registrations: Arc::default(),
             notices_on: self.notices.on(),
             codes: Arc::default(),
+            untold: Arc::default(),
             pastes: Arc::default(),
             wanted_until: None,
+            last_words_until: None,
+            no_phone: self.home.notes_no_phone(),
+            note_failed: false,
             backend,
         };
+        hosting.state = self.home.state(&hosting.lock);
+        hosting.look_for_phones(&self.home);
+        // A phone that remembers the sidebar is sent it from the first catalog
+        // on, so this waits for the disk before the link starts.
+        let (kept, switch) = (Arc::clone(&hosting.kept), hosting.kept_switch());
+        let read = tokio::task::spawn_blocking(move || kept.follow(switch)).await;
+        if let Ok(Err(error)) = read {
+            eprintln!("[phone-hub] Could not go by the kept sidebar layout: {error}");
+        }
         self.open_home(&mut hosting);
         hosting.screen.listen();
         self.refresh_team(&mut hosting).await;
@@ -1238,10 +1371,6 @@ impl PhoneHubService {
             }
             hosting.read(&self.home);
         }
-        if owner.is_host() {
-            // The computer that turns it on draws a code next.
-            hosting.wanted_until = Some(Instant::now() + pairing_codes::CODE_LIFETIME);
-        }
         let identity = hosted(hosting)?;
         if let Some(recorded) = &identity.owner
             && recorded.is_host() != owner.is_host()
@@ -1252,7 +1381,9 @@ impl PhoneHubService {
                 HOST_HOME
             }));
         }
-        let endpoint = kept_relay(identity, &owner).unwrap_or(request.relay_endpoint);
+        let endpoint = hosting
+            .kept_relay(identity, &owner)
+            .unwrap_or(request.relay_endpoint);
         self.home
             .remember_relay(&hosting.lock, identity, Some(endpoint.clone()), &owner)
             .map_err(storage_failure)?;
@@ -1264,8 +1395,38 @@ impl PhoneHubService {
             hosting.stop_link().await;
             self.start_link(hosting, identity, endpoint);
         }
+        // Whoever turns it on draws a code next: a computer over SSH, or the app
+        // as a person pairs a phone. An older app registers the phone instead.
+        hosting.wanted_until = Some(Instant::now() + pairing_codes::CODE_LIFETIME);
         hosting.read(&self.home);
         Ok(status(hosting, &self.push))
+    }
+
+    /// Turn a full Host's own hub off (#2247). It is on for its phones, so off is
+    /// without any: each is removed, whichever computer paired it, and so is each
+    /// code that may still bring one. Only for the person's own confirmation,
+    /// never because another hub says so. A copy has nothing to give up: its
+    /// phones are the original's.
+    ///
+    /// It answers that they are gone only where it could look: not in a home that
+    /// can't be read, nor with a device list that is lost, whose phones it could
+    /// neither tell nor name.
+    fn give_up_phones(&self, hosting: &mut Hosting) -> Result<(), BackendDispatchError> {
+        if matches!(hosting.state, HomeState::Absent) {
+            return Ok(());
+        }
+        let identity = hosted(hosting)?;
+        self.host_hub_may_begin(hosting)?;
+        if hosting.owner().is_some_and(|owner| !owner.is_host()) {
+            return Err(BackendDispatchError::from(APP_HOME));
+        }
+        if identity.copied {
+            return Ok(());
+        }
+        if !hosting.no_phone && matches!(identity.registry.recorded(), Ok(None)) {
+            return Err(BackendDispatchError::from(PHONES_UNKNOWN));
+        }
+        hosting.remove_phones(Whom::Everyone).map(drop)
     }
 
     /// Whether a full Host's own hub may begin here. Not in a Dure home an
@@ -1310,6 +1471,8 @@ impl PhoneHubService {
         let inbox = Arc::clone(&own_chats);
         // This backend keeps its agents' read marks: the hub raises them.
         let reads = Arc::clone(&own_chats);
+        // And holds their mutes.
+        let mutes = Arc::clone(&own_chats);
         let chats = Arc::new(ChatsByProfile::new(
             Arc::clone(&own_chats),
             Arc::clone(&screen.link),
@@ -1344,6 +1507,7 @@ impl PhoneHubService {
             Arc::clone(&hosting.pastes),
         )
         .marking_reads(reads)
+        .holding_mutes(mutes)
         .serving_conversations(Arc::new(NudgedConversations {
             sink: LocalConversations::new(local, self.transcripts.clone())
                 .reading_attachments_in(self.attachments.clone())
@@ -1365,6 +1529,7 @@ impl PhoneHubService {
             Arc::clone(&screen.published.key_asks),
         )
         .redeeming(Arc::clone(&hosting.codes))
+        .telling_removed(Arc::clone(&hosting.untold))
         .registering_push_with(Arc::clone(&self.push))
         .saving_attachments_in(self.attachments.clone());
         // Dark until `notices.v1`: a phone's question reads as unknown.
@@ -1432,6 +1597,19 @@ impl PhoneHubService {
         Arc::new(chats::BackendChats::new(backend))
     }
 
+    /// Whether an alert about the agent would be kept quiet.
+    #[cfg(test)]
+    pub(crate) fn keeps_quiet(&self, key: &str, agent_id: &str) -> bool {
+        self.alerting().expect("the hub hosts").muted(key, agent_id)
+    }
+
+    /// What the hub's own pace does for a phone a test put on the list itself.
+    #[cfg(test)]
+    pub(crate) fn sees_its_phones(&self) {
+        let hosting = self.hosting.try_lock().expect("nobody asks the hub now");
+        hosting.as_ref().expect("the hub hosts").tend_kept();
+    }
+
     /// What this hub keeps of how servers are reached, while it hosts.
     #[cfg(test)]
     async fn kept_boxes(&self) -> Option<Arc<KeptBoxes>> {
@@ -1475,7 +1653,17 @@ async fn stop_link(link: &Arc<RelayLink>) {
 }
 
 fn status(hosting: &Hosting, push: &PushService) -> Value {
-    let relay: RelayStatus = hosting.link.status();
+    let mut relay: RelayStatus = hosting.link.status();
+    if !relay.running
+        && let HomeState::Hosted(identity) = &hosting.state
+    {
+        // Off, with no phone, the hub still has its relay: the next phone comes
+        // there, and members of a team do now.
+        relay.endpoint = identity
+            .record
+            .as_ref()
+            .and_then(|record| record.relay_endpoint.clone());
+    }
     let (home, detail, identity) = match &hosting.state {
         HomeState::Absent => ("absent", None, None),
         HomeState::Broken(detail) => ("broken", Some(detail.clone()), None),
@@ -1500,6 +1688,10 @@ fn status(hosting: &Hosting, push: &PushService) -> Value {
         // A full Host's own hub (#2247): no app is its screen.
         "hostHub": hosting.is_host(),
         "screen": hosting.screen.status(),
+        // The phones removed while this backend hosts that have not been back
+        // to hear so, for a person to be told by name. The backend that replaces
+        // this one knows of none.
+        "untoldPhones": hosting.untold.list(),
         "devices": identity.and_then(|identity| identity.registry.list(None).ok()).map(|devices| devices.len()),
         "relay": relay,
         // Read again each time: the person may name another service, or
@@ -1517,24 +1709,6 @@ fn computer(hosting: &Hosting, identity: &HostedIdentity) -> Value {
         "relayEndpoint": hosting.link.status().endpoint,
         "boxLabel": this_box_label(),
     })
-}
-
-/// Whether a phone is paired with this identity. A list that can't be read
-/// may hold one.
-fn paired(identity: &HostedIdentity) -> bool {
-    identity
-        .registry
-        .load()
-        .map_or(true, |devices| !devices.is_empty())
-}
-
-/// The relay a full Host's own hub keeps once a phone is paired: its phones
-/// reach it there, and a second computer that turns it on uses the same one.
-fn kept_relay(identity: &HostedIdentity, owner: &HomeOwner) -> Option<String> {
-    let record = identity.record.as_ref()?;
-    (owner.is_host() && paired(identity))
-        .then(|| record.relay_endpoint.clone())
-        .flatten()
 }
 
 /// Whose home a request turns on or begins again: an app channel's, or a
@@ -1584,6 +1758,16 @@ struct SchemaOnly {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DisableRequest {
+    schema_version: u16,
+    /// A full Host's own hub, with all its phones. An app's switch never names
+    /// one, so it can't give them up by mistake.
+    #[serde(default)]
+    host: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct EnableRequest {
     schema_version: u16,
     relay_endpoint: String,
@@ -1624,16 +1808,13 @@ struct StartOverRequest {
     host: bool,
 }
 
-/// The person's alert rules and the agents they muted, as a computer tells a
-/// full Host's own hub (#2247).
+/// The person's alert rules, as a computer tells a full Host's own hub (#2247).
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AlertRulesRequest {
     schema_version: u16,
     managed_agent_done: bool,
     agent_messages: bool,
-    /// By agent id.
-    muted: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -1689,6 +1870,7 @@ macro_rules! versioned {
 }
 versioned!(
     SchemaOnly,
+    DisableRequest,
     EnableRequest,
     StartOverRequest,
     TeamLinkRequest,

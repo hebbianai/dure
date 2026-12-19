@@ -13,9 +13,6 @@ vi.mock("@tauri-apps/plugin-notification", () => ({
 	isPermissionGranted,
 	requestPermission: requestPluginPermission,
 }));
-vi.mock("@/lib/workspace/desktop/desktopPlatform", () => ({
-	isMacPlatform: () => false,
-}));
 
 import {
 	notificationBackendFailure,

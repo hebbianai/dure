@@ -82,8 +82,14 @@ export function useWindowKeepOnTop(): WindowKeepOnTop {
 		if (changingRef.current) return;
 		const next = !keepOnTopRef.current;
 		void apply(next).then((applied) => {
-			if (applied)
-				rememberKeepOnTop(browserLocalStorage(), getCurrentWindow().label, next);
+			if (!applied) return;
+			rememberKeepOnTop(
+				browserLocalStorage(),
+				getCurrentWindow().label,
+				next,
+			).catch((error) =>
+				console.warn("[window] keep on top was not remembered", error),
+			);
 		});
 	}, [apply]);
 

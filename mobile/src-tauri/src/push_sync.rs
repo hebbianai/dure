@@ -188,26 +188,21 @@ pub(crate) fn synchronize(
     challenges: &PushChallenges,
     now: u64,
 ) -> Vec<HubPushOutcome> {
-    register_all(hubs, alerts, challenges, now, CHALLENGE_WAIT, dial)
+    register_all(
+        hubs,
+        alerts,
+        challenges,
+        now,
+        CHALLENGE_WAIT,
+        hub_client::dial,
+    )
 }
 
 /// Asks one computer to stop sending this phone alerts, as Off asks every
 /// computer: the computer about to be forgotten.
 #[cfg(target_os = "ios")]
 pub(crate) fn stop_alerts(entry: &HubEntry) -> Result<(), String> {
-    stop_with(entry, || dial(entry)).map_err(|failure| failure.detail)
-}
-
-/// A fresh pinned TLS connection to the computer, through its relay.
-#[cfg(target_os = "ios")]
-fn dial(
-    entry: &HubEntry,
-) -> Result<rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream>, HubClientError> {
-    let relay = entry
-        .relay_endpoint
-        .as_deref()
-        .zip(entry.server_id.as_deref());
-    hub_client::dial_tls(&entry.endpoint, relay, &entry.fingerprint)
+    stop_with(entry, || hub_client::dial(entry)).map_err(|failure| failure.detail)
 }
 
 /// What `work` returns if it finishes within `budget`. Work that takes
@@ -385,78 +380,12 @@ fn settled(result: PushRegistrationResult) -> Result<(), SyncFailure> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dure_hub_protocol::hello;
+    use crate::test_desk::{ack, Desk};
     use dure_hub_protocol::push::{
         encode_registration_result, ApnsEnvironment, PushGrantClaimsRead, PushLanguage,
         PushPreference, PUSH_ALERT_CONTEXT_KEY,
     };
-    use std::cell::RefCell;
-    use std::collections::VecDeque;
-    use std::io::Cursor;
-    use std::rc::Rc;
 
-    /// One connection: what the computer answers, and a shared record of
-    /// what the phone sent on it.
-    struct Stream {
-        reply: Cursor<Vec<u8>>,
-        sent: Rc<RefCell<Vec<u8>>>,
-    }
-    impl Read for Stream {
-        fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
-            self.reply.read(bytes)
-        }
-    }
-    impl Write for Stream {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.sent.borrow_mut().extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    /// A computer that answers each connection with the next reply, and
-    /// remembers every request.
-    #[derive(Default)]
-    struct Desk {
-        replies: VecDeque<Vec<u8>>,
-        sent: Vec<Rc<RefCell<Vec<u8>>>>,
-    }
-    impl Desk {
-        fn answering(replies: impl IntoIterator<Item = Vec<u8>>) -> Self {
-            Self {
-                replies: replies.into_iter().collect(),
-                sent: Vec::new(),
-            }
-        }
-        fn dial(&mut self) -> Result<Stream, HubClientError> {
-            let reply = self
-                .replies
-                .pop_front()
-                .ok_or_else(|| HubClientError::Unreachable("no answer".into()))?;
-            let sent = Rc::new(RefCell::new(Vec::new()));
-            self.sent.push(sent.clone());
-            Ok(Stream {
-                reply: Cursor::new(reply),
-                sent,
-            })
-        }
-        fn requests(&self) -> Vec<HubRequest> {
-            self.sent
-                .iter()
-                .map(|sent| {
-                    let hello = hello::read_hello(&mut Cursor::new(sent.borrow().clone())).unwrap();
-                    assert_eq!(hello.token, "paired-token");
-                    hello.request
-                })
-                .collect()
-        }
-    }
-
-    fn ack() -> Vec<u8> {
-        hello::encode_ack("device-1", "Phone").unwrap()
-    }
     fn v1(result: PushSubscriptionResult) -> Vec<u8> {
         let mut reply = ack();
         reply.extend(frame::encode(&result, MAX_RESULT_BYTES).unwrap());
@@ -488,6 +417,9 @@ mod tests {
             push_registration: advertised,
             account: None,
             device_id: None,
+            boxes: Vec::new(),
+            held_hosts: false,
+            told_hosts: Vec::new(),
         }
     }
 
@@ -682,7 +614,11 @@ mod tests {
             )
             .unwrap_err();
             assert_eq!(failure.code, Some(SyncCode::ComputerUnreachable));
-            assert_eq!(desk.sent.len(), 1, "no second request, V1 or otherwise");
+            assert_eq!(
+                desk.requests().len(),
+                1,
+                "no second request, V1 or otherwise"
+            );
         }
         // A computer that cannot be dialled is unreachable the same way.
         let mut nobody = Desk::default();
@@ -758,7 +694,7 @@ mod tests {
             )
             .unwrap_err();
             assert_eq!(failure.code, Some(SyncCode::SetupPending));
-            assert_eq!(desk.sent.len(), 1);
+            assert_eq!(desk.requests().len(), 1);
         }
     }
 
@@ -852,7 +788,7 @@ mod tests {
         let failure =
             stop_with(&computer(Some(PUSH_REGISTRATION_VERSION)), || nobody.dial()).unwrap_err();
         assert_eq!(failure.code, Some(SyncCode::ComputerUnreachable));
-        assert!(nobody.sent.is_empty());
+        assert!(nobody.requests().is_empty());
     }
 
     #[test]

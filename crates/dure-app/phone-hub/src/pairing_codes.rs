@@ -92,6 +92,39 @@ pub enum Withdrawal {
     Gone,
 }
 
+/// Whom a removal names.
+#[derive(Clone, Copy)]
+pub enum Whom<'a> {
+    /// One device, by its id.
+    One(&'a str),
+    /// Every device, and every code that may still bring one.
+    Everyone,
+}
+
+impl Whom<'_> {
+    fn names(self, device_id: &str) -> bool {
+        match self {
+            Self::One(one) => one == device_id,
+            Self::Everyone => true,
+        }
+    }
+}
+
+/// What a removal took ([`PairingCodes::revoke`]).
+pub struct Revoked {
+    pub phones: Vec<DeviceToken>,
+    /// A code was taken back.
+    pub code: bool,
+}
+
+impl Revoked {
+    /// Whether there was anything to remove.
+    #[must_use]
+    pub fn any(&self) -> bool {
+        self.code || !self.phones.is_empty()
+    }
+}
+
 /// Why a redemption got no device.
 #[derive(Debug)]
 enum Unredeemed {
@@ -169,26 +202,30 @@ impl PairingCodes {
         })
     }
 
-    /// Remove a device from `registry`, and the code that was drawn for it.
-    /// `false` when there was neither.
+    /// Remove from `registry` the devices `whom` names, and the codes that were
+    /// drawn for them.
     ///
     /// # Errors
-    /// When the device list cannot be read or written. The code is gone then
+    /// When the device list cannot be read or written. The codes are gone then
     /// too.
     pub fn revoke(
         &self,
         registry: &DeviceRegistry,
-        device_id: &str,
-    ) -> Result<bool, IdentityError> {
-        // The code first: a phone that redeems it before this line has a
+        whom: Whom<'_>,
+    ) -> Result<Revoked, IdentityError> {
+        // The codes first: a phone that redeems one before this line has a
         // device on the list for the next one, and none can after it.
-        let withdrawn = {
+        let code = {
             let mut drawn = self.current(Moment::now());
             let before = drawn.len();
-            drawn.retain(|code| code.device_id != device_id);
+            drawn.retain(|code| !whom.names(&code.device_id));
             drawn.len() != before
         };
-        Ok(registry.revoke(device_id)? || withdrawn)
+        let phones = match whom {
+            Whom::One(device_id) => registry.revoke(device_id)?.into_iter().collect(),
+            Whom::Everyone => registry.revoke_all()?,
+        };
+        Ok(Revoked { phones, code })
     }
 
     /// The device of the phone that redeems `secret` as `name`, which said
