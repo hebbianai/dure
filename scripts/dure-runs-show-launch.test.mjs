@@ -1,0 +1,167 @@
+import { describe, expect, it, vi } from "vitest";
+import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
+import { collectRunsCommand, formatRunsCommand } from "../cli/lib/runs-command.mjs";
+import { receipt as applyingReceipt, succeededNativeReceipt, succeededStructuredReceipt, trustGatedNativeReceipt }
+  from "./fixtures/agent-spawn-receipts.mjs";
+
+/** `launched` as it was while its launch stage had failed with `error`. */
+function stoppedAtLaunch(launched, error) {
+  const [worktree, { stage, inputs }] = launched.completed;
+  return { ...launched, state: "retry_required", completed: [worktree],
+    recovery: { kind: "retry_required", stage, failed_attempt: 1, inputs, ...error } };
+}
+const loginRefused = () => stoppedAtLaunch(succeededStructuredReceipt(),
+  { error_code: "codex_app_server_credential_unavailable" });
+
+/** `dure runs show` for the Run `receipt` records. Its Agent has no runtime
+ * unless `runtime` gives one; `status` answers the receipt read instead. */
+function shown(receipt, { runtime, status } = {}) {
+  const { plan } = receipt;
+  const entry = { operationId: receipt.operationId, agentId: plan.agentId, name: plan.request.agentName,
+    providerId: plan.request.providerId, workspaceId: plan.workspaceId, projectId: plan.authority.projectId,
+    launchState: receipt.state, createdAtMs: receipt.createdAtMs, updatedAtMs: receipt.updatedAtMs };
+  const requestBackend = vi.fn(async (_profile, request) => {
+    switch (request.operation) {
+      case "agent_spawn.list": return { result: { schemaVersion: 1, runs: [entry], nextCursor: null } };
+      case "agent_spawn.status": return status ? status() : { result: { schemaVersion: 1, receipt } };
+      case "agent_runtime.projection.inspect":
+        return { result: runtime ?? { schemaVersion: 1, state: "unmanaged", agentId: plan.agentId } };
+      default: throw new Error(`Unexpected operation ${request.operation}`);
+    }
+  });
+  const backend = { profile: { id: "local", transport: { kind: "local" } } };
+  const collect = (action = "show", opts = {}) => collectRunsCommand({ opts: { rest: [action, entry.name], ...opts },
+    resolveBackend: async () => backend, resolveTarget: async () => ({ state: "selected", spaceId: "desk" }),
+    requestBackend, run: vi.fn() });
+  const operations = () => requestBackend.mock.calls.map(([, request]) => request.operation);
+  return { entry, collect, operations, requestBackend };
+}
+
+/** The runtime a terminal Run's receipt says its launch made. */
+function launchedRuntime({ plan, completed }) {
+  const { session } = completed.find(({ stage }) => stage === "runtime_launch").evidence;
+  const { projectId } = plan.authority;
+  return { schemaVersion: 1, state: "stable", receipt: { schemaVersion: 1, agentId: plan.agentId, selectionRevision: 1,
+    providerId: plan.request.providerId, executionProfile: plan.request.executionProfile,
+    permissionMode: plan.request.permissionMode, authority: { interactionProfile: "native_cli", authority: { ...session,
+      runtimeWorkspaceId: plan.workspaceId,
+      binding: { agentId: plan.agentId, sessionId: session.sessionId, runtimeKindId: "runtime.hmux" } } } },
+  projectionContext: { schemaVersion: 1, identity: { kind: "registered" },
+    agent: { agentId: plan.agentId, providerId: plan.request.providerId, workspaceId: plan.workspaceId },
+    workspace: { workspaceId: plan.workspaceId, projectId, rootPath: "/repo" }, project: { projectId, rootPath: "/repo" } } };
+}
+
+const NO_RUNTIME = "codex-1: no runtime recorded on its backend, which open, switch-account and resume need";
+const commands = (text) => text.split("\n").filter((line) => /^(Open|Switch account|Recover): /u.test(line));
+
+describe("dure runs show says how far a launch got", () => {
+  it("names the stage and the error of a launch that stopped, and offers no command its Agent can't take", async () => {
+    const f = shown(loginRefused());
+    const report = await f.collect();
+    expect(report).toMatchObject({ ok: true, runtime: { state: "unmanaged" } });
+    // Schedules and workflows start Runs too, so dure run's own advice stays out.
+    expect(report.launch).toEqual({ state: "retry_required", stage: "structured_launch",
+      error: { code: "codex_app_server_credential_unavailable", detail: null } });
+    const text = formatRunsCommand(report);
+    expect(text.split("\n")).toEqual([
+      NO_RUNTIME,
+      "Launch: retry_required at structured_launch",
+      "Error: codex_app_server_credential_unavailable",
+      `Operation: ${f.entry.operationId}`,
+      `ID: ${f.entry.agentId}`,
+    ]);
+    expect(commands(text)).toEqual([]);
+  });
+
+  it("does not say that nothing runs when the backend could not record the provider's session", async () => {
+    const detail = "provider session session-1 is running but its Agent was not recorded (store busy)";
+    const unbound = stoppedAtLaunch(succeededNativeReceipt(),
+      { error_code: "agent_spawn_native_binding_failed", error_detail: detail });
+    const text = formatRunsCommand(await shown(unbound).collect());
+    expect(text).toContain(`${NO_RUNTIME}\nLaunch: retry_required at runtime_launch\n` +
+      `Error: agent_spawn_native_binding_failed\nDetail: ${detail}\n`);
+  });
+
+  it("reads the receipt before the runtime, so a launch that finishes meanwhile is not called stopped", async () => {
+    const launched = succeededNativeReceipt();
+    const f = shown({ ...launched, state: "inspect_before_retry" }, { runtime: launchedRuntime(launched),
+      status: () => ({ result: { schemaVersion: 1, receipt: launched } }) });
+    const report = await f.collect();
+    expect(f.operations()).toEqual(["agent_spawn.list", "agent_spawn.status", "agent_runtime.projection.inspect"]);
+    expect(report).not.toHaveProperty("launch");
+    expect(formatRunsCommand(report).split("\n")[0]).toBe("codex-1: stable runtime selection");
+  });
+
+  it.each([["show", {}], ["open", { space: "desk" }]])(
+    "gives the receipt read of %s as long as the runtime read, for a slow SSH backend", async (action, opts) => {
+      const gated = trustGatedNativeReceipt();
+      const f = shown(gated, { runtime: launchedRuntime(gated) });
+      await f.collect(action, opts);
+      const limits = Object.fromEntries(f.requestBackend.mock.calls.map(([, { operation }, { deadlineMs } = {}]) => [operation, deadlineMs]));
+      expect(limits["agent_spawn.status"]).toBe(limits["agent_runtime.projection.inspect"]);
+    });
+
+  it.each([
+    ["open", { space: "desk" }, "client_run_receipt_invalid"],
+    ["switch-account", { account: "default" }, "account_switch_source_unavailable"],
+    ["resume", {}, "rehost_native_source_unavailable"],
+  ])("the backend has nothing for %s to act on for such an Agent", async (action, opts, code) => {
+    expect(await shown(loginRefused()).collect(action, opts)).toMatchObject({ ok: false, error: { code } });
+  });
+
+  it("prints the bounded detail, and the stage of a launch that recorded no error", async () => {
+    const conflicted = applyingReceipt();
+    conflicted.state = "retry_required";
+    conflicted.recovery = { kind: "retry_required", stage: "worktree", failed_attempt: 1,
+      error_code: "workspace_identity_conflict", error_detail: "branch agent/codex-1 already exists",
+      inputs: succeededNativeReceipt().completed[0].inputs };
+    expect(formatRunsCommand(await shown(conflicted).collect())).toContain(
+      "Launch: retry_required at worktree\nError: workspace_identity_conflict\nDetail: branch agent/codex-1 already exists\n");
+
+    const lost = applyingReceipt();
+    lost.state = "inspect_before_retry";
+    lost.recovery = { kind: "inspect_before_retry", attempt: 1, inputs: conflicted.recovery.inputs };
+    const report = await shown(lost).collect();
+    expect(report.launch).toEqual({ state: "inspect_before_retry", stage: "worktree", error: null });
+    expect(formatRunsCommand(report)).toContain("Launch: inspect_before_retry at worktree\nOperation: ");
+  });
+
+  it("names the first uncompleted stage of a launch that failed for good", async () => {
+    const failed = loginRefused();
+    Object.assign(failed, { state: "failed", recovery: { kind: "none" }, terminalCode: "agent_spawn_cancelled" });
+    expect(formatRunsCommand(await shown(failed).collect()))
+      .toContain("Launch: failed at structured_launch\nError: agent_spawn_cancelled\n");
+  });
+
+  it("keeps the commands of an Agent whose launch stopped after it got a runtime", async () => {
+    const gated = trustGatedNativeReceipt();
+    const report = await shown(gated, { runtime: launchedRuntime(gated) }).collect();
+    expect(report.launch).toMatchObject({ state: "prompt_delivery_uncertain", stage: "prompt_delivery" });
+    const text = formatRunsCommand(report);
+    expect(text.split("\n")[0]).toBe("codex-1: stable runtime selection");
+    expect(text).toContain("Launch: prompt_delivery_uncertain at prompt_delivery\n" +
+      "Error: agent_spawn_prompt_behind_workspace_trust\n");
+    expect(commands(text)).toHaveLength(3);
+  });
+
+  it("reads no receipt for a launch that succeeded", async () => {
+    const succeeded = succeededNativeReceipt();
+    const f = shown(succeeded, { runtime: launchedRuntime(succeeded) });
+    const report = await f.collect();
+    expect(report).not.toHaveProperty("launch");
+    expect(f.operations()).not.toContain("agent_spawn.status");
+    expect(formatRunsCommand(report)).not.toContain("Launch:");
+  });
+
+  it("still says the listed launch state when the receipt can't be read", async () => {
+    const failing = shown(loginRefused(), { status: () => {
+      throw new BackendTransportError("backend_transport_timeout");
+    } });
+    const report = await failing.collect();
+    expect(report).toMatchObject({ ok: true, launch: { state: "retry_required" },
+      launchError: { code: "backend_transport_timeout" } });
+    const text = formatRunsCommand(report);
+    expect(text).toContain("Launch: retry_required; its stage and error could not be read now (backend_transport_timeout)\n");
+    expect(commands(text)).toEqual([]);
+  });
+});
