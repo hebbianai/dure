@@ -765,6 +765,8 @@ export const settings: Record<string, string> = {
 	"settings.accounts.rename": "이름 변경",
 	"settings.accounts.nameTaken": "이미 같은 이름의 {provider} 계정이 있습니다: {name}",
 	"settings.accounts.renameFailed": "계정은 이전 이름을 유지합니다. Dure 백엔드가 새 이름을 저장하지 못했습니다. 다시 시도하세요.",
+	"settings.accounts.removeLeavesRecovery": "자동 복구가 더 이상 에이전트를 이 계정으로 옮기지 않습니다.",
+	"settings.accounts.removeKeptInRecovery": "'{name}' 계정은 목록에 남습니다. Dure가 자동 복구에서 빼지 못했습니다. 다시 시도하세요.",
 	"settings.appearance.scheme.import.duplicateId": "이미 사용 중인 id입니다: {id}. JSON의 id를 바꿔 다시 시도해주세요.",
 	"settings.notifications.status.alreadyHandled": "이미 처리한 알림 이벤트입니다.",
 	"settings.providers.capability.resume": "이어서 하기",

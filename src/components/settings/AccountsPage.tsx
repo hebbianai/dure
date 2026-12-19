@@ -44,15 +44,13 @@ import { useRecentUsage } from "@/components/usage/useRecentUsage";
 import { accountsWithoutAgentRuns } from "@/lib/agents/accountAgentRuns";
 import { appAccountReadings } from "@/lib/agents/agentAccountChoices";
 import { preflightAccountProfileCreation } from "@/lib/agents/accountProfilePreflight";
-import { accountNameRefusal, accountNameTaken, forgetAccountName } from "@/lib/agents/accountRename";
+import { accountInRecovery, removeAccountFromApp } from "@/lib/agents/accountRemoval";
+import { accountNameRefusal, accountNameTaken } from "@/lib/agents/accountRename";
 import { useAvailableProviders } from "@/lib/agents/agentInstalls";
 import { useBackendLoginRegistries } from "@/lib/agents/backendLoginRegistry";
 import type { CredentialProfileRecovery } from "@/lib/agents/credentialSwitchRecovery";
 import { useLoginIdentity } from "@/lib/agents/loginIdentity";
-import {
-	openProviderAccountRemoval,
-	openProviderSignIn,
-} from "@/lib/agents/providerSignIn";
+import { openProviderSignIn } from "@/lib/agents/providerSignIn";
 import {
 	accountProviders,
 	accountThroughDureFolderName,
@@ -438,7 +436,6 @@ export function AccountsPage({
 		accounts,
 		activeAccounts,
 		addAccount,
-		removeAccount,
 		setActiveAccount,
 	} = useAccountsPageState();
 	const { u5, checkWhenBehind } = useRecentUsage(accounts);
@@ -730,28 +727,33 @@ export function AccountsPage({
 												<Separator />
 												{confirmingRemoveId === a.id ? (
 													<InlineConfirmRow
-														question={t(
-															PROVIDERS[provider].accountsThroughDure
-																? "settings.accounts.removeSignedInConfirm"
-																: "settings.accounts.removeConfirm",
-															{ name: a.name },
-														)}
+														question={[
+															t(
+																PROVIDERS[provider].accountsThroughDure
+																	? "settings.accounts.removeSignedInConfirm"
+																	: "settings.accounts.removeConfirm",
+																{ name: a.name },
+															),
+															accountInRecovery(a, registry) &&
+																t("settings.accounts.removeLeavesRecovery"),
+														]
+															.filter(Boolean)
+															.join(" ")}
 														confirmLabel={t(
 															"settings.accounts.removeConfirmLabel",
 														)}
 														onConfirm={() => {
-															// Its sign-in goes with it; the pane says how
-															// that went, and a removal that failed brings
-															// the account back on the next sync.
 															setConfirmingRemoveId(null);
-															if (
-																PROVIDERS[provider].accountsThroughDure &&
-																!openProviderAccountRemoval(a)
-															) {
-																return;
-															}
-															removeAccount(a.id);
-															void forgetAccountName(a, registry);
+															void removeAccountFromApp(a, registry).then(
+																(outcome) =>
+																	outcome === "recovery_failed" &&
+																	setError({
+																		provider,
+																		message: t("settings.accounts.removeKeptInRecovery", {
+																			name: a.name,
+																		}),
+																	}),
+															);
 														}}
 														onCancel={() => setConfirmingRemoveId(null)}
 													/>
