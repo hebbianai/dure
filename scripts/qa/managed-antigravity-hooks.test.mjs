@@ -822,6 +822,8 @@ test("a turn that asks for an artifact's approval ends waiting for it, and only 
     // What the turn wrote is not known whole, so it may have been a plan.
     ["an artifact without its word", "none", false, asked("Write a note"), wrote(false), wrote(undefined), answered],
     ["a step that can't be read", "none", false, asked("Write a note"), '{"type":"PLANNER_RESP', wrote(false), answered],
+    ["a note, beside a call whose arguments are text", "none", false,
+      asked("Both"), wrote(false), called("write_file", "{\"ArtifactMetadata\":{\"RequestFeedback\":true}}"), answered],
     ["a turn without its last word", "none", false, asked("Write a note"), wrote(false), created],
     ["a turn without its start", "none", false, wrote(false), created, answered],
     // agy takes a file in its artifact folder for an artifact, whatever the call says of it.

@@ -60,8 +60,9 @@ pub(super) struct OpenReviews {
     /// The turn that left the review the program shows, as far as the
     /// provider has named it.
     named: Option<NamedTurn>,
-    /// The review a resume shows was freed, so a later one is another.
-    resume_freed: bool,
+    /// What the program shows from now on is not the resume's: the review of
+    /// the resume was freed, or a key reached the program.
+    resume_over: bool,
 }
 
 impl Default for OpenReviews {
@@ -69,7 +70,7 @@ impl Default for OpenReviews {
         Self {
             is_one: |_| false,
             named: None,
-            resume_freed: false,
+            resume_over: false,
         }
     }
 }
@@ -88,14 +89,19 @@ impl OpenReviews {
         self.named = None;
     }
 
+    /// The turn before a resume has had its say.
+    fn end_resume(&mut self) {
+        self.named = self.named.filter(|turn| *turn != NamedTurn::Resumed);
+        self.resume_over = true;
+    }
+
     /// What `status` comes to, as far as the provider has said.
     fn read(&mut self, status: ProgramStatusProjection) -> ProgramStatusProjection {
         let Some(turn) = self.named.filter(|_| (self.is_one)(&status)) else {
             return status;
         };
         if turn == NamedTurn::Resumed {
-            self.named = None;
-            self.resume_freed = true;
+            self.end_resume();
         }
         ProgramStatusProjection {
             state: ProgramStatusState::Done,
@@ -109,6 +115,11 @@ impl ProgramStatus {
     /// Whatever the provider said of a turn is past.
     pub(in crate::terminal_replay) fn forget_turn(&mut self) {
         self.open_reviews.forget_turn();
+    }
+
+    /// A key reached the program, so what it shows may be that key's doing.
+    pub(in crate::terminal_replay) fn key_reached_program(&mut self) {
+        self.open_reviews.end_resume();
     }
 
     /// Takes the turn the provider's report names, if any. Returns whether
@@ -180,10 +191,7 @@ impl TerminalReplay {
         {
             return Ok(AgentStateReportFold::DroppedExited);
         }
-        if self.provider_reported
-            || self.input_before_provider_report
-            || self.program_status.open_reviews.resume_freed
-        {
+        if self.provider_reported || self.program_status.open_reviews.resume_over {
             return Ok(AgentStateReportFold::NoOp);
         }
         Ok(match self.hear_of_turn(Some(NamedTurn::Resumed), now)? {

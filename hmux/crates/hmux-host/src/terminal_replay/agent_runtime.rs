@@ -617,10 +617,8 @@ impl TerminalReplay {
             }
         } else {
             self.input_before_provider_report = true;
-            // Until then only a resume's launch names a turn, and what the
-            // program shows may be the input's doing from now on.
-            self.program_status.forget_turn();
         }
+        self.program_status.key_reached_program();
     }
 
     /// A fresh brief's one attempt is used up, whatever the provider has
@@ -656,6 +654,7 @@ impl TerminalReplay {
         edit: ControllerDraftEdit,
         read: ProgramStatusRead,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
+        self.program_status.key_reached_program();
         match self.key_the_dialog_takes(&edit, read) {
             Some(DialogKey::MayAnswer) => {
                 self.line_view.submitted_nothing(None);

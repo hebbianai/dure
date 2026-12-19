@@ -387,9 +387,26 @@ fn a_resumed_turn_speaks_for_nothing_later() {
     assert!(!holds_guarded_writes(&a_later_review));
     a_later_review.ingest_output(DIALOG).unwrap();
 
-    let mut after_input = launched();
-    names_resumed_turn(&mut after_input);
-    after_input.record_controller_input();
+    let mut after_a_key = launched();
+    names_resumed_turn(&mut after_a_key);
+    after_a_key.record_controller_input();
+
+    let edits = |replay: &mut TerminalReplay, edit| {
+        replay
+            .record_controller_draft_edit(
+                edit,
+                super::super::agent_runtime::ProgramStatusRead::Settled,
+            )
+            .unwrap();
+    };
+    let mut after_typed_text = launched();
+    names_resumed_turn(&mut after_typed_text);
+    edits(&mut after_typed_text, ControllerDraftEdit::inserted("wait"));
+
+    // An arrow chooses in what the program shows and leaves the line alone.
+    let mut after_an_arrow = launched();
+    after_an_arrow.ingest_output(REVIEW).unwrap();
+    edits(&mut after_an_arrow, ControllerDraftEdit::InsertedUncounted);
 
     let mut after_an_enter = launched();
     enters(&mut after_an_enter);
@@ -399,14 +416,16 @@ fn a_resumed_turn_speaks_for_nothing_later() {
 
     for replay in [
         &mut a_later_review,
-        &mut after_input,
+        &mut after_a_key,
+        &mut after_typed_text,
+        &mut after_an_arrow,
         &mut after_an_enter,
         &mut after_a_turn,
     ] {
         replay.ingest_output(REVIEW).unwrap();
-        assert!(holds_guarded_writes(replay));
+        assert!(replay.program_reports_blocked());
         names_resumed_turn(replay);
-        assert!(holds_guarded_writes(replay));
+        assert!(replay.program_reports_blocked());
     }
 }
 

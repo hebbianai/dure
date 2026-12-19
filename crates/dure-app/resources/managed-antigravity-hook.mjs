@@ -54,8 +54,10 @@ function stepOn(line) {
 const endsTurn = (step) => step?.type === "PLANNER_RESPONSE" && !step.tool_calls?.length;
 
 /** Whether a call may have written an artifact without saying what it asks:
- * it names the conversation's artifact folder, and agy counts by the path. */
-const mayWriteArtifact = (call, folder) => call?.name !== "read_file" && JSON.stringify(call?.args ?? {}).includes(folder);
+ * it names the conversation's artifact folder, and agy counts by the path, or
+ * its arguments are text, where no field can be read. */
+const mayWriteArtifact = (call, folder) => call?.name !== "read_file"
+  && (typeof call?.args === "string" || JSON.stringify(call?.args ?? {}).includes(folder));
 
 /** What the turn that ends now asks of the person for the artifacts it wrote:
  * "approval" of one, "nothing" for any, or undefined when that is not known.
