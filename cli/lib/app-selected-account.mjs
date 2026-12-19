@@ -31,7 +31,7 @@ function unusable(read, accountId) {
 /** The execution profile of the account the app on `appChannel` last selected,
  * or undefined when its backend cannot say which that is. An account that
  * cannot be used is refused by name: no other login replaces it. */
-export async function resolveAppSelectedAccount({ providerId, appStatus, appChannel, backend, resolveAppBackend, requestBackend }) {
+export async function resolveAppSelectedAccount({ providerId, appChannel, backend, resolveAppBackend, requestBackend }) {
   const read = (from, observation = {}) =>
     readRegisteredAccounts({ providerId, backend: from, requestBackend, observation });
   const appBackend = backend.profile.id === APP_BACKEND_ID ? backend : await resolveAppBackend();
@@ -58,7 +58,7 @@ export async function resolveAppSelectedAccount({ providerId, appStatus, appChan
     const { name, profileName } = loginOf(recorded, accountId) ?? {};
     const backendId = backend.profile.id;
     throw new AppControlClientError("agent_launch_account_unavailable",
-      `${appStatus}, and the ${providerId} account it last selected, ${name ?? profileName ?? accountId}, ` +
+      `The ${providerId} account the app last selected, ${name ?? profileName ?? accountId}, ` +
       `${reason} on backend ${backendId}. Nothing was started. ` +
       (reason === SIGNED_OUT ? `If it is signed in again, start on it with --account ${accountId}. ` : "") +
       `Choose an account with --account ` +

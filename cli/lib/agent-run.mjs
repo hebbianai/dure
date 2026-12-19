@@ -31,8 +31,8 @@ export function defaultAgentRunName(providerId, idempotencyKey) {
   return `${provider}-${suffix}`;
 }
 
-// A window can time out even after taking a question. Only these read-only
-// launch queries can treat that as no answer, regardless of delivery state.
+// Neither pre-launch question can start a Run. Even when the window took
+// the question, a timeout leaves the CLI free to consult the backend.
 function launchQueryUnavailable(error) {
   return isAppConnectionError(error) || launchQueryTimedOut(error);
 }
@@ -149,7 +149,6 @@ export async function resolveAgentRunAccount({ descriptor, providerId, backendPr
   resolveAppBackend, requestBackend = performBackendProfileRequest, requestClient = requestAppControl }) {
   const appSelects = descriptor?.capabilities?.includes("agent.launch_account_v1") === true;
   if (account === "default" || (account === undefined && !appSelects)) return { kind: "provider_default" };
-  let appStatus = "The app cannot be reached";
   let appError = new AppControlClientError("client_account_unavailable",
     "Selecting an account requires a connected app with agent.launch_account_v1 support.");
   if (appSelects) {
@@ -161,19 +160,24 @@ export async function resolveAgentRunAccount({ descriptor, providerId, backendPr
       const unlisted = account !== undefined && error?.code === "agent_launch_account_unavailable";
       if (!unlisted && !launchQueryUnavailable(error)) throw error;
       appError = error;
-      if (launchQueryTimedOut(error)) {
-        appStatus = "The Dure app did not answer in time";
-        appError = new AppControlClientError(error.code,
-          `${appStatus} and the backend could not confirm the Run account. Nothing was started.`, { cause: error });
-      }
     }
   }
-  if (!backend?.profile) throw appError;
-  if (account !== undefined) return resolveRegisteredRunAccount({ providerId, account, backend, requestBackend, appError });
-  const selected = await resolveAppSelectedAccount({ providerId, appStatus, appChannel: descriptor.channel, backend,
-    resolveAppBackend, requestBackend });
-  if (!selected) throw appError;
-  return selected;
+  try {
+    if (!backend?.profile) throw appError;
+    if (account !== undefined) {
+      return await resolveRegisteredRunAccount({ providerId, account, backend, requestBackend, appError });
+    }
+    const selected = await resolveAppSelectedAccount({ providerId, appChannel: descriptor.channel, backend,
+      resolveAppBackend, requestBackend });
+    if (!selected) throw appError;
+    return selected;
+  } catch (error) {
+    if (!launchQueryTimedOut(appError)) throw error;
+    const reason = error === appError
+      ? "The backend could not confirm the Run account. Nothing was started."
+      : error.message;
+    throw new AppControlClientError(error.code, `The Dure app did not answer in time. ${reason}`, { cause: error });
+  }
 }
 
 /** runs switch-account launches any account registered on the backend, so a

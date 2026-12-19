@@ -106,6 +106,20 @@ describe("Run account while the app is closed", () => {
       code: "agent_launch_account_unavailable", message: expect.stringMatching(/app did not answer in time.*Work, is signed out/),
     });
   });
+  it("explains both the slow app and a failed target backend lookup", async () => {
+    const appBackend = backendWith("local", { selectedAccounts: [selected("acc-work")] });
+    const failure = Object.assign(new Error("Target unreachable"), { code: "backend_transport_unavailable" });
+    const target = { ...backendWith("vm"), result: failure };
+    await expect(resolve(target, { appBackend, requestClient: slow }).resolved).rejects.toMatchObject({
+      code: failure.code, message: expect.stringMatching(/app did not answer in time.*Target unreachable/),
+    });
+  });
+  it("explains both the slow app and an invalid registry reply", async () => {
+    const target = backendWith("local", { profiles: [registered("acc-work", "")] });
+    await expect(resolve(target, { account: "acc-work", requestClient: slow }).resolved).rejects.toMatchObject({
+      code: "agent_launch_account_profiles_invalid", message: expect.stringMatching(/app did not answer in time.*invalid/),
+    });
+  });
   it("honors a refusal even when the backend has the named account", async () => {
     const requestClient = async () => { throw new AppControlClientError("client_request_refused", "refused"); };
     const { resolved, requestBackend } = resolve(backendWith("local"), { account: "acc-work", requestClient });
