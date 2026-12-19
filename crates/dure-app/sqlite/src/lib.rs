@@ -67,6 +67,7 @@ mod operations;
 mod orchestration;
 mod plugin_apply;
 mod plugin_native_target_binding;
+mod provider_account_names;
 mod provider_credential_profiles;
 mod provider_launch_defaults;
 mod provider_recovery;

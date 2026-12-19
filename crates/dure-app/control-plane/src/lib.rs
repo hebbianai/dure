@@ -111,6 +111,7 @@ mod private_driver_socket;
 mod private_record;
 mod project_catalog;
 mod project_resolve;
+mod provider_account_name;
 mod provider_account_process;
 mod provider_commands;
 pub mod provider_credential_profile;
@@ -4276,6 +4277,7 @@ async fn dispatch_authorized(
         | "provider_launch_defaults.put"
         | "provider_credential_profile.register"
         | "provider_credential_profile.select"
+        | provider_account_name::RENAME_OPERATION
         | provider_sign_in::START_OPERATION
         | provider_sign_in::READ_OPERATION
         | provider_sign_in::ANSWER_OPERATION
