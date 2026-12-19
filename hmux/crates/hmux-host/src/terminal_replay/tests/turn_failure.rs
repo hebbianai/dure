@@ -325,6 +325,32 @@ fn the_persons_unsent_input_is_named_before_the_hold() {
     );
 }
 
+/// So is what their Enter opened while the turn still ran.
+#[test]
+fn what_the_persons_enter_opened_is_named_before_the_hold() {
+    let mut replay = super::emptied_line::at_prompt();
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::working(
+            AgentRuntimeStateSource::ProviderEvent,
+        ))
+        .unwrap();
+    replay
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
+        .unwrap();
+    applied(
+        replay
+            .apply_agent_state_report(failed_turn_report(AgentTurnFailure::UsageLimit))
+            .unwrap(),
+    );
+    assert!(!replay.has_pending_controller_input());
+    let message = agent_message_until(Some(unix_ms_now() + 3_600_000));
+    assert!(!replay.holds_agent_prompt(&message));
+    assert_eq!(
+        replay.agent_prompt_admission(&message),
+        AgentPromptAdmission::Refused
+    );
+}
+
 /// Any other failed turn keeps today's admission: another message is how its
 /// conversation continues, whoever sends it.
 #[test]

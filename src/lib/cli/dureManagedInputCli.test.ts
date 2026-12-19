@@ -324,7 +324,7 @@ describe.skipIf(process.platform === "win32")(
 				"or use --track to queue a durable message",
 			);
 			expect(result.stderr).toContain(
-				"--ignore-draft writes over the user's draft; a current local session still holds it for a prompt or dialog, but through the Dure app",
+				"--ignore-draft writes over the user's draft; a current local session still holds it for a prompt, a dialog or what their Enter opened, but through the Dure app",
 			);
 			expect(result.stderr).not.toContain("resend with --ignore-draft");
 			expect(commandInputCalls(fx.hmuxLog)).toHaveLength(1);
