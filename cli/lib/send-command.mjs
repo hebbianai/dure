@@ -612,6 +612,8 @@ async function sendCommand(args, {
   const selected = found ?? listedSendTarget(listed);
   if (selected.refusal) throw selected.refusal;
   const { agent } = selected;
+  // What a failed Session lookup says of a target that names no Agent.
+  opts.notAgent = found?.notAgent;
   // A Chat agent its backend found was looked up with --workspace, if given;
   // any other Agent must run its Session there.
   if (typeof agent !== "string" && !found?.agent.chat && opts.workspace &&
