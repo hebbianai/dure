@@ -105,8 +105,8 @@ pub use route::{
 #[cfg(unix)]
 pub use route::{Joined, Joint, RouteFolders, Stopper, end_routes};
 pub use session::{
-    AcceptedKey, DEFAULT_GATEWAY_COMMAND, HostKeyPolicy, SshAuthentication, SshEndpoint,
-    SshExecConfig, StillWanted, ask_for_known_types_first, host_key_algorithms_for,
+    AcceptedKey, DEFAULT_GATEWAY_COMMAND, GatewayLogin, HostKeyPolicy, SshAuthentication,
+    SshEndpoint, SshExecConfig, StillWanted, ask_for_known_types_first, host_key_algorithms_for,
     host_key_type_rank, openssh_host_key_algorithms,
 };
 pub use standalone_create::{RetainedRemoteStandaloneCreation, create_standalone_durably_over_ssh};

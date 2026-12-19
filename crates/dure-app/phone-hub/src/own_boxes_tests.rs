@@ -405,3 +405,40 @@ fn a_login_is_for_somebody_who_still_may_have_it() {
     drop(held);
     assert!(wanted(&StillAsked::always()).is_ok());
 }
+
+/// What the hub opens on a box is for a phone, and the gateway there hears so:
+/// the phone lists, watches and types through an attach, and starts, ends and
+/// types into nothing by request, as on this computer.
+#[test]
+fn what_the_hub_opens_on_a_box_says_it_is_for_a_phone() {
+    use hmux_client::gateway_invocation::gateway_invocation_for;
+    let person = Person::new();
+    person.key(".ssh/id_ed25519", &ED25519);
+    let host = person.key("host", &ED25519);
+    person.trusts(&[&host]);
+    let build = RemoteHost {
+        id: "build".into(),
+        name: "Build box".into(),
+        ssh: None,
+    };
+    let told = Told(Some(BoxAccess {
+        id: "build".into(),
+        login: BoxLogin::Key(address(Some("~/.ssh/id_ed25519"))),
+    }));
+    let boxes = OwnBoxes::new(Arc::new(told), person.ssh(), Arc::default());
+    let listing = boxes.config(&build, &StillAsked::always()).unwrap();
+    assert_eq!(
+        listing.command,
+        gateway_invocation_for(GatewayLogin::Phone, false)
+    );
+    for writable in [false, true] {
+        let gateway = boxes
+            .gateway_config(&build, writable, &StillAsked::always())
+            .unwrap();
+        assert_eq!(
+            gateway.command,
+            gateway_invocation_for(GatewayLogin::Phone, writable),
+            "writable: {writable}"
+        );
+    }
+}

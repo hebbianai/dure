@@ -3,7 +3,7 @@ use crate::terminal_attach_ui::refuse_nested_attach;
 use clap::Args;
 use hmux_client::SessionFence;
 use hmux_ssh_transport::{
-    HostKeyPolicy, OpenSsh, SshAuthentication, SshEndpoint, SshExecConfig, SshRoute,
+    GatewayLogin, HostKeyPolicy, OpenSsh, SshAuthentication, SshEndpoint, SshExecConfig, SshRoute,
     SshTransportError, attach_controller_over_ssh,
 };
 use std::error::Error;
@@ -106,7 +106,9 @@ pub(crate) fn execute(request: RemoteManagedAttachArgs) -> Result<(), Box<dyn Er
         host: request.host,
         port: request.port,
     };
-    let mut ssh = SshExecConfig::new(endpoint, request.user, authentication, trust);
+    // `dure attach` opens this for the person, never for a phone.
+    let mut ssh = SshExecConfig::new(endpoint, request.user, authentication, trust)
+        .opened_for(GatewayLogin::Person);
     ssh.route = route;
     ssh.connect_timeout = Duration::from_millis(request.connect_timeout_ms);
     let display_name = fence.session_id.clone();
