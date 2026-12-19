@@ -32,6 +32,10 @@
 
 import type { SessionPresentation } from "./sessionPresentation";
 import {
+	type DureBackendProfileSummary,
+	hostNamedByBackend,
+} from "@/lib/ipc/dureBackendProfiles";
+import {
 	type HmuxIdentityAgent,
 	paneHmuxSessionId,
 } from "@/lib/spaces/hmuxSessionIdentity";
@@ -142,6 +146,27 @@ export interface SidebarLayout {
 	readonly remote_hosts: HubRemoteHost[];
 	/** The chat-owned agents among the placements, keyed there by agent id. */
 	readonly chat_agents: HubChatAgent[];
+	/** The registered Hosts with a backend, with or without agents here. */
+	readonly servers: readonly HubServerBox[];
+}
+
+/** A registered Host and the one backend it runs. The app names the account it
+ * proved that backend's server to be, and a phone that is paired with the
+ * server too tells by it that they are the same (#2247). */
+export interface HubServerBox {
+	readonly box_id: string;
+	readonly backend_profile_id: string;
+}
+
+/** The Hosts that `profiles` are the backends of. */
+export function serverBoxes(
+	profiles: readonly DureBackendProfileSummary[],
+	sshHosts: readonly SshHostConfig[],
+): HubServerBox[] {
+	return profiles.flatMap((profile) => {
+		const host = hostNamedByBackend(profile, profiles, sshHosts);
+		return host ? [{ box_id: host.id, backend_profile_id: profile.id }] : [];
+	});
 }
 
 /** 이 함수가 읽는 만큼의 데스크탑. */
@@ -224,6 +249,7 @@ export function buildSidebarLayout(
 	spaces: readonly LayoutSpace[],
 	unopened: readonly LayoutUnopenedAgent[] = [],
 	sshHosts: readonly SshHostConfig[] = [],
+	servers: readonly HubServerBox[] = [],
 ): SidebarLayout {
 	const placements: Record<string, SessionPlacement> = {};
 	const desktopOrder: string[] = [];
@@ -332,5 +358,6 @@ export function buildSidebarLayout(
 		desktop_order: desktopOrder,
 		remote_hosts,
 		chat_agents: [...chatAgents.values()],
+		servers,
 	};
 }
