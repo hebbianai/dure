@@ -22,7 +22,7 @@
 //!   projection above stays the only thing that crosses.
 
 use super::agent_chat_delivery::{InputIds, Outcome, PressIds, recorded, settle};
-use super::agent_chat_request::takes_phone_allow;
+use super::agent_chat_request::{permission_for_phone, reconnect_for_phone, takes_phone_allow};
 use super::conversation::BoxRoute;
 use super::host::ChatAgents;
 use super::permission::{Asks, PhonePermission};
@@ -819,6 +819,11 @@ fn provider_answer(
             }
             Ok(json!({ "answers": answers }))
         }
+        (AgentPendingRequestKindV1::Question, AgentChatAnswer::Reconnect { reconnected })
+            if reconnect_for_phone(&pending.request.payload).is_some() =>
+        {
+            Ok(json!({ "decision": if *reconnected { "allow" } else { "deny" } }))
+        }
         _ => invalid("The answer does not fit the request"),
     }
 }
@@ -1063,12 +1068,10 @@ pub(super) fn text_field(value: Option<&Value>) -> Option<String> {
 fn pending_for_phone(provider_id: &str, pending: &AgentPendingRequestV1) -> AgentChatPending {
     let payload = &pending.request.payload;
     let kind = match pending.request.kind {
-        AgentPendingRequestKindV1::Permission => {
-            super::agent_chat_request::permission_for_phone(provider_id, payload)
-        }
+        AgentPendingRequestKindV1::Permission => permission_for_phone(provider_id, payload),
         AgentPendingRequestKindV1::Question => match questions(payload) {
             Some(questions) => AgentChatPendingKind::Question { questions },
-            None => AgentChatPendingKind::Unknown,
+            None => reconnect_for_phone(payload).unwrap_or(AgentChatPendingKind::Unknown),
         },
     };
     AgentChatPending {

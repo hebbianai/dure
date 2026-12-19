@@ -517,6 +517,7 @@ async fn a_refusal_row_ends_when_the_chat_is_hibernated_by_hand() {
             schema_version: 1,
             agent_id: chat.agent.clone(),
             expected_source_revision: 1,
+            wake_after_stop: false,
             expected_idle: None,
         },
     )

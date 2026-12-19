@@ -12,7 +12,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentPendingRequestCard } from "@/components/agents/chat/AgentPendingRequestCard";
 import type { AgentPendingRequestV1 } from "@/lib/agents/chat/agentConversationContract";
 import { t } from "@/lib/i18n";
+import { openExternalUrl } from "@/lib/platform/externalOpen";
 import { CHAT_GLASS_SURFACE } from "@/lib/ui/chatGlassSurface";
+
+vi.mock("@/lib/platform/externalOpen", () => ({
+	openExternalUrl: vi.fn(async () => {}),
+}));
 
 function pending(
 	kind: "permission" | "question",
@@ -1107,5 +1112,119 @@ describe("plan approval", () => {
 		);
 		expect(screen.queryByRole("button", { name: t("agents.chat.allow") })).toBeNull();
 		expect(screen.queryByRole("button", { name: t("agents.chat.deny") })).toBeNull();
+	});
+});
+
+describe("a connector to reconnect", () => {
+	const URL = "https://chatgpt.com/apps/github/connector_1";
+	const reconnect = (url = URL) =>
+		pending("question", {
+			presentation: {
+				description:
+					"Reconnect GitHub on ChatGPT to restore access for this request.",
+			},
+			providerRequest: { id: 1, method: "mcpServer/elicitation/request" },
+			reconnect: { connector: "GitHub", url },
+		});
+	const button = (key: string) => screen.getByRole("button", { name: t(key) });
+	beforeEach(() => vi.mocked(openExternalUrl).mockClear());
+	afterEach(() => {
+		cleanup();
+		vi.useRealTimers();
+	});
+
+	it("names the connector, why it is needed and where its page is", () => {
+		render(
+			<AgentPendingRequestCard
+				pending={reconnect()}
+				busy={false}
+				onAnswer={vi.fn()}
+			/>,
+		);
+		expect(screen.getByRole("heading", { level: 3 }).textContent).toBe(
+			t("agents.chat.reconnect.title", { connector: "GitHub" }),
+		);
+		expect(
+			screen.getByText(
+				"Reconnect GitHub on ChatGPT to restore access for this request.",
+			),
+		).toBeTruthy();
+		expect(
+			screen.getByText(t("agents.chat.reconnect.opens", { host: "chatgpt.com" })),
+		).toBeTruthy();
+		expect(openExternalUrl).not.toHaveBeenCalled();
+	});
+
+	it("opens the page only when pressed, and answers only once the person says so", () => {
+		const onAnswer = vi.fn();
+		render(
+			<AgentPendingRequestCard
+				pending={reconnect()}
+				busy={false}
+				onAnswer={onAnswer}
+			/>,
+		);
+		// A press meant for what stood there before opens nothing.
+		fireEvent.click(button("agents.chat.reconnect.open"));
+		expect(openExternalUrl).not.toHaveBeenCalled();
+
+		letItStand();
+		fireEvent.click(button("agents.chat.reconnect.open"));
+		expect(openExternalUrl).toHaveBeenCalledExactlyOnceWith(URL);
+		// Codex tries the tool again at once, so opening the page says nothing.
+		expect(onAnswer).not.toHaveBeenCalled();
+
+		fireEvent.click(button("agents.chat.reconnect.done"));
+		expect(onAnswer).toHaveBeenCalledExactlyOnceWith({ decision: "allow" });
+		expect(openExternalUrl).toHaveBeenCalledTimes(1);
+	});
+
+	it("can be declined", () => {
+		const onAnswer = vi.fn();
+		render(
+			<AgentPendingRequestCard
+				pending={reconnect()}
+				busy={false}
+				onAnswer={onAnswer}
+			/>,
+		);
+		letItStand();
+		fireEvent.click(button("agents.chat.reconnect.decline"));
+		expect(onAnswer).toHaveBeenCalledExactlyOnceWith({ decision: "deny" });
+		expect(openExternalUrl).not.toHaveBeenCalled();
+	});
+
+	it("does nothing while an answer is on its way", () => {
+		const onAnswer = vi.fn();
+		render(
+			<AgentPendingRequestCard
+				pending={reconnect()}
+				busy
+				onAnswer={onAnswer}
+			/>,
+		);
+		letItStand();
+		for (const key of ["open", "done", "decline"]) {
+			fireEvent.click(button(`agents.chat.reconnect.${key}`));
+		}
+		expect(onAnswer).not.toHaveBeenCalled();
+		expect(openExternalUrl).not.toHaveBeenCalled();
+	});
+
+	it("offers no page it would not open, only a way to decline", () => {
+		const onAnswer = vi.fn();
+		render(
+			<AgentPendingRequestCard
+				pending={reconnect("http://chatgpt.com/apps")}
+				busy={false}
+				onAnswer={onAnswer}
+			/>,
+		);
+		letItStand();
+		expect(
+			screen.queryByRole("button", { name: t("agents.chat.reconnect.open") }),
+		).toBeNull();
+		fireEvent.click(button("agents.chat.declineQuestion"));
+		expect(onAnswer).toHaveBeenCalledExactlyOnceWith({ decision: "deny" });
 	});
 });

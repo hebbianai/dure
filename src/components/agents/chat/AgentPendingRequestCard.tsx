@@ -23,15 +23,18 @@ import type { AgentPendingRequestV1 } from "@/lib/agents/chat/agentConversationC
 import {
 	buildPendingQuestionAnswers,
 	PENDING_REQUEST_DISPLAY_STATE,
+	type PendingReconnectPresentation,
 	parsePendingPermissionPresentation,
 	parsePendingPlanApproval,
 	parsePendingQuestions,
+	parsePendingReconnect,
 	permissionSaysMore,
 	questionSaysMore,
 } from "@/lib/agents/chat/agentPendingPresentation";
 import { opaqueJsonText } from "@/lib/agents/chat/chatFormat";
 import { Disclosure } from "@/components/ui/disclosure";
 import { messageLang, t } from "@/lib/i18n";
+import { openExternalUrl } from "@/lib/platform/externalOpen";
 import { CHAT_GLASS_SURFACE } from "@/lib/ui/chatGlassSurface";
 import { cn } from "@/lib/utils";
 
@@ -236,7 +239,7 @@ function PendingQuestionForm({
 	);
 }
 
-/** A permission request's answers, at the card's end. An `aside` is read on
+/** A request's answers, at the card's end. An `aside` is read on
  * the way to them: beside them where it fits on their line and above them
  * where it does not, with the answers kept together: on one row, or, where
  * they do not fit on one, in one full-width column with the last of them,
@@ -292,6 +295,63 @@ function heldButton(held: boolean) {
 		"aria-disabled": held || undefined,
 		className: held ? "opacity-50" : undefined,
 	};
+}
+
+/** The answers to a connector that needs reconnecting. Opening its page
+ * answers nothing: the provider tries the tool again at the answer, so that
+ * waits until the person says they are done. */
+function ReconnectAnswers({
+	reconnect,
+	busy,
+	held,
+	onPress,
+	onAnswer,
+}: {
+	reconnect: PendingReconnectPresentation;
+	busy: boolean;
+	held: boolean;
+	/** Whether a click on the card is meant for it. */
+	onPress(click: MouseEvent): boolean;
+	onAnswer(value: unknown, click: MouseEvent): void;
+}) {
+	const [opened, setOpened] = useState(false);
+	const button = { size: "sm", disabled: busy, ...heldButton(held) } as const;
+	return (
+		<PermissionAnswers
+			aside={t("agents.chat.reconnect.opens", { host: reconnect.host })}
+		>
+			{[
+				<Button
+					key="decline"
+					{...button}
+					variant="outline"
+					onClick={(click) => onAnswer({ decision: "deny" }, click)}
+				>
+					{t("agents.chat.reconnect.decline")}
+				</Button>,
+				<Button
+					key="done"
+					{...button}
+					variant={opened ? "default" : "outline"}
+					onClick={(click) => onAnswer({ decision: "allow" }, click)}
+				>
+					{t("agents.chat.reconnect.done")}
+				</Button>,
+				<Button
+					key="open"
+					{...button}
+					variant={opened ? "outline" : "default"}
+					onClick={(click) => {
+						if (!onPress(click)) return;
+						setOpened(true);
+						void openExternalUrl(reconnect.url);
+					}}
+				>
+					{t("agents.chat.reconnect.open")}
+				</Button>,
+			]}
+		</PermissionAnswers>
+	);
 }
 
 /** A permission answer a card can offer. */
@@ -360,8 +420,10 @@ function RequestCard({
 		stack,
 		[permissionDecisions, alwaysRule ?? null],
 	);
+	const onPress = (click?: { readonly detail: number }) =>
+		answers(click) && !busy;
 	const onAnswer = (answer: unknown, click?: { readonly detail: number }) => {
-		if (answers(click) && !busy) give(answer);
+		if (onPress(click)) give(answer);
 	};
 	const headingId = useId();
 	const [detailsExpanded, setDetailsExpanded] = useState(false);
@@ -373,6 +435,13 @@ function RequestCard({
 		() =>
 			pending.request.kind === "question"
 				? parsePendingQuestions(pending.request.payload)
+				: undefined,
+		[pending.request.kind, pending.request.payload],
+	);
+	const reconnect = useMemo(
+		() =>
+			pending.request.kind === "question"
+				? parsePendingReconnect(pending.request.payload)
 				: undefined,
 		[pending.request.kind, pending.request.payload],
 	);
@@ -405,7 +474,7 @@ function RequestCard({
 		<section
 			{...pressHandlers}
 			aria-labelledby={
-				pending.request.kind === "permission" || questions
+				pending.request.kind === "permission" || questions || reconnect
 					? headingId
 					: undefined
 			}
@@ -429,7 +498,11 @@ function RequestCard({
 							? t("agents.chat.planApprovalTitle")
 							: pending.request.kind === "permission"
 								? (permission.title ?? t("agents.chat.permissionRequired"))
-								: t("agents.chat.questionRequired")}
+								: reconnect
+									? t("agents.chat.reconnect.title", {
+											connector: reconnect.connector,
+										})
+									: t("agents.chat.questionRequired")}
 						{pending.request.kind === "question" && questions?.[0] && (
 							<span className="sr-only">: {questions[0].question}</span>
 						)}
@@ -437,6 +510,14 @@ function RequestCard({
 					{planApproval && (
 						<p className="mt-1 leading-4 text-muted-foreground">
 							{t("agents.chat.planApprovalDescription")}
+						</p>
+					)}
+					{reconnect?.message && (
+						<p
+							lang={messageLang(reconnect.message)}
+							className="mt-1 leading-4 text-muted-foreground"
+						>
+							{reconnect.message}
 						</p>
 					)}
 					{!planApproval &&
@@ -484,7 +565,7 @@ function RequestCard({
 			{pending.request.kind === "question" && answersElsewhere && questions && (
 				<PendingQuestionSummary questions={questions} labelledBy={headingId} />
 			)}
-			{pending.request.kind === "question" && !answersElsewhere && (
+			{pending.request.kind === "question" && !answersElsewhere && !reconnect && (
 				<PendingQuestionForm
 					questions={questions}
 					requestId={pending.request.requestId}
@@ -516,6 +597,16 @@ function RequestCard({
 			)}
 
 			{notice && <div className="mt-3">{notice}</div>}
+
+			{reconnect && !answersElsewhere && (
+				<ReconnectAnswers
+					reconnect={reconnect}
+					busy={busy}
+					held={held}
+					onPress={onPress}
+					onAnswer={onAnswer}
+				/>
+			)}
 
 			{pending.request.kind === "permission" &&
 				!answersElsewhere &&

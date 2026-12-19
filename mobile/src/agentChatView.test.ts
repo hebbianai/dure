@@ -55,6 +55,7 @@ function open(overrides: Partial<AgentChatViewOptions> = {}) {
     fetch: vi.fn(async () => answer(timeline())),
     act: vi.fn(async (): Promise<AgentChatActionAnswer> => ({ state: "done", delivery: "started" })),
     copyText: vi.fn(async () => true),
+    openLink: vi.fn(),
     activePollMs: 60_000,
     idlePollMs: 60_000,
     actionId: () => "press-1",
@@ -634,6 +635,78 @@ describe("the chat of a chat-owned agent", () => {
       actionId: "press-1",
       requestId: "request-1",
       answer: { kind: "permission", allow: false },
+    });
+  });
+
+  describe("a connector to reconnect", () => {
+    const url = "https://chatgpt.com/apps/github/connector_1";
+    const why = "Reconnect GitHub on ChatGPT to restore access for this request.";
+    const reconnect = (changes: object = {}) =>
+      ({ request_id: "request-1", kind: "reconnect", connector: "GitHub", message: why, url, ...changes }) as const;
+    const shown = async (pending: ReturnType<typeof reconnect>) => {
+      const openLink = vi.fn();
+      const { container, options } = open({
+        fetch: vi.fn(async () => answer(timeline({ pending: [pending] }))),
+        act: vi.fn(async (): Promise<AgentChatActionAnswer> => ({ state: "done" })),
+        openLink,
+      });
+      await flush();
+      const card = container.querySelector<HTMLElement>(".agent-chat__card");
+      const button = (key: string) =>
+        [...container.querySelectorAll<HTMLButtonElement>(".agent-chat__card button")].find(
+          (found) => found.textContent === t(`agentChat.reconnect.${key}`),
+        );
+      const ready = () =>
+        vi.waitFor(() => expect(button("decline")?.disabled).toBe(false), { timeout: 2 * NEW_CARD_HOLD_MS });
+      return { card, button, ready, openLink, act: options.act };
+    };
+
+    it("names it, why it is needed and where its page is", async () => {
+      const { card, openLink } = await shown(reconnect());
+      expect(card?.textContent).toContain(t("agentChat.reconnect.title", { connector: "GitHub" }));
+      expect(card?.textContent).toContain(why);
+      expect(card?.textContent).toContain(t("agentChat.reconnect.opens", { host: "chatgpt.com" }));
+      expect(openLink).not.toHaveBeenCalled();
+    });
+
+    it("opens its page only when pressed, and answers only once the person says so", async () => {
+      const { button, ready, openLink, act } = await shown(reconnect());
+      button("open")?.click();
+      expect(openLink).not.toHaveBeenCalled();
+      await ready();
+      button("open")?.click();
+      expect(openLink).toHaveBeenCalledExactlyOnceWith(url);
+      await flush();
+      expect(act).not.toHaveBeenCalled();
+
+      button("done")?.click();
+      await flush();
+      expect(act).toHaveBeenCalledExactlyOnceWith({
+        kind: "answer",
+        actionId: "press-1",
+        requestId: "request-1",
+        answer: { kind: "reconnect", reconnected: true },
+      });
+    });
+
+    it("can be declined", async () => {
+      const { button, ready, openLink, act } = await shown(reconnect());
+      await ready();
+      button("decline")?.click();
+      await flush();
+      expect(act).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ answer: { kind: "reconnect", reconnected: false } }),
+      );
+      expect(openLink).not.toHaveBeenCalled();
+    });
+
+    it("offers no page it would not open, only a way to decline", async () => {
+      for (const unsafe of ["http://chatgpt.com/apps", "https://chatgpt.com@example.test/", "javascript:alert(1)"]) {
+        const { card, button, ready } = await shown(reconnect({ url: unsafe }));
+        await ready();
+        expect([...(card?.querySelectorAll("button") ?? [])]).toEqual([button("decline")]);
+        expect(card?.textContent).toContain(t("agentChat.pending.elsewhere"));
+      }
     });
   });
 

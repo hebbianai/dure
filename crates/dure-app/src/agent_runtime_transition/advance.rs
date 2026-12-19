@@ -23,6 +23,17 @@ pub fn advance_agent_runtime_transition_v1(
     {
         return Ok(current.clone());
     }
+    // A stop that granted its own wake wrote two revisions, so its retry
+    // finds the second one.
+    if current.journal_revision == request.expected_journal_revision + 2
+        && matches!(
+            request.advance,
+            AgentRuntimeTransitionAdvanceV1::SourceStopped
+        )
+        && current.woken_by_its_stop()
+    {
+        return Ok(current.clone());
+    }
     if current.journal_revision != request.expected_journal_revision {
         return Err(DomainStoreErrorV1::RevisionConflict {
             agent_id: current.intent.source.agent_id.as_str().into(),
@@ -156,6 +167,12 @@ pub fn advance_agent_runtime_transition_v1(
                 ),
             });
         }
+    }
+    // Only the store grants the wake, in the write that records the stop
+    // (`wake_after_stop`). Until then, and for good once the source is
+    // retained, the target waits as any hibernation's does.
+    if next.deferred_target == Some(AgentRuntimeDeferredTargetV1::WakeAfterStop) {
+        next.deferred_target = Some(AgentRuntimeDeferredTargetV1::Waiting);
     }
     next.journal_revision += 1;
     next.updated_at_ms = request.advanced_at_ms;

@@ -156,6 +156,35 @@ test("permissions use the provider's existing allow/deny path and actual failed 
   assert.deepEqual(Object.values(f.journal.data.inbox).map((entry) => entry.state), ["failed", "delivered"]);
 });
 
+test("a connector to reconnect is named, can be declined, and leads to Dure for its page", async (t) => {
+  const url = "https://chatgpt.com/apps/github/connector_1";
+  const f = await fixture(t, { ...pending, request: { ...pending.request, payload: {
+    reconnect: { connector: "GitHub", url }, presentation: { description: "Reconnect GitHub on ChatGPT to restore access for this request." },
+  } } });
+  const { text, blocks } = f.calls.writes[0];
+  assert.match(text, /^Reconnect GitHub\n\nReconnect GitHub on ChatGPT to restore access for this request\.\n\nOpen this conversation in Dure to reconnect it\.$/);
+  // Slack fetches and previews the addresses in a message.
+  assert.ok(!JSON.stringify(blocks).includes("https://"));
+  assert.deepEqual(blocks.at(-1).elements.map((element) => element.text.text), ["Decline"]);
+  f.bridge.interact(f.action("deny"));
+  await f.bridge.tick((error) => { throw error; });
+  const answers = f.calls.backend.filter((call) => call.operation === "agent_conversation.answer_pending");
+  assert.deepEqual(answers.map((call) => call.body.answer), [{ decision: "deny" }]);
+});
+
+test("a connector reconnected in Dure is said so in Slack", async (t) => {
+  const request = { ...pending, request: { ...pending.request, payload: { reconnect: { connector: "GitHub", url: "https://chatgpt.com/apps" } } } };
+  const f = await fixture(t, request);
+  f.state.pending = [];
+  f.state.rows.push({ item: { itemId: "answer-elsewhere", body: { type: "pending_answer", idempotency_key: "answer-elsewhere",
+    request: structuredClone(request), answer: { decision: "allow" } } } });
+  await f.bridge.tick((error) => { throw error; });
+  const { text } = f.calls.writes.at(-1);
+  assert.match(text, /^Reconnect GitHub\n\n.*Answered: GitHub is reconnected\.$/);
+  // Nothing is left to do in Dure.
+  assert.ok(!text.includes("Open this conversation"));
+});
+
 test("a long request is posted whole and unfolded, above its answers", async (t) => {
   const command = Array.from({ length: 400 }, (_, line) => `echo ${line + 1}`).join("\n");
   const f = await fixture(t, { ...pending, request: { ...pending.request, kind: "permission", payload: { toolName: "Bash", input: { command }, presentation: { whole: true } } } });
