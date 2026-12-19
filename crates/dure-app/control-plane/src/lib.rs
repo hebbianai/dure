@@ -46,8 +46,10 @@ mod agent_spawn_apply;
 mod agent_spawn_records;
 mod agent_spawn_structured;
 mod agent_spawn_support;
+pub mod backend_log;
 mod backend_runtime_root;
 mod backend_scope;
+mod bounded_log;
 pub mod browser_engine;
 mod browser_service;
 mod child_result_delivery;
@@ -1265,7 +1267,7 @@ fn owner_file(path: &Path) -> Result<File, ControlPlaneError> {
 
 /// [`owner_file`], opened to append.
 fn owner_append_file(path: &Path) -> Result<File, ControlPlaneError> {
-    checked_owner_file(OpenOptions::new().append(true), path)
+    checked_owner_file(OpenOptions::new().read(true).append(true), path)
 }
 
 /// Opens or creates the owner-only regular file at `path` with `options`,
