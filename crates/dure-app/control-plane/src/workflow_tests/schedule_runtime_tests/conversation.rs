@@ -526,14 +526,8 @@ async fn a_refusal_row_ends_when_the_chat_is_hibernated_by_hand() {
     assert_eq!(idle_row(&chat.state, &chat.agent).await, None);
 }
 
-/// Stopped, the Chat is no longer the one refused (#2554).
-/// A scheduled Chat whose own worktree was removed can't start there
-/// again, so its schedule stops it for good instead of putting it to sleep
-/// to be woken (#2639). Before, the hibernation was refused at once, every
-/// half hour, and the Chat and its provider stayed.
-#[tokio::test]
-async fn a_scheduled_chat_whose_worktree_is_gone_is_stopped_not_hibernated() {
-    let chat = chat_agent().await;
+/// Records a worktree for the Chat, beside its project checkout, that is gone.
+async fn lose_worktree(chat: &ChatAgent) {
     let workspace = chat
         .state
         .store
@@ -541,7 +535,6 @@ async fn a_scheduled_chat_whose_worktree_is_gone_is_stopped_not_hibernated() {
         .await
         .unwrap()
         .unwrap();
-    // Its worktree, beside the project checkout, is gone.
     let worktree = std::path::Path::new(&workspace.root_path).join("removed-worktree");
     chat.state
         .store
@@ -551,6 +544,16 @@ async fn a_scheduled_chat_whose_worktree_is_gone_is_stopped_not_hibernated() {
         })
         .await
         .unwrap();
+}
+
+/// A scheduled Chat whose own worktree was removed can't start there
+/// again, so its schedule stops it for good instead of putting it to sleep
+/// to be woken (#2639). Before, the hibernation was refused at once, every
+/// half hour, and the Chat and its provider stayed.
+#[tokio::test]
+async fn a_scheduled_chat_whose_worktree_is_gone_is_stopped_not_hibernated() {
+    let chat = chat_agent().await;
+    lose_worktree(&chat).await;
 
     conversation::hibernate_if_idle(&chat.state, &chat.agent, IDLE_AFTER)
         .await
@@ -575,6 +578,32 @@ async fn a_scheduled_chat_whose_worktree_is_gone_is_stopped_not_hibernated() {
     );
 }
 
+/// Its folder gone, a Chat still keeps the background work it runs: the
+/// schedule leaves it alone and says why, as with any busy Chat (#2639).
+#[tokio::test]
+async fn a_busy_scheduled_chat_whose_worktree_is_gone_is_kept() {
+    let (chat, _) = chat_with_background_work().await;
+    lose_worktree(&chat).await;
+
+    assert_eq!(
+        conversation::hibernate_if_idle(&chat.state, &chat.agent, IDLE_AFTER)
+            .await
+            .unwrap_err(),
+        "agent_runtime_source_busy"
+    );
+    assert!(matches!(
+        crate::agent_runtime_projection::read_from(&chat.state.store, &chat.agent)
+            .await
+            .unwrap(),
+        crate::agent_runtime_projection::AgentRuntimeObservedV1::Stable { .. }
+    ));
+    let row = idle_row(&chat.state, &chat.agent)
+        .await
+        .expect("a refused scheduled Chat is listed");
+    assert_eq!(row["reasonCode"], "agent_background_work", "{row}");
+}
+
+/// Stopped, the Chat is no longer the one refused (#2554).
 #[tokio::test]
 async fn a_refusal_row_ends_when_the_chat_is_stopped() {
     let (chat, _) = refused_chat().await;
