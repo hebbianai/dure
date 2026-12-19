@@ -1,5 +1,5 @@
 import { Pin, RefreshCw, Server } from "lucide-react";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { CopyableCommand } from "@/components/common/CopyableCommand";
 import { KeepWhole } from "@/components/common/KeepWhole";
 import { BackendLaunchFeatures } from "@/components/settings/BackendLaunchFeatures";
@@ -42,7 +42,11 @@ import {
 	useBackendSetupRequestStore,
 } from "@/lib/platform/backendActions";
 import { recheckBackends } from "@/lib/platform/backendCompatibilityStore";
-import type { HostSetup, HostSetupNote } from "@/lib/platform/backendHostRows";
+import type {
+	BackendHostRow,
+	HostSetup,
+	HostSetupNote,
+} from "@/lib/platform/backendHostRows";
 import type { BackendFailedCheck } from "@/lib/platform/backendReleaseWatch";
 import {
 	type BackendRemoval,
@@ -91,18 +95,18 @@ export function BackendsPage({
 	removal?: BackendRemoval;
 }) {
 	const { rows, backends, settled, appVersion } = useBackendsPageState();
-	const listed = rows.some(
-		(row) => row.kind === "backend" && row.backend.profileId === shown,
-	);
+	// Once, when the rows are final: they go on changing while the person does
+	// something else here, such as setting that backend up.
+	const sentTo = shown !== undefined && settled ? rowOf(shown, rows) : undefined;
+	const arrivedAt = useRef<string | undefined>(undefined);
 	useEffect(() => {
-		if (shown === undefined || !listed) return;
-		const row = document.querySelector<HTMLElement>(
-			`[data-backend-row="${CSS.escape(shown)}"]`,
-		);
+		if (sentTo === undefined || arrivedAt.current === shown) return;
+		arrivedAt.current = shown;
+		const row = document.querySelector<HTMLElement>(sentTo);
 		row?.scrollIntoView({ block: "center" });
 		// So the keyboard goes on from there.
 		row?.focus({ preventScroll: true });
-	}, [shown, listed]);
+	}, [sentTo, shown]);
 	const { read, reload } = useClientLinkConsents();
 	const [settingUp, setSettingUp] = useState<{
 		readonly host: SshHostConfig;
@@ -319,6 +323,22 @@ function LeaveButton({
 			)}
 		</Button>
 	);
+}
+
+/** The selector of the row for the backend profile `profileId`: its own, or the
+ * row of its Host where that offers to set it up again as this profile. */
+function rowOf(profileId: string, rows: readonly BackendHostRow[]): string | undefined {
+	for (const row of rows) {
+		if (row.kind === "backend" && row.backend.profileId === profileId)
+			return `[data-backend-row="${CSS.escape(profileId)}"]`;
+		if (
+			row.kind === "host" &&
+			row.setup.kind === "offer" &&
+			row.setup.profileId === profileId
+		)
+			return `[data-backend-host-row="${CSS.escape(row.host.id)}"]`;
+	}
+	return undefined;
 }
 
 /** Whether a backend can be used here only once its profile is pinned again:
@@ -862,6 +882,7 @@ function HostRow({
 	return (
 		<div
 			data-backend-host-row={host.id}
+			tabIndex={-1}
 			data-setup={setup.kind}
 			data-action-phase={run?.phase}
 			className="flex flex-col gap-2"

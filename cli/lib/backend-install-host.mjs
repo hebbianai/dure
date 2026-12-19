@@ -3,6 +3,7 @@ import {
   BOOT_SERVICE_SCRIPT,
   bootServiceDependency,
 } from "./backend-boot-service.mjs";
+import { quoteArgument } from "./dure-command-line.mjs";
 import {
   DEFINE_ENABLE_LINGERING,
   LINGERING_STATE,
@@ -23,18 +24,20 @@ export const COMMAND_FOLDER = "$HOME/.local/bin";
 /** What the name of everything the install keeps in the cache begins with. */
 export const INSTALL_CACHE = "$HOME/.cache/dure-backend-install";
 const ROLLBACK = `${INSTALL_CACHE}-rollback`;
+/** Where an install keeps what it replaced, in the host user's home. */
+export const HOST_INSTALL_BACKUP = ROLLBACK.slice("$HOME/".length);
 /** Held while one computer installs or updates the host, so another can't
  * interleave with it. The install, its rollback and the readiness check that
  * follows each hold it, and the rollback and the check act only on the run
  * that wrote the backup, by the token the client gave it. */
-const HOST_LOCK = `${INSTALL_CACHE}.lock`;
+export const HOST_LOCK = `${INSTALL_CACHE}.lock`;
 const RUN_TOKEN = /^[0-9a-f]{32}$/;
 /** A tar entry the install unpacks: relative path segments, nothing the
  * host's shell would read. */
 const PAYLOAD_ENTRY = /^(\.\/)?[A-Za-z0-9_-][A-Za-z0-9._-]*(\/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$/;
 /** How the install's lock step exits while another computer holds the host
  * lock. flock's own errors exit otherwise, and read as a plain failure. */
-const HOST_BUSY_EXIT = 75;
+export const HOST_BUSY_EXIT = 75;
 /** What each script that follows the install starts with: its run, then the
  * lock, which it waits for while another computer installs. */
 function lockedFor(token, waitSeconds) {
@@ -53,6 +56,7 @@ const RELEASE_VERSION = /^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/
 const MAX_TEXT_CHARS = 800;
 /** Host words quoted after our own sentence, which must not be cut off. */
 const MAX_QUOTED_CHARS = 400;
+const MAX_PATH_CHARS = 4_096;
 const CONTROL = /[\u0000-\u001f\u007f-\u009f‎‏‪-‮⁦-⁩]/g;
 const CONTROL_BUT_LINES = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f‎‏‪-‮⁦-⁩]/g;
 
@@ -381,13 +385,17 @@ export function hostLingering(stdout) {
 }
 
 /** After run `token`'s profile is pinned: its backup goes, then the start at
- * boot, the Claude chat runtime, then what is missing. */
+ * boot, the releases nothing uses any more, which makes room for the Claude
+ * chat runtime, that runtime, then what is missing. The release just installed
+ * removes the others, by its own rules. */
 export function hostReadinessScript(token) {
   return `# dure-backend-install readiness
 ${lockedFor(token, 600)}
 [ "$(cat "${ROLLBACK}/run" 2>/dev/null)" = "$run" ] && rm -rf "${ROLLBACK}"
 echo "${STEP_MARKER}boot"
 ${BOOT_SERVICE_SCRIPT}
+echo "${STEP_MARKER}releases"
+"$HOME/.local/bin/dure" backend releases prune --yes --json </dev/null 2>&1 9>&-
 echo "${STEP_MARKER}prepare"
 "$HOME/.local/bin/dure" backend prepare --json </dev/null 2>&1 9>&-
 echo "${STEP_MARKER}check"
@@ -466,11 +474,102 @@ export function installedBuild(steps) {
   };
 }
 
+/**
+ * The command that shows the older backend an activation waited for, when that
+ * is why it failed: the installed build's own, by its full path. That build
+ * stays on the host, and the `dure` that is put back may not know the command.
+ * Null for any other failure.
+ */
+export function olderBackendCommand(steps) {
+  const installed = stepDocument(steps, "install");
+  if (
+    stepDocument(steps, "activate")?.error?.code !== "recovering" ||
+    typeof installed?.buildId !== "string" ||
+    typeof installed.installRoot !== "string"
+  ) {
+    return null;
+  }
+  const dure = hostText(`${installed.installRoot}/versions/${installed.buildId}/bin/dure`, { maxChars: MAX_PATH_CHARS });
+  return `${quoteArgument(dure)} backend previous`;
+}
+
+/** The state of the older backend that `olderBackendCommand` printed with
+ * `--json`, or null when it doesn't stand in the way. One that answers doesn't:
+ * the next update stops it the usual way. */
+export function olderBackendState(stdout) {
+  try {
+    const { state } = JSON.parse(stdout.toString("utf8"));
+    return ["hung", "unreachable", "unverified"].includes(state) ? state : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Whether the host starts its backend when it boots, as the `boot` step found it. */
 function hostBootService(steps) {
   const { facts, said } = factsAndSaid(steps.get("boot") ?? []);
   return bootServiceDependency(facts, said);
 }
+
+const list = (value) => (Array.isArray(value) ? value : []);
+const records = (value) => list(value).filter((entry) => entry !== null && typeof entry === "object");
+const texts = (value) => list(value).map((entry) => hostText(String(entry)));
+
+const outOfPlace = ({ id, path, reason }) => ({
+  id: hostText(id),
+  path: hostText(path),
+  reason: hostText(reason),
+});
+
+/** What the host's cleanup of unused releases did, as its `releases` step
+ * reported it, with what it said as `incomplete` when it ended without a
+ * report; null when it never ran. */
+export function hostReleaseCleanup(steps) {
+  const document = stepDocument(steps, "releases");
+  if (document?.kind !== "dure.releases.cleanup") {
+    const said = hostText(document?.error?.message) ?? stepOutput(steps, "releases");
+    return said ? { ...NO_CLEANUP, incomplete: said } : null;
+  }
+  return {
+    ...NO_CLEANUP,
+    integrations: records(document.integrations).map(({ provider, state, reason, command }) => ({
+      provider: hostText(provider),
+      state: hostText(state),
+      reason: hostText(reason),
+      command: hostText(command),
+    })),
+    removed: records(document.removed).map(({ id, version, bytes }) => ({
+      id: hostText(id),
+      version: hostText(version),
+      bytes: Number.isSafeInteger(bytes) ? bytes : null,
+    })),
+    kept: records(document.kept).map(({ id, version, uses }) => ({
+      id: hostText(id),
+      version: hostText(version),
+      uses: records(uses).map(({ use, by }) => ({
+        use: hostText(use),
+        by: texts(by),
+      })),
+    })),
+    changed: texts(document.changed),
+    unrecognized: texts(document.unrecognized),
+    misplaced: records(document.misplaced).map(outOfPlace),
+    unfinished: records(document.unfinished).map(outOfPlace),
+    unknown: hostText(document.unknown),
+  };
+}
+
+const NO_CLEANUP = Object.freeze({
+  integrations: [],
+  removed: [],
+  kept: [],
+  changed: [],
+  unrecognized: [],
+  misplaced: [],
+  unfinished: [],
+  unknown: null,
+  incomplete: null,
+});
 
 /** Every dependency the host still misses, from `dure doctor` with the fresher
  * entry `dure backend prepare` reported in place of doctor's, and the start at

@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, test } from "vitest";
 import {
   backendHealthExitCode,
+  collectBackendStatus,
   formatBackendStatus,
 } from "../cli/lib/backend-status.mjs";
 
@@ -836,6 +837,27 @@ describe("Dure backend status CLI", () => {
     const degraded = run(fixture(), "health");
     expect(degraded.status, degraded.stderr).toBe(1);
     expect(JSON.parse(degraded.stdout).view).toBe("health");
+  });
+
+  test("names the backend's log on this computer and none for a server", () => {
+    const fx = fixture();
+    const result = run(fx, "status");
+    const report = JSON.parse(result.stdout);
+    expect(report.target.transport).toBe("local_process");
+    const log = path.join(fx.appHome, "backend", "logs", "backend.log");
+    expect(report.backendLog).toBe(log);
+    expect(formatBackendStatus(report)).toContain(`  log: ${log}\n`);
+    // A server's log is on that server, where this command names it.
+    expect(formatBackendStatus({ ...report, backendLog: null })).not.toContain("  log:");
+  });
+
+  test("still reports when the Dure home can't be used", async () => {
+    const report = await collectBackendStatus({
+      environment: { DURE_HOME: "relative/home" },
+      execute: () => ({ status: 1, stdout: "", stderr: "" }),
+    });
+    expect(report.status).not.toBe("ready");
+    expect(report.backendLog).toBeNull();
   });
 
   test("renders bounded partial census counts instead of unavailable", () => {

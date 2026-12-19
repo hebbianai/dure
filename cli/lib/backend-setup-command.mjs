@@ -22,10 +22,12 @@ import { PROFILES_COMMANDS } from "./profiles-commands-help.mjs";
 // way. `backend update` installs this CLI's release on the host a
 // profile reaches, through that profile alone; `backend repin` pins that
 // profile to the backend now running there, after it was replaced from
-// another computer. `backend prepare` runs on the backend's own host.
+// another computer. `backend prepare` and `backend releases` run on the
+// backend's own host.
 // `profiles remove` takes a profile out again, with the host keys it pinned.
 
 export { runBackendEndPreviousCommand, runBackendPreviousCommand } from "./backend-previous.mjs";
+export { runBackendRemoveHereCommand } from "./backend-remove-here.mjs";
 
 const backendUsage = (name) => commandUsage(BACKEND_COMMANDS, name);
 
@@ -34,7 +36,7 @@ const PROGRESS = Object.freeze({
   install: () => "Installing it on the host and starting its backend…",
   connect: () => "Connecting to the new backend…",
   check: () =>
-    "Setting its start at boot, downloading the Claude chat runtime there and checking what else it needs…",
+    "Setting its start at boot, removing releases nothing uses there, downloading the Claude chat runtime and checking what else it needs…",
 });
 
 /** Run `perform` and print its report, or its error report and exit 2. */
@@ -237,16 +239,30 @@ export async function runBackendRepinCommand(opts, context) {
 }
 
 /** `dure backend remove <ID>`: what removing the backend on the host profile
- * `<ID>` reaches would stop, remove and leave. It changes nothing. */
+ * `<ID>` reaches would stop, remove and leave, with the token that carries it
+ * out. It changes nothing; `--plan <token>` does. */
 export async function runBackendRemoveCommand(opts, context) {
-  const { profileId } = profileIdArguments(opts, context, backendUsage("remove"));
+  const [command, id, flag, token, ...rest] = opts.rest;
+  const carriesOut = flag === "--plan" && token !== undefined && rest.length === 0;
+  const { profileId } = profileIdArguments(
+    carriesOut ? { ...opts, rest: [command, id] } : opts, context, backendUsage("remove"),
+  );
   const { backendRemoveErrorReport, formatBackendRemovalPlan, planBackendRemoval } = await import(
     "./backend-remove.mjs"
   );
-  await reportOutcome(opts, () => planBackendRemoval({ profileId }), {
-    format: formatBackendRemovalPlan,
-    errorReport: backendRemoveErrorReport,
-  });
+  const { formatBackendRemoved, removalToken, removeBackend } = await import("./backend-remove-run.mjs");
+  await reportOutcome(
+    opts,
+    async () => {
+      if (carriesOut) return removeBackend({ profileId, token });
+      const plan = await planBackendRemoval({ profileId });
+      return { ...plan, token: removalToken(plan) };
+    },
+    {
+      format: (report) => (report.kind === "dure.backend.remove.done" ? formatBackendRemoved : formatBackendRemovalPlan)(report),
+      errorReport: backendRemoveErrorReport,
+    },
+  );
 }
 
 /** `dure backend prepare`: download what this host's agents need ahead of their first turn. */
@@ -266,6 +282,12 @@ export async function runBackendPrepareCommand(opts, { cliScriptPath, fail }) {
           .join(""),
   );
   if (!dependencies.every((dependency) => dependency.ok)) process.exitCode = 1;
+}
+
+/** `dure backend releases`: the releases installed here, and their cleanup. */
+export async function runBackendReleasesCommand(opts, context) {
+  const { runBackendReleasesCommand: run } = await import("./backend-releases-command.mjs");
+  process.exitCode = run(opts, context);
 }
 
 /** `dure backend team-trial`: offer this computer team chat for an internal trial. */

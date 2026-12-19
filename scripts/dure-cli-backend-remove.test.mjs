@@ -7,11 +7,11 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { HOST_REMOVE_FACTS_SCRIPT, parseRemoveFacts } from "../cli/lib/backend-remove-host.mjs";
+import { HOST_RELEASES_SCRIPT, HOST_REMOVE_FACTS_SCRIPT, parseRemoveFacts } from "../cli/lib/backend-remove-host.mjs";
 import { formatBackendRemovalPlan, planBackendRemoval } from "../cli/lib/backend-remove.mjs";
 import { mutateOrchestrationIntegrations } from "../cli/lib/orchestration-integration.mjs";
 import { hmuxSession } from "./lib/dure-session-test-fixture.mjs";
-import { sshBackendProfile } from "./lib/dure-cli-ssh-fixture.mjs";
+import { CAPABILITIES, computerOf, FACTS, GENERATION, LISTED, RELEASE, success } from "./lib/backend-remove-server.mjs";
 
 const scratch = [];
 afterEach(() => {
@@ -22,9 +22,6 @@ function temporary(prefix) {
   scratch.push(path);
   return path;
 }
-
-const RELEASE = "0.2.144+3d6680f524300276";
-const GENERATION = `local-v1-${"a".repeat(32)}`;
 
 /** Every path under `root` with what it holds and when it last changed. */
 function contents(root) {
@@ -63,6 +60,8 @@ const readHome = (home, environment = {}) =>
     input: HOST_REMOVE_FACTS_SCRIPT, env: { HOME: home, PATH: process.env.PATH, ...environment },
   });
 const factsOf = (home, environment) => parseRemoveFacts(readHome(home, environment).stdout);
+
+const computer = (server) => computerOf(temporary("dure-remove-computer-"), server);
 
 describe("what dure backend remove reads on the server", () => {
   it("finds what the install put there, names what it doesn't know, and changes nothing", () => {
@@ -253,7 +252,7 @@ describe("what dure backend remove reads on the server", () => {
     const data = temporary("dure-remove-data-");
     expect(factsOf(home, { XDG_DATA_HOME: data }).app).toBeNull();
     mkdirSync(join(data, "io.hebbian.ade"));
-    expect(factsOf(home, { XDG_DATA_HOME: data }).app).toBe("$XDG_DATA_HOME/io.hebbian.ade");
+    expect(factsOf(home, { XDG_DATA_HOME: data }).app).toBe(join(data, "io.hebbian.ade"));
     mkdirSync(join(home, ".local/share/io.hebbian.ade"));
     expect(factsOf(home, { XDG_DATA_HOME: temporary("dure-remove-data-") }).app).toBe("~/.local/share/io.hebbian.ade");
   });
@@ -287,75 +286,6 @@ describe("what dure backend remove reads on the server", () => {
   });
 });
 
-const FACTS = [
-  "system=Linux", "home=/home/dure", `release=271360 ${RELEASE}`, "command=dure", "service=present",
-  "chatRuntimeKiB=297984", "dataKiB=299008", "settings=~/.claude.json", "read=all", "",
-].join("\n");
-
-const success = (stdout) => ({ kind: "success", stdout: Buffer.from(stdout) });
-
-const CAPABILITIES = [
-  "backend.transport.ssh_gateway", "phone_hub.v1", "schedule.list", "sessions.list", "sessions.list.pagination_v1",
-];
-
-/** A computer whose profiles `build` and `build-2` reach one server, and that
- * server: `facts` as its script answers, `answers` by operation. */
-function computer({ facts = FACTS, answers = {}, ssh = null, generation = GENERATION, pinned = null } = {}) {
-  const root = temporary("dure-remove-computer-");
-  const knownHosts = join(root, "known_hosts");
-  writeFileSync(knownHosts, "build.example.test ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIpinned\n", { mode: 0o600 });
-  const profile = (id, overrides = {}) => sshBackendProfile({
-    id, host: "build.example.test", backendId: "dure-local", generation: GENERATION,
-    capabilities: pinned ?? CAPABILITIES, ...overrides,
-  });
-  const catalog = {
-    schemaVersion: 1, kind: "dure.backend_profiles",
-    profiles: [
-      { ...profile("other", { host: "other.example.test" }), default: true }, profile("build"), profile("build-2"),
-    ],
-  };
-  writeFileSync(join(root, "backend-profiles.json"), JSON.stringify(catalog), { mode: 0o600 });
-  writeFileSync(join(root, "backend-ssh-references.json"), JSON.stringify({
-    schemaVersion: 1, kind: "dure.backend_ssh_references",
-    references: ["build", "build-2", "other"].map((id) => ({
-      reference: `known-hosts-profile:${id}`, kind: "known_hosts_file", path: knownHosts,
-    })),
-  }), { mode: 0o600 });
-  const asked = [];
-  const sshExchange = async (argv, input) => {
-    if (ssh) return ssh;
-    if (argv.at(-1) === "/bin/sh -s") {
-      expect(input.toString("utf8")).toBe(HOST_REMOVE_FACTS_SCRIPT);
-      return success(facts);
-    }
-    const request = JSON.parse(input.toString("utf8"));
-    asked.push(request.operation);
-    const given = answers[request.operation];
-    const answer = typeof given === "function" ? given(request.body) : {
-      "backend.ping": { schemaVersion: 1, status: "ready" },
-      "sessions.list": { schemaVersion: 1, complete: true, sessions: [] },
-      "schedule.list": { schemaVersion: 1, complete: true, schedules: [] },
-      "phone_hub.devices": { schemaVersion: 1, devices: [] },
-      "phone_hub.team_list": { schemaVersion: 1, organizations: [] },
-      ...answers,
-    }[request.operation];
-    const refused = answer?.refused;
-    return success(JSON.stringify({
-      schemaVersion: 1, apiVersion: "dure.backend-transport/v1", requestId: request.requestId,
-      kind: refused ? "dure.backend.error" : "dure.backend.response",
-      backend: {
-        id: "dure-local", generation, protocol: { major: 1, minor: 0 }, observedAtMs: Date.now(),
-        capabilities: CAPABILITIES,
-      },
-      ...(refused ? { error: { code: refused, message: "refused" } } : { result: answer }),
-    }));
-  };
-  return {
-    root, asked,
-    plan: () => planBackendRemoval({ profileId: "build" }, { environment: { DURE_HOME: root }, sshExchange }),
-  };
-}
-
 describe("the plan for removing a backend", () => {
   it("says what goes, stays and is removed here, for every profile of that server, and writes nothing", async () => {
     const { root, plan, asked } = computer({
@@ -378,8 +308,11 @@ describe("the plan for removing a backend", () => {
     expect(asked).not.toContain("backend.shutdown");
     expect(contents(root)).toEqual(before);
     const text = formatBackendRemovalPlan(report);
-    expect(text).toContain("nothing was changed, and this release can't carry it out yet");
-    expect(text).toContain("/home/dure/.dure (1 MB): sign-ins and history, with Slack and phone credentials.");
+    expect(text).toContain("This only shows the plan: nothing was changed.");
+    expect(text).toContain(
+      "/home/dure/.dure (1 MB): sign-ins and history, with Slack and phone credentials and the key phones trust this " +
+        "server by. Delete it yourself before you give the server to someone else",
+    );
     expect(text).toContain("1 paired phone: Pixel");
     expect(text).toContain("backend profiles build, build-2");
   });
@@ -395,6 +328,9 @@ describe("the plan for removing a backend", () => {
     ["nothing there any more",
       { facts: "system=Linux\nhome=/home/dure\nread=all\n", answers: { "backend.ping": { refused: "backend_gone" } } },
       "backend_remove_nothing_there"],
+    ["only a release left that a terminal runs on",
+      { facts: `system=Linux\nhome=/home/dure\nrelease=271360 ${RELEASE}\nread=all\n`, answers: { "backend.ping": { refused: "backend_gone" } } },
+      "backend_remove_nothing_there"],
     ["another backend", { generation: `local-v1-${"b".repeat(32)}` }, "backend_remove_other_backend"],
     ["a backend that fails to answer", { answers: { "backend.ping": { refused: "backend_recovering" } } },
       "backend_remove_backend_silent"],
@@ -408,6 +344,53 @@ describe("the plan for removing a backend", () => {
     const report = await computer(server).plan();
     expect(report.refusal?.code).toBe(code);
     expect(formatBackendRemovalPlan(report)).toContain(`It can't be removed now: ${report.refusal.message}.`);
+  });
+
+  const listing = (more) =>
+    `releases=${JSON.stringify({ kind: "dure.releases", releases: [], unrecognized: [], leftovers: [], ...more })}`;
+  const used = (id, uses, changed = false) =>
+    ({ id, bytes: 2 ** 20, changed, uses: Object.entries(uses).map(([use, by]) => ({ use, by })) });
+
+  it("takes the releases from the one in use there, and names what keeps one", async () => {
+    const report = await computer({
+      releases: listing({
+        releases: [
+          used("0.2.5+a", { current: ["current"], command: ["/home/dure/.local/bin/dure"], process: [41, 42] }),
+          used("0.2.4+b", { provider_settings: ["/home/dure/.claude.json"] }),
+          used("0.2.3+c", { project_settings: ["/home/dure/work/shop/.mcp.json"], process: [43] }),
+          used("0.2.2+d", { session: ["0.2.2+c0ffee000000"] }),
+          used("0.2.1+e", {}, true),
+          used("0.2.0+f", { command: ["/home/dure/.local/bin/dure", "/home/dure/.local/bin/my-hmux"] }),
+        ],
+        unrecognized: ["notes"],
+        leftovers: [{ id: "0.1.9+a", bytes: 3 * 2 ** 20, uses: [] }, used("0.1.8+a", { session: ["0.1.8+c0ffee000000"] })],
+      }),
+    }).plan();
+
+    expect(report.removes).toMatchObject({
+      releases: [{ name: "0.2.5+a", bytes: 2 ** 20, processes: 2 }, { name: "0.2.4+b", processes: 0 }],
+      leftovers: [{ name: "0.1.9+a", bytes: 3 * 2 ** 20 }],
+    });
+    expect(report.keeps.releases.map(({ name }) => name)).toEqual(["0.2.3+c", "0.2.2+d", "0.2.1+e", "0.2.0+f", "0.1.8+a"]);
+    expect(report.keeps.unknownReleases).toEqual(["notes"]);
+    const [goes, stays] = formatBackendRemovalPlan(report).split("Stays on the server:");
+    expect(goes).toContain("a release that a program there still runs from by then stays");
+    expect(goes).toContain("what an earlier cleanup left of Dure 0.1.9+a (3 MB)");
+    expect(stays).toContain("Dure 0.2.3+c (1 MB): a project's settings name it (/home/dure/work/shop/.mcp.json)");
+    expect(stays).toContain("Dure 0.2.2+d (1 MB): a terminal there runs on it");
+    expect(stays).toContain("Dure 0.2.1+e (1 MB): its files changed since Dure installed it");
+    expect(stays).toContain("Dure 0.2.0+f (1 MB): your own link leads to it (/home/dure/.local/bin/my-hmux)");
+  });
+
+  it.each([
+    ["can't tell what uses a release", `releases=${JSON.stringify({ error: { message: "Dure cannot tell which releases are in use" } })}`,
+      "Dure cannot tell which releases are in use"],
+    ["answers something else", "releases=hello\n", "the installed releases"],
+    ["takes too long", { kind: "timeout" }, "the installed releases"],
+  ])("refuses when the release there %s", async (_what, releases, said) => {
+    const report = await computer({ releases }).plan();
+    expect(report.refusal.code).toBe("backend_remove_unknown");
+    expect(report.refusal.message).toContain(said);
   });
 
   it("names every agent running there, on any page, and no shell or ended session", async () => {
@@ -518,10 +501,132 @@ describe("the plan for removing a backend", () => {
     await expect(computer({ ssh }).plan()).rejects.toMatchObject({ code: "backend_remove_host_unreadable" });
   });
 
-  it("says a server it can't reach keeps its backend and agents", async () => {
+  it("says only that it changed nothing on a server it can't reach, which may be off", async () => {
     await expect(computer({ ssh: { kind: "nonzero", code: 255 } }).plan()).rejects.toMatchObject({
       code: "backend_remove_ssh_failed",
-      message: expect.stringContaining("Its backend and agents keep running"),
+      message: expect.stringMatching(/^(?!.*running).*nothing there was removed or changed/),
+    });
+  });
+
+  describe("what it says beyond what stops and goes", () => {
+    const agent = (index, overrides) => hmuxSession(index, { provider_id: "claude", health: "healthy", ...overrides });
+    const inFolder = (index, path, overrides) =>
+      agent(index, { ...overrides, workingDirectory: { ...agent(index).workingDirectory, path } });
+    const NAMING = [...CAPABILITIES, "agent_runtime.native_session.resolve.v1", "agent_spawn.list"];
+    const named = (runs, agents = ({ sessionId }) => [{ agentId: `agent-${sessionId}` }]) => ({
+      "sessions.list": { schemaVersion: 1, complete: true, sessions: [agent(1), agent(2)] },
+      "agent_runtime.native_session.resolve.v1": (body) =>
+        ({ schemaVersion: 1, sessionId: body.sessionId, agents: agents(body), complete: true }),
+      "agent_spawn.list": ({ selector }) => ({ schemaVersion: 1, runs: runs(selector), nextCursor: null }),
+    });
+    const names = (report) => report.stops.agents.map(({ name }) => name);
+
+    it("names an agent as its Run does, and none that has no name of its own", async () => {
+      const runs = (agentId) => [{ agentId, name: agentId === "agent-session-1" ? "fix-login" : "claude-7f3", agentNameSupplied: agentId === "agent-session-1" }];
+      const report = await computer({ capabilities: NAMING, answers: named(runs) }).plan();
+      expect(names(report)).toEqual(["fix-login", null]);
+      expect(formatBackendRemovalPlan(report)).toContain("2 agents: fix-login (claude) in /repo/worktree, claude in /repo/worktree");
+    });
+
+    it.each([
+      ["no Run started it", named(() => [])],
+      ["two agents are bound to its session", named((agentId) => [{ agentId, name: "x", agentNameSupplied: true }], () => [{ agentId: "a" }, { agentId: "b" }])],
+      ["its name can't be read", { ...named(() => []), "agent_spawn.list": { refused: "store_failed" } }],
+    ])("says no name when %s, and still plans", async (_why, answers) => {
+      const report = await computer({ capabilities: NAMING, answers }).plan();
+      expect(names(report)).toEqual([null, null]);
+      expect(report.refusal.code).toBe("backend_remove_agents_running");
+    });
+
+    it("asks no backend for names that doesn't keep them", async () => {
+      const { plan, asked } = computer({ answers: named(() => []) });
+      expect(names(await plan())).toEqual([null, null]);
+      expect(asked).not.toContain("agent_spawn.list");
+    });
+
+    it("looks through every worktree of the backend's projects and where agents work, measuring nothing", async () => {
+      const asks = [];
+      const { plan, asked } = computer({
+        answers: {
+          "sessions.list": { schemaVersion: 1, complete: true, sessions: [inFolder(1, "/home/dure/else/it's mine"), agent(2, { health: "exited" })] },
+          "storage.inspect": (body) => {
+            asks.push(body);
+            return { schemaVersion: 1, repositories: [
+              { projects: [{ displayName: "shop" }], storage: {
+                checkouts: [{ path: "/home/dure/work/shop" }], unmeasured: [{ path: "/home/dure/work/shop/.worktrees/a" }] } },
+              { projects: [{ displayName: "old" }, { displayName: "old docs" }], error: { code: "x", message: "y" } },
+            ] };
+          },
+        },
+        worktrees: "uncommitted=/home/dure/work/shop\nunread=/mnt/gone\nread=all\n",
+      });
+      const report = await plan();
+      expect(asks).toEqual([{ schemaVersion: 1, timeLimitMs: 0 }]);
+      const script = asked.find((entry) => entry.startsWith("# dure-backend-remove worktrees"));
+      expect(script).toContain(`\nset -- '/home/dure/work/shop' '/home/dure/work/shop/.worktrees/a' '/home/dure/else/it'\\''s mine'\n`);
+      expect(report.keeps.worktrees).toEqual({
+        uncommitted: ["/home/dure/work/shop"], unread: ["/mnt/gone", "project old, old docs"],
+      });
+      expect(formatBackendRemovalPlan(report)).toContain(
+        "Stays on the server:\n  uncommitted work in ~/work/shop\n" +
+          "  worktrees that couldn't be checked for uncommitted work: /mnt/gone, project old, old docs\n",
+      );
+    });
+
+    it("says that it couldn't look when the listing names no folders", async () => {
+      const repositories = [{ projects: [{ displayName: "shop" }], storage: { checkouts: [{ path: 42 }] } }];
+      const report = await computer({ answers: { "storage.inspect": { schemaVersion: 1, repositories } } }).plan();
+      expect(report.keeps.worktrees).toBeNull();
+      expect(report.refusal).toBeNull();
+    });
+
+    it.each([
+      ["is too old to list them", { capabilities: CAPABILITIES.filter((name) => name !== "storage.time_limit.v1") }],
+      ["is busy with another listing", { answers: { "storage.inspect": { refused: "storage_busy" } } }],
+    ])("says that it couldn't look when the backend %s", async (_why, server) => {
+      expect((await computer(server).plan()).keeps.worktrees).toBeNull();
+    });
+
+    it("names ten worktrees in words, and all of them in the report", async () => {
+      const worktrees = `${Array.from({ length: 12 }, (_, index) => `uncommitted=/srv/w${index}`).join("\n")}\nread=all\n`;
+      const report = await computer({ worktrees }).plan();
+      expect(report.keeps.worktrees.uncommitted).toHaveLength(12);
+      expect(formatBackendRemovalPlan(report)).toContain("/srv/w9 and 2 more, which --json lists");
+    });
+
+    it.each([
+      ["ran out of time", { kind: "timeout" }],
+      ["has no git", "git=absent\nread=all\n"],
+      ["was cut short", "uncommitted=/srv/w\n"],
+    ])("says that it couldn't look when the server %s, and still plans", async (_what, worktrees) => {
+      const report = await computer({ worktrees }).plan();
+      expect(report.keeps.worktrees).toBeNull();
+      expect(report.refusal).toBeNull();
+      expect(formatBackendRemovalPlan(report)).toContain("uncommitted work in your worktrees, if there is any: this couldn't look for it");
+    });
+
+    it.each([
+      ["a release that can't say which releases are in use", { releases: "releases=absent\n" }],
+      ["a phone hub that can't be turned off", { answers: { "phone_hub.status": { schemaVersion: 1, features: ["other.v1"] } } }],
+      ["a phone hub that lists no features", { answers: { "phone_hub.status": { schemaVersion: 1 } } }],
+    ])("asks for an update first with %s", async (_what, server) => {
+      const report = await computer(server).plan();
+      expect(report.refusal.code).toBe("backend_remove_update_first");
+      expect(report.refusal.message).toContain("dure backend update");
+    });
+
+    it("can't say that the phones would hear of it when the hub doesn't answer", async () => {
+      const report = await computer({ answers: { "phone_hub.status": { refused: "store_failed" } } }).plan();
+      expect(report.stops.phones).toBeNull();
+      expect(report.refusal.code).toBe("backend_remove_unknown");
+    });
+
+    it.each([
+      ["~/.local/share/io.hebbian.ade", "/home/dure/.local/share/io.hebbian.ade"],
+      ["/data/dure/io.hebbian.ade", "/data/dure/io.hebbian.ade"],
+    ])("gives the app's folder %s as a field of its own", async (app, dataFolder) => {
+      expect((await computer({ facts: FACTS.replace("read=all", `app=${app}\nread=all`) }).plan()).app).toEqual({ dataFolder });
+      expect((await computer().plan()).app).toBeNull();
     });
   });
 
