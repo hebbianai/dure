@@ -9,6 +9,7 @@ import { SERVICE, SERVICE_FOLDER } from "./backend-boot-service.mjs";
 import { COMMAND_FOLDER, GLOBAL_COMMANDS, hostText, INSTALL_CACHE, INSTALL_ROOT } from "./backend-install-host.mjs";
 import { CHECKPOINT_HOOK_COMMAND, HOOK_PROVIDERS } from "./checkpoint-hook.mjs";
 import { LINGERING_STATE } from "./host-lingering.mjs";
+import { staysWithoutBackend } from "./installed-releases.mjs";
 import { SETTINGS_COPY } from "./kept-settings-copy.mjs";
 import { globalIntegrationPaths } from "./orchestration-integration-target.mjs";
 import { LIFECYCLE_EXTENSION_LOCATIONS } from "./provider-lifecycle-extensions.mjs";
@@ -144,6 +145,56 @@ for account in "$HOME"/.dure/accounts/*; do
 done
 echo read=all
 `;
+
+/** The releases there, as the release in use there lists them: the module that
+ * removes them says what it would keep. One from before it says "absent". */
+export const HOST_RELEASES_SCRIPT = `# dure-backend-remove releases
+release="${INSTALL_ROOT}/current/bin"
+[ -f "$release/lib/installed-releases.mjs" ] || { echo absent; exit 0; }
+"$release/dure" backend releases --json </dev/null 2>/dev/null
+exit 0
+`;
+
+const records = (value) => (Array.isArray(value) ? value.filter((entry) => entry !== null && typeof entry === "object") : []);
+const texts = (value) => (Array.isArray(value) ? value.map((entry) => hostText(String(entry))) : []);
+const sized = ({ id, bytes }) => ({ name: hostText(id), bytes: Number.isSafeInteger(bytes) ? bytes : null });
+
+/**
+ * What goes and what stays of the releases there when the backend is removed:
+ * `{ releases, leftovers, keptReleases, unknownReleases }`. Null for a server
+ * whose release is from before the list, and `{ unread }`, what it said, when
+ * it couldn't say what uses them.
+ */
+export function parseInstalledReleases(stdout) {
+  const text = stdout.toString("utf8").trim();
+  if (text === "absent") return null;
+  let listed;
+  try {
+    listed = JSON.parse(text);
+  } catch {
+    return { unread: "the installed releases" };
+  }
+  if (listed?.kind !== "dure.releases") return { unread: hostText(listed?.error?.message) ?? "the installed releases" };
+  const releases = records(listed.releases).map((release) => {
+    const uses = records(release.uses).map(({ use, by }) => ({ use: hostText(use) ?? "", by: texts(by) }));
+    return { ...sized(release), uses, stays: staysWithoutBackend({ uses, changed: release.changed === true }) };
+  });
+  return {
+    releases: releases
+      .filter(({ stays }) => stays === null)
+      .map(({ name, bytes, uses }) => ({
+        name,
+        bytes,
+        /** How many programs run from it now; one that still does then keeps it. */
+        processes: uses.find(({ use }) => use === "process")?.by.length ?? 0,
+      })),
+    leftovers: records(listed.leftovers).map(sized),
+    keptReleases: releases
+      .filter(({ stays }) => stays !== null)
+      .map(({ name, bytes, stays }) => ({ name, bytes, ...stays })),
+    unknownReleases: texts(listed.unrecognized),
+  };
+}
 
 const KIB = /^\d{1,12}$/;
 const bytesOf = (kib) => (KIB.test(kib ?? "") ? Number(kib) * 1024 : null);

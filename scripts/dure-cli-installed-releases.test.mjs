@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -14,6 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { HOST_RELEASES_SCRIPT, parseInstalledReleases } from "../cli/lib/backend-remove-host.mjs";
 import { releaseCleanupLines } from "../cli/lib/backend-releases-command.mjs";
 import {
   installedReleaseStore,
@@ -571,6 +573,68 @@ describe("removing an installed release", () => {
       expect(() => store(script)).toThrow("this dure is not an installed release");
     }
     expect(() => store(fixture.path(fixture.current, "bin/dure.mjs"), "darwin")).toThrow("only on Linux");
+  });
+});
+
+describe("the releases in the plan for removing the backend", () => {
+  /** An account with one more release for each place that can name one, one
+   * with a changed file, one that only a process uses, one that a terminal runs
+   * on, one that a cleanup left and a folder of the person's. */
+  function everyCase() {
+    const there = account();
+    const { installRoot, path } = there;
+    const named = Object.entries(NAMED_BY).map(([what, [, write]], index) => {
+      const id = writeInstalledRelease(installRoot, `0.1.${index}`);
+      return { what, id, write: () => write({ ...there, old: id }) };
+    });
+    const changed = writeInstalledRelease(installRoot, "0.3.1");
+    writeFileSync(path(changed), "mine");
+    const ended = writeInstalledRelease(installRoot, "0.3.2");
+    const terminal = writeInstalledRelease(installRoot, "0.3.3");
+    const cut = `0.3.4+${"a".repeat(16)}`;
+    mkdirSync(join(installRoot, `.remove.${cut}.${"b".repeat(8)}`));
+    mkdirSync(join(installRoot, "versions", "notes"));
+    return { ...there, named, changed, ended, terminal, cut };
+  }
+  const planned = (store, machineUse) =>
+    parseInstalledReleases(Buffer.from(JSON.stringify({ kind: "dure.releases", ...listInstalledReleases(store, { machineUse }) })));
+  const named = (releases) => releases.map(({ name }) => name).sort();
+
+  it.each(Object.keys(NAMED_BY))("are the ones a removal takes, with one named by %s", (what) => {
+    const there = everyCase();
+    const { home, installRoot, store, current, changed, ended, terminal, cut } = there;
+    there.named.find((release) => release.what === what).write();
+    const sessions = { "0.3.3+c0ffee000000": ["s-1"] };
+    const plan = planned(store, () => ({ processes: { [current]: [41], [ended]: [42] }, sessions }));
+    expect(named(plan.releases)).toContain(ended);
+    expect(named(plan.keptReleases)).toEqual(expect.arrayContaining([changed, terminal]));
+
+    // What goes with the backend, but for `current`, without which nothing
+    // tells what is in use.
+    for (const path of [".claude.json", ".claude", ".codex", ".dure/accounts", ".dure/backend", ".cache", `${installRoot.slice(home.length + 1)}/bin`]) {
+      rmSync(join(home, path), { recursive: true, force: true });
+    }
+    for (const name of readdirSync(join(home, ".dure")).filter((entry) => /^(managed-|\.command-bridges-)/.test(entry))) {
+      rmSync(join(home, ".dure", name), { recursive: true });
+    }
+    rmSync(join(home, ".local", "bin", "hebbian-ide"), { force: true });
+    const report = removeUnusedReleases(store, { machineUse: () => ({ processes: {}, sessions }) });
+
+    expect([...ids(report.removed), current].sort()).toEqual(named(plan.releases));
+    expect([...ids(report.kept.filter(({ id }) => id !== current)), ...report.changed].sort()).toEqual(named(plan.keptReleases));
+    expect(report.unrecognized).toEqual(plan.unknownReleases);
+    expect(named(plan.leftovers)).toEqual([cut]);
+    expect(readdirSync(installRoot).filter((name) => name.startsWith(".remove."))).toEqual([]);
+  });
+
+  it("are asked from the release in use there, and an older one says that it can't tell", () => {
+    const { home, installRoot, current } = account();
+    const ask = () => spawnSync("/bin/sh", ["-s"], { input: HOST_RELEASES_SCRIPT, env: { HOME: home, PATH: process.env.PATH } }).stdout;
+    expect(parseInstalledReleases(ask())).toBeNull();
+    const bin = join(installRoot, "versions", current, "bin");
+    writeFileSync(join(bin, "lib", "installed-releases.mjs"), "");
+    writeFileSync(join(bin, "dure.mjs"), `#!/bin/sh\n[ "$*" = "backend releases --json" ] || exit 1\nprintf '{"kind":"dure.releases","unrecognized":["notes"]}'\ncat\nexit 2\n`);
+    expect(parseInstalledReleases(ask())).toMatchObject({ releases: [], unknownReleases: ["notes"] });
   });
 });
 

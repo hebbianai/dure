@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { HOST_REMOVE_FACTS_SCRIPT, parseRemoveFacts } from "../cli/lib/backend-remove-host.mjs";
+import { HOST_RELEASES_SCRIPT, HOST_REMOVE_FACTS_SCRIPT, parseRemoveFacts } from "../cli/lib/backend-remove-host.mjs";
 import { formatBackendRemovalPlan, planBackendRemoval } from "../cli/lib/backend-remove.mjs";
 import { mutateOrchestrationIntegrations } from "../cli/lib/orchestration-integration.mjs";
 import { hmuxSession } from "./lib/dure-session-test-fixture.mjs";
@@ -299,8 +299,8 @@ const CAPABILITIES = [
 ];
 
 /** A computer whose profiles `build` and `build-2` reach one server, and that
- * server: `facts` as its script answers, `answers` by operation. */
-function computer({ facts = FACTS, answers = {}, ssh = null, generation = GENERATION, pinned = null } = {}) {
+ * server: `facts` and `releases` as its scripts answer, `answers` by operation. */
+function computer({ facts = FACTS, releases = "absent\n", answers = {}, ssh = null, generation = GENERATION, pinned = null } = {}) {
   const root = temporary("dure-remove-computer-");
   const knownHosts = join(root, "known_hosts");
   writeFileSync(knownHosts, "build.example.test ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIpinned\n", { mode: 0o600 });
@@ -325,7 +325,9 @@ function computer({ facts = FACTS, answers = {}, ssh = null, generation = GENERA
   const sshExchange = async (argv, input) => {
     if (ssh) return ssh;
     if (argv.at(-1) === "/bin/sh -s") {
-      expect(input.toString("utf8")).toBe(HOST_REMOVE_FACTS_SCRIPT);
+      const script = input.toString("utf8");
+      if (script === HOST_RELEASES_SCRIPT) return typeof releases === "string" ? success(releases) : releases;
+      expect(script).toBe(HOST_REMOVE_FACTS_SCRIPT);
       return success(facts);
     }
     const request = JSON.parse(input.toString("utf8"));
@@ -411,6 +413,52 @@ describe("the plan for removing a backend", () => {
     const report = await computer(server).plan();
     expect(report.refusal?.code).toBe(code);
     expect(formatBackendRemovalPlan(report)).toContain(`It can't be removed now: ${report.refusal.message}.`);
+  });
+
+  const listing = (more) => JSON.stringify({ kind: "dure.releases", releases: [], unrecognized: [], leftovers: [], ...more });
+  const used = (id, uses, changed = false) =>
+    ({ id, bytes: 2 ** 20, changed, uses: Object.entries(uses).map(([use, by]) => ({ use, by })) });
+
+  it("takes the releases from the one in use there, and names what keeps one", async () => {
+    const report = await computer({
+      releases: listing({
+        releases: [
+          used("0.2.5+a", { current: ["current"], command: ["/home/dure/.local/bin/dure"], process: [41, 42] }),
+          used("0.2.4+b", { provider_settings: ["/home/dure/.claude.json"] }),
+          used("0.2.3+c", { project_settings: ["/home/dure/work/shop/.mcp.json"], process: [43] }),
+          used("0.2.2+d", { session: ["0.2.2+c0ffee000000"] }),
+          used("0.2.1+e", {}, true),
+          used("0.2.0+f", { command: ["/home/dure/.local/bin/dure", "/home/dure/.local/bin/my-hmux"] }),
+        ],
+        unrecognized: ["notes"],
+        leftovers: [{ id: "0.1.9+a", bytes: 3 * 2 ** 20 }],
+      }),
+    }).plan();
+
+    expect(report.removes).toMatchObject({
+      releases: [{ name: "0.2.5+a", bytes: 2 ** 20, processes: 2 }, { name: "0.2.4+b", processes: 0 }],
+      leftovers: [{ name: "0.1.9+a", bytes: 3 * 2 ** 20 }],
+    });
+    expect(report.keeps.releases.map(({ name }) => name)).toEqual(["0.2.3+c", "0.2.2+d", "0.2.1+e", "0.2.0+f"]);
+    expect(report.keeps.unknownReleases).toEqual(["notes"]);
+    const [goes, stays] = formatBackendRemovalPlan(report).split("Stays on the server:");
+    expect(goes).toContain("a release that a program there still runs from by then stays");
+    expect(goes).toContain("what an earlier cleanup left of Dure 0.1.9+a (3 MB)");
+    expect(stays).toContain("Dure 0.2.3+c (1 MB): a project's settings name it (/home/dure/work/shop/.mcp.json)");
+    expect(stays).toContain("Dure 0.2.2+d (1 MB): a terminal there runs on it");
+    expect(stays).toContain("Dure 0.2.1+e (1 MB): its files changed since Dure installed it");
+    expect(stays).toContain("Dure 0.2.0+f (1 MB): your own link leads to it (/home/dure/.local/bin/my-hmux)");
+  });
+
+  it.each([
+    ["can't tell what uses a release", JSON.stringify({ error: { message: "Dure cannot tell which releases are in use" } }),
+      "Dure cannot tell which releases are in use"],
+    ["answers something else", "hello\n", "the installed releases"],
+    ["takes too long", { kind: "timeout" }, "the installed releases"],
+  ])("refuses when the release there %s", async (_what, releases, said) => {
+    const report = await computer({ releases }).plan();
+    expect(report.refusal.code).toBe("backend_remove_unknown");
+    expect(report.refusal.message).toContain(said);
   });
 
   it("names every agent running there, on any page, and no shell or ended session", async () => {
