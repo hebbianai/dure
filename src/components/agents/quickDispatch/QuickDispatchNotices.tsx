@@ -5,9 +5,9 @@ import { DureLoader } from "@/components/ui/dure-loader";
 import { ShortcutKeys } from "@/components/ui/kbd";
 import { WholeWords } from "@/components/ui/whole-words";
 import {
-	newestStart,
-	quickDispatchNotices,
-	SLOW_START_MS,
+	type QuickDispatchStart,
+	quickDispatchFailures,
+	quickDispatchStarts,
 } from "@/lib/agents/quickDispatch/quickDispatchNotice";
 import { useQuickDispatchIntents } from "@/lib/agents/quickDispatch/useQuickDispatchIntents";
 import { t } from "@/lib/i18n";
@@ -15,9 +15,9 @@ import { useShortcutKeys } from "@/lib/settings/catalogShortcuts";
 
 import { useQuickDispatchNoticeContext } from "./useQuickDispatch";
 
-/** The words of a start that is under way, by whether it makes a worktree and
+/** The words of one start under way, by whether it makes a worktree and
  *  whether it goes to another computer. */
-function startingText(worktree: boolean, host: string | null): string {
+function startingText({ worktree }: QuickDispatchStart, host: string | null): string {
 	if (host === null) {
 		return t(worktree ? "agents.quickDispatch.progress.spawning" : "agents.quickDispatch.progress.starting");
 	}
@@ -27,90 +27,106 @@ function startingText(worktree: boolean, host: string | null): string {
 	);
 }
 
-/** The line at the window's top about agents that New agent is starting. It
- *  stands from the request until the agent is there or the start has failed,
- *  in every window and after a reload too, because it only reads the journal.
- *  A failure says its reason and stays until it is closed or New agent, which
- *  has it too, is opened. */
+const CARD = "max-w-96";
+/** Only the close button takes clicks: the line can stand for minutes, and what
+ *  is under it stays usable. */
+const CLOSE_ONLY = "[&_button]:pointer-events-auto";
+
+/** The line at the top of the content about agents that New agent is starting.
+ *  It stands from the request until the agent is there or the start has
+ *  failed, in every window and after a reload too, because it only reads the
+ *  journal. Closed, it stays closed for those starts in this window; the agent
+ *  list goes on saying it (`WorkStarts`). A failure says its reason and stays
+ *  until it is closed or New agent, which has it too, is opened. */
 export function QuickDispatchNotices({ dialogOpen }: { dialogOpen: boolean }) {
-	const intents = useQuickDispatchIntents();
+	const { intents, nowMs } = useQuickDispatchIntents();
 	const { claudeChat, hostName } = useQuickDispatchNoticeContext();
 	const newAgentKeys = useShortcutKeys("quick-dispatch");
 	const [openedAtMs] = useState(() => Date.now());
-	const [nowMs, setNowMs] = useState(openedAtMs);
-	const [hidden, setHidden] = useState<ReadonlySet<string>>(() => new Set());
-	const notices = quickDispatchNotices(intents, { nowMs, openedAtMs, hidden, claudeChat });
+	const [closedStarts, setClosedStarts] = useState<ReadonlySet<string>>(() => new Set());
+	const [closedFailures, setClosedFailures] = useState<ReadonlySet<string>>(() => new Set());
 
-	const startedAtMs = newestStart(intents)?.createdAtMs;
+	const starts = quickDispatchStarts(intents, { nowMs, claudeChat }).filter(
+		({ intentId }) => !closedStarts.has(intentId),
+	);
+	const failures = quickDispatchFailures(intents, openedAtMs).filter(
+		({ intentId }) => !closedFailures.has(intentId),
+	);
+
+	const failedIds = failures.map(({ intentId }) => intentId).join(" ");
 	useEffect(() => {
-		if (startedAtMs === undefined) return;
-		const left = startedAtMs + SLOW_START_MS - Date.now();
-		const timer = setTimeout(() => setNowMs(Date.now()), Math.max(0, left));
-		return () => clearTimeout(timer);
-	}, [startedAtMs]);
+		if (dialogOpen && failedIds) {
+			setClosedFailures((ids) => new Set([...ids, ...failedIds.split(" ")]));
+		}
+	}, [dialogOpen, failedIds]);
 
-	const failedId = notices.find(({ kind }) => kind === "failed")?.intentId;
-	useEffect(() => {
-		if (dialogOpen && failedId !== undefined) setHidden((ids) => new Set(ids).add(failedId));
-	}, [dialogOpen, failedId]);
-
-	if (notices.length === 0) return null;
+	if (starts.length + failures.length === 0) return null;
+	const only = starts.length === 1 ? starts[0] : null;
 	return (
-		<div className="pointer-events-none fixed inset-x-4 top-4 z-[110] flex flex-col items-center gap-2">
-			{notices.map((notice) =>
-				notice.kind === "starting" ? (
-					<Alert
-						key={notice.intentId}
-						surface="toast"
-						tone="neutral"
-						role="status"
-						className="max-w-lg"
-					>
-						<span className="flex items-start gap-2">
-							<DureLoader decorative className="shrink-0 text-muted-foreground" />
-							<span className="min-w-0">
-								<WholeWords text={startingText(notice.worktree, hostName(notice.hostId))} />
-								{notice.mayDownloadClaude && (
-									<span className="block text-muted-foreground">
-										<WholeWords
-											text={t(
-												notice.hostId === null
-													? "agents.quickDispatch.progress.firstClaudeChat"
-													: "agents.quickDispatch.progress.firstClaudeChatThere",
-											)}
-										/>
-									</span>
-								)}
-							</span>
+		<div className="pointer-events-none absolute inset-x-4 top-4 z-[110] flex flex-col items-center gap-2">
+			{failures.map(({ intentId, message, retry }) => (
+				<Alert
+					key={intentId}
+					surface="toast"
+					tone="destructive"
+					role="status"
+					className={`${CARD} pointer-events-auto`}
+					dismiss={{
+						label: t("agents.quickDispatch.dismissFailure"),
+						onClick: () => setClosedFailures((ids) => new Set(ids).add(intentId)),
+					}}
+				>
+					<span>
+						<WholeWords text={message} />
+					</span>
+					{retry && (
+						<span className="flex flex-wrap items-center gap-1.5 text-muted-foreground">
+							{t("agents.quickDispatch.failedRetryHint")}
+							{newAgentKeys.length > 0 && (
+								<span className="flex items-center gap-0.5">
+									<ShortcutKeys keys={[newAgentKeys]} size="sm" />
+								</span>
+							)}
 						</span>
-					</Alert>
-				) : (
-					<Alert
-						key={notice.intentId}
-						surface="toast"
-						tone="destructive"
-						role="status"
-						className="pointer-events-auto max-w-lg"
-						dismiss={{
-							label: t("agents.quickDispatch.dismissFailure"),
-							onClick: () => setHidden((ids) => new Set(ids).add(notice.intentId)),
-						}}
-					>
-						<span>
-							<WholeWords text={notice.message} />
+					)}
+				</Alert>
+			))}
+			{starts.length > 0 && (
+				<Alert
+					surface="toast"
+					tone="neutral"
+					role="status"
+					className={`${CARD} ${CLOSE_ONLY}`}
+					dismiss={{
+						label: t("common.close"),
+						onClick: () =>
+							setClosedStarts((ids) => new Set([...ids, ...starts.map(({ intentId }) => intentId)])),
+					}}
+				>
+					<span className="flex items-start gap-2">
+						<DureLoader decorative className="shrink-0 text-muted-foreground" />
+						<span className="min-w-0">
+							<WholeWords
+								text={
+									only
+										? startingText(only, hostName(only.hostId))
+										: t("agents.quickDispatch.progress.startingMany", { count: starts.length })
+								}
+							/>
+							{only?.mayDownloadClaude && (
+								<span className="block text-muted-foreground">
+									<WholeWords
+										text={t(
+											only.hostId === null
+												? "agents.quickDispatch.progress.firstClaudeChat"
+												: "agents.quickDispatch.progress.firstClaudeChatThere",
+										)}
+									/>
+								</span>
+							)}
 						</span>
-						{notice.retry && (
-							<span className="flex flex-wrap items-center gap-1.5 text-muted-foreground">
-								{t("agents.quickDispatch.failedRetryHint")}
-								{newAgentKeys.length > 0 && (
-									<span className="flex items-center gap-0.5">
-										<ShortcutKeys keys={[newAgentKeys]} size="sm" />
-									</span>
-								)}
-							</span>
-						)}
-					</Alert>
-				),
+					</span>
+				</Alert>
 			)}
 		</div>
 	);

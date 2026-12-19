@@ -503,6 +503,9 @@ export default function App() {
               {mainView === "channels" && <TeamChannelsMainArea />}
               {/* Brief toasts centre on the workspace, not the window. */}
               <BriefToasts className="absolute inset-x-0 bottom-4" />
+              {/* Here for its line about starting agents, which stands over
+                  the content and never over the sidebar. */}
+              <LazyQuickDispatchOverlay />
             </main>
           </div>
         </div>
@@ -511,7 +514,6 @@ export default function App() {
       <TeamFlowsDialogsHost />
       <SshRegistrationDialog />
       <LazyNativeSearchDialog />
-      <LazyQuickDispatchOverlay />
       <LazyFeedbackDialog />
       <Toaster brief={false} />
       {/* dev 게이트를 두지 않는다 — 내 앱을 열어 짚는 경로(B단계)는 프로덕션

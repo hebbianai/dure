@@ -2,6 +2,7 @@ export const work: Record<string, string> = {
 	"work.title": "작업",
 	"work.list.empty": "아직 에이전트가 없습니다. 어느 프로젝트에서든 시작한 에이전트가 여기에 나타납니다.",
 	"work.list.starting": "에이전트를 시작하는 중입니다. 준비되면 여기에 나타납니다.",
+	"work.list.startingOn": "{host}에서 에이전트를 시작하는 중입니다. 준비되면 여기에 나타납니다.",
 	"work.list.noProject": "프로젝트 없음",
 	"work.list.resultsToday": "오늘 결과 있음",
 	"work.list.idle": "유휴",

@@ -27,6 +27,16 @@ describe("what a person reads about a start that failed", () => {
 		expect(quickDispatchFailureMessage(refused(undefined), null)).toMatch(/^The agent could not start/);
 	});
 
+	it("names the computer that gave no answer", () => {
+		for (const code of ["agent_run_outcome_unknown", "backend_transport_timeout"]) {
+			const lost = Object.assign(new Error("The Dure backend Run request failed."), { code });
+			expect(quickDispatchFailureMessage(lost, "build-box")).toBe(
+				t("agents.quickDispatch.unreachable", { host: "build-box" }),
+			);
+			expect(quickDispatchFailureMessage(lost, null)).toBe(t("agents.quickDispatch.unreachableHere"));
+		}
+	});
+
 	it("is the failure's own message otherwise", () => {
 		expect(quickDispatchFailureMessage(refused(ROOM, "claude_conversation_host_attach_failed"), null)).toMatch(
 			/^The agent could not start/,

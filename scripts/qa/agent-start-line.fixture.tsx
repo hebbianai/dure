@@ -3,9 +3,10 @@
 // `pnpm ui:capture`. `?scene=` picks what the app's journal of starts holds:
 // `starting` (the default) has one just begun; `worktree` one that makes a
 // worktree; `first-chat` a Claude Chat after ten seconds; `server` the same on
-// an SSH Host with a long name; `room` one refused for want of room; `late`
-// one that failed after minutes, beside the next start. `?lang=ko` reads it in
-// Korean.
+// an SSH Host with a long name; `several` three at once; `list` one while other
+// agents are in the list, its line closed; `room` one refused for want of room;
+// `late` one that failed after minutes, beside the next start. `?lang=ko` reads
+// it in Korean.
 import { createRoot } from "react-dom/client";
 import { QuickDispatchNotices } from "@/components/agents/quickDispatch/QuickDispatchNotices";
 import { WorkList } from "@/components/work/WorkList";
@@ -17,6 +18,7 @@ import {
 } from "@/lib/agents/quickDispatch/quickDispatchIntent";
 import { ensureLangLoaded, type Lang, setLang } from "@/lib/i18n";
 import { useStore } from "@/store";
+import type { Agent } from "@/types";
 import "@/index.css";
 
 const query = new URLSearchParams(location.search);
@@ -64,33 +66,53 @@ const SCENES: Record<string, () => Promise<unknown>> = {
 	worktree: () => beginQuickDispatchIntent(request({ useWorktree: true })),
 	"first-chat": () => ago(1, () => beginQuickDispatchIntent(request())),
 	server: () => ago(1, () => beginQuickDispatchIntent(request(onServer))),
+	several: async () => {
+		await beginQuickDispatchIntent(request());
+		await ago(1, () => beginQuickDispatchIntent(request(onServer)));
+		await beginQuickDispatchIntent(request({ providerId: "codex" }));
+	},
+	list: () => ago(1, () => beginQuickDispatchIntent(request(onServer))),
 	room: () => {
 		const code = "claude_conversation_runtime_no_room";
 		const detail = "Claude's chat runtime needs 308 MB in this host's home, and 205 MB is free.";
 		return fail(onServer, Object.assign(new Error(code), { details: { errorCode: code, detail } }), code);
 	},
 	late: async () => {
-		const message = lang === "ko" ? "백엔드에 연결할 수 없습니다." : "The backend on that computer can't be reached.";
-		await fail(onServer, new Error(message), "agent_run_transport_failed");
+		const code = "agent_run_outcome_unknown";
+		await fail(onServer, Object.assign(new Error(code), { code }), code);
 		await beginQuickDispatchIntent(request());
 	},
 };
 
 await ensureLangLoaded(lang);
 setLang(lang);
+document.documentElement.lang = lang;
 localStorage.removeItem("dure:quick-dispatch-intents:v1");
 useStore.setState({
 	sshHosts: [{ id: "h1", name: HOST, host: "10.0.0.1", port: 22, user: "dev", auth: "auto" }],
+	...(scene === "list"
+		? {
+				projects: [{ id: "app", name: "app", path: "/app", kind: "local", isRepo: true }],
+				agents: ["fix-the-sidebar", "update-the-docs"].map((name) => ({
+					id: name,
+					name,
+					provider: "claude",
+					projectId: "app",
+					sessionId: `s-${name}`,
+				})) as Agent[],
+			}
+		: {}),
 });
 await SCENES[scene]?.();
 
 const container = document.getElementById("root");
 if (container) {
 	createRoot(container).render(
-		<div className="relative flex h-screen text-foreground">
+		<div className="flex h-screen text-foreground">
 			<WorkList className="w-64 shrink-0 bg-sidebar" />
-			<div className="min-w-0 flex-1 bg-background" />
-			<QuickDispatchNotices dialogOpen={false} />
+			<main className="relative min-w-0 flex-1 bg-background">
+				{scene !== "list" && <QuickDispatchNotices dialogOpen={false} />}
+			</main>
 		</div>,
 	);
 }

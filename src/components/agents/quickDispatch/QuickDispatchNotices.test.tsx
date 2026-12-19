@@ -8,7 +8,6 @@ import {
 	failQuickDispatchIntent,
 	type NewQuickDispatchIntent,
 } from "@/lib/agents/quickDispatch/quickDispatchIntent";
-import { SLOW_START_MS } from "@/lib/agents/quickDispatch/quickDispatchNotice";
 import { t } from "@/lib/i18n";
 import { useStore } from "@/store";
 
@@ -28,6 +27,7 @@ const request = (over: Partial<NewQuickDispatchIntent> = {}): NewQuickDispatchIn
 	...over,
 });
 const remoteTarget = { hostId: "h1", path: "/srv/app", host: "10.0.0.1", port: 22, user: "dev", registrationGeneration: null, sshConfigAlias: null };
+const SLOW_START_MS = 10_000;
 const line = () => screen.queryAllByRole("status").map((node) => node.textContent);
 
 beforeEach(() => {
@@ -76,6 +76,30 @@ describe("QuickDispatchNotices", () => {
 		expect(line()).toEqual([started]);
 		act(() => vi.advanceTimersByTime(200));
 		expect(line()).toEqual([`${started}${t("agents.quickDispatch.progress.firstClaudeChatThere")}`]);
+	});
+
+	it("is one line for several starts", async () => {
+		render(<QuickDispatchNotices dialogOpen={false} />);
+		for (const projectId of ["p1", "p2", "p3"]) await act(() => beginQuickDispatchIntent(request({ projectId })));
+
+		expect(line()).toEqual([t("agents.quickDispatch.progress.startingMany", { count: 3 })]);
+	});
+
+	it("stays closed for a start that was closed, but not for the next one or for its failure", async () => {
+		render(<QuickDispatchNotices dialogOpen={false} />);
+		const first = await act(() => beginQuickDispatchIntent(request()));
+		fireEvent.click(screen.getByRole("button", { name: t("common.close") }));
+		expect(line()).toEqual([]);
+
+		const second = await act(() => beginQuickDispatchIntent(request()));
+		expect(line()).toEqual([t("agents.quickDispatch.progress.starting")]);
+		await act(() => completeQuickDispatchIntent(second.intentId));
+		expect(line()).toEqual([]);
+
+		await act(() =>
+			failQuickDispatchIntent(first.intentId, { code: "agent_spawn_failed", message: "It is gone.", atMs: Date.now() }),
+		);
+		expect(line()[0]).toContain("It is gone.");
 	});
 
 	it("says why a start failed until it is closed or New agent has it", async () => {

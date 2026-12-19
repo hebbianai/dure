@@ -2,6 +2,7 @@ export const work: Record<string, string> = {
 	"work.title": "工作",
 	"work.list.empty": "还没有智能体。在任何项目中启动的智能体都会显示在这里。",
 	"work.list.starting": "正在启动代理。准备就绪后会显示在这里。",
+	"work.list.startingOn": "正在 {host} 上启动代理。准备就绪后会显示在这里。",
 	"work.list.noProject": "无项目",
 	"work.list.resultsToday": "今天有结果",
 	"work.list.idle": "空闲",

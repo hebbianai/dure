@@ -15,6 +15,11 @@ import {
 	installAgentRestWatch,
 	useAgentRests,
 } from "@/lib/agents/agentRestWatch";
+import {
+	beginQuickDispatchIntent,
+	completeQuickDispatchIntent,
+	pinQuickDispatchIntentResolution,
+} from "@/lib/agents/quickDispatch/quickDispatchIntent";
 import { publishConversationMetadata } from "@/lib/agents/chat/conversationPresentationState";
 import { shellNodeKey } from "@/lib/agents/relations/shellRelationNodes";
 import { t } from "@/lib/i18n";
@@ -209,6 +214,34 @@ describe("Work list", () => {
 		first.unmount();
 		render(<WorkPane />);
 		expect(viewport().scrollTop).toBe(120);
+	});
+
+	it("says at its top which agents are starting, each until it has its row", async () => {
+		localStorage.clear();
+		const request = { promptText: "Say hello", attachmentPaths: [], projectId: "p-app", providerId: "codex" as const, accountId: null, model: null, effort: null, typedName: null };
+		const remoteTarget = { hostId: "h1", path: "/srv", host: "10.0.0.1", port: 22, user: "dev", registrationGeneration: null, sshConfigAlias: null };
+		useStore.setState({ sshHosts: [{ id: "h1", name: "build-box", host: "10.0.0.1", port: 22, user: "dev", auth: "auto" }] });
+		render(<WorkPane />);
+		const says = (text: string) => document.body.textContent?.includes(text) ?? false;
+		const here = t("work.list.starting");
+		const there = t("work.list.startingOn", { host: "build-box" });
+
+		const [local, remote] = await act(async () => [
+			await beginQuickDispatchIntent(request),
+			await beginQuickDispatchIntent({ ...request, remoteTarget }),
+		]);
+		expect([says(here), says(there)]).toEqual([true, true]);
+		// With other agents in the list too, whose rows stay.
+		expect(screen.getByRole("region", { name: "app" })).toBeTruthy();
+
+		const resolution = { resolvedName: "solo-run", resolvedBaseSha: null, resolvedSetupCommand: null };
+		await act(() => pinQuickDispatchIntentResolution(local.intentId, resolution));
+		const row = useStore.getState().agents[0];
+		act(() => useStore.setState({ agents: [...useStore.getState().agents, { ...row, id: "new", name: "solo-run", projectId: "p-app" }] }));
+		expect([says(here), says(there)]).toEqual([false, true]);
+
+		await act(() => completeQuickDispatchIntent(remote.intentId));
+		expect(says(there)).toBe(false);
 	});
 
 	it("lists each project's top level, each lead open to what it manages while that works, and what needs a person at any depth with its path", () => {

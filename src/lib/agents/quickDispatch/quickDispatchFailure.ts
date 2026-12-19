@@ -25,11 +25,31 @@ export function quickDispatchFailureCode(cause: unknown): string {
 	return "quick_dispatch_failed";
 }
 
+/** The codes of a backend that gave no answer, after every try. A start that is
+ *  tried again goes on with the one the backend may have begun. */
+const NO_ANSWER = new Set([
+	"agent_run_outcome_unknown",
+	"agent_run_transport_failed",
+	"backend_transport_eof",
+	"backend_transport_queue_timeout",
+	"backend_transport_ssh_failed",
+	"backend_transport_ssh_route_failed",
+	"backend_transport_ssh_unavailable",
+	"backend_transport_timeout",
+	"backend_transport_unavailable",
+]);
+
 /** What a person reads about a start that failed on `hostName` (null for this
  *  computer). A home without room is said so in numbers and nothing else. */
 export function quickDispatchFailureMessage(cause: unknown, hostName: string | null): string {
 	const message = cause instanceof Error ? cause.message : String(cause);
-	if (!isRuntimeRoomRefusal(quickDispatchFailureCode(cause))) return message;
+	const code = quickDispatchFailureCode(cause);
+	if (NO_ANSWER.has(code)) {
+		return hostName === null
+			? t("agents.quickDispatch.unreachableHere")
+			: t("agents.quickDispatch.unreachable", { host: hostName });
+	}
+	if (!isRuntimeRoomRefusal(code)) return message;
 	const detail = (cause as { details?: { detail?: unknown } }).details?.detail;
 	if (typeof detail !== "string") return message;
 	const [, needed, free] = ROOM_NUMBERS.exec(detail) ?? [];
