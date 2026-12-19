@@ -101,7 +101,11 @@ fn register(agent: &str) -> Command {
 
 /// Registers an agent of this backend and seats it in `conversation`, as
 /// the person: its principal there.
-pub(super) async fn add(state: &ServiceState, agent: &str, conversation: &ResourceId) -> PrincipalId {
+pub(super) async fn add(
+    state: &ServiceState,
+    agent: &str,
+    conversation: &ResourceId,
+) -> PrincipalId {
     let registered = command(state, None, &register(agent)).await.unwrap();
     let principal: PrincipalId =
         serde_json::from_value(registered["reply"]["principal"].clone()).unwrap();
