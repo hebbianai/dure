@@ -188,26 +188,21 @@ pub(crate) fn synchronize(
     challenges: &PushChallenges,
     now: u64,
 ) -> Vec<HubPushOutcome> {
-    register_all(hubs, alerts, challenges, now, CHALLENGE_WAIT, dial)
+    register_all(
+        hubs,
+        alerts,
+        challenges,
+        now,
+        CHALLENGE_WAIT,
+        hub_client::dial,
+    )
 }
 
 /// Asks one computer to stop sending this phone alerts, as Off asks every
 /// computer: the computer about to be forgotten.
 #[cfg(target_os = "ios")]
 pub(crate) fn stop_alerts(entry: &HubEntry) -> Result<(), String> {
-    stop_with(entry, || dial(entry)).map_err(|failure| failure.detail)
-}
-
-/// A fresh pinned TLS connection to the computer, through its relay.
-#[cfg(target_os = "ios")]
-pub(crate) fn dial(
-    entry: &HubEntry,
-) -> Result<rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream>, HubClientError> {
-    let relay = entry
-        .relay_endpoint
-        .as_deref()
-        .zip(entry.server_id.as_deref());
-    hub_client::dial_tls(&entry.endpoint, relay, &entry.fingerprint)
+    stop_with(entry, || hub_client::dial(entry)).map_err(|failure| failure.detail)
 }
 
 /// What `work` returns if it finishes within `budget`. Work that takes

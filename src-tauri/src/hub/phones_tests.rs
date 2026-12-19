@@ -747,9 +747,10 @@ async fn a_phone_the_agents_own_host_told_is_left_out() {
     assert_eq!(sent["toldByHost"], json!(["phone-2"]));
 }
 
-/// A phone's list of the Hosts it holds may be out of date. Being on it leaves
-/// nobody out, only the Host saying that it told that phone: not a Host the
-/// phone has left, nor one that does not answer in time, or cannot.
+/// A phone's list of the Hosts it holds may be out of date, and names those it
+/// takes no alerts from too. Being on it leaves nobody out, only the Host saying
+/// that it told that phone: not a Host that told it nothing, nor one that does
+/// not answer in time, or cannot.
 #[tokio::test]
 async fn a_stale_list_costs_a_duplicate_never_a_missed_alert() {
     let left = ScriptedBackend::default().then(

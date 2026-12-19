@@ -146,7 +146,7 @@ pub struct PairedDevice {
     /// Host's own hub (#2247): that computer removes it here with its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub known_as: Option<KnownAs>,
-    /// The Hosts this phone takes alerts from by itself, so a computer asks
+    /// The Hosts this phone is paired with by itself, so a computer asks
     /// each before it alerts the phone too (#2247).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held_hosts: Vec<HeldHost>,
@@ -373,8 +373,8 @@ impl DeviceRegistry {
         })
     }
 
-    /// The phone `pairing_token` names takes alerts by itself from `hosts`,
-    /// and from no other Host. One of another shape is left out
+    /// The phone `pairing_token` names is paired by itself with `hosts`, and
+    /// with no other Host. One of another shape is left out
     /// ([`HeldHost::is_well_formed`]). Rechecked under the writer lock, as a
     /// subscription is ([`Self::set_push`]).
     pub fn hold_hosts(

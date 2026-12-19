@@ -1,15 +1,20 @@
 //! Tells each computer which full Hosts this phone reaches by itself (#2247):
-//! it is paired with the hub each of them runs, and takes its alerts there.
-//! The computer lists the agents on those Hosts too, and leaves out an alert
-//! the Host says this phone already has (`dure_hub_protocol::held_hosts`).
+//! it is paired with the hub each of them runs. The computer lists the agents on
+//! those Hosts too. By the list it knows which phone a Host has, and it leaves
+//! out an alert the Host says this phone already has
+//! (`dure_hub_protocol::held_hosts`).
+//!
+//! # What it names
+//!
+//! Every Host this phone is paired with, until it forgets it: whether or not it
+//! takes alerts there, and whether or not the Host answers now. But only as a box
+//! the computer named itself. So no computer hears of a Host it doesn't reach.
 //!
 //! # When it is sent
 //!
-//! With every push sync, after the registrations ([`tell_all`]): as the app
-//! comes to the front, and once the phone paired with or forgot a hub. The
-//! list is whole each time. It names a Host from the sync that registered this
-//! phone's alerts there until the phone forgets it or stops its alerts. A sync
-//! that only could not reach the Host takes it off no list.
+//! With every push sync, after the registrations, on a system without alerts too
+//! ([`tell_all`]): as the app comes to the front, and once the phone paired with
+//! or forgot a hub. The list is whole each time.
 //!
 //! A computer that may have a list naming a Host ([`HubEntry::told_hosts`])
 //! gets the empty one too, until it says it has it. Any other is not asked for
@@ -31,14 +36,12 @@ use std::io::{Read, Write};
 use std::path::Path;
 
 /// Tells every computer in the list at `store` that takes it which of its
-/// boxes this phone holds. `alerts` is whether the sync that ended with
-/// `outcomes` registered alerts, not stopped them. `guard` refuses to write
-/// once the device was reset, and `dial` opens one fresh connection to a
-/// computer.
+/// boxes this phone holds. `outcomes` is how each hub met the push sync before
+/// this, where there was one. `guard` refuses to write once the device was
+/// reset, and `dial` opens one fresh connection to a computer.
 pub(crate) fn tell_all<S: Read + Write, G, E>(
     store: &Path,
     guard: impl Fn() -> Result<G, E>,
-    alerts: bool,
     outcomes: &[HubPushOutcome],
     mut dial: impl FnMut(&HubEntry) -> Result<S, HubClientError>,
 ) {
@@ -46,25 +49,17 @@ pub(crate) fn tell_all<S: Read + Write, G, E>(
     let Ok(document) = hub_store::load(store) else {
         return;
     };
-    let reached = |hub: &HubEntry| {
-        let outcome = outcomes.iter().find(|outcome| outcome.id == hub.id)?;
-        match (&outcome.error, outcome.code) {
-            (None, _) => Some(Reached::Yes),
-            (_, Some(SyncCode::ComputerUnreachable)) => Some(Reached::Away),
-            _ => None,
-        }
+    let away = |computer: &HubEntry| {
+        let mut outcomes = outcomes.iter();
+        outcomes.any(|outcome| {
+            outcome.id == computer.id && outcome.code == Some(SyncCode::ComputerUnreachable)
+        })
     };
-    let hosts: Vec<(&HubEntry, Reached)> = document
-        .hubs
-        .iter()
-        .filter(|hub| alerts && hub.account.is_some())
-        .filter_map(|hub| Some((hub, reached(hub)?)))
-        .collect();
     for computer in document.hubs.iter().filter(|hub| hub.held_hosts) {
-        let held = held_on(computer, &hosts);
+        let held = held_on(computer, &document.hubs);
         let news = !held.is_empty() || !computer.told_hosts.is_empty();
         // One the sync just failed to reach would only be waited for again.
-        if !news || reached(computer) == Some(Reached::Away) {
+        if !news || away(computer) {
             continue;
         }
         let keep = || {
@@ -88,28 +83,19 @@ pub(crate) fn tell_all<S: Read + Write, G, E>(
     }
 }
 
-/// How a hub met the last push sync, when it did not refuse it.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Reached {
-    Yes,
-    Away,
-}
-
-/// The boxes of `computer` on the account of one of `hosts`, and who this phone
-/// is there. A Host that was away is named only where it was before.
-fn held_on(computer: &HubEntry, hosts: &[(&HubEntry, Reached)]) -> Vec<HeldHost> {
+/// The boxes of `computer` on the account of one of `hubs` that is a Host's own,
+/// and who this phone is there.
+fn held_on(computer: &HubEntry, hubs: &[HubEntry]) -> Vec<HeldHost> {
     computer
         .boxes
         .iter()
         .filter_map(|on| {
-            hosts.iter().find_map(|(hub, reached)| {
-                let named = HeldHost {
+            hubs.iter().find_map(|hub| {
+                let holds = hub.account.as_ref()?.is_account_of(&on.account);
+                holds.then_some(HeldHost {
                     box_id: on.box_id.clone(),
                     device_id: hub.device_id.clone()?,
-                };
-                let holds = hub.account.as_ref()?.is_account_of(&on.account)
-                    && (*reached == Reached::Yes || computer.told_hosts.contains(&named));
-                holds.then_some(named)
+                })
             })
         })
         .collect()
@@ -251,15 +237,10 @@ mod tests {
             hub_store::save(&self.store(), &document).unwrap();
         }
         /// The lists one sync sends, to computers that answer with `replies`.
-        fn sync(
-            &self,
-            alerts: bool,
-            outcomes: &[HubPushOutcome],
-            replies: Vec<Vec<u8>>,
-        ) -> Vec<Vec<HeldHost>> {
+        fn sync(&self, outcomes: &[HubPushOutcome], replies: Vec<Vec<u8>>) -> Vec<Vec<HeldHost>> {
             let mut desk = Desk::answering(replies);
             let guard = || Ok::<_, ()>(());
-            tell_all(&self.store(), guard, alerts, outcomes, |_| desk.dial());
+            tell_all(&self.store(), guard, outcomes, |_| desk.dial());
             let sent = desk.requests().into_iter().map(|request| match request {
                 HubRequest::HeldHostsV1 { hosts } => hosts,
                 other => panic!("{other:?}"),
@@ -284,52 +265,46 @@ mod tests {
         ];
         let phone = Phone::with(&[laptop(&boxes), host()]);
         let held = named(&[("ssh:build", "device-host"), ("ssh:alias", "device-host")]);
-        let sent = phone.sync(true, &both(), vec![answer(true)]);
+        let sent = phone.sync(&both(), vec![answer(true)]);
         assert_eq!((sent, phone.told()), (vec![held.clone()], held));
     }
 
-    /// The Host is named once its own hub alerts this phone, as who this phone
-    /// is there.
+    /// Whatever became of this phone's alerts at the Host: registered, refused,
+    /// out of reach, turned off, or a system that has none. The phone is paired
+    /// with it all the same, and the Host itself says which alerts it sent.
     #[test]
-    fn a_host_that_does_not_alert_this_phone_is_not_named() {
+    fn a_host_is_named_whether_or_not_it_alerts_this_phone() {
+        let with = |of_host| [registered(LAPTOP), of_host];
+        for outcomes in [
+            &both()[..],
+            &with(failed(HOST, SyncCode::SetupPending)),
+            &with(failed(HOST, SyncCode::ComputerUnreachable)),
+            &[registered(LAPTOP)],
+            &[],
+        ] {
+            let phone = Phone::with(&[on_host(), host()]);
+            let sent = phone.sync(outcomes, vec![answer(true)]);
+            assert_eq!((sent, phone.told()), (vec![build()], build()));
+        }
+    }
+
+    /// The computer matches the Host by who this phone is there, which the Host
+    /// said on a first connection. A hub that is a computer's is no Host.
+    #[test]
+    fn a_host_that_did_not_say_who_this_phone_is_there_is_not_named() {
         let unknown = HubEntry {
             device_id: None,
             ..host()
         };
-        let with = |of_host| [registered(LAPTOP), of_host];
-        for (host, outcomes, alerts) in [
-            (
-                host(),
-                &with(failed(HOST, SyncCode::SetupPending))[..],
-                true,
-            ),
-            (
-                host(),
-                &with(failed(HOST, SyncCode::ComputerUnreachable)),
-                true,
-            ),
-            (host(), &[registered(LAPTOP)], true),
-            (host(), &both(), false),
-            (unknown, &both(), true),
-        ] {
-            let phone = Phone::with(&[on_host(), host]);
-            let sent = phone.sync(alerts, outcomes, vec![answer(true)]);
+        let computer = HubEntry {
+            account: None,
+            ..host()
+        };
+        for other in [unknown, computer] {
+            let phone = Phone::with(&[on_host(), other]);
+            let sent = phone.sync(&both(), vec![answer(true)]);
             assert_eq!((sent, phone.told()), (vec![], vec![]));
         }
-    }
-
-    /// A Host the sync could not reach still has this phone's registration, so
-    /// the computer keeps it. One that refused it has not.
-    #[test]
-    fn a_host_that_is_only_away_stays_named() {
-        let phone = Phone::with(&[on_host(), host()]);
-        let synced = |of_host| phone.sync(true, &[registered(LAPTOP), of_host], vec![answer(true)]);
-        assert_eq!(synced(registered(HOST)), [build()]);
-        let away = failed(HOST, SyncCode::ComputerUnreachable);
-        assert_eq!(synced(away), [build()]);
-        assert_eq!(phone.told(), build());
-        assert_eq!(synced(failed(HOST, SyncCode::SetupPending)), [vec![]]);
-        assert_eq!(phone.told(), []);
     }
 
     /// A computer that predates the list or went back to such a build, or that
@@ -348,7 +323,7 @@ mod tests {
         let elsewhere = laptop(&[("ssh:gate", account("dev", &['C']))]);
         for computer in [before, went_back, laptop(&[]), elsewhere] {
             let phone = Phone::with(&[computer, host()]);
-            let sent = phone.sync(true, &both(), vec![answer(true)]);
+            let sent = phone.sync(&both(), vec![answer(true)]);
             assert_eq!(sent, Vec::<Vec<HeldHost>>::new());
         }
     }
@@ -358,10 +333,11 @@ mod tests {
     #[test]
     fn the_last_host_left_is_told_until_the_computer_has_it() {
         let phone = Phone::with(&[on_host(), host()]);
-        assert_eq!(phone.sync(true, &both(), vec![answer(true)]), [build()]);
+        assert_eq!(phone.sync(&both(), vec![answer(true)]), [build()]);
 
         phone.edit(|hubs| hubs.retain(|hub| hub.id != HOST));
-        let left = |replies| phone.sync(true, &[registered(LAPTOP)], replies);
+        // On a system without alerts.
+        let left = |replies| phone.sync(&[], replies);
         for lost in [answer(false), ack()] {
             assert_eq!(left(vec![lost]), [vec![]]);
             assert_eq!(phone.told(), build());
@@ -370,28 +346,19 @@ mod tests {
         assert_eq!(left(vec![answer(true)]), Vec::<Vec<HeldHost>>::new());
     }
 
-    /// With alerts off no Host sends this phone any, so it holds none.
-    #[test]
-    fn alerts_off_takes_the_hosts_back() {
-        let phone = Phone::with(&[on_host(), host()]);
-        assert_eq!(phone.sync(true, &both(), vec![answer(true)]), [build()]);
-        assert_eq!(phone.sync(false, &both(), vec![answer(true)]), [vec![]]);
-        assert_eq!(phone.told(), []);
-    }
-
     /// The computer may have kept a list whose answer was lost: it counts as
     /// told. What this phone could not note would never be taken back, so it is
     /// not sent.
     #[test]
     fn a_list_is_noted_before_it_is_sent_or_not_sent() {
         let phone = Phone::with(&[on_host(), host()]);
-        assert_eq!(phone.sync(true, &both(), vec![ack()]), [build()]);
+        assert_eq!(phone.sync(&both(), vec![ack()]), [build()]);
         assert_eq!(phone.told(), build());
 
         let reset = Phone::with(&[on_host(), host()]);
         let mut dialed = 0;
         let guard = || Err::<(), _>("reset");
-        tell_all(&reset.store(), guard, true, &both(), |_| {
+        tell_all(&reset.store(), guard, &both(), |_| {
             dialed += 1;
             Desk::default().dial()
         });
@@ -410,12 +377,12 @@ mod tests {
         let hubs = [desktop, on_host(), host()];
 
         let silent = with(registered("SHA256:desktop"));
-        let sent = Phone::with(&hubs).sync(true, &silent, vec![ack(), answer(true)]);
+        let sent = Phone::with(&hubs).sync(&silent, vec![ack(), answer(true)]);
         assert_eq!(sent, [build(), build()]);
 
         let away = with(failed("SHA256:desktop", SyncCode::ComputerUnreachable));
         let phone = Phone::with(&hubs);
-        let sent = phone.sync(true, &away, vec![answer(true), answer(true)]);
+        let sent = phone.sync(&away, vec![answer(true), answer(true)]);
         assert_eq!((sent, phone.told()), (vec![build()], build()));
     }
 }

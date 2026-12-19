@@ -1,17 +1,19 @@
 //! The Hosts a phone reaches by itself (#2247): it is paired with the phone
-//! hub each of them runs, and takes its alerts there.
+//! hub each of them runs, and may take its alerts there.
 //!
 //! A computer alerts the phone for the agents it lists on those Hosts too, so
 //! each alert would come twice. The phone tells the computer which of its
 //! boxes it holds, and the computer then leaves out an alert that the Host
-//! says this phone already has from it.
+//! says this phone already has from it. By the same list the computer knows
+//! which of a Host's phones this one is.
 //!
 //! # It only ever leaves out a second copy
 //!
 //! The list is the phone's word about itself, and it silences nothing alone:
 //! the computer still asks the Host about each alert, and sends its own when
 //! the Host did not send one, or does not say in time. So a list that is out
-//! of date costs a duplicate, never an alert.
+//! of date costs a duplicate, never an alert. Nor does a Host the phone takes no
+//! alerts from: it says that it sent none.
 
 use crate::frame::{self, FrameError, MAX_HELLO_BYTES};
 use serde::{Deserialize, Serialize};
