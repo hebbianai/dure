@@ -358,8 +358,9 @@ the tracking issue still shows that item as in progress.
   `hmux_input_draft_pending` and kept nowhere: retry it later as above, or
   send it with `--track` so it is delivered once the text is gone. Ask the
   user to send or clear that text in its terminal; Dure and you never do it
-  for them. Where `heldPrompts` has `openedByEnter: true`, no text is unsent:
-  ask the user to close what is open in the worker's terminal.
+  for them. Where `heldPrompts` has `openedByEnter: true`, no text is unsent
+  (the child Message's outcome is `dialog_open`): ask the user to close what is
+  open in the worker's terminal.
 - **Worker's turn failed** (`attention: error`, such as the provider's API
   being unreachable, a rate limit or a server error). The provider does not
   retry that turn. Read the screen; once the cause has passed, send one

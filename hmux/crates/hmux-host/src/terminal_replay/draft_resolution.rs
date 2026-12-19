@@ -46,9 +46,13 @@ impl TerminalReplay {
     /// key. It shows
     /// something to recognize, Send would submit it (it does not end in a
     /// backslash, which some line editors take as a newline), and Clear
-    /// stays a bounded write. Otherwise Dure offers only Open: the person
+    /// stays a bounded write. What their Enter may have opened would take
+    /// those keys itself. Otherwise Dure offers only Open: the person
     /// sends or clears it in the terminal.
     fn resolvable_draft(&self) -> Option<&DraftText> {
+        if self.person_enter_holds_keys() {
+            return None;
+        }
         let text = match &self.unsubmitted_controller_draft {
             ControllerDraft::Counted(text) if !self.draft_unfollowed_key => text,
             ControllerDraft::Uncounted { .. } => self.line_view.reading()?,

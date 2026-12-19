@@ -788,7 +788,9 @@ fn enough_messages_behind_what_an_enter_opened_wait_on_the_person_at_once() {
     // Whoever presses a key there is there: what the choice opens next holds
     // the messages anew.
     presses_enter(&mut replay);
+    ticks_from(&mut replay, start + LONG, Duration::ZERO);
     assert_eq!(published(&replay), NOTHING_HELD);
+    assert!(holds(&replay));
 }
 
 #[test]
@@ -879,13 +881,81 @@ fn unsent_text_is_named_before_what_an_enter_opened() {
         published(&replay),
         (Some((1, false)), Some(AgentInputReason::HeldPrompts))
     );
+    assert_eq!(
+        offered_draft(&replay),
+        None,
+        "the panel would take the keys that send or clear it"
+    );
     replay
         .record_controller_draft_edit(ControllerDraftEdit::Erased(4), ProgramStatusRead::Settled)
         .unwrap();
-    ticks_from(&mut replay, due, Duration::ZERO);
+    assert_eq!(published(&replay), NOTHING_HELD, "another hold");
+    message_arrives(&mut replay, b"message 1", due);
+    ticks_from(&mut replay, due + ENTER_OPENED_SOMETHING, Duration::ZERO);
     assert_eq!(
         published(&replay),
-        (Some((1, true)), Some(AgentInputReason::TerminalDialog)),
-        "the panel still holds them"
+        (Some((1, true)), None),
+        "the panel still holds it"
+    );
+}
+
+/// The text a person may send or clear from outside the terminal.
+fn offered_draft(replay: &TerminalReplay) -> Option<String> {
+    let held = replay.published_agent_runtime_state.as_ref()?;
+    let draft = held.held_prompts.as_ref()?.draft.as_ref()?;
+    assert!(replay.draft_resolution_admitted(draft.revision));
+    Some(draft.preview.clone())
+}
+
+#[test]
+fn keys_that_choose_in_what_an_enter_opened_are_no_unsent_text() {
+    for program in &PROGRAMS {
+        let name = program.name;
+        let mut replay = program.rests();
+        program.opens_a_panel(&mut replay);
+        let start = Instant::now();
+        message_arrives(&mut replay, b"message 1", start);
+        presses_uncounted_key(&mut replay);
+        ticks_from(&mut replay, start + HELD_PROMPTS_GRACE, Duration::ZERO);
+        assert_eq!(
+            published(&replay),
+            (Some((1, true)), Some(AgentInputReason::TerminalDialog)),
+            "{name}"
+        );
+    }
+
+    // At a prompt the same key may have recalled a line.
+    let program = &PROGRAMS[0];
+    let mut replay = program.rests();
+    presses_uncounted_key(&mut replay);
+    message_arrives(&mut replay, b"message 1", Instant::now());
+    assert_eq!(published(&replay), (Some((1, false)), None));
+}
+
+#[test]
+fn text_typed_after_a_panel_closed_has_the_whole_grace() {
+    let program = &PROGRAMS[0];
+    let mut replay = program.rests();
+    program.opens_a_panel(&mut replay);
+    let start = Instant::now();
+    message_arrives(&mut replay, b"message 1", start);
+    let back = start + HELD_PROMPTS_GRACE;
+    ticks_from(&mut replay, back, Duration::ZERO);
+    assert_eq!(published(&replay).1, Some(AgentInputReason::TerminalDialog));
+
+    // They close it and type at once, before the prompt counts as back.
+    draws(&mut replay, &(program.screen)(""));
+    types(&mut replay, "and");
+    draws(&mut replay, &(program.screen)("and"));
+    assert_eq!(published(&replay), NOTHING_HELD);
+    message_arrives(&mut replay, b"message 1", back);
+    ticks_from(&mut replay, back, HELD_PROMPTS_GRACE / 2);
+    assert!(!holds(&replay), "the prompt takes keys");
+    assert_eq!(published(&replay), (Some((1, false)), None));
+    assert_eq!(offered_draft(&replay).as_deref(), Some("and"));
+    ticks_from(&mut replay, back, HELD_PROMPTS_GRACE);
+    assert_eq!(
+        published(&replay),
+        (Some((1, false)), Some(AgentInputReason::HeldPrompts))
     );
 }
