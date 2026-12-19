@@ -213,6 +213,24 @@ async fn a_query_that_ends_by_itself_leaves_input_to_a_relaunch() {
         })
         .await
         .unwrap();
+    // A chat the host can't start says why in the host's own words.
+    let refused = host
+        .attach(ClaudeConversationAttachmentV1 {
+            binding: binding(1),
+            cwd: temporary.path().to_path_buf(),
+            environment: BTreeMap::from([("DURE_FIXTURE_REFUSES".into(), "No room here.".into())]),
+            permission_mode: dure_app::ProviderPermissionModeV1::Default,
+            model: None,
+            effort: None,
+            process: None,
+            relay_id: "relay-claude-shared-1".into(),
+            replacement_authority: None,
+            conversation_observer: None,
+        })
+        .await
+        .expect_err("the fixture refuses this chat");
+    assert_eq!(refused.reason(), "bind_remote_runtime_provision_no_room");
+    assert_eq!(refused.detail(), Some("No room here."));
     let mut notifications = service.subscribe();
     let api = AgentConversationApi::new(Arc::clone(&service), Arc::clone(&registry));
     let response = api

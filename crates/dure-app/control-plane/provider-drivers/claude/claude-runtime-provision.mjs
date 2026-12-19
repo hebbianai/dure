@@ -15,6 +15,7 @@ const PROVISION = "DURE_CLAUDE_RUNTIME_PROVISION";
 /** What checking the program before it is installed may write beside it. */
 const ROOM_MARGIN_BYTES = 16 * 1024 * 1024;
 const FULL = new Set(["ENOSPC", "EDQUOT"]);
+const STAGING = ".provision-";
 
 const megabytes = (bytes) => Math.ceil(bytes / (1024 * 1024));
 
@@ -24,10 +25,22 @@ function provisionError(reason, { cause, detail } = {}) {
 	error.code = PROVISION;
 	error.eligibility = "chat_ineligible";
 	error.reason = reason;
-	error.detail =
-		detail ?? `Claude's chat runtime could not be installed on this host (${reason}).`;
+	if (detail !== undefined) error.detail = detail;
 	return error;
 }
+
+/** The first error for which `is` holds: `error` itself, one that a pipeline
+ * gathered in it, or what caused it. */
+function within(error, is) {
+	if (!error || is(error)) return error || undefined;
+	for (const inner of [...(error.errors ?? []), error.cause]) {
+		const found = within(inner, is);
+		if (found) return found;
+	}
+	return undefined;
+}
+
+const isFull = (error) => FULL.has(error.code);
 
 const downloadFailed = (cause) =>
 	provisionError("download_failed", {
@@ -68,11 +81,11 @@ function tarballUrl(packageName, sdkVersion) {
 	return `https://${REGISTRY}/${packageName}/-/${packageLeaf}-${sdkVersion}.tgz`;
 }
 
-async function requestArchive(url, fetchRequest) {
+async function requestArchive(url, fetchRequest, stopped) {
 	let response;
 	try {
 		response = await fetchRequest(url, {
-			signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+			signal: AbortSignal.any([AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS), stopped]),
 		});
 	} catch (cause) {
 		throw downloadFailed(cause);
@@ -81,21 +94,26 @@ async function requestArchive(url, fetchRequest) {
 	return response.body;
 }
 
-async function* atMost(chunks, maximumBytes, lost, tooMany) {
-	let bytes = 0;
-	try {
-		for await (const chunk of chunks) {
-			bytes += chunk.byteLength;
-			if (bytes > maximumBytes) throw provisionError(tooMany);
-			yield chunk;
+/** Writes the archive's `entry` to `target` while the archive arrives. The
+ * download ends once tar has ended or the program can't be written, also when
+ * the network has stalled by then; `stop` tells the request. */
+async function unpackExecutable({ archive, entry, executableSize, maximumBytes, stop, target }) {
+	let failure;
+	/** `chunks` while they are at most `limit` bytes. The first of these to fail
+	 * is why the whole failed: what the pipes say after it only follows. */
+	async function* atMost(chunks, limit, tooMany, lost) {
+		let bytes = 0;
+		try {
+			for await (const chunk of chunks) {
+				bytes += chunk.byteLength;
+				if (bytes > limit) throw (failure ??= provisionError(tooMany));
+				yield chunk;
+			}
+		} catch (cause) {
+			if (!stop.signal.aborted) failure ??= lost(cause);
+			throw cause;
 		}
-	} catch (cause) {
-		throw cause?.code === PROVISION ? cause : lost(cause);
 	}
-}
-
-/** Writes the archive's `entry` to `target` while the archive arrives. */
-async function unpackExecutable({ archive, entry, executableSize, maximumBytes, target }) {
 	const child = spawn(TAR, ["-xzOf", "-", entry], {
 		shell: false,
 		stdio: ["pipe", "pipe", "ignore"],
@@ -105,24 +123,21 @@ async function unpackExecutable({ archive, entry, executableSize, maximumBytes, 
 		child.once("close", (code) => resolve(code));
 	});
 	const writing = pipeline(
-		atMost(child.stdout, executableSize, (cause) => cause, "source_size_mismatch"),
+		atMost(child.stdout, executableSize, "source_size_mismatch", () => undefined),
 		fs.createWriteStream(target, { flags: "wx", mode: 0o600 }),
 	);
+	const receiving = pipeline(
+		atMost(archive, maximumBytes, "archive_too_large", downloadFailed),
+		child.stdin,
+	);
+	// Its failure is in `failure`; one that only says that tar ended is none.
+	receiving.catch(() => {});
 	writing.catch(() => child.kill());
-	const [received, written, exit] = await Promise.allSettled([
-		pipeline(
-			atMost(archive, maximumBytes, downloadFailed, "archive_too_large"),
-			child.stdin,
-		),
-		writing,
-		exited,
-	]);
-	if (FULL.has(written.reason?.code)) throw written.reason;
-	for (const { reason } of [received, written]) {
-		if (reason?.code === PROVISION) throw reason;
-	}
-	// What the pipe to tar says is not a cause: tar may stop reading once it
-	// has the entry. Its exit and the program's size and digest decide.
+	const [written, exit] = await Promise.allSettled([writing, exited]);
+	stop.abort();
+	const full = within(written.reason, isFull);
+	if (full ?? failure) throw full ?? failure;
+	// tar's exit and the program's size and digest decide.
 	if (written.status === "rejected" || exit.value !== 0) {
 		throw provisionError("extract_failed", { cause: written.reason ?? exit.reason });
 	}
@@ -132,7 +147,43 @@ async function unpackExecutable({ archive, entry, executableSize, maximumBytes, 
 	fs.chmodSync(target, 0o500);
 }
 
+/** Removes what a download left that was killed. One that still runs is younger
+ * than its own time limit; twice that leaves it time to check the program. */
+function removeLeftovers(runtimeRoot) {
+	const before = Date.now() - 2 * DOWNLOAD_TIMEOUT_MS;
+	for (const entry of fs.readdirSync(runtimeRoot, { withFileTypes: true })) {
+		if (!entry.isDirectory() || !entry.name.startsWith(STAGING)) continue;
+		const leftover = path.join(runtimeRoot, entry.name);
+		try {
+			if (fs.lstatSync(leftover).mtimeMs < before) {
+				fs.rmSync(leftover, { force: true, recursive: true });
+			}
+		} catch {
+			// Another download may have removed it; otherwise it stays.
+		}
+	}
+}
+
+const INSTALL_WORDS = Object.freeze({
+	source_version_mismatch: "Claude's chat runtime was downloaded, but it doesn't run on this host.",
+});
+
+/** The pinned runtime of this host, downloaded first where it isn't there yet.
+ * An error says why in `reason` and, for the person, in `detail`. */
 export async function ensureClaudeRuntimeArtifact(configuration, dependencies = {}) {
+	try {
+		return await provisionedArtifact(configuration, dependencies);
+	} catch (error) {
+		if (typeof error?.reason === "string" && Object.isExtensible(error)) {
+			error.detail ??=
+				INSTALL_WORDS[error.reason] ??
+				`Claude's chat runtime could not be installed on this host (${error.reason}).`;
+		}
+		throw error;
+	}
+}
+
+async function provisionedArtifact(configuration, dependencies) {
 	const tuple = {
 		claudeCodeVersion: configuration.claudeCodeVersion,
 		runtimeRoot: configuration.runtimeRoot,
@@ -148,24 +199,28 @@ export async function ensureClaudeRuntimeArtifact(configuration, dependencies = 
 	const { runtimeSource, runtimeRoot, sdkVersion } = configuration;
 	const readRoom = dependencies.readRoom ?? claudeRuntimeRoom;
 	const room = () => readRoom({ executableSize: runtimeSource.executableSize, runtimeRoot });
+	removeLeftovers(runtimeRoot);
 	const before = room();
 	if (lacksRoom(before)) throw noRoom(before);
+	const stop = new AbortController();
 	let staging;
 	const discard = () => {
 		if (staging !== undefined) fs.rmSync(staging, { force: true, recursive: true });
 	};
 	try {
-		staging = fs.mkdtempSync(path.join(runtimeRoot, ".provision-"));
+		staging = fs.mkdtempSync(path.join(runtimeRoot, STAGING));
 		fs.chmodSync(staging, 0o700);
 		const sourceExecutable = path.join(staging, "claude-source");
 		await unpackExecutable({
 			archive: await requestArchive(
 				tarballUrl(runtimeSource.packageName, sdkVersion),
 				dependencies.fetchRequest ?? globalThis.fetch,
+				stop.signal,
 			),
 			entry: `package/${runtimeSource.binary}`,
 			executableSize: runtimeSource.executableSize,
 			maximumBytes: runtimeSource.executableSize + 1024 * 1024,
+			stop,
 			target: sourceExecutable,
 		});
 		return await installClaudeRuntimeArtifact({
@@ -175,11 +230,12 @@ export async function ensureClaudeRuntimeArtifact(configuration, dependencies = 
 			sourceSha256: runtimeSource.executableSha256,
 		});
 	} catch (error) {
-		if (!FULL.has(error?.code)) throw error;
+		if (!within(error, isFull)) throw error;
 		// What this attempt wrote isn't what keeps the home full.
 		discard();
 		throw noRoom(room(), error);
 	} finally {
+		stop.abort();
 		discard();
 	}
 }

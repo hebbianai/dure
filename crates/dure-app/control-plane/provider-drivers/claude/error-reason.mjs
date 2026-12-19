@@ -13,7 +13,7 @@ const MAX_DETAIL_LENGTH = 512;
 export function errorDetail(error) {
 	const detail = error?.detail;
 	if (typeof detail !== "string" || detail === "") return null;
-	return detail.replace(/\p{Cc}+/gu, " ").slice(0, MAX_DETAIL_LENGTH);
+	return detail.replace(/\p{Cc}+/gu, " ").slice(0, MAX_DETAIL_LENGTH).toWellFormed();
 }
 
 /** One bounded token naming an error: a Dure contract error's own reason, or

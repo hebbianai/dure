@@ -2,7 +2,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { runBackendPrepareCommand } from "../cli/lib/backend-setup-command.mjs";
 import {
   claudeChatRuntimeDependency,
   inspectClaudeChatRuntime,
@@ -147,8 +148,36 @@ describe("Claude chat runtime readiness", () => {
     });
     expect(fs.readdirSync(runtimes)).toEqual([]);
 
-    fs.mkdirSync(path.join(runtimes, "sdk-0.3.100"), { mode: 0o700 });
+    const earlier = path.join(runtimes, "sdk-0.3.100", "cli-2.1.100", `${process.platform}-any`);
+    fs.mkdirSync(earlier, { recursive: true, mode: 0o700 });
+    expect(await prepareClaudeChatRuntime({ ...options, onlyIfPresent: true })).toMatchObject({
+      state: "not_provisioned",
+    });
+
+    fs.writeFileSync(path.join(earlier, "manifest.json"), "{}");
     expect(await prepareClaudeChatRuntime({ ...options, onlyIfPresent: true })).toMatchObject({ state: "current" });
+  });
+
+  it("takes --if-present on the command, and nothing else", async () => {
+    const { cliScriptPath, environment } = payload("download");
+    vi.stubEnv("DURE_HOME", environment.DURE_HOME);
+    const written = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    const fail = (message) => {
+      throw new Error(message);
+    };
+    const prepare = async (...rest) => {
+      written.mockClear();
+      await runBackendPrepareCommand({ rest: ["prepare", ...rest], json: true }, { cliScriptPath, fail });
+      return JSON.parse(written.mock.calls[0][0]).dependencies[0].state;
+    };
+    try {
+      expect(await prepare("--if-present")).toBe("not_provisioned");
+      expect(await prepare()).toBe("current");
+      await expect(prepare("--if-absent")).rejects.toThrow("Usage: dure backend prepare [--if-present] [--json]");
+    } finally {
+      written.mockRestore();
+      vi.unstubAllEnvs();
+    }
   });
 
   it("downloads it with the payload's own driver, after which the check passes", async () => {

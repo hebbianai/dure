@@ -1,4 +1,3 @@
-import { readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
@@ -22,10 +21,14 @@ function driverModule(payload, name) {
 }
 
 /** Whether this host has any version of the runtime, such as an earlier one. */
-function hasRuntime(runtimeRoot) {
+async function hasRuntime({ cliScriptPath, environment }) {
   try {
-    return readdirSync(runtimeRoot).some((name) => name.startsWith("sdk-"));
+    const payload = resolveBundledClaudeStructuredRuntimePayload({ cliScriptPath });
+    if (payload === null) return false;
+    const { hasClaudeRuntimeArtifact } = await driverModule(payload, "claude-runtime-artifact.mjs");
+    return hasClaudeRuntimeArtifact(join(appHome(environment), ...RUNTIME_ROOT));
   } catch {
+    // Inspecting the host names what is wrong.
     return false;
   }
 }
@@ -90,7 +93,7 @@ export async function prepareClaudeChatRuntime({
   environment = process.env,
   onlyIfPresent = false,
 }) {
-  if (onlyIfPresent && !hasRuntime(join(appHome(environment), ...RUNTIME_ROOT))) {
+  if (onlyIfPresent && !(await hasRuntime({ cliScriptPath, environment }))) {
     return inspectClaudeChatRuntime({ cliScriptPath, environment });
   }
   let attempt = null;

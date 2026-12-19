@@ -108,27 +108,26 @@ function readPinnedSdk() {
 	if (typeof sdkManifest.claudeCodeVersion !== "string") {
 		throw contractError("claude_code_version_missing");
 	}
-	return { sdkDirectory: path.dirname(sdkEntry), sdkManifest };
+
+	const coordinate = nativeRuntimeCoordinate();
+	if (packagePresent(coordinate.packageName)) {
+		throw contractError("bundled_native_package_present");
+	}
+	return {
+		nativePackage: coordinate.packageName,
+		runtimeSource: nativeRuntimeSource(path.dirname(sdkEntry), sdkManifest, coordinate),
+		sdkManifest,
+	};
 }
 
 /** The native runtime the pinned SDK names: its package, size and digest. Reads
  * manifests only; the SDK itself is not loaded. */
-export function pinnedClaudeRuntimeSource() {
-	const { sdkDirectory, sdkManifest } = readPinnedSdk();
-	return nativeRuntimeSource(sdkDirectory, sdkManifest, nativeRuntimeCoordinate());
-}
+export const pinnedClaudeRuntimeSource = () => readPinnedSdk().runtimeSource;
 
 let pinnedRuntime;
 
 async function loadRuntime() {
-	const { sdkDirectory, sdkManifest } = readPinnedSdk();
-	const coordinate = nativeRuntimeCoordinate();
-	const nativePackage = coordinate.packageName;
-	const nativePackagePresent = packagePresent(nativePackage);
-	if (nativePackagePresent) {
-		throw contractError("bundled_native_package_present");
-	}
-	const runtimeSource = nativeRuntimeSource(sdkDirectory, sdkManifest, coordinate);
+	const { nativePackage, runtimeSource, sdkManifest } = readPinnedSdk();
 
 	const startedAt = performance.now();
 	const sdk = await import(SDK_PACKAGE);
@@ -145,7 +144,7 @@ async function loadRuntime() {
 		claudeCodeVersion: sdkManifest.claudeCodeVersion,
 		importDurationMs,
 		nativePackage,
-		nativePackagePresent,
+		nativePackagePresent: false,
 		queryExportPresent: true,
 		sdkImported: true,
 		sdkVersion: sdkManifest.version,
