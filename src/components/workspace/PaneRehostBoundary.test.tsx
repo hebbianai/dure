@@ -181,7 +181,9 @@ function browserTakesFocus(input: HTMLTextAreaElement) {
 	expect(document.activeElement).toBe(document.body);
 }
 
-it("gives a terminal's new input the focus and caret once it is ready after the restart", () => {
+/** The docked pane with a terminal's input, focused with the caret in it.
+ * `show` renders it covered or not, ready or not, and as which input. */
+function focusedTerminal() {
 	const docked = dockedPane();
 	const view = (cover: boolean, ready: boolean, epoch: number) => (
 		<PaneRehostBoundary
@@ -193,22 +195,63 @@ it("gives a terminal's new input the focus and caret once it is ready after the 
 	);
 	const rendered = render(view(false, true, 1), { container: docked.element });
 	const before = focusedWithCaret(docked.element);
+	return {
+		...docked,
+		before,
+		show: (cover: boolean, ready: boolean, epoch = 1) =>
+			rendered.rerender(view(cover, ready, epoch)),
+		/** The new session attached: a new input, ready. */
+		attached: () => {
+			rendered.rerender(view(false, true, 2));
+			const after = docked.element.querySelector("textarea")!;
+			expect(after).not.toBe(before);
+			return after;
+		},
+	};
+}
+
+it("gives a terminal's new input the focus and caret once it is ready after the restart", () => {
+	const pane = focusedTerminal();
 	// Its agent ended: the input turns inert and disabled at once, and the
 	// browser moves the focus off it after that. jsdom blurs no disabled
 	// input, so the test lets the browser act before it disables this one.
-	rendered.rerender(view(true, true, 1));
-	expect(before.closest("[inert]")).not.toBeNull();
-	browserTakesFocus(before);
-	rendered.rerender(view(true, false, 1));
+	pane.show(true, true);
+	expect(pane.before.closest("[inert]")).not.toBeNull();
+	browserTakesFocus(pane.before);
+	pane.show(true, false);
 	// Still disabled right after the cover, until the new session attaches.
-	rendered.rerender(view(false, false, 1));
+	pane.show(false, false);
 	expect(document.activeElement).toBe(document.body);
 
-	rendered.rerender(view(false, true, 2));
-	const after = docked.element.querySelector("textarea")!;
-	expect(after).not.toBe(before);
+	const after = pane.attached();
 	expect(document.activeElement).toBe(after);
 	expect([after.selectionStart, after.selectionEnd]).toEqual([3, 7]);
+});
+
+it("gives the focus back also when the terminal lost it a moment before the cover came", () => {
+	const pane = focusedTerminal();
+	// Its transport went first: the input was disabled, and the browser took
+	// the focus off it, before the agent read as ended.
+	browserTakesFocus(pane.before);
+	pane.show(false, false);
+	pane.show(true, false);
+	pane.show(false, false);
+
+	const after = pane.attached();
+	expect(document.activeElement).toBe(after);
+	expect([after.selectionStart, after.selectionEnd]).toEqual([3, 7]);
+});
+
+it("gives no focus back that the terminal lost before a press elsewhere", () => {
+	const pane = focusedTerminal();
+	browserTakesFocus(pane.before);
+	pane.show(false, false);
+	fireEvent.pointerDown(pane.elsewhere);
+	pane.show(true, false);
+	pane.show(false, false);
+
+	pane.attached();
+	expect(document.activeElement).toBe(document.body);
 });
 
 /** The docked pane with a composer that nothing renders again meanwhile,
@@ -251,6 +294,18 @@ it("leaves the focus where the person put it while the pane was covered", () => 
 	fireEvent.pointerDown(pressedElsewhere.elsewhere);
 	pressedElsewhere.uncover();
 	expect(document.activeElement).toBe(document.body);
+});
+
+it("takes a press on the cover as asking for the focus of this pane", () => {
+	const covered = coveredComposer();
+	const cover = covered.element.querySelector<HTMLElement>('[role="status"]')!;
+	fireEvent.pointerDown(cover);
+	expect(fireEvent.mouseDown(cover)).toBe(false);
+	covered.uncover();
+	expect(document.activeElement).toBe(covered.input);
+	expect([covered.input.selectionStart, covered.input.selectionEnd]).toEqual([
+		3, 7,
+	]);
 });
 
 it("asks no focus back for a pane that didn't have it", () => {
