@@ -27,7 +27,7 @@ const WAIT_HELP = `dure wait — Observe one completion condition without contro
   dure wait --message RECEIPT_PATH [--until observed|acknowledged|turn_started]
   dure wait --operation-id ID
   dure wait --task ID --dispatch ID --generation N
-  dure wait --children all|any|next [--after CURSOR] [<parent-agent-or-session> [--workspace ID]]
+  dure wait --children next|all|any [--after CURSOR] [<parent-agent-or-session> [--workspace ID]]
 
 Options: --backend ID, --timeout SECONDS (default 600), --deadline-ms N (default 2500), --json
 --timeout 0 observes once and reports the current state without waiting: exit 0
@@ -65,10 +65,12 @@ Children: waits for the Runs this agent started (recorded by dure run as their p
 Without a parent argument, the parent is the agent running this command: its terminal,
 or the Chat agent whose tool shell runs it.
 A child is settled when it finished a turn and is idle, exited, needs input or approval,
-or its launch failed or stopped short. all waits for every child, any for the first.
-A child stays settled, so any returns at once while one is. next returns when a child
-reaches an outcome the wait hasn't seen: a finished turn, question, approval, error or
-exit. Every children result carries observation.cursor; next --after CURSOR starts from
+or its launch failed or stopped short. Use next to follow the children of a lead: it returns when a child
+reaches an outcome the wait hasn't seen: a finished turn,
+question, approval, error or exit. all waits until every child has settled. any fits only
+when one settled child is enough now: it returns at once for as long as any child stays
+settled, so a loop that calls it again gets the same child back.
+Every children result carries observation.cursor; next --after CURSOR starts from
 that result instead of its own first observation, so a child that settled in between
 counts. A backend that names outcomes (outcomeId) tells a second question in one turn
 from the first; with an older one a child counts again once the wait saw it working.

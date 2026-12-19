@@ -484,6 +484,19 @@ describe("dure wait --children", () => {
     expect(() => parseWaitArguments(["--children", "all", "--workspace", "w"])).toThrow(/--workspace/);
     expect(() => parseWaitArguments(["--children", "all", "--operation-id", "spawn-1"])).toThrow(/exactly one/);
   });
+
+  it("names next first in the help and says when any fits", async () => {
+    let help = "";
+    const code = await runWaitCommand(["--help"], {
+      resolveContext: vi.fn(),
+      hmuxCommand: vi.fn(),
+      output: (text) => { help += text; },
+    });
+    expect(code).toBe(0);
+    expect(help).toContain("--children next|all|any");
+    expect(help).toMatch(/Use next to follow the children of a lead/);
+    expect(help).toMatch(/any fits\s+only\s+when one settled child is enough now/);
+  });
 });
 
 const OBSERVES = [AGENT_SPAWN_PARENT_LINK_CAPABILITY, AGENT_SPAWN_CONVERSATION_OBSERVATION_CAPABILITY];
