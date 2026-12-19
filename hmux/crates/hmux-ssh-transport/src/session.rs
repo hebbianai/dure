@@ -17,6 +17,7 @@ use crate::error::SshTransportError;
 use crate::route::{
     Destination, HostKey, OpenSsh, ProxyStream, RejectedKey, SavedHost, ShownKey, SshRoute, name_of,
 };
+pub use hmux_client::gateway_invocation::GatewayLogin;
 use russh::client::{Handle, Msg};
 use russh::keys::{
     Algorithm, HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate,
@@ -546,6 +547,28 @@ pub struct SshExecConfig {
     pub write_admission_timeout: Option<Duration>,
     /// Always, unless whoever asks for the connection may give it up.
     pub still_wanted: StillWanted,
+    /// Which gateway invocation [`Self::command`] was composed as, so the two
+    /// builders below can each change one half of it.
+    gateway: GatewayRequest,
+}
+
+/// The two halves of a gateway exec command a client chooses.
+#[derive(Clone, Copy, Debug, Default)]
+struct GatewayRequest {
+    controller: bool,
+    opened_for: Option<GatewayLogin>,
+}
+
+impl GatewayRequest {
+    fn command(self) -> String {
+        if let Some(login) = self.opened_for {
+            hmux_client::gateway_invocation::gateway_invocation_for(login, self.controller)
+        } else if self.controller {
+            CONTROLLER_GATEWAY_COMMAND.to_string()
+        } else {
+            DEFAULT_GATEWAY_COMMAND.to_string()
+        }
+    }
 }
 
 /// The gateway command: a first-class Hmux client on the session's machine,
@@ -579,6 +602,7 @@ impl SshExecConfig {
             connect_timeout: Duration::from_secs(20),
             write_admission_timeout: None,
             still_wanted: StillWanted::default(),
+            gateway: GatewayRequest::default(),
         }
     }
 
@@ -588,7 +612,22 @@ impl SshExecConfig {
     /// observer-only; the gateway then returns a typed authorization refusal.
     #[must_use]
     pub fn with_controller_gateway(mut self) -> Self {
-        self.command = CONTROLLER_GATEWAY_COMMAND.to_string();
+        self.gateway.controller = true;
+        self.command = self.gateway.command();
+        self
+    }
+
+    /// Say on the gateway's command line who it is opened for, to a gateway
+    /// that knows how
+    /// ([`hmux_client::gateway_invocation::gateway_invocation_for`]).
+    ///
+    /// For our own programs, which log in as the person: the desktop app and
+    /// the CLI open it for the person, a phone hub for the phone it serves.
+    /// Never for a phone's own key: its key's line says what it may do.
+    #[must_use]
+    pub fn opened_for(mut self, login: GatewayLogin) -> Self {
+        self.gateway.opened_for = Some(login);
+        self.command = self.gateway.command();
         self
     }
 }
@@ -1376,6 +1415,33 @@ mod tests {
         assert_eq!(
             config().with_controller_gateway().command,
             CONTROLLER_GATEWAY_COMMAND
+        );
+    }
+
+    /// Who a gateway is opened for is kept whichever ceiling is asked for
+    /// after it, as the attach functions ask for one on a config they were
+    /// given, and the last one said is the one sent.
+    #[test]
+    fn who_a_gateway_is_opened_for_survives_the_controller_ceiling_in_either_order() {
+        use hmux_client::gateway_invocation::gateway_invocation_for;
+        for login in [GatewayLogin::Person, GatewayLogin::Phone] {
+            assert_eq!(
+                config().opened_for(login).command,
+                gateway_invocation_for(login, false)
+            );
+            for composed in [
+                config().opened_for(login).with_controller_gateway(),
+                config().with_controller_gateway().opened_for(login),
+            ] {
+                assert_eq!(composed.command, gateway_invocation_for(login, true));
+            }
+        }
+        assert_eq!(
+            config()
+                .opened_for(GatewayLogin::Person)
+                .opened_for(GatewayLogin::Phone)
+                .command,
+            gateway_invocation_for(GatewayLogin::Phone, false)
         );
     }
 

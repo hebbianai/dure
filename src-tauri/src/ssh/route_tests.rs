@@ -11,10 +11,11 @@ use super::route::{saved_alias, saved_host, Local, RouteLearned, SshConfigAliasH
 use super::target::SshTargetRequest;
 use super::trust::KeyQuestion;
 use super::{connect_from, exec_on, known_hosts, SshOptions};
-use crate::remote_hmux::build_config_from;
+use crate::remote_hmux::{build_config_from, hub_config_from};
+use hmux_client::gateway_invocation::gateway_invocation_for;
 use hmux_ssh_transport::{
-    execute_bounded_over_ssh, OpenSsh, OtherHostKey, RejectedKey, SavedAlias, ShownKey,
-    SshEndpoint,
+    execute_bounded_over_ssh, GatewayLogin, OpenSsh, OtherHostKey, RejectedKey, SavedAlias,
+    ShownKey, SshEndpoint,
 };
 use serde_json::json;
 use std::net::{TcpListener, TcpStream};
@@ -418,6 +419,35 @@ fn known_as(opts: SshOptions, name: &str) -> SshOptions {
         known_hosts_name: Some(name.into()),
         ..opts
     }
+}
+
+/// The app opens a Host's gateway for itself as the person's, and its phone
+/// hub opens one on the same Host for a phone as a phone's.
+#[test]
+fn the_app_opens_a_hosts_gateway_for_the_person_and_its_hub_for_a_phone() {
+    let lab = Lab::start();
+    let request = SshTargetRequest {
+        host_id: "host-1".into(),
+        host: "127.0.0.1".into(),
+        port: lab.port,
+        user: current_username(),
+        auth: "key".into(),
+        secret_id: None,
+        key_path: Some(lab.path("client_key").display().to_string()),
+        host_key_fingerprints: vec![lab.pin("host_key")],
+        ssh_config_alias: None,
+        known_hosts_name: None,
+        route_digest: None,
+    };
+    let local = lab.local();
+    assert_eq!(
+        build_config_from(&request, &local).unwrap().command,
+        gateway_invocation_for(GatewayLogin::Person, false)
+    );
+    assert_eq!(
+        hub_config_from(&request, &local).unwrap().command,
+        gateway_invocation_for(GatewayLogin::Phone, false)
+    );
 }
 
 #[test]
