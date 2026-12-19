@@ -63,9 +63,9 @@ pub struct ObserverAgentRuntimeState {
     /// for the same reason.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub question_request: Option<Box<ObserverQuestionRequest>>,
-    /// How many agent prompts, such as inbox messages, the person's unsent
-    /// input holds back, and since when. Omitted while it holds none and by
-    /// older Hosts.
+    /// How many agent prompts, such as inbox messages, the person's input
+    /// holds back, and since when. Omitted while it holds none and by older
+    /// Hosts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub held_prompts: Option<ObserverHeldPrompts>,
     /// The gate the provider is stopped at, such as an expired sign-in
@@ -80,15 +80,19 @@ pub struct ObserverAgentRuntimeState {
     pub input_reason: Option<&'static str>,
 }
 
-/// The distinct messages the Host could not hand over because unsent input
-/// stands at the prompt, when the first was refused (Unix ms), and who sent
-/// the most of them. Never the unsent text itself: that rides only on the
+/// The distinct messages the Host could not hand over because unsent text, or
+/// what the person's Enter opened, stands at the prompt, when the first was
+/// refused (Unix ms), and who sent the most of them. Never the unsent text itself: that rides only on the
 /// pane's own stream (`stream::ObserverHeldDraft`).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ObserverHeldPrompts {
     pub count: u64,
     pub since_unix_ms: u64,
+    /// What the person's Enter opened holds them, not unsent text. Omitted
+    /// otherwise and by older Hosts.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub opened_by_enter: bool,
     /// At most five, most first, as the sender's Backend recorded them.
     /// Omitted while none is named and by older Hosts.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -325,6 +329,7 @@ pub(crate) fn project_agent_runtime_state(
         held_prompts: state.held_prompts.map(|held| ObserverHeldPrompts {
             count: held.count,
             since_unix_ms: held.since_unix_ms,
+            opened_by_enter: held.opened_by_enter,
             senders: held
                 .senders
                 .into_iter()

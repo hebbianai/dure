@@ -1,8 +1,10 @@
-//! Agent prompts the person's unsent text holds back.
+//! Agent prompts the person's input holds back.
 //!
 //! A prompt to the running conversation, such as an inbox message, is
 //! refused while the person's unsent text stands at the prompt: Dure never
-//! types over it or sends it for them. The Host counts each such prompt once
+//! types over it or sends it for them. It is refused as well while what their
+//! Enter opened may stand there (`person_enter`), such as a `/status` panel.
+//! The Host counts each such prompt once
 //! however often its sender retries it, and publishes the count beside the
 //! running agent (`held_prompts`), so nobody reads the agent as idle while
 //! its messages wait.
@@ -14,13 +16,17 @@
 //! carried none, from an older sender or not an inbox wake, still counts
 //! once by its text.
 //!
-//! The count lives exactly as long as that text: an erase back to an empty
-//! line, a submit, or the screen showing the line empty (`line_reading`)
-//! releases the prompts to their senders' retries. Once
-//! the text has held messages for [`HELD_PROMPTS_GRACE`], or held
-//! [`HELD_PROMPTS_DUE_COUNT`] distinct ones, the agent's messages wait on the
-//! person: the Host raises that as a person-wait (see `person_wait`), so a
-//! draft nobody remembers does not sit unseen for hours.
+//! The count lives exactly as long as that hold ([`PromptsHeldBy`]): an erase
+//! back to an empty line, the screen showing the line empty (`line_reading`)
+//! or the prompt back after the Enter releases the prompts to their senders'
+//! retries, as does each submit, and text typed where an Enter had held
+//! them. Once the person's input has held messages
+//! for [`HELD_PROMPTS_GRACE`], or held [`HELD_PROMPTS_DUE_COUNT`] distinct
+//! ones, the agent's messages wait on the person: the Host raises that as a
+//! person-wait (see `person_wait`), so neither a draft nor a panel nobody
+//! remembers sits unseen for hours.
+use super::agent_runtime::ControllerDraft;
+use super::line_reading::TURNLESS_SUBMIT_SETTLE;
 use super::{TerminalReplay, TerminalReplayError};
 pub use crate::local_protocol::HeldMessages;
 use crate::local_protocol::{
@@ -46,7 +52,7 @@ impl AgentPromptKey {
     }
 }
 
-/// One agent prompt the person's unsent input refused: its text's key, and
+/// One agent prompt the person's input refused: its text's key, and
 /// the messages its sender counted behind it, if it counted any.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HeldAgentPrompt {
@@ -63,20 +69,35 @@ impl From<AgentPromptKey> for HeldAgentPrompt {
     }
 }
 
-/// The most distinct prompts one stretch of unsent input counts. Past it the
+/// What of the person's holds agent prompts back.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum PromptsHeldBy {
+    /// Text they typed and neither sent nor cleared.
+    UnsentText,
+    /// What their Enter may have opened where the prompt was.
+    OpenedByEnter,
+}
+
+/// The most distinct prompts one hold counts. Past it the
 /// count stops growing, so a retry can never be counted as a new prompt.
 const MAX_HELD_AGENT_PROMPTS: usize = 1024;
 
-/// How long unsent text may hold prompts before their wait is the person's.
-/// Long enough that a person still writing their message is not called away
-/// from it; short enough that a forgotten draft surfaces within minutes.
+/// How long the person's input may hold prompts before their wait is the
+/// person's. Long enough that a person still writing their message is not
+/// called away from it; short enough that a forgotten draft surfaces within
+/// minutes.
 pub(super) const HELD_PROMPTS_GRACE: Duration = Duration::from_secs(5 * 60);
 
 /// How many distinct held messages make the wait the person's before the
 /// grace.
 pub(super) const HELD_PROMPTS_DUE_COUNT: u64 = 5;
 
-/// Agent prompts the person's unsent input refused, the largest count of the
+/// How long an Enter holds prompts before that says something is open. One
+/// that opened nothing holds them too, until the prompt was seen back for
+/// [`TURNLESS_SUBMIT_SETTLE`] or the turn it started is reported.
+pub(super) const ENTER_OPENED_SOMETHING: Duration = TURNLESS_SUBMIT_SETTLE.saturating_mul(2);
+
+/// Agent prompts the person's input refused, the largest count of the
 /// messages behind them that a sender gave, and when the first of them was
 /// refused: in Unix time for the projection, and on the monotonic clock for
 /// the grace.
@@ -89,14 +110,23 @@ pub(super) struct HeldAgentPrompts {
     messages: Option<HeldMessages>,
     since_unix_ms: u64,
     since: Option<Instant>,
+    /// What held them back when the first was refused.
+    by: Option<PromptsHeldBy>,
 }
 
 impl HeldAgentPrompts {
     /// Returns whether the count or its senders changed.
-    fn hold(&mut self, prompt: HeldAgentPrompt, now_unix_ms: u64, now: Instant) -> bool {
+    fn hold(
+        &mut self,
+        prompt: HeldAgentPrompt,
+        by: PromptsHeldBy,
+        now_unix_ms: u64,
+        now: Instant,
+    ) -> bool {
         if self.prompts.is_empty() {
             self.since_unix_ms = now_unix_ms;
             self.since = Some(now);
+            self.by = Some(by);
         }
         let before = (self.count(), self.senders().to_vec());
         let HeldAgentPrompt { key, messages } = prompt;
@@ -106,7 +136,7 @@ impl HeldAgentPrompts {
             if known {
                 self.counted.insert(key);
             }
-            // Nothing can be read or acknowledged while the text stands, so
+            // Nothing can be read or acknowledged while the hold lasts, so
             // the backlog behind it only grows. A smaller count is an older
             // view of it, such as one claimed while a sibling wake was still
             // on its way: the largest of the stretch stands, with its senders.
@@ -142,45 +172,106 @@ impl HeldAgentPrompts {
         !self.prompts.is_empty()
     }
 
-    /// Returns whether any prompt was held.
-    pub(super) fn release(&mut self) -> bool {
-        let held = !self.prompts.is_empty();
+    pub(super) fn release(&mut self) {
         self.prompts.clear();
         self.counted.clear();
         self.messages = None;
         self.since = None;
-        held
+        self.by = None;
+    }
+
+    /// Whether the first prompt was held `time` before `now`.
+    fn held_for(&self, time: Duration, now: Instant) -> bool {
+        self.since
+            .is_some_and(|since| now.saturating_duration_since(since) >= time)
     }
 
     /// Whether the messages held at `now` wait on the person: there are
     /// enough distinct ones, or the first was held a grace ago.
     pub(super) fn due(&self, now: Instant) -> bool {
         (self.holds_any() && self.count() >= HELD_PROMPTS_DUE_COUNT)
-            || self
-                .since
-                .is_some_and(|since| now.saturating_duration_since(since) >= HELD_PROMPTS_GRACE)
+            || self.held_for(HELD_PROMPTS_GRACE, now)
     }
 
     fn projection(
         &self,
         draft: impl FnOnce() -> Option<HeldDraftProjection>,
     ) -> Option<HeldAgentPromptsProjection> {
-        self.holds_any().then(|| HeldAgentPromptsProjection {
+        self.by.map(|by| HeldAgentPromptsProjection {
             count: self.count(),
             since_unix_ms: self.since_unix_ms,
-            draft: draft(),
+            opened_by_enter: by == PromptsHeldBy::OpenedByEnter,
+            draft: match by {
+                PromptsHeldBy::UnsentText => draft(),
+                PromptsHeldBy::OpenedByEnter => None,
+            },
             senders: self.senders().to_vec(),
         })
     }
 }
 
 impl TerminalReplay {
+    /// What of the person's holds agent prompts back now. Unsent text is
+    /// named first, wherever it stands: it is theirs to send or clear. Keys
+    /// that only choose, such as an arrow, are no text where an Enter may
+    /// have opened something to choose from.
+    fn prompts_held_by(&self) -> Option<PromptsHeldBy> {
+        let opened = self
+            .person_enter_holds_keys()
+            .then_some(PromptsHeldBy::OpenedByEnter);
+        match self.unsubmitted_controller_draft {
+            ControllerDraft::Empty => opened,
+            ControllerDraft::Uncounted {
+                with_counted_text: false,
+            } => opened.or(Some(PromptsHeldBy::UnsentText)),
+            ControllerDraft::Counted(_) | ControllerDraft::Uncounted { .. } => {
+                Some(PromptsHeldBy::UnsentText)
+            }
+        }
+    }
+
+    /// Whether the person's unsent text is what holds agent prompts back, so
+    /// that a refused sender can be told.
+    #[must_use]
+    pub fn unsent_text_holds_prompts(&self) -> bool {
+        self.prompts_held_by() == Some(PromptsHeldBy::UnsentText)
+    }
+
+    /// Releases the held prompts to their senders' retries once what held
+    /// them back no longer does. Asked at every report and republication, so
+    /// the count never outlives the hold. Text typed where an Enter had held
+    /// them is another hold: whoever types it is there, and has the whole
+    /// grace to finish.
+    pub(super) fn release_unheld_prompts(&mut self) {
+        if self.prompts_held_by() != self.held_agent_prompts.by {
+            self.held_agent_prompts.release();
+        }
+    }
+
+    /// What holds prompts back at `now` that the person can end: their text
+    /// at once, what an Enter opened once it outlasts an Enter that opened
+    /// nothing ([`ENTER_OPENED_SOMETHING`]).
+    fn prompts_wait_behind(&self, now: Instant) -> Option<PromptsHeldBy> {
+        self.prompts_held_by().filter(|by| match by {
+            PromptsHeldBy::UnsentText => true,
+            PromptsHeldBy::OpenedByEnter => self
+                .held_agent_prompts
+                .held_for(ENTER_OPENED_SOMETHING, now),
+        })
+    }
+
+    /// What holds prompts back whose wait is the person's at `now`.
+    pub(super) fn held_prompts_due(&self, now: Instant) -> Option<PromptsHeldBy> {
+        self.prompts_wait_behind(now)
+            .filter(|_| self.held_agent_prompts.due(now))
+    }
+
     /// Records that an agent prompt to the running conversation was refused
-    /// because the person's unsent input stands at the prompt. The pane and
-    /// session listings show how many prompts that input holds and since
-    /// when, so nobody reads the agent as idle while its messages wait.
-    /// Returns the projection to publish when the count changed, or when
-    /// enough prompts are now held that their wait is the person's.
+    /// because the person's input holds it back. The pane and session
+    /// listings show how many prompts that input holds and since when, so
+    /// nobody reads the agent as idle while its messages wait. Returns the
+    /// projection to publish when the count changed, or when enough prompts
+    /// are now held that their wait is the person's.
     pub fn hold_agent_prompt(
         &mut self,
         prompt: impl Into<HeldAgentPrompt>,
@@ -195,9 +286,11 @@ impl TerminalReplay {
         now_unix_ms: u64,
         now: Instant,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
-        if !self.has_unsubmitted_controller_draft()
-            || !self.held_agent_prompts.hold(prompt, now_unix_ms, now)
-        {
+        self.release_unheld_prompts();
+        let Some(by) = self.prompts_held_by() else {
+            return Ok(None);
+        };
+        if !self.held_agent_prompts.hold(prompt, by, now_unix_ms, now) {
             return Ok(None);
         }
         self.republish_presentation(now)
@@ -208,10 +301,11 @@ impl TerminalReplay {
     pub(super) fn held_prompts_projection(
         &self,
         lifecycle: AgentRuntimeLifecycle,
+        now: Instant,
     ) -> Option<HeldAgentPromptsProjection> {
-        (lifecycle == AgentRuntimeLifecycle::Running)
-            .then(|| self.held_agent_prompts.projection(|| self.held_draft()))
-            .flatten()
+        self.prompts_wait_behind(now)
+            .filter(|_| lifecycle == AgentRuntimeLifecycle::Running)?;
+        self.held_agent_prompts.projection(|| self.held_draft())
     }
 }
 
@@ -240,19 +334,30 @@ mod tests {
         let start = Instant::now();
         let mut held = HeldAgentPrompts::default();
         assert!(!held.due(start + HELD_PROMPTS_GRACE), "nothing held");
-        assert!(held.hold(AgentPromptKey::of(b"first").into(), 1_000, start));
+        assert!(held.hold(
+            AgentPromptKey::of(b"first").into(),
+            PromptsHeldBy::UnsentText,
+            1_000,
+            start
+        ));
         assert!(!held.due(start + HELD_PROMPTS_GRACE - Duration::from_millis(1)));
         assert!(held.due(start + HELD_PROMPTS_GRACE));
 
         let later = start + Duration::from_secs(1);
         assert!(
-            !held.hold(AgentPromptKey::of(b"first").into(), 2_000, later),
+            !held.hold(
+                AgentPromptKey::of(b"first").into(),
+                PromptsHeldBy::UnsentText,
+                2_000,
+                later
+            ),
             "a retry is the same prompt"
         );
         for index in 1..HELD_PROMPTS_DUE_COUNT {
             assert!(!held.due(later), "{index} held is not enough yet");
             assert!(held.hold(
                 AgentPromptKey::of(&index.to_be_bytes()).into(),
+                PromptsHeldBy::UnsentText,
                 2_000,
                 later
             ));
@@ -265,9 +370,15 @@ mod tests {
             "the first refusal dates them all"
         );
 
-        assert!(held.release());
+        held.release();
+        assert!(!held.holds_any());
         assert!(!held.due(start + 2 * HELD_PROMPTS_GRACE));
-        assert!(held.hold(AgentPromptKey::of(b"again").into(), 9_000, later));
+        assert!(held.hold(
+            AgentPromptKey::of(b"again").into(),
+            PromptsHeldBy::UnsentText,
+            9_000,
+            later
+        ));
         assert!(
             !held.due(later + HELD_PROMPTS_GRACE / 2),
             "new unsent input starts its own grace"
@@ -284,6 +395,7 @@ mod tests {
         for attempt in 0..HELD_PROMPTS_DUE_COUNT {
             held.hold(
                 counted(&attempt.to_be_bytes(), 1, vec![lead(1)]),
+                PromptsHeldBy::UnsentText,
                 1_000,
                 start,
             );
@@ -299,6 +411,7 @@ mod tests {
             assert!(!distinct.due(start), "{} distinct", count - 1);
             assert!(distinct.hold(
                 counted(&count.to_be_bytes(), count, vec![lead(count)]),
+                PromptsHeldBy::UnsentText,
                 1_000,
                 start,
             ));
@@ -319,10 +432,16 @@ mod tests {
         };
         assert!(held.hold(
             AgentPromptKey::of(b"a person's other prompt").into(),
+            PromptsHeldBy::UnsentText,
             1_000,
             start
         ));
-        assert!(held.hold(counted(b"wake one", 2, vec![lead(2)]), 1_100, start));
+        assert!(held.hold(
+            counted(b"wake one", 2, vec![lead(2)]),
+            PromptsHeldBy::UnsentText,
+            1_100,
+            start
+        ));
         assert_eq!(
             held.count(),
             3,
@@ -331,6 +450,7 @@ mod tests {
         // A retry of a counted wake with a newer count updates the senders.
         assert!(held.hold(
             counted(b"wake one", 3, vec![lead(2), nightly.clone()]),
+            PromptsHeldBy::UnsentText,
             1_200,
             start,
         ));
@@ -340,6 +460,7 @@ mod tests {
         assert!(
             !held.hold(
                 counted(b"wake two", 3, vec![lead(2), nightly.clone()]),
+                PromptsHeldBy::UnsentText,
                 1_300,
                 start
             ),
@@ -347,16 +468,27 @@ mod tests {
         );
         assert_eq!(held.count(), 4);
         assert!(
-            !held.hold(counted(b"wake one", 2, vec![lead(2)]), 1_400, start),
+            !held.hold(
+                counted(b"wake one", 2, vec![lead(2)]),
+                PromptsHeldBy::UnsentText,
+                1_400,
+                start
+            ),
             "a smaller count claimed earlier never lowers it"
         );
         assert_eq!(held.count(), 4);
         assert_eq!(held.senders(), &[lead(2), nightly][..]);
 
-        assert!(held.release());
+        held.release();
+        assert!(!held.holds_any());
         let released = held.projection(|| None);
         assert_eq!(released, None);
-        assert!(held.hold(AgentPromptKey::of(b"later").into(), 2_000, start));
+        assert!(held.hold(
+            AgentPromptKey::of(b"later").into(),
+            PromptsHeldBy::UnsentText,
+            2_000,
+            start
+        ));
         assert_eq!(
             held.projection(|| None).unwrap().senders,
             Vec::new(),

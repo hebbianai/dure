@@ -58,7 +58,7 @@ export async function resolveAppSelectedAccount({ providerId, appChannel, backen
     const { name, profileName } = loginOf(recorded, accountId) ?? {};
     const backendId = backend.profile.id;
     throw new AppControlClientError("agent_launch_account_unavailable",
-      `The app cannot be reached, and the ${providerId} account it last selected, ${name ?? profileName ?? accountId}, ` +
+      `The ${providerId} account the app last selected, ${name ?? profileName ?? accountId}, ` +
       `${reason} on backend ${backendId}. Nothing was started. ` +
       (reason === SIGNED_OUT ? `If it is signed in again, start on it with --account ${accountId}. ` : "") +
       `Choose an account with --account ` +

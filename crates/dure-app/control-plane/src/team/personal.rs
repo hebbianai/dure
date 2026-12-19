@@ -489,7 +489,12 @@ impl Opened {
         self.look(move |facts| {
             let mut found = BTreeSet::new();
             for agent in agents {
-                if let Some(principal) = facts.agent_principal(&person, &home, &agent) {
+                // One agent stands once here, for whoever owns it: it is
+                // the person's only when they own it.
+                let principal = facts.agent_principal(&home, &agent).filter(|principal| {
+                    facts.principal(principal).and_then(|found| found.owner) == Some(person.clone())
+                });
+                if let Some(principal) = principal {
                     found.insert((agent, principal));
                 }
             }
@@ -592,7 +597,13 @@ impl HomeFacts for Home<'_> {
     }
 
     fn principal_of(&self, agent: &AgentRef) -> Option<PrincipalId> {
-        self.facts.agent_principal(self.person, self.home, agent)
+        // The core lets one agent stand once, and only for its owner here.
+        let principal = self.facts.agent_principal(self.home, agent)?;
+        let owner = self
+            .facts
+            .principal(&principal)
+            .and_then(|facts| facts.owner);
+        (owner.as_ref() == Some(self.person)).then_some(principal)
     }
 
     fn agent_of(&self, organization: &OrgId, principal: &PrincipalId) -> Option<AgentRef> {

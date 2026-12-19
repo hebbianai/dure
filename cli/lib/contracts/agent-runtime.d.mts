@@ -65,6 +65,8 @@ export interface RuntimeTransitionIntent<ExecutionProfile = unknown> {
   readonly expectedSourceRevision?: number;
   readonly expectedOperationId?: string;
   readonly sourceStopPolicy?: RuntimeSourceStopPolicy;
+  /** The person agreed that the accounts share their conversations. */
+  readonly shareConversations?: true;
   readonly targetExecutionProfile?: ExecutionProfile;
   readonly targetLaunchSelection?: RuntimeLaunchSelectionTarget;
 }
@@ -204,6 +206,9 @@ export function agentConversationResumeArgs(
 export interface RuntimeHibernateIntent {
   readonly agentId: string;
   readonly expectedSourceRevision: number;
+  /** Start the same conversation again once the stop is recorded
+   * (`agent_runtime.hibernate.wake_after_stop.v1`). */
+  readonly wakeAfterStop?: boolean;
 }
 
 export interface RuntimeWakeIntent {

@@ -185,6 +185,15 @@ impl TerminalReplay {
                 .is_some_and(|turn| !self.begun_turns.contains(turn))
     }
 
+    /// Whether a report after event `sequence` said the provider's own turn
+    /// works, not only its background work: a turn its Stop hook kept going,
+    /// or one that began since. Otherwise a turn end at `sequence` still says
+    /// what the provider itself does, as it would had it arrived in order.
+    pub(super) fn turn_work_reported_since(&self, sequence: u64) -> bool {
+        self.turn_work_reported_at
+            .is_some_and(|reported_at| reported_at > sequence)
+    }
+
     /// Whether `incoming` names the turn the reporter last began.
     fn reports_current_turn(
         &self,
@@ -252,6 +261,9 @@ impl TerminalReplay {
             Some(incoming) => {
                 let work_id = if report.projected_activity() == AgentRuntimeActivity::Working {
                     self.submitted_over_turn = None;
+                    if !report.background_work {
+                        self.turn_work_reported_at = Some(incoming.sequence);
+                    }
                     if let Some(turn) = &incoming.work_id {
                         self.begun_turns.remember(turn);
                         // A turn its Stop hook kept going ends once more.

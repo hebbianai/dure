@@ -1,7 +1,8 @@
 /**
  * What a chat-owned agent waits for the person to answer, as the paired
  * computer sends it (`dure_hub_protocol::agent_chat`, #562): a permission
- * request with what it asks to run, or questions and their choices.
+ * request with what it asks to run, questions and their choices, or a
+ * connector to reconnect.
  */
 
 export interface AgentChatQuestion {
@@ -48,4 +49,21 @@ export type AgentChatPending =
       whole_with_files?: boolean;
     }
   | { request_id: string; kind: "question"; questions: AgentChatQuestion[] }
+  | {
+      request_id: string;
+      kind: "reconnect";
+      connector: string;
+      /** Why it is needed, in the provider's words. */
+      message?: string | null;
+      /** The page it is done on, from outside Dure (`parsePendingReconnect`). */
+      url: string;
+    }
   | { request_id: string; kind: "unknown" };
+
+/** The phone's answer to a pending request. */
+export type AgentChatAnswer =
+  /** `shown`: with Allow, how long it holds as the card named it. `files`: it showed those outside (`dure_hub_protocol::allow`). */
+  | { kind: "permission"; allow: boolean; shown?: { scope: string; files?: true } }
+  | { kind: "question"; answers: Record<string, string> }
+  /** Whether the person reconnected the connector, or declined to. */
+  | { kind: "reconnect"; reconnected: boolean };

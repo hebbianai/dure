@@ -569,17 +569,6 @@ impl AgentRuntimeTransitionIntentV1 {
                 ));
             }
         }
-        // Each account of such a provider keeps its conversations in its own
-        // folder, so a conversation never follows its agent to another one.
-        if self.moves_account()
-            && self.provider_conversation_ref.as_option().is_some()
-            && crate::provider_keeps_conversations_on_account_v1(self.source.provider_id.as_str())
-        {
-            return Err(invalid(
-                "targetExecutionProfile",
-                "account_switch_conversation_stays: this provider keeps a conversation on the account it started on",
-            ));
-        }
         let profile_changed = self.source.interaction_profile != self.target_interaction_profile;
         let execution_changed = self.source.execution_profile != self.target_execution_profile;
         if !source_already_stopped
@@ -834,7 +823,10 @@ impl AgentRuntimeTransitionRecordV1 {
         Self::admitted_with_activation(intent, None)
     }
 
-    fn admitted_with_activation(
+    /// Admits `intent` with its target started at once (`None`) or deferred
+    /// ([`AgentRuntimeDeferredTargetV1`]). Only a target that waits for a
+    /// wake, or wakes after its stop, can be admitted.
+    pub fn admitted_with_activation(
         intent: AgentRuntimeTransitionIntentV1,
         deferred_target: Option<AgentRuntimeDeferredTargetV1>,
     ) -> Result<Self, DomainStoreErrorV1> {
@@ -1504,10 +1496,10 @@ mod tests {
         }
     }
 
-    /// Each Antigravity account keeps its conversations in its own folder:
-    /// a conversation stays on its account, while another provider's moves.
+    /// Antigravity's account folders share their conversations, so one moves
+    /// with its agent to another account as any provider's does (#2046).
     #[test]
-    fn an_antigravity_conversation_never_moves_to_another_account() {
+    fn an_antigravity_conversation_moves_to_another_account() {
         let mut plan = intent();
         plan.target_interaction_profile = AgentInteractionProfileV1::NativeCli;
         plan.target_execution_profile = AgentExecutionProfileV1::CredentialReference {
@@ -1516,11 +1508,8 @@ mod tests {
         };
         plan.validate().unwrap();
         plan.source.provider_id = ProviderIdV1::new("antigravity").unwrap();
-        let refused = plan.validate().unwrap_err();
-        assert!(
-            format!("{refused:?}").contains("account_switch_conversation_stays"),
-            "{refused:?}"
-        );
+        plan.validate().unwrap();
+        assert!(plan.moves_account());
         // A launch-selection change on the same account still applies.
         let mut same_account = plan.clone();
         same_account.target_execution_profile = same_account.source.execution_profile.clone();
@@ -1566,6 +1555,164 @@ mod tests {
         assert!(AgentRuntimeTransitionRecordV1::admitted_deferred(pinned).is_err());
         plan.target_interaction_profile = AgentInteractionProfileV1::StructuredProtocol;
         assert!(AgentRuntimeTransitionRecordV1::admitted_deferred(plan).is_err());
+    }
+
+    /// A hibernation that wakes after its stop holds that state only while
+    /// admitted. Its stop records today's wait, and the one wake its own
+    /// identity names turns it into today's `requested`. A retry of that stop
+    /// reads the woken record as its replay; a person's wake never does.
+    #[test]
+    fn a_wake_after_stop_lives_only_until_the_stop_is_recorded() {
+        let mut plan = intent();
+        plan.target_interaction_profile = AgentInteractionProfileV1::NativeCli;
+        let admitted = AgentRuntimeTransitionRecordV1::admitted_with_activation(
+            plan.clone(),
+            Some(AgentRuntimeDeferredTargetV1::WakeAfterStop),
+        )
+        .unwrap();
+        assert!(admitted.target_is_deferred());
+        assert!(!admitted.is_dormant());
+        assert_eq!(
+            serde_json::to_value(&admitted).unwrap()["deferredTarget"],
+            serde_json::json!({"state": "wake_after_stop"})
+        );
+        assert!(
+            AgentRuntimeTransitionRecordV1::admitted_with_activation(
+                plan.clone(),
+                Some(AgentRuntimeDeferredTargetV1::Requested {
+                    operation_id: OperationIdV1::new("wake-1").unwrap(),
+                    requested_at_ms: 110,
+                }),
+            )
+            .is_err()
+        );
+        let advance = |current: &AgentRuntimeTransitionRecordV1,
+                       expected_journal_revision: i64,
+                       step: AgentRuntimeTransitionAdvanceV1| {
+            advance_agent_runtime_transition_v1(
+                current,
+                &AgentRuntimeTransitionAdvanceRequestV1 {
+                    schema_version: 1,
+                    operation_id: plan.operation_id.clone(),
+                    expected_journal_revision,
+                    advance: step,
+                    advanced_at_ms: 120,
+                },
+            )
+        };
+
+        let retained = advance(
+            &admitted,
+            1,
+            AgentRuntimeTransitionAdvanceV1::SourceRetained,
+        )
+        .unwrap();
+        assert_eq!(
+            retained.deferred_target,
+            Some(AgentRuntimeDeferredTargetV1::Waiting)
+        );
+        let stopped =
+            advance(&admitted, 1, AgentRuntimeTransitionAdvanceV1::SourceStopped).unwrap();
+        assert_eq!(
+            (stopped.journal_revision, stopped.deferred_target.clone()),
+            (2, Some(AgentRuntimeDeferredTargetV1::Waiting))
+        );
+        for mut kept in [retained, stopped.clone()] {
+            kept.deferred_target = Some(AgentRuntimeDeferredTargetV1::WakeAfterStop);
+            assert!(kept.validate().is_err(), "{:?}", kept.state);
+        }
+
+        let wake = stopped.wake_after_stop(120).unwrap();
+        assert_eq!(wake.expected_journal_revision, 2);
+        assert_eq!(
+            wake.wake_operation_id,
+            admitted.wake_after_stop(130).unwrap().wake_operation_id,
+            "the wake follows from the transition, not from a caller"
+        );
+        let AgentRuntimeTransitionEffectAuthorizationV1::Authorized(woken) =
+            authorize_agent_runtime_transition_wake_v1(&stopped, &wake).unwrap()
+        else {
+            panic!("the stop's own wake must authorize");
+        };
+        assert_eq!(woken.journal_revision, 3);
+        assert!(woken.permits_target_effects());
+        assert_eq!(
+            advance(&woken, 1, AgentRuntimeTransitionAdvanceV1::SourceStopped).unwrap(),
+            woken,
+            "a retried stop finds its own wake as the replay"
+        );
+        // A journal a repair moved on two revisions later is no such replay.
+        let parked = advance(
+            &woken,
+            3,
+            AgentRuntimeTransitionAdvanceV1::RepairRequired {
+                replacement_workspace: None,
+                failure: AgentRuntimeTargetFailureV1::new(
+                    AgentRuntimeTargetFailureKindV1::CredentialUnavailable,
+                    "claude_credential_unavailable",
+                )
+                .unwrap(),
+                replacement_authority: AgentRuntimeReplacementAuthorityUpdateV1::PreserveExisting,
+            },
+        )
+        .unwrap();
+        let AgentRuntimeTransitionEffectAuthorizationV1::Authorized(repaired) =
+            authorize_agent_runtime_transition_repair_v1(
+                &parked,
+                &AgentRuntimeTransitionRepairRequestV1 {
+                    schema_version: 1,
+                    operation_id: parked.intent.operation_id.clone(),
+                    expected_journal_revision: parked.journal_revision,
+                    repair_operation_id: OperationIdV1::new("runtime-repair-1").unwrap(),
+                    repaired_at_ms: 120,
+                },
+            )
+            .unwrap()
+        else {
+            panic!("the first exact repair must authorize");
+        };
+        assert_eq!(
+            (repaired.state, repaired.journal_revision),
+            (AgentRuntimeTransitionStateV1::SourceStopped, 5)
+        );
+        assert!(matches!(
+            advance(&repaired, 3, AgentRuntimeTransitionAdvanceV1::SourceStopped),
+            Err(DomainStoreErrorV1::RevisionConflict { .. })
+        ));
+
+        let mut asked = wake.clone();
+        asked.wake_operation_id = OperationIdV1::new("wake-a-person-asked-for").unwrap();
+        let AgentRuntimeTransitionEffectAuthorizationV1::Authorized(woken_by_hand) =
+            authorize_agent_runtime_transition_wake_v1(&stopped, &asked).unwrap()
+        else {
+            panic!("a wake of the dormant record must authorize");
+        };
+        assert!(matches!(
+            advance(
+                &woken_by_hand,
+                1,
+                AgentRuntimeTransitionAdvanceV1::SourceStopped
+            ),
+            Err(DomainStoreErrorV1::RevisionConflict { .. })
+        ));
+    }
+
+    /// An idle hibernation never ends scheduled prompts. Only one that wakes
+    /// after its stop, a restart someone asked for, may.
+    #[test]
+    fn only_a_hibernation_that_wakes_after_its_stop_holds_scheduled_prompts() {
+        let mut plan = intent();
+        plan.target_interaction_profile = AgentInteractionProfileV1::NativeCli;
+        plan.pending_scheduled_prompts = Some(vec![
+            AgentRuntimeScheduledPromptV1::new("e5a8992b", Some("41 * * * *".into()), true)
+                .unwrap(),
+        ]);
+        assert!(AgentRuntimeTransitionRecordV1::admitted_deferred(plan.clone()).is_err());
+        AgentRuntimeTransitionRecordV1::admitted_with_activation(
+            plan,
+            Some(AgentRuntimeDeferredTargetV1::WakeAfterStop),
+        )
+        .unwrap();
     }
 
     /// Only a requested restart of a terminal session in place may end a

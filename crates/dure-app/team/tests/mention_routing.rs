@@ -811,7 +811,7 @@ fn a_message_deleted_before_it_was_delivered_is_not_delivered() {
     world.run("prn-theo", edit).expect("changed");
     // What was deleted is no longer anyone's to read, the agent included:
     // its delivery is closed and nothing of it is sent. What was changed
-    // goes as it was made: a delivery is the record of what was sent on.
+    // goes as it was made: a delivery sends on the text it was made with.
     let inbox = world.link("prn-mina").deliver(NOW);
     let texts: Vec<&str> = inbox.iter().map(|item| item.body.as_str()).collect();
     assert_eq!(texts, ["lead, look at ths"]);
@@ -827,13 +827,14 @@ fn a_message_deleted_before_it_was_delivered_is_not_delivered() {
             (changed, DeliveryState::Taken)
         ]
     );
-    // The host keeps no copy of the deleted text either.
+    // The host keeps no copy of the deleted text either, nor of the text it
+    // sent on: once settled, a delivery is sent no more.
     let kept: Vec<(u64, &str)> = world
         .host
         .deliveries()
         .map(|delivery| (delivery.seq, delivery.body.as_str()))
         .collect();
-    assert_eq!(kept, [(gone, ""), (changed, "lead, look at ths")]);
+    assert_eq!(kept, [(gone, ""), (changed, "")]);
 }
 
 /// Taking an agent out takes everything it has there, also a seat that ran

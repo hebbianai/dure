@@ -3,7 +3,18 @@ use super::*;
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum TargetActivation {
     Immediate,
+    /// Hibernation: the target waits for a wake.
     Deferred,
+    /// A hibernation whose recorded stop also wakes it, as one request asked.
+    WakeAfterStop,
+}
+
+impl TargetActivation {
+    /// The target starts after a wake, not as part of the change, so the
+    /// source must leave a conversation to wake.
+    fn defers_target(self) -> bool {
+        self != Self::Immediate
+    }
 }
 
 pub(super) async fn load_or_admit(
@@ -180,7 +191,7 @@ pub(super) async fn load_or_admit_with_activation(
             Err(_) => return Err("agent_runtime_transition_conflict".into()),
         };
         let source_already_stopped = source_projection.boundary.is_stopped();
-        if source_already_stopped && activation == TargetActivation::Deferred {
+        if source_already_stopped && activation.defers_target() {
             return Err("agent_runtime_hibernate_source_stopped".into());
         }
         let source_boundary_ms = source_projection
@@ -245,14 +256,15 @@ pub(super) async fn load_or_admit_with_activation(
             body.target_interaction_profile,
             &target_execution_profile,
             launch_selection_changed,
-            source_already_stopped || activation == TargetActivation::Deferred,
+            source_already_stopped || activation.defers_target(),
         )?;
 
         // Only a restart someone asked for, into a terminal session its launch can
-        // tell, may end a provider that holds scheduled prompts; never hibernation.
+        // tell, may end a provider that holds scheduled prompts: a switch, or a
+        // hibernation that wakes after its stop. Never an idle hibernation.
         let may_end_scheduled_prompts = body.source_stop_policy
             == AgentRuntimeSourceStopPolicyV1::Preserve
-            && activation == TargetActivation::Immediate
+            && activation != TargetActivation::Deferred
             && body.target_interaction_profile == AgentInteractionProfileV1::NativeCli;
         let mut pending_scheduled_prompts = None;
         let (source_authority, provider_conversation_ref) = match source_authority {
@@ -289,6 +301,15 @@ pub(super) async fn load_or_admit_with_activation(
                     && body.source_stop_policy == AgentRuntimeSourceStopPolicyV1::Discard
                 {
                     return Err("agent_runtime_provider_conversation_unavailable".into());
+                }
+                // A restart that wakes after its stop waits out a provider limit:
+                // once a turn settles there, the Host stops reporting what the
+                // provider scheduled to run later, so a wakeup can't be seen, the
+                // new session's notice can't be answered, and it would be lost.
+                if activation == TargetActivation::WakeAfterStop
+                    && inspection.is_at_provider_limit()
+                {
+                    return Err(source_busy(AgentBusyReason::ProviderLimit, None));
                 }
                 // A turn that settled on a provider error (a usage limit, or one
                 // its reporter did not name) is a stop boundary too: nothing runs
@@ -379,7 +400,7 @@ pub(super) async fn load_or_admit_with_activation(
     // nothing to resume; the journal would refuse it as an invalid record.
     // Name the reason the idle observer already reports, and refuse it as
     // terminal: retrying the same request cannot supply a conversation.
-    if activation == TargetActivation::Deferred && provider_conversation_ref.as_option().is_none() {
+    if activation.defers_target() && provider_conversation_ref.as_option().is_none() {
         return Err(crate::BackendDispatchError::terminal(
             "agent_runtime_provider_conversation_unavailable",
         ));
@@ -395,6 +416,15 @@ pub(super) async fn load_or_admit_with_activation(
         kind,
         source_already_stopped,
         &provider_conversation_ref,
+    )
+    .await?;
+    account_conversations::admit(
+        state,
+        &source,
+        &target_execution_profile,
+        &provider_conversation_ref,
+        source_already_stopped,
+        body.share_conversations,
     )
     .await?;
 
@@ -421,6 +451,12 @@ pub(super) async fn load_or_admit_with_activation(
             state
                 .store
                 .admit_deferred_agent_runtime_transition(&intent)
+                .await
+        }
+        TargetActivation::WakeAfterStop => {
+            state
+                .store
+                .admit_agent_runtime_transition_waking_after_stop(&intent)
                 .await
         }
     }

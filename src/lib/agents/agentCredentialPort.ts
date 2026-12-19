@@ -36,11 +36,15 @@ function agentById(agentId: string): Agent {
 /** Switch, apply or cancel an Agent's account from outside its pane. */
 export function agentCredentialPort(agentId: string) {
 	return {
-		switch: async (targetCredentialId: string | null) =>
+		switch: async (
+			targetCredentialId: string | null,
+			options?: { shareConversations?: true },
+		) =>
 			requestAgentCredentialTransition({
 				agentId,
 				targetCredentialId,
 				sourcePanelId: agentSourcePanelId(agentById(agentId)),
+				...options,
 			}),
 		applyPending: () => applyDeferredCredentialSwitchNow(agentId),
 		cancelPending: async () => cancelDeferredCredentialSwitch(agentId),

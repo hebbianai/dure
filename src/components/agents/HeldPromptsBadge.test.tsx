@@ -93,6 +93,27 @@ describe("HeldPromptsBadge", () => {
 		).toBeTruthy();
 	});
 
+	it("says to close what the person's Enter opened, with no text to decide about", () => {
+		vi.useFakeTimers({ now: NOW });
+		paneCan(vi.fn());
+		render(
+			<HeldPromptsBadge
+				runtime={runtime({ ...SIX_HELD, openedByEnter: true })}
+				paneId={PANE}
+			/>,
+		);
+		openPopover();
+		expect(screen.getByRole("dialog").textContent).toBe(
+			t("agents.heldPrompts.opened.other", { n: 6 }) +
+				t("agents.heldPrompts.opened.description", {
+					age: t("common.time.hoursAgo", { n: 18 }),
+				}),
+		);
+		expect(
+			screen.queryByRole("button", { name: t("agents.heldPrompts.send") }),
+		).toBeNull();
+	});
+
 	it.each([
 		["send", "submit", "confirmSend", "confirmSendAction"],
 		["clear", "clear", "confirmClear", "confirmClearAction"],

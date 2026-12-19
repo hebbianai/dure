@@ -145,7 +145,14 @@ function repairCause(
 ): AgentRuntimeRepairCause | null {
 	if (resumeFailure)
 		return SIGN_IN_FAILURE_CODES.has(resumeFailure.code) ? "sign_in" : null;
-	return CAUSES[repair.failureKind] ?? null;
+	return agentRuntimeFailureCause(repair.failureKind);
+}
+
+/** Why a target did not start, from the backend's failure kind alone. */
+export function agentRuntimeFailureCause(
+	failureKind: DureAgentRuntimeTargetFailureKindV1,
+): AgentRuntimeRepairCause | null {
+	return CAUSES[failureKind] ?? null;
 }
 
 /** The ways on from a parked change. A change that failed on the sign-in of
@@ -172,7 +179,7 @@ export function agentRuntimeRepairSteps(
 ): AgentRuntimeRepairStep[] {
 	const signInLasts = resumeFailure
 		? repairCause(repair, resumeFailure) === "sign_in"
-		: CAUSES[repair.failureKind] === "sign_in" &&
+		: agentRuntimeFailureCause(repair.failureKind) === "sign_in" &&
 			repair.change !== undefined &&
 			repair.change !== "unknown" &&
 			repair.change !== "account";

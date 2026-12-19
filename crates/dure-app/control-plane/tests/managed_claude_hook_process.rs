@@ -66,13 +66,13 @@ fn app(answers: Answers) -> App {
     App { port, reports }
 }
 
-/// A port nothing listens on, as for an app that is restarting or closed.
-fn closed_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+/// A port nothing listens on, as for an app that is restarting or closed. No
+/// other socket gets it while the returned one is kept.
+fn closed_port() -> (tokio::net::TcpSocket, u16) {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let port = socket.local_addr().unwrap().port();
+    (socket, port)
 }
 
 fn serve(mut stream: TcpStream, answers: Answers, recorded: &Mutex<Vec<String>>) {
@@ -222,7 +222,8 @@ fn an_app_whose_ping_never_answers_in_time_is_not_a_failed_hook() {
 
 #[test]
 fn an_app_that_is_restarting_is_not_a_failed_hook() {
-    let (output, elapsed) = run_hook(Some(closed_port()), false);
+    let (_kept, port) = closed_port();
+    let (output, elapsed) = run_hook(Some(port), false);
     assert_degraded(&output, elapsed, "managed_hook_report_unavailable");
 }
 

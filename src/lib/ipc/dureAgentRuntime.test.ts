@@ -937,6 +937,25 @@ describe("Dure Agent runtime client", () => {
 		});
 	});
 
+	it("sends the agreement to share only when the person gave it", async () => {
+		const source = envelope();
+		const invokeCommand = vi.fn().mockResolvedValue(source);
+		const client = createDureAgentRuntimeClient({ invokeCommand });
+		for (const shareConversations of [true, undefined] as const) {
+			await client.transition({
+				agentId: "agent-1",
+				targetInteractionProfile: "structured_protocol",
+				expectedSourceRevision: 1,
+				shareConversations,
+				routeAuthority: source.routeAuthority,
+			});
+		}
+		const bodies = invokeCommand.mock.calls.map(([, request]) => request.body);
+		expect(bodies[0]).toHaveProperty("shareConversations", true);
+		// An older backend refuses a field it does not know.
+		expect(JSON.stringify(bodies[1])).not.toContain("shareConversations");
+	});
+
 	it("serializes explicit discard authority without changing the safe default", async () => {
 		const source = envelope();
 		const invokeCommand = vi.fn().mockResolvedValue(source);

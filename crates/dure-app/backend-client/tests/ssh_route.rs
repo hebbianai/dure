@@ -17,7 +17,7 @@ mod sshd;
 
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{Shutdown, TcpListener, TcpStream};
-use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -32,14 +32,23 @@ use sshd::{Machine, current_username, keygen};
 
 const BACKEND_ANSWER: &[u8] = b"{\"answered\":true}\n";
 
+/// Writes a new file through a short-lived writer process. Some of these are
+/// programs the tests run: a child that another test thread forks meanwhile
+/// would otherwise inherit this process's writable descriptor, and Linux
+/// refuses to run a file that is open for writing (`ETXTBSY`).
 fn write_private(path: &Path, source: &str, mode: u32) {
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(mode)
-        .open(path)
+    let status = std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            r#"umask 077 && set -C && printf '%s' "$1" > "$2" && chmod "$3" "$2""#,
+            "writer",
+            source,
+        ])
+        .arg(path)
+        .arg(format!("{mode:o}"))
+        .status()
         .unwrap();
-    file.write_all(source.as_bytes()).unwrap();
+    assert!(status.success(), "write {}: {status}", path.display());
 }
 
 /// The backend behind `ssh -W`: it answers every line with one frame and

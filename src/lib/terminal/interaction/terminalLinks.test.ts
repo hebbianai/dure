@@ -389,6 +389,39 @@ describe("terminal link destinations", () => {
 		).toEqual({ kind: "external_url", url: "http://localhost:5173/" });
 	});
 
+	it("opens a path on a network share only from a folder on that share", () => {
+		const at = (path: string, workingDirectory?: string, external = false) => {
+			const link = terminalTextLinkAt(`see ${path} now`, 8);
+			if (!link) throw new Error(`no link in ${path}`);
+			return terminalLinkDestination(
+				link,
+				{ backend: { source: "local" }, workingDirectory },
+				{ external },
+			);
+		};
+		const path = "\\\\server\\share\\a.csv";
+		for (const written of [path, "//server/share/a.csv"]) {
+			for (const folder of [
+				undefined,
+				"C:\\repo",
+				"/repo",
+				"\\\\server\\other",
+			]) {
+				expect(at(written, folder)).toBeNull();
+				expect(at(written, folder, true)).toBeNull();
+			}
+			const folder = "\\\\server\\share\\repo";
+			expect(at(written, folder)).toEqual({
+				kind: "file",
+				target: { path, source: "local" },
+			});
+			expect(at(written, folder, true)).toEqual({
+				kind: "external_path",
+				path,
+			});
+		}
+	});
+
 	it("does not open a relative path without a folder", () => {
 		expect(
 			terminalLinkDestination(

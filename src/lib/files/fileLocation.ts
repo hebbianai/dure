@@ -32,7 +32,32 @@ export interface LocatedFile {
 }
 
 const WINDOWS_DRIVE = /^[A-Za-z]:[\\/]/;
-const WINDOWS_ROOT = /^(?:[A-Za-z]:[\\/]|\\\\)/;
+const WINDOWS_ROOT = /^(?:[A-Za-z]:[\\/]|[\\/]{2})/;
+/** A drive in Windows' long form, `\\?\C:\`. */
+const LONG_DRIVE = /^[\\/]{2}\?[\\/]+[A-Za-z]:(?=[\\/])/;
+/** How a network path starts, and Windows' other long forms. */
+const NETWORK_PATH = /^(?:[\\/]{2}|[\\/]\?\?[\\/])/;
+const SERVER_AND_SHARE =
+	/^[\\/]{2}(?:[?.][\\/]+UNC[\\/]+)?(?![?.][\\/])([^\\/]+)[\\/]+([^\\/]+)/i;
+
+/** The share a path is on, as one spelling; the whole path when it names
+ * none. Undefined for a path on the computer itself. */
+function networkShare(path: string): string | undefined {
+	if (!NETWORK_PATH.test(path) || LONG_DRIVE.test(path)) return undefined;
+	const named = SERVER_AND_SHARE.exec(path);
+	return (named ? `${named[1]}\\${named[2]}` : path).replace(
+		/[A-Z]+/g,
+		(name) => name.toLowerCase(),
+	);
+}
+
+/** Whether `path`, with its `.` and `..` resolved, is on a network share that
+ * `from`, the folder or the document naming it, is not on. Such a path is no
+ * link in a text, and no preview reads it. */
+export function isOnAnotherShare(path: string, from = ""): boolean {
+	const share = networkShare(path);
+	return share !== undefined && share !== networkShare(from);
+}
 
 export function isRootedPath(path: string): boolean {
 	return path.startsWith("/") || WINDOWS_ROOT.test(path);
@@ -60,13 +85,13 @@ export function resolveFilePath(
 }
 
 /** Where the file viewer opens `location`, or null when its path does not
- * resolve. */
+ * resolve or is on another share than the working folder. */
 export function locatedFile(
 	{ path: written, line, column }: FileLocation,
 	context: FileLocationContext,
 ): LocatedFile | null {
 	const path = resolveFilePath(written, context);
-	if (!path) return null;
+	if (!path || isOnAnotherShare(path, context.workingDirectory)) return null;
 	const target: FileTarget =
 		context.backend.source === "ssh"
 			? { path, source: "ssh", hostId: context.backend.hostId }
@@ -87,9 +112,6 @@ const URL_SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:/;
  * folder in `.Net`. */
 const HOST_ADDRESS =
 	/^(?:\d{1,3}(?:\.\d{1,3}){3}|[^\\/:]+\.(?:com|net))(?=[\\/:]|$)/;
-/** A path that Windows may read as a share on another computer, once its `.`
- * and `..` are resolved. A link opens files of the agent's own computer. */
-const NETWORK_SHARE = /^(?:\\|\/\/)|\/\\/;
 
 /** A folder, which the file viewer has nothing to show of. */
 const FOLDER = /[\\/]$/;
@@ -113,7 +135,6 @@ export function fileLocationFromHref(href: string): FileLocation | null {
 	if (
 		!path ||
 		FOLDER.test(path) ||
-		NETWORK_SHARE.test(path) ||
 		HOST_ADDRESS.test(path) ||
 		(URL_SCHEME.test(path) && !WINDOWS_DRIVE.test(path)) ||
 		containsCliControlCharacter(path)
@@ -164,7 +185,8 @@ function decoded(text: string): string {
 
 function joinPath(base: string, relative: string): string {
 	const separator = WINDOWS_ROOT.test(base) ? "\\" : "/";
-	return normalizePath(`${base}${separator}${relative}`);
+	// A base that is a root already ends in its separator.
+	return normalizePath(`${base.replace(/[\\/]+$/, "")}${separator}${relative}`);
 }
 
 /** Resolves `.` and `..` so one file keeps one document identity. */
@@ -172,12 +194,15 @@ function normalizePath(path: string): string {
 	const windows = WINDOWS_ROOT.test(path);
 	const separator = windows ? "\\" : "/";
 	const parts = path.split(windows ? /[\\/]+/ : /\/+/);
-	const share = path.startsWith("\\\\");
+	const share = /^[\\/]{2}/.test(path);
 	const drive = windows && !share ? parts.shift() : undefined;
 	const root = drive === undefined ? (share ? "\\\\" : "/") : `${drive}\\`;
-	// A share's root is `\\server\share`, also written
-	// `\\?\UNC\server\share`: nothing is above it.
-	const rootParts = share ? (/^\\\\\?\\UNC\\/i.test(path) ? 4 : 2) : 0;
+	// Nothing is above a share or a drive, however its root is written.
+	const rootParts = (
+		(LONG_DRIVE.exec(path) ?? SERVER_AND_SHARE.exec(path))?.[0] ?? ""
+	)
+		.split(/[\\/]+/)
+		.filter(Boolean).length;
 	const resolved: string[] = [];
 	for (const part of parts) {
 		if (!part || part === ".") continue;

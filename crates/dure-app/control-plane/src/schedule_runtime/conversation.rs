@@ -127,6 +127,7 @@ pub(crate) async fn hibernate_if_idle(
             schema_version: 1,
             agent_id: agent_id.clone(),
             expected_source_revision: selection.revision,
+            wake_after_stop: false,
             expected_idle: None,
         },
     )

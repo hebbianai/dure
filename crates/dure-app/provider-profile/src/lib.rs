@@ -16,6 +16,9 @@ mod claude_permission_mode;
 pub mod claude_settings;
 mod claude_shapes;
 mod claude_shared_state;
+mod conversation_files;
+mod conversation_projects;
+pub mod conversation_sharing;
 
 /// Where a provider records the folders a person trusted at its prompt,
 /// relative to its profile folder or home, and how to read that record.
@@ -91,7 +94,7 @@ use dure_app::provider_credential_environment_policy_v1;
 use fs2::FileExt;
 use hmux_runtime_contract::ProviderStateEnvironment;
 use kept_settings::{SettingsFile, SettingsKeeper};
-use overlay_topology::{SharedEntries, SharedEntry};
+pub use overlay_topology::check_provider_profile_links;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
@@ -586,7 +589,9 @@ pub fn create_account_profile_directory_at_app_root(
             )?;
             prepare_claude_overlay(platform_home, &account_directory, None)?;
         }
-        _ => {}
+        _ => {
+            conversation_sharing::share_new_account(provider, platform_home, &account_directory);
+        }
     }
     Ok(account_directory)
 }
@@ -956,7 +961,7 @@ impl PublishedPath {
         Self {
             path,
             generation: FileGeneration::from(metadata),
-            content_sensitive: metadata.is_file() && !metadata.file_type().is_symlink(),
+            content_sensitive: !metadata.is_dir(),
         }
     }
 
@@ -983,6 +988,7 @@ impl PublishedPath {
 struct OverlayTransaction {
     created: Vec<PublishedPath>,
     created_directories: Vec<PublishedPath>,
+    removed_directories: Vec<overlay_topology::RemovedDirectory>,
     replacements: Vec<Replacement>,
     committed: bool,
 }
@@ -1041,6 +1047,9 @@ impl Drop for OverlayTransaction {
                 let _ = std::fs::remove_file(&created.path);
                 let _ = sync_parent_directory(&created.path);
             }
+        }
+        for removed in self.removed_directories.iter().rev() {
+            let _ = removed.restore();
         }
         for created in self.created_directories.iter().rev() {
             if created.is_current() {
@@ -1132,13 +1141,32 @@ fn canonical_entry_exists(path: &Path) -> Result<bool, String> {
     }
 }
 
-fn require_canonical_entry(path: &Path, expected_directory: bool) -> Result<(), String> {
-    let metadata = std::fs::symlink_metadata(path).map_err(|error| {
+fn require_canonical_entry(
+    path: &Path,
+    expected_directory: bool,
+) -> Result<std::fs::Metadata, String> {
+    inspect_canonical_entry(path, expected_directory)?.ok_or_else(|| {
         typed_error(
             "credential_overlay_source_untrusted",
-            format!("inspect canonical entry: {error}"),
+            "canonical entry is missing",
         )
-    })?;
+    })
+}
+
+fn inspect_canonical_entry(
+    path: &Path,
+    expected_directory: bool,
+) -> Result<Option<std::fs::Metadata>, String> {
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(typed_error(
+                "credential_overlay_io",
+                format!("inspect canonical entry: {error}"),
+            ));
+        }
+    };
     let valid = if expected_directory {
         metadata.is_dir() && !metadata.file_type().is_symlink()
     } else {
@@ -1150,85 +1178,7 @@ fn require_canonical_entry(path: &Path, expected_directory: bool) -> Result<(), 
             "canonical entry has an unexpected type or owner",
         ));
     }
-    Ok(())
-}
-
-fn existing_canonical_directory(
-    canonical: &Path,
-    relative_path: &Path,
-) -> Result<Option<PathBuf>, String> {
-    let mut source = canonical.to_path_buf();
-    let mut has_component = false;
-    for component in relative_path.components() {
-        let std::path::Component::Normal(name) = component else {
-            return Err(typed_error(
-                "credential_overlay_policy_invalid",
-                "shared tooling path must be relative",
-            ));
-        };
-        has_component = true;
-        source.push(name);
-        match std::fs::symlink_metadata(&source) {
-            Ok(_) => require_canonical_entry(&source, true)?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => {
-                return Err(typed_error(
-                    "credential_overlay_io",
-                    format!("inspect canonical shared tooling path: {error}"),
-                ));
-            }
-        }
-    }
-    if !has_component {
-        return Err(typed_error(
-            "credential_overlay_policy_invalid",
-            "shared tooling path must not be empty",
-        ));
-    }
-    Ok(Some(source))
-}
-
-fn ensure_directory_symlink(
-    source: &Path,
-    destination: &Path,
-    transaction: &mut OverlayTransaction,
-    fault: &mut FaultInjection,
-) -> Result<SharedEntry, String> {
-    require_canonical_entry(source, true)?;
-    match std::fs::symlink_metadata(destination) {
-        Ok(metadata) => {
-            if !metadata.file_type().is_symlink() {
-                return Ok(SharedEntry::Blocked("credential_overlay_wrong_type"));
-            }
-            let target = std::fs::read_link(destination).map_err(|error| {
-                typed_error(
-                    "credential_overlay_io",
-                    format!("read shared directory target: {error}"),
-                )
-            })?;
-            Ok(if target == source {
-                SharedEntry::Shared
-            } else {
-                SharedEntry::Blocked("credential_overlay_wrong_target")
-            })
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            std::os::unix::fs::symlink(source, destination).map_err(|error| {
-                typed_error(
-                    "credential_overlay_io",
-                    format!("create shared directory link: {error}"),
-                )
-            })?;
-            transaction.record_created(PublishedPath::observe(destination.to_path_buf())?);
-            sync_parent_directory(destination)?;
-            fault.after_mutation()?;
-            Ok(SharedEntry::Shared)
-        }
-        Err(error) => Err(typed_error(
-            "credential_overlay_io",
-            format!("inspect shared directory entry: {error}"),
-        )),
-    }
+    Ok(Some(metadata))
 }
 
 fn ensure_overlay_parent_directories(
@@ -1258,48 +1208,6 @@ fn ensure_overlay_parent_directories(
         }
     }
     Ok(())
-}
-
-fn ensure_append_hardlink(
-    source: &Path,
-    destination: &Path,
-    transaction: &mut OverlayTransaction,
-    fault: &mut FaultInjection,
-) -> Result<SharedEntry, String> {
-    require_canonical_entry(source, false)?;
-    let canonical_inode = std::fs::metadata(source)
-        .map(|metadata| (metadata.dev(), metadata.ino()))
-        .map_err(|error| {
-            typed_error(
-                "credential_overlay_io",
-                format!("inspect canonical append file: {error}"),
-            )
-        })?;
-    match std::fs::symlink_metadata(destination) {
-        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
-            Ok(SharedEntry::Blocked("credential_overlay_wrong_type"))
-        }
-        Ok(metadata) if (metadata.dev(), metadata.ino()) != canonical_inode => {
-            Ok(SharedEntry::Blocked("credential_overlay_wrong_target"))
-        }
-        Ok(_) => Ok(SharedEntry::Shared),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            std::fs::hard_link(source, destination).map_err(|error| {
-                typed_error(
-                    "credential_overlay_io",
-                    format!("create shared append hard link: {error}"),
-                )
-            })?;
-            transaction.record_created(PublishedPath::observe(destination.to_path_buf())?);
-            sync_parent_directory(destination)?;
-            fault.after_mutation()?;
-            Ok(SharedEntry::Shared)
-        }
-        Err(error) => Err(typed_error(
-            "credential_overlay_io",
-            format!("inspect shared append entry: {error}"),
-        )),
-    }
 }
 
 fn atomic_sync_regular_file(
@@ -1567,14 +1475,6 @@ fn prepare_reviewed_overlay(
         },
     )?;
     let account_directory = require_owned_real_directory(account_directory, "profile directory")?;
-    std::fs::set_permissions(&account_directory, std::fs::Permissions::from_mode(0o700)).map_err(
-        |error| {
-            typed_error(
-                "credential_overlay_io",
-                format!("secure profile directory: {error}"),
-            )
-        },
-    )?;
     let profile_name = account_directory
         .file_name()
         .and_then(|name| name.to_str())
@@ -1586,6 +1486,15 @@ fn prepare_reviewed_overlay(
         })?;
     let _lock = lock_profile(&account_root, profile_name)?;
 
+    let entries = overlay_topology::SharedEntries::inspect(home, &account_directory, policy)?;
+    std::fs::set_permissions(&account_directory, std::fs::Permissions::from_mode(0o700)).map_err(
+        |error| {
+            typed_error(
+                "credential_overlay_io",
+                format!("secure profile directory: {error}"),
+            )
+        },
+    )?;
     let credential = account_directory.join(policy.credential_file_name);
     match std::fs::symlink_metadata(&credential) {
         Ok(metadata) => {
@@ -1627,54 +1536,7 @@ fn prepare_reviewed_overlay(
     )?;
     let mut transaction = OverlayTransaction::default();
     overlay_topology::reserve_reviewed_sources(&canonical, policy)?;
-    let mut shared = SharedEntries::default();
-    for name in policy.shared_directories {
-        let source = canonical.join(name);
-        shared.record(
-            name,
-            ensure_directory_symlink(
-                &source,
-                &account_directory.join(name),
-                &mut transaction,
-                &mut fault,
-            )?,
-        );
-    }
-    for name in policy.shared_tooling_directories {
-        let relative_path = Path::new(name);
-        let Some(source) = existing_canonical_directory(&canonical, relative_path)? else {
-            continue;
-        };
-        ensure_overlay_parent_directories(
-            &account_directory,
-            relative_path,
-            &mut transaction,
-            &mut fault,
-        )?;
-        shared.record(
-            name,
-            ensure_directory_symlink(
-                &source,
-                &account_directory.join(relative_path),
-                &mut transaction,
-                &mut fault,
-            )?,
-        );
-    }
-    for name in policy.append_files {
-        let source = canonical.join(name);
-        shared.record(
-            name,
-            ensure_append_hardlink(
-                &source,
-                &account_directory.join(name),
-                &mut transaction,
-                &mut fault,
-            )?,
-        );
-    }
-    // A refusal drops the transaction, which unpublishes this call's links.
-    shared.refuse_blocked()?;
+    entries.publish(&canonical, &account_directory, &mut transaction, &mut fault)?;
     let unrefreshed = match refresh_spawn_files(
         home,
         &canonical,
@@ -2281,6 +2143,7 @@ fn prepare_provider_profile_directory(
             .require_private_login(account_directory)
             .map_err(|refusal| typed_error(refusal.code(), refusal.message()))?;
     }
+    conversation_sharing::prepare_launch(provider, home, account_directory);
     match provider {
         "codex" => prepare_codex_overlay(home, account_directory, None, codex_notify_command),
         "claude" => prepare_claude_overlay(home, account_directory, None),
@@ -2839,8 +2702,21 @@ command = "/unchanged/server"
                 .unwrap();
         let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&profile), 0o700);
-        // Nothing of the person's own agy state is touched or created.
-        assert!(!home.join(".gemini").exists());
+        // Of the person's own agy state, only the conversation folders this
+        // account links are made where they were missing.
+        let shared = home.canonicalize().unwrap().join(".gemini/antigravity-cli");
+        let mut made: Vec<_> = std::fs::read_dir(&shared)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        made.sort();
+        assert_eq!(made, ["annotations", "brain", "conversations", "presence"]);
+        for name in made {
+            assert_eq!(
+                std::fs::read_link(profile.join(".gemini/antigravity-cli").join(&name)).unwrap(),
+                shared.join(&name)
+            );
+        }
         let launch = || {
             prepare_provider_profile_launch(
                 "antigravity",
@@ -3428,7 +3304,7 @@ command = "/unchanged/server"
         let account = account_root.join("codex-work");
         std::fs::create_dir_all(canonical.join("sessions")).unwrap();
         std::fs::create_dir_all(&account).unwrap();
-        std::fs::create_dir(account.join("sessions")).unwrap();
+        std::fs::create_dir_all(account.join("sessions/own")).unwrap();
 
         let wrong_type = prepare_managed_provider_profile(
             "codex",
@@ -3494,20 +3370,18 @@ command = "/unchanged/server"
         let canonical = home.join(".codex");
         let account = home.join(".dure/accounts/codex-work");
         std::fs::create_dir_all(canonical.join("sessions")).unwrap();
-        std::fs::create_dir_all(&account).unwrap();
+        std::fs::create_dir_all(account.join("sessions")).unwrap();
         std::fs::write(canonical.join("config.toml"), b"shared=true").unwrap();
 
-        let home_a = home.clone();
-        let account_a = account.clone();
-        let first =
-            std::thread::spawn(move || prepare_codex_overlay_for_test(&home_a, &account_a, None));
-        let home_b = home.clone();
-        let account_b = account.clone();
-        let second =
-            std::thread::spawn(move || prepare_codex_overlay_for_test(&home_b, &account_b, None));
-
-        first.join().unwrap().unwrap();
-        second.join().unwrap().unwrap();
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    start.wait();
+                    prepare_codex_overlay_for_test(&home, &account, None).unwrap();
+                });
+            }
+        });
         assert_eq!(
             std::fs::read_link(account.join("sessions")).unwrap(),
             std::fs::canonicalize(&canonical).unwrap().join("sessions")

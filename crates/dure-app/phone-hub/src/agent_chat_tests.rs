@@ -1816,6 +1816,54 @@ fn a_question_is_answered_by_question_id() {
 }
 
 #[test]
+fn a_connector_is_reconnected_or_declined_from_the_phone() {
+    let asks_to_reconnect = || {
+        let mut page = page(true);
+        page["page"]["pendingRequests"][1]["request"]["payload"] = json!({
+            "presentation": {"description": "Reconnect GitHub on ChatGPT."},
+            "reconnect": {"connector": "GitHub", "url": "https://chatgpt.com/apps/github/connector_1"},
+        });
+        page
+    };
+    let backend = Scripted::new(move |operation, body| match operation {
+        "agent_conversation.inspect" => Ok(json!({"schemaVersion": 1, "binding": binding()})),
+        "agent_conversation.read" => Ok(json!({"schemaVersion": 1, "read": asks_to_reconnect()})),
+        "agent_conversation.answer_pending" => answered(body),
+        other => panic!("unexpected {other}"),
+    });
+    let chats = chats(&backend);
+    let timeline = shown(read(&chats, "agent-1", None, None));
+    assert_eq!(
+        timeline.pending[1].kind,
+        AgentChatPendingKind::Reconnect {
+            connector: "GitHub".to_string(),
+            message: Some("Reconnect GitHub on ChatGPT.".to_string()),
+            url: "https://chatgpt.com/apps/github/connector_1".to_string(),
+        }
+    );
+    for (reconnected, decision) in [(true, "allow"), (false, "deny")] {
+        let result = answer(
+            &chats,
+            "request-2",
+            AgentChatAnswer::Reconnect { reconnected },
+        );
+        assert_eq!(result.state, AgentChatActionState::Done, "{result:?}");
+        let sent = backend.bodies_of("agent_conversation.answer_pending");
+        assert_eq!(
+            sent.last().unwrap()["answer"],
+            json!({"decision": decision})
+        );
+    }
+    // It allows no other request.
+    let permission = answer(
+        &chats,
+        "request-1",
+        AgentChatAnswer::Reconnect { reconnected: true },
+    );
+    assert_eq!(permission.code, Some(AgentChatRefusal::InvalidRequest));
+}
+
+#[test]
 fn a_request_no_longer_pending_is_not_found() {
     let backend = backend(true, |_, _| unreachable!());
     let result = answer(

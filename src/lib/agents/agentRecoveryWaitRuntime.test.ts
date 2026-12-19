@@ -229,6 +229,28 @@ describe("recovery waits", () => {
 		).toMatchObject({ kept: { a: true, b: true } });
 	});
 
+	it("shows an Antigravity Agent its limit, and no account to keep it on", () => {
+		const agy = { ...terminal("agy"), provider: "antigravity" as const };
+		const limit = {
+			agentId: "agy",
+			terminalEpoch: "terminal-agy",
+			attentionId: "attention-1",
+			resetsAtMs: 70,
+		};
+		const facts = mergeRecoveryWaits(
+			{ agents: [agy, terminal("a")], projects: [project] },
+			new Map([
+				[
+					"local",
+					report({ ...lists([]), kept: [], limitsReached: [limit] }, ["agy", "a"]),
+				],
+			]),
+		);
+		expect(facts.limitsReached).toEqual({ agy: 70 });
+		// Recovery never moves it, so there is nothing to turn on or off.
+		expect(facts.kept).toEqual({ a: false });
+	});
+
 	it("says when a limit nothing continues resets, only from the Agent's own backend", () => {
 		const state = {
 			agents: [terminal("a"), terminal("b", "team")],
