@@ -17,10 +17,14 @@
  * - `tools`: the tool calls between the messages, one run of them between
  *   two, a failed call among them, and a turn still running one (#2015).
  *   `&open=tools`: the first run opened.
+ * - `files`: a request to change files outside the working folder, with one
+ *   behind a link and one that moves (#2569). `&list=inside`: only files in
+ *   it. `&list=long`: more files than a card lists, so only Deny.
  */
 import "../src/styles.css";
 import { createAgentChatView, renderAgentChatScreen } from "../src/agentChatView";
 import type { AgentChatItem } from "../src/agentChatItemWire";
+import type { AgentChatFile, AgentChatPending } from "../src/agentChatPendingWire";
 import type { AgentChatTimeline } from "../src/agentChatTimelineWire";
 import { watchTextSize } from "../src/textSize";
 import { applyQaLanguage } from "./language";
@@ -156,6 +160,53 @@ function notices(): AgentChatItem[] {
   ];
 }
 
+/** A request to change files, as the Codex bridge and the phone hub send it. */
+function fileRequest(list: string | null): AgentChatPending {
+  const home = "/Users/you";
+  const files: AgentChatFile[] =
+    list === "long"
+      ? Array.from({ length: 20 }, (_, index) => ({
+          path: `${home}/Documents/handbook/chapter-${index + 1}.md`,
+          change: "delete",
+          outside_workspace: true,
+        }))
+      : [
+          {
+            path: `${home}/Documents/release-notes/2026/login-service/next-release.md`,
+            change: "add",
+            outside_workspace: true,
+          },
+          {
+            path: `${home}/work/login-service/shared/cookie-names.json`,
+            change: "update",
+            target: `${home}/work/shared-config/cookie-names.json`,
+            outside_workspace: true,
+          },
+          {
+            path: `${home}/work/login-service/docs/old-login.md`,
+            change: "update",
+            moved_to: `${home}/Documents/archive/old-login.md`,
+            outside_workspace: true,
+          },
+          { path: `${home}/work/login-service/src/session/cookie.ts`, change: "update" },
+          { path: `${home}/work/login-service/test/login.test.ts`, change: "update" },
+        ].slice(list === "inside" ? 3 : 0);
+  const diff = { add: "+The login test waits for the cookie.\n", update: "@@ -4 +4 @@\n-wait(500)\n+await cookie()\n" };
+  const changes = files.map((file) => ({
+    diff: diff[file.change as keyof typeof diff] ?? "-# Chapter\n",
+    kind: { type: file.change, ...(file.change === "update" ? { move_path: file.moved_to ?? null } : {}) },
+    path: file.path,
+  }));
+  const text = JSON.stringify({ changes }, null, 2);
+  return {
+    request_id: "files",
+    kind: "permission",
+    files,
+    ...(list === "long" ? { summary: `${text.slice(0, 2045)}…`, more_files: 14 } : { summary: text }),
+    ...(list === "inside" ? { whole: true } : list === "long" ? {} : { whole_with_files: true }),
+  };
+}
+
 const shown = query.get("case") ?? "overloaded";
 const items: AgentChatItem[] = shown === "notices" ? notices() : [
   ...turn("prompt-1", "Look at why the login test is flaky.", undefined,
@@ -178,7 +229,7 @@ if (shown === "notices") {
     said("user", "Run the login suite now.", "prompt-2"),
     ...ran("Bash:running"),
   );
-} else if (shown === "none") {
+} else if (shown === "none" || shown === "files") {
   items.push(...turn("prompt-2", "Run the login suite now.", undefined, "All 42 login tests pass."));
 } else {
   items.push(...turn("prompt-2", "Run the login suite now.", FAILURES[shown] ?? FAILURES.overloaded));
@@ -197,7 +248,7 @@ const timeline: AgentChatTimeline = {
       ? { sequence: last.sequence, user_input: opened?.kind === "message" ? opened.text : null }
       : null,
   live_text: null,
-  pending: [],
+  pending: shown === "files" ? [fileRequest(query.get("list"))] : [],
   queued: [],
 };
 

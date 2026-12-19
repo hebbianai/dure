@@ -243,13 +243,13 @@ fn kept(character: char) -> bool {
     }
 }
 
-/// One remote entry, by the profile it was read over, the remote outbox's
-/// epoch and the entry's own ID: the same entry read again has the same
-/// key, under this consent or a later one, so what was delivered once is
-/// never delivered again. Its IDs start with the profile's tag and the
-/// entry's digest, which finds them whoever they went to, and end with the
-/// recipient's tag and the entry's kind, which count what one profile has
-/// waiting of that kind for one agent.
+/// One remote entry, by the remote outbox's epoch, which is random and the
+/// outbox's alone, and the entry's own ID: the same entry read again has the
+/// same key, over whichever profile and under whichever consent, so what was
+/// delivered once is never delivered again. Its IDs start with the tag of the
+/// profile it was read over and the entry's digest, which finds them whoever
+/// they went to, and end with the recipient's tag and the entry's kind, which
+/// count what one profile has waiting of that kind for one agent.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct EntryKey {
     profile: String,
@@ -262,25 +262,30 @@ pub(crate) struct EntryKey {
 
 impl EntryKey {
     pub(crate) fn of(profile_id: &str, epoch: &str, entry_id: &str) -> Self {
+        // Relays had this key first, and the backend one goes to knows it by
+        // its digest, so their label stays.
+        Self::labelled("relay:", profile_id, epoch, entry_id)
+    }
+
+    /// The key `of` gave a message or a child's result before #2498, by the
+    /// profile it was read over. An entry decided under it can be handed out
+    /// again for a week after the update, and is looked for here too until
+    /// 2027-01-31; then this goes (#2566).
+    pub(crate) fn of_one_profile(profile_id: &str, epoch: &str, entry_id: &str) -> Self {
+        Self::labelled(profile_id, profile_id, epoch, entry_id)
+    }
+
+    fn labelled(label: &str, profile_id: &str, epoch: &str, entry_id: &str) -> Self {
         let mut hash = Sha256::new();
-        for part in [profile_id, epoch, entry_id] {
+        for part in [label, epoch, entry_id] {
             hash.update((part.len() as u64).to_be_bytes());
             hash.update(part.as_bytes());
         }
         Self {
-            profile: tag(profile_id.as_bytes()),
+            profile: profile_tag(profile_id),
             digest: short_hex(&hash.finalize()),
             relayed: false,
         }
-    }
-
-    /// A relay, on the computer that relays it: by the remote outbox's
-    /// epoch and the entry's ID alone, so every profile that reads that
-    /// outbox finds it under one key, and the backend it goes to gives it
-    /// once.
-    pub(crate) fn of_relay(epoch: &str, entry_id: &str) -> Self {
-        // Never a profile ID, which has no `:`.
-        Self::of("relay:", epoch, entry_id)
     }
 
     /// A relayed entry as the backend it is delivered on keys it: by the
@@ -537,6 +542,9 @@ mod tests {
             );
             assert_ne!(other.ids_for(&one, Kind::Message).input_id, ids.input_id);
         }
+        // Read over another profile it is the same entry, under IDs that say
+        // which profile it came over.
+        assert_eq!(EntryKey::of("other-box", "e1", "x1").digest(), key.digest());
         let two = AgentIdV1::new("agent-two").unwrap();
         assert_ne!(key.ids_for(&two, Kind::Message).input_id, ids.input_id);
         // Both are domain IDs a store takes.
@@ -666,14 +674,11 @@ mod tests {
         }
     }
 
-    /// A relay's key on the computer is the same over every profile that
-    /// reads its outbox, and its IDs on the backend it goes to start apart
-    /// from a remote message's.
+    /// A relay's IDs on the backend it goes to start apart from a remote
+    /// message's.
     #[test]
     fn a_relay_is_keyed_apart_from_messages() {
-        let relay = EntryKey::of_relay("e", "1");
-        assert_eq!(relay, EntryKey::of_relay("e", "1"));
-        assert_ne!(relay.digest(), EntryKey::of("remote-a", "e", "1").digest());
+        let relay = EntryKey::of("remote-a", "e", "1");
         let one = AgentIdV1::new("agent-b-1").unwrap();
         let on_b = EntryKey::relayed("computer-0123456789abcdef", relay.digest());
         let ids = on_b.ids_for(&one, Kind::Relay);

@@ -10,6 +10,12 @@ use crate::agent_runtime_close::{admit_on, effective_close_for_agent_on};
 use crate::error::{identity_conflict, map_sqlx, serialization};
 use crate::schema::{begin_immediate, finish_transaction};
 
+/// Whether the store knows the Agent `?1` and its removal has not finished: what
+/// is kept of an Agent here takes nothing after that.
+pub(crate) const PRESENT_AGENT: &str = "SELECT EXISTS (SELECT 1 FROM agents WHERE agent_id = ?1) \
+    AND NOT EXISTS (SELECT 1 FROM agent_runtime_closes WHERE agent_id = ?1 \
+    AND json_extract(removal_json, '$.completedAtMs') IS NOT NULL)";
+
 impl crate::SqliteDomainStore {
     /// The runtime close and its resource finalization are admitted together.
     /// This also attaches removal to an already stopped, still-selected source;
@@ -106,7 +112,7 @@ impl crate::SqliteDomainStore {
     }
 
     /// Called only after all frozen runtime roots and checkout cleanup finish.
-    /// The Agent's read marks go with it.
+    /// The Agent's read marks and its mute go with it.
     pub async fn finish_agent_runtime_removal(
         &self,
         operation: &OperationIdV1,
@@ -133,6 +139,7 @@ impl crate::SqliteDomainStore {
             ));
         }
         crate::agent_read_marks::forget_removed_on(&mut transaction, operation.as_str()).await?;
+        crate::agent_mutes::forget_removed_on(&mut transaction, operation.as_str()).await?;
         transaction
             .commit()
             .await

@@ -3,6 +3,7 @@ import {
   BOOT_SERVICE_SCRIPT,
   bootServiceDependency,
 } from "./backend-boot-service.mjs";
+import { quoteArgument } from "./dure-command-line.mjs";
 import {
   DEFINE_ENABLE_LINGERING,
   LINGERING_STATE,
@@ -53,6 +54,7 @@ const RELEASE_VERSION = /^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/
 const MAX_TEXT_CHARS = 800;
 /** Host words quoted after our own sentence, which must not be cut off. */
 const MAX_QUOTED_CHARS = 400;
+const MAX_PATH_CHARS = 4_096;
 const CONTROL = /[\u0000-\u001f\u007f-\u009f‎‏‪-‮⁦-⁩]/g;
 const CONTROL_BUT_LINES = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f‎‏‪-‮⁦-⁩]/g;
 
@@ -464,6 +466,37 @@ export function installedBuild(steps) {
       typeof running.generation === "string" &&
       running.generation === activated.authority?.generation,
   };
+}
+
+/**
+ * The command that shows the older backend an activation waited for, when that
+ * is why it failed: the installed build's own, by its full path. That build
+ * stays on the host, and the `dure` that is put back may not know the command.
+ * Null for any other failure.
+ */
+export function olderBackendCommand(steps) {
+  const installed = stepDocument(steps, "install");
+  if (
+    stepDocument(steps, "activate")?.error?.code !== "recovering" ||
+    typeof installed?.buildId !== "string" ||
+    typeof installed.installRoot !== "string"
+  ) {
+    return null;
+  }
+  const dure = hostText(`${installed.installRoot}/versions/${installed.buildId}/bin/dure`, { maxChars: MAX_PATH_CHARS });
+  return `${quoteArgument(dure)} backend previous`;
+}
+
+/** The state of the older backend that `olderBackendCommand` printed with
+ * `--json`, or null when it doesn't stand in the way. One that answers doesn't:
+ * the next update stops it the usual way. */
+export function olderBackendState(stdout) {
+  try {
+    const { state } = JSON.parse(stdout.toString("utf8"));
+    return ["hung", "unreachable", "unverified"].includes(state) ? state : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Whether the host starts its backend when it boots, as the `boot` step found it. */
