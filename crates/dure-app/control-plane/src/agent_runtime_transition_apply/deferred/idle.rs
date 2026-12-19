@@ -316,6 +316,12 @@ impl IdleRuntime {
                 self.forget_scheduled_refusal(&agent_id, &refusal);
                 continue;
             }
+            // The CLI and the desktop refuse an answer with more rows than
+            // one census page holds; the rest stays for the next read.
+            if status.agents.len() >= 64 {
+                status.partial = true;
+                break;
+            }
             status.agents.push(AgentIdleObservation {
                 agent_id,
                 state: "protected",
