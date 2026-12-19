@@ -14,7 +14,7 @@
 use super::{
     DiskFault, FaultInjection, OverlayTransaction, WriteFailure, WriteStep,
     atomic_replace_regular_file, is_managed_notify,
-    own_settings::{self, Document, Merged, Rules, Text, digests},
+    own_settings::{self, Document, Merged, Rules, Text, as_text, digests},
     read_settings_file,
 };
 use chrono::{DateTime, NaiveDateTime, TimeDelta, Utc};
@@ -175,7 +175,7 @@ impl SettingsFile {
     }
 
     fn parse(&self, content: &[u8]) -> Option<Value> {
-        let content = std::str::from_utf8(content).ok()?;
+        let content = as_text(content)?;
         match self.format() {
             Format::Toml => toml::from_str(content).ok(),
             Format::Json => Value::read(content),

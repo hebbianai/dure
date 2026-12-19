@@ -19,6 +19,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use super::claude_shapes::{self, Shape};
 use super::kept_settings::digest;
 
 /// A settings document: TOML or JSON.
@@ -144,6 +145,12 @@ impl Document for Text {
     }
 }
 
+/// A file's text. The providers read one with a byte order mark as well.
+pub(super) fn as_text(content: &[u8]) -> Option<&str> {
+    let text = std::str::from_utf8(content).ok()?;
+    Some(text.strip_prefix('\u{feff}').unwrap_or(text))
+}
+
 /// The settings of a document as digests: the same tables and lists, with the
 /// digest of each name, and of each value together with its place.
 pub(super) fn digests(document: &impl Document) -> Value {
@@ -170,6 +177,8 @@ fn digests_at(place: &mut Vec<String>, value: &impl Document) -> Value {
 /// A place in a file, as the names down to a setting. `*` stands for any one.
 type Pattern = &'static [&'static str];
 
+type ShapeAt = fn(&[String]) -> Option<&'static Shape>;
+
 /// What one file's settings are.
 pub(super) struct Rules {
     /// Settings that are one value as a whole.
@@ -190,6 +199,9 @@ pub(super) struct Rules {
     references: &'static [Reference],
     /// The table of folders with the trust in each.
     folders: Option<&'static str>,
+    /// The shape of a setting, for a provider that leaves out a whole file over
+    /// one value it doesn't accept. What has none is never the account's own.
+    shape_at: Option<ShapeAt>,
 }
 
 struct Reference {
@@ -380,7 +392,7 @@ impl Rules {
         account: Option<&[u8]>,
         last: Option<&Value>,
     ) -> Merged {
-        let read = |content| D::read(std::str::from_utf8(content).ok()?);
+        let read = |content| D::read(as_text(content)?);
         // An account without a file has removed nothing.
         let account = account.filter(|account| D::EMPTY_COUNTS || !account.is_empty());
         let Some((account, account_document)) =
@@ -414,7 +426,7 @@ impl Rules {
         account: &[u8],
         last: Option<&Value>,
     ) -> bool {
-        let read = |content| D::read(std::str::from_utf8(content).ok()?);
+        let read = |content| D::read(as_text(content)?);
         let Some((home, account)) = read(home).zip(read(account)) else {
             return false;
         };
@@ -423,6 +435,9 @@ impl Rules {
             self.limits_in(&mut Vec::new(), document, &mut limits);
             limits
         };
+        if !self.is_loaded(&mut Vec::new(), Some(&home), &account) {
+            return false;
+        }
         let (due, has) = (limits(&self.merge(&home, &account, last)), limits(&account));
         let places: BTreeSet<_> = due.keys().chain(has.keys()).collect();
         places.into_iter().all(|place| {
@@ -578,7 +593,7 @@ impl Rules {
         let written = if side == Some(Side::Account) {
             account
         } else {
-            home
+            home.or(account)
         };
         let was_empty = written
             .and_then(Document::entries)
@@ -596,6 +611,9 @@ impl Rules {
         account: Option<&D>,
         last: Last<'_>,
     ) -> Side {
+        if account.is_some_and(|account| !self.is_accepted(place, account)) {
+            return Side::Home;
+        }
         let Some(last) = last else {
             return if home.is_some() {
                 Side::Home
@@ -621,7 +639,7 @@ impl Rules {
         below: &mut Vec<String>,
         digests: &Value,
     ) -> Option<Value> {
-        let Value::Object(entries) = digests else {
+        let Some(entries) = digests.as_object().filter(|entries| !entries.is_empty()) else {
             return Some(digests.clone());
         };
         let mut others = serde_json::Map::new();
@@ -639,6 +657,39 @@ impl Rules {
             others.extend(value.map(|value| (name.clone(), value)));
         }
         (!others.is_empty()).then_some(Value::Object(others))
+    }
+
+    /// Whether the provider accepts this value in an account, as far as Dure
+    /// knows.
+    fn is_accepted<D: Document>(&self, place: &[String], value: &D) -> bool {
+        self.shape_at.is_none_or(|shape_at| {
+            let value = serde_json::to_value(value).unwrap_or_default();
+            shape_at(place).is_some_and(|shape| shape.fits(&value))
+        })
+    }
+
+    /// Whether the provider loads a file with every setting in `account` that is
+    /// no limit: each is the home's, or one it accepts.
+    fn is_loaded<D: Document>(
+        &self,
+        place: &mut Vec<String>,
+        home: Option<&D>,
+        account: &D,
+    ) -> bool {
+        let at = Place::of(place);
+        if self.shape_at.is_none() || home == Some(account) || self.limit(at).is_some() {
+            return true;
+        }
+        let Some(entries) = account.entries().filter(|_| !self.is_whole(place)) else {
+            return self.is_accepted(place, account);
+        };
+        entries.into_iter().all(|(name, value)| {
+            place.push(name.clone());
+            let home = home.and_then(|home| home.entry(name));
+            let is_loaded = self.is_loaded(place, home, value);
+            place.pop();
+            is_loaded
+        })
     }
 
     fn is_whole(&self, place: &[String]) -> bool {
@@ -919,6 +970,7 @@ pub(super) const CODEX_CONFIG: Rules = Rules {
         },
     ],
     folders: Some("projects"),
+    shape_at: None,
 };
 
 /// Codex's `hooks.json`: the home's, whatever is in it.
@@ -931,6 +983,7 @@ pub(super) const CODEX_HOOKS: Rules = Rules {
     dures: &[],
     references: &[],
     folders: None,
+    shape_at: None,
 };
 
 /// A switch that is only ever set to this.
@@ -1057,10 +1110,17 @@ pub(super) const CLAUDE_SETTINGS: Rules = Rules {
         ),
     ],
     // Such as `skipDangerousModePermissionPrompt`.
-    limits_about: &[(&[], &["PermissionPrompt", "PermissionsPrompt"])],
+    limits_about: &[
+        (&[], &["PermissionPrompt", "PermissionsPrompt"]),
+        (
+            &["env"],
+            &["PERMISSION", "SANDBOX", "BYPASS", "TRUST", "SKIP"],
+        ),
+    ],
     dures: &[],
     references: &[],
     folders: None,
+    shape_at: Some(claude_shapes::shape_at),
 };
 
 /// Claude's `CLAUDE.md`, one text.
@@ -1073,4 +1133,5 @@ pub(super) const CLAUDE_INSTRUCTIONS: Rules = Rules {
     dures: &[],
     references: &[],
     folders: None,
+    shape_at: None,
 };

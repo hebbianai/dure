@@ -1,7 +1,7 @@
 //! Each group of settings, changed in the home, in the account, in both,
 //! removed in either, and with nothing known of the last launch.
 
-use super::own_settings::{CLAUDE_SETTINGS, CODEX_CONFIG, CODEX_HOOKS, digests};
+use super::own_settings::{CLAUDE_SETTINGS, CODEX_CONFIG, CODEX_HOOKS, Merged, digests};
 use serde_json::{Value, json};
 
 /// What an account gets: what the home had at the last launch (none: not
@@ -674,6 +674,8 @@ fn what_dure_cannot_rank_of_claude_is_the_homes() {
         ("sandbox.enabled", json!(true), json!(false)),
         ("agent", json!("a"), json!("b")),
         ("env.CLAUDE_CODE_DISABLE_ARTIFACT", json!("1"), json!("0")),
+        ("env.CLAUDE_CODE_SKIP_LATER", json!("1"), json!("0")),
+        ("env.LATER_SANDBOX_MODE", json!("1"), json!("0")),
         (
             "skipDangerousModePermissionPrompt",
             json!(true),
@@ -795,7 +797,7 @@ fn a_claude_setting_that_is_no_limit_stays_in_the_account() {
         (
             "statusLine",
             json!({"type": "command", "command": "a"}),
-            json!({"type": "b"}),
+            json!({"type": "command", "command": "b"}),
         ),
         (
             "extraKnownMarketplaces.a",
@@ -848,5 +850,54 @@ fn a_table_of_limits_is_one() {
                 assert_eq!(claude(last, &home, &account), home, "{table}: {other}");
             }
         }
+    }
+}
+
+/// What the real Claude Code 2.1.351 said to each of these values beside a rule
+/// that refuses a tool: it took the rule, or left out the whole file.
+#[test]
+fn a_value_claude_refuses_never_becomes_an_accounts_own() {
+    let answers: Value = serde_json::from_str(include_str!("claude_shapes_tests.json")).unwrap();
+    let none = json!({});
+    for (answer, is_accepted) in [("accepted", true), ("refused", false)] {
+        for case in answers[answer].as_array().unwrap() {
+            let account = json!({ case[0].as_str().unwrap(): case[1] });
+            let wanted = if is_accepted { &account } else { &none };
+            for last in [Some(&none), None] {
+                assert_eq!(claude(last, &none, &account), *wanted, "{answer}: {case}");
+            }
+            // Nor does a file with it pass for one that can be started on.
+            let files = [&none, &account].map(|it| it.to_string().into_bytes());
+            let starts = CLAUDE_SETTINGS.has_every_limit::<Value>(&files[0], &files[1], None);
+            assert_eq!(starts, is_accepted, "{answer}: {case}");
+            // The same in the home is no change of the account.
+            assert!(CLAUDE_SETTINGS.has_every_limit::<Value>(&files[1], &files[1], None));
+        }
+    }
+}
+
+/// One Dure doesn't know may be one Claude does, with another shape.
+#[test]
+fn a_claude_setting_dure_does_not_know_is_the_homes() {
+    let (none, later) = (json!({}), json!({"later": true, "laterTable": {"a": 1}}));
+    assert_eq!(claude(Some(&none), &none, &later), none);
+    assert_eq!(claude(Some(&none), &later, &none), later);
+}
+
+/// The providers read a file that starts with this mark.
+#[test]
+fn a_byte_order_mark_is_no_mistake() {
+    for (home, account) in [
+        ("\u{feff}{\"model\":\"a\"}", "{\"theme\":\"b\"}"),
+        ("{\"model\":\"a\"}", "\u{feff}{\"theme\":\"b\"}"),
+    ] {
+        let (home, account) = (home.as_bytes(), account.as_bytes());
+        let last = digests(&json!({}));
+        let merged = CLAUDE_SETTINGS.merge_content::<Value>(home, Some(account), Some(&last));
+        let Merged::From(content, _) = merged else {
+            panic!("it was read as a mistake");
+        };
+        let merged: Value = serde_json::from_slice(&content).unwrap();
+        assert_eq!(merged, json!({"model": "a", "theme": "b"}));
     }
 }

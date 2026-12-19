@@ -242,14 +242,14 @@ fn an_account_waits_for_a_mistake_in_the_homes_file() {
             "claude",
             "settings.json",
             r#"{"model":"home"}"#,
-            r#"{"model":"home","mine":1}"#,
+            r#"{"model":"home","language":"mine"}"#,
             r#"{"model":"next"}"#,
         ),
         (
             "claude",
             "settings.local.json",
             r#"{"model":"home"}"#,
-            r#"{"model":"home","mine":1}"#,
+            r#"{"model":"home","language":"mine"}"#,
             r#"{"model":"next"}"#,
         ),
     ] {
@@ -404,6 +404,25 @@ fn what_was_changed_in_a_claude_account_stays() {
     assert_eq!(std::fs::read(&instructions).unwrap(), b"Be thorough.\n");
 }
 
+/// Claude leaves out a whole file over one value it doesn't accept, the home's
+/// rules in it too. So such a value is taken out again, and kept.
+#[test]
+fn a_value_claude_refuses_does_not_stay_in_an_account() {
+    let account = Account::new("claude");
+    let home = r#"{"permissions":{"deny":["Bash"]}}"#;
+    std::fs::write(account.shared("settings.json"), home).unwrap();
+    account.launch();
+    let own = r#"{"permissions":{"deny":["Bash"]},"model":5,"language":"mine"}"#;
+    std::fs::write(account.own("settings.json"), own).unwrap();
+    account.launch();
+    assert_eq!(
+        json(&account.own("settings.json")),
+        serde_json::json!({"permissions": {"deny": ["Bash"]}, "language": "mine"})
+    );
+    let kept = account.kept("settings.json");
+    assert_eq!(std::fs::read_to_string(&kept[0]).unwrap(), own);
+}
+
 /// The instructions are one text, and an emptied one is a choice as well.
 #[test]
 fn a_claude_accounts_own_instructions_stay_even_when_they_are_empty() {
@@ -431,11 +450,12 @@ fn an_empty_settings_file_of_the_home_has_no_settings() {
     let account = Account::new("claude");
     std::fs::write(account.shared("settings.json"), r#"{"a":1}"#).unwrap();
     account.launch();
-    std::fs::write(account.own("settings.json"), r#"{"a":1,"mine":1}"#).unwrap();
+    let own = r#"{"a":1,"language":"mine"}"#;
+    std::fs::write(account.own("settings.json"), own).unwrap();
     std::fs::write(account.shared("settings.json"), "").unwrap();
     account.launch();
     let launched = json(&account.own("settings.json"));
-    assert_eq!(launched, serde_json::json!({"mine": 1}));
+    assert_eq!(launched, serde_json::json!({"language": "mine"}));
 }
 
 /// Hooks follow the home, and what was set in the account is kept. What Codex
@@ -676,12 +696,14 @@ fn settings_saved_while_the_home_has_no_file_are_the_accounts_own() {
 
     let account = Account::new("claude");
     let own = account.own("settings.json");
-    std::fs::write(&own, r#"{"a":1}"#).unwrap();
+    std::fs::write(&own, r#"{"model":"own"}"#).unwrap();
     account.launch();
     account.launch();
-    std::fs::write(account.shared("settings.json"), r#"{"a":2,"b":2}"#).unwrap();
+    let home = r#"{"model":"home","language":"home"}"#;
+    std::fs::write(account.shared("settings.json"), home).unwrap();
     account.launch();
-    assert_eq!(json(&own), serde_json::json!({"a": 1, "b": 2}));
+    let merged = serde_json::json!({"model": "own", "language": "home"});
+    assert_eq!(json(&own), merged);
     assert!(account.kept("settings.json").is_empty());
 }
 
@@ -938,8 +960,8 @@ fn a_launch_starts_with_the_accounts_files_when_they_cannot_be_written_or_kept()
         (
             "claude",
             "settings.json",
-            r#"{"a":1}"#,
-            r#"{"a":2}"#,
+            r#"{"model":"a"}"#,
+            r#"{"model":"b"}"#,
             None,
             writing.to_vec(),
             0,
@@ -1063,6 +1085,13 @@ fn an_account_that_cannot_get_a_limit_of_the_home_does_not_start() {
                 ),
                 // With an unchanged home, a limit loosened in the account.
                 (read.clone(), Some(r#"{"permissions":[]}"#), nothing, false),
+                // Claude leaves out every rule of such a file.
+                (
+                    read.clone(),
+                    Some(r#"{"permissions":{"allow":["Read"]},"model":5}"#),
+                    nothing,
+                    false,
+                ),
                 (
                     read.clone(),
                     Some(r#"{"permissions":{"allow":["Read","Bash"]}}"#),

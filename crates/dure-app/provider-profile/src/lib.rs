@@ -11,6 +11,7 @@ pub mod claude_login;
 pub mod claude_memory;
 mod claude_permission_mode;
 pub mod claude_settings;
+mod claude_shapes;
 mod claude_shared_state;
 
 /// Where a provider records the folders a person trusted at its prompt,
