@@ -13,7 +13,7 @@ use rusqlite::{Connection, Row, params};
 
 use self::statement as sql;
 use crate::error::StoreError;
-use crate::row::{bound, decoded, json};
+use crate::row::{bound, decoded, json, token};
 
 /// What the home rules read of their own records, in the request's
 /// transaction. A lookup that fails reads as nothing and fails the request
@@ -54,6 +54,16 @@ impl<'a> HomeRecords<'a> {
         self.found(found, None).unwrap_or_else(idle)
     }
 
+    /// The agents whose turn runs or is claimed, by name, at most `limit`:
+    /// whatever waits at this home waits for one of them.
+    pub fn busy(&self, limit: usize) -> Vec<AgentRef> {
+        let read = |row: &Row<'_>| token(row, "agent");
+        self.found(
+            sql::BUSY.many(self.connection, [bound(limit)], read),
+            Vec::new(),
+        )
+    }
+
     /// What waits for the agent's turn to end, oldest first, at most
     /// [`MAX_HELD`].
     pub fn held(&self, agent: &AgentRef) -> Vec<Held> {
@@ -92,7 +102,8 @@ fn key(item: &InboxRef) -> (&'static str, &str) {
 pub(crate) fn write(connection: &Connection, change: &HomeChange) -> Result<(), StoreError> {
     match change {
         HomeChange::SetTurn { agent, turn } => {
-            let values = params![agent.as_str(), json(turn)?];
+            let busy = !matches!(turn, Turn::Idle { .. });
+            let values = params![agent.as_str(), json(turn)?, busy];
             sql::SET_TURN.write(connection, values).map(drop)
         }
         HomeChange::Hold { agent, held } => {

@@ -79,17 +79,21 @@ async fn named(both: &mut Both, mina: &PrincipalId) -> (ResourceId, Deliver) {
     (notes, deliver)
 }
 
-/// What the store's home records say of `agent` and `items`.
+/// What the store's home records say of `agent` and `items`, and whether
+/// `agent` is among the busy.
 async fn recorded(
     store: &TeamStore,
     agent: AgentRef,
     items: Vec<InboxRef>,
-) -> (Turn, Vec<Held>, Vec<(bool, bool)>) {
+) -> (Turn, Vec<Held>, Vec<(bool, bool)>, bool) {
     let read = move |records: &HomeRecords<'_>| {
         let marks = items
             .iter()
             .map(|item| (records.seen(item), records.dropped(item)));
-        (records.turn(&agent), records.held(&agent), marks.collect())
+        let busy = records.busy(10);
+        assert!(busy.len() <= 1, "{busy:?}");
+        let turn = records.turn(&agent);
+        (turn, records.held(&agent), marks.collect(), busy == [agent])
     };
     let served = store.serve_home(move |_, records, _| {
         let answer = Ok(read(records));
@@ -103,15 +107,19 @@ async fn recorded(
     served.await.expect("served").expect("read")
 }
 
+/// The same of the in-memory home: an agent is busy while its turn runs or
+/// is claimed.
 fn kept_alike(
     memory: &MemoryHome,
     agent: &AgentRef,
     items: &[InboxRef],
-) -> (Turn, Vec<Held>, Vec<(bool, bool)>) {
+) -> (Turn, Vec<Held>, Vec<(bool, bool)>, bool) {
     let marks = items
         .iter()
         .map(|item| (memory.seen(item), memory.dropped(item)));
-    (memory.turn(agent), memory.held(agent), marks.collect())
+    let turn = memory.turn(agent);
+    let busy = !matches!(turn, Turn::Idle { .. });
+    (turn, memory.held(agent), marks.collect(), busy)
 }
 
 /// Every home change, stored and read back as the in-memory home keeps it:
@@ -247,7 +255,7 @@ async fn a_hold_and_the_host_s_settle_are_kept_together_or_not_at_all() {
     });
     assert_eq!(state.await.expect("looked"), Some(DeliveryState::Pending));
     let item = InboxRef::Delivery(deliver.delivery.id.clone());
-    let (_, held, marks) = recorded(&both.store, agent("lead"), vec![item.clone()]).await;
+    let (_, held, marks, _) = recorded(&both.store, agent("lead"), vec![item.clone()]).await;
     assert_eq!((held.len(), marks), (0, vec![(false, false)]));
 
     // Once: both are kept.
@@ -258,7 +266,7 @@ async fn a_hold_and_the_host_s_settle_are_kept_together_or_not_at_all() {
         move |facts| facts.delivery(&id).map(|it| it.state)
     });
     assert_eq!(state.await.expect("looked"), Some(DeliveryState::Held));
-    let (_, held, marks) = recorded(&both.store, agent("lead"), vec![item]).await;
+    let (_, held, marks, _) = recorded(&both.store, agent("lead"), vec![item]).await;
     assert_eq!(
         (held, marks),
         (vec![Held::Team(deliver)], vec![(true, false)])
@@ -292,7 +300,7 @@ async fn the_home_keeps_nothing_of_a_request_the_host_refused() {
         refused.await.expect("served"),
         Err(Refusal::UnknownDelivery)
     );
-    let (_, held, marks) = recorded(&both.store, agent("lead"), vec![item]).await;
+    let (_, held, marks, _) = recorded(&both.store, agent("lead"), vec![item]).await;
     assert_eq!((held, marks), (Vec::new(), vec![(false, false)]));
 }
 
@@ -333,7 +341,7 @@ async fn a_delete_takes_the_text_of_what_is_held_too() {
         signed: None,
     };
     assert_eq!(both.run(&local(&mina), &delete).await, Ok(Reply::Done));
-    let (_, held, _) = recorded(&both.store, agent("lead"), Vec::new()).await;
+    let (_, held, _, _) = recorded(&both.store, agent("lead"), Vec::new()).await;
     let [Held::Team(deleted), Held::Team(kept)] = held.as_slice() else {
         panic!("both still held: {held:?}");
     };
