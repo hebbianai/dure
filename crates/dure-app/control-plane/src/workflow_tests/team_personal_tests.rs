@@ -7,6 +7,7 @@ use dure_team::host::{Command, Query};
 use dure_team::id::{AgentRef, ClientId, PrincipalId, ResourceId};
 use std::sync::Weak;
 
+use super::native_session_lookup_tests::seed_native_owner;
 use super::*;
 
 const TEAM: &str = "team.v1";
@@ -275,6 +276,97 @@ async fn only_an_agent_this_backend_runs_comes_into_the_workspace() {
     add(&state, "agent-lead", &conversation).await;
     let posted = command(&state, Some("agent-lead"), &hello).await.unwrap();
     assert_eq!(posted["reply"]["reply"], "posted", "{posted}");
+}
+
+/// A terminal speaks as the agent bound to its Session. One no agent ever
+/// ran in, the person's own shell, speaks and reads as the person, as a
+/// request that names nobody does. Refused, never taken as the person's: a
+/// Session its agent left for another (a process left there still names
+/// it), one two agents are bound to, and an agent this backend doesn't run
+/// whatever Session comes with it.
+#[tokio::test]
+async fn a_terminal_speaks_as_its_agent_and_the_persons_own_shell_as_the_person() {
+    let (_root, state) = turned_on().await;
+    seed_native_owner(&state, "agent-lead", "lead-session", "lead-workspace").await;
+    let conversation = notes(&state).await;
+    let lead = add(&state, "agent-lead", &conversation).await;
+    let session = |session: &str| json!({ "sessionId": session, "workspaceId": "lead-workspace" });
+    let from = |claim: Value, id: &str| {
+        json!({
+            "schemaVersion": 1,
+            "command": post(&conversation, "hello", id),
+            "agent": claim,
+        })
+    };
+    let post_from = |claim: Value, id: &'static str| {
+        let body = from(claim, id);
+        let state = &state;
+        async move { request(state, "team.personal_command", body).await }
+    };
+    for (claim, id) in [
+        (session("lead-session"), "c-lead"),
+        (session("shell-session"), "c-shell"),
+    ] {
+        let posted = post_from(json!({ "session": claim }), id).await.unwrap();
+        assert_eq!(posted["reply"]["reply"], "posted", "{posted}");
+    }
+    let person = status(&state).await["personal"]["person"].clone();
+    let read = request(
+        &state,
+        "team.personal_query",
+        json!({
+            "schemaVersion": 1,
+            "query": latest(&conversation),
+            "agent": { "session": session("shell-session") },
+        }),
+    )
+    .await
+    .unwrap();
+    let authors: Vec<Value> = read["answer"]["with"]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|message| message["author"].clone())
+        .collect();
+    assert_eq!(authors, [json!(lead), person]);
+    let elsewhere = json!({ "agentId": "agent-elsewhere", "session": session("shell-session") });
+    assert_eq!(
+        refused(post_from(elsewhere, "c-elsewhere").await),
+        "team_agent_unknown"
+    );
+
+    // The lead moves to another Session: the one it left names nobody now.
+    let agent_id = AgentIdV1::new("agent-lead").unwrap();
+    let mut authority = state
+        .store
+        .agent_checkpoint_binding_authority(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    authority.binding.session_id = "lead-session-2".into();
+    authority.binding.binding_generation += 1;
+    authority.binding.bound_at_ms += 1;
+    authority.terminal_epoch = "terminal-lead-session-2".into();
+    authority.updated_at_ms += 1;
+    state
+        .store
+        .upsert_agent_checkpoint_binding_authority(&authority)
+        .await
+        .unwrap();
+    let left = json!({ "session": session("lead-session") });
+    assert_eq!(
+        refused(post_from(left, "c-left").await),
+        "team_agent_unknown"
+    );
+    let moved = post_from(json!({ "session": session("lead-session-2") }), "c-moved");
+    assert_eq!(moved.await.unwrap()["reply"]["reply"], "posted");
+
+    seed_native_owner(&state, "agent-other", "lead-session-2", "lead-workspace").await;
+    let both = json!({ "session": session("lead-session-2") });
+    assert_eq!(
+        refused(post_from(both, "c-both").await),
+        "team_agent_unknown"
+    );
 }
 
 /// What only a backend says on its own, who manages an agent and what

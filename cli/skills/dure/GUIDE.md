@@ -1563,6 +1563,28 @@ message reaches their phone through that computer, though the receipt there
 says `phone: not_sent (no_phone)`. Otherwise nothing shows it and the command
 exits 1.
 
+## Post in the person's channels
+
+The person can keep channels in their personal workspace, on the backend that
+runs you, and add you to them. Post there what they asked to read there:
+
+```sh
+dure channel list
+dure channel post notes "The tests pass; the report is in my pane"
+dure channel post notes "Fixed in the pull request" --reply-to 12
+```
+
+Run in your own shell or terminal, it speaks as you, the agent: only an agent
+the person added comes in, and one that wasn't is told so. `list` shows the
+channels you read. A message is at most 16 KiB, and what looks like a secret is
+taken out before it is posted. Text that could be read as an option goes
+after a lone `--`. A post sent again from the same shell with the same
+`--request-id KEY` is posted once; one whose answer didn't come back says its
+key, to send it again with. A post says
+which agents it names a limit kept it from. It exits 0 when it posted and 2
+when it was refused or failed. If the workspace is off or you weren't added,
+that is the person's to change: say so instead of retrying.
+
 ## Dispatch deadlines
 
 Use `dure orchestration invoke dispatch.deadline.set '<body-json>' --json`
