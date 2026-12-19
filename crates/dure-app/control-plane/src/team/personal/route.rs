@@ -38,6 +38,8 @@ pub(crate) struct Planned {
     pub(crate) inbox: Vec<Mention>,
     at_home: Vec<HomeChange>,
     settled: Vec<(DeliveryId, Settlement)>,
+    /// Whether the agent's turn runs or is claimed once this is kept.
+    pub(crate) busy: bool,
 }
 
 /// One reading of an agent's turns, as its runtime gives it.
@@ -49,11 +51,24 @@ pub(crate) enum Reading {
     /// No turn runs. `ran` names a turn that finished since the last
     /// reading, or that may have, as after a restart: nothing saw it run.
     Waiting { ran: Option<TurnId> },
-    /// Its process is gone, or it was stopped or removed.
+    /// Its process is gone, or it was stopped.
     Exited,
+    /// It was removed: nothing given to it is read again.
+    Removed,
 }
 
 impl Planned {
+    /// A decision as a test makes it up.
+    #[cfg(test)]
+    pub(crate) fn of(at_home: Vec<HomeChange>, settled: Vec<(DeliveryId, Settlement)>) -> Self {
+        Self {
+            inbox: Vec::new(),
+            at_home,
+            settled,
+            busy: false,
+        }
+    }
+
     /// Whether nothing is left to keep.
     pub(crate) fn is_empty(&self) -> bool {
         self.inbox.is_empty() && self.at_home.is_empty() && self.settled.is_empty()
@@ -61,16 +76,18 @@ impl Planned {
 }
 
 impl Opened {
-    /// The deliveries that wait to go to `home`'s agents, oldest first, at
-    /// most `limit`, each with its agent.
+    /// The deliveries that wait to go to `home`'s agents, oldest first,
+    /// made after `after` when it names one, at most `limit`, each with its
+    /// agent.
     pub(crate) async fn pending(
         &self,
         home: &HomeId,
+        after: Option<DeliveryId>,
         limit: usize,
     ) -> Result<Vec<(DeliveryId, AgentRef)>, PersonalError> {
         let home = home.clone();
         self.look(move |facts| {
-            let pending = facts.pending_deliveries(&home, limit);
+            let pending = facts.pending_deliveries(&home, after.as_ref(), limit);
             pending
                 .into_iter()
                 .map(|delivery| (delivery.id, delivery.agent))
@@ -79,12 +96,17 @@ impl Opened {
         .await
     }
 
-    /// The agents whose turns this home follows, at most `limit`: whatever
-    /// waits here waits for one of them.
-    pub(crate) async fn busy(&self, limit: usize) -> Result<Vec<AgentRef>, PersonalError> {
+    /// The agents whose turns this home follows, by name, after `after`
+    /// when it names one, at most `limit`: whatever waits here waits for one
+    /// of them.
+    pub(crate) async fn busy(
+        &self,
+        after: Option<AgentRef>,
+        limit: usize,
+    ) -> Result<Vec<AgentRef>, PersonalError> {
         let read = self.store.serve_home(move |_, records, _| {
             let busy = Served {
-                answer: Ok(records.busy(limit)),
+                answer: Ok(records.busy(after.as_ref(), limit)),
                 changes: Vec::new(),
                 effects: Vec::new(),
             };
@@ -139,6 +161,8 @@ impl Opened {
                         inbox: vec![mention(host.facts, &person, *inbox, found.seq)],
                         at_home: changes,
                         settled: vec![(delivery, Settlement::Taken)],
+                        // It joins the turn that runs, or claims the next.
+                        busy: true,
                     };
                     return (
                         Served {
@@ -206,14 +230,10 @@ impl Opened {
                 // Nothing here tells the person's own input from the rest.
                 cause: TurnCause::Unattributed,
             };
-            let Moved {
-                changes,
-                inbox,
-                settled,
-                ..
-            } = match reading {
+            let moved = match reading {
                 Reading::Working(turn) => observe(&at, &agent, &running(turn)),
                 Reading::Exited => observe(&at, &agent, &Observed::Exited),
+                Reading::Removed => observe(&at, &agent, &Observed::Removed),
                 Reading::Waiting { ran: Some(turn) }
                     if matches!(at.turn(&agent), Turn::Claimed { .. }) =>
                 {
@@ -232,6 +252,13 @@ impl Opened {
                 }
                 Reading::Waiting { .. } => observe(&at, &agent, &Observed::Waiting),
             };
+            let busy = !matches!(turn_after(&at, &agent, &moved.changes), Turn::Idle { .. });
+            let Moved {
+                changes,
+                inbox,
+                settled,
+                ..
+            } = moved;
             let inbox = inbox
                 .into_iter()
                 .filter_map(|released| match released {
@@ -256,6 +283,7 @@ impl Opened {
                 inbox,
                 at_home: changes,
                 settled,
+                busy,
             };
             (
                 Served {
@@ -312,6 +340,15 @@ impl Opened {
         });
         refused_as_unavailable(kept.await.map_err(PersonalError::Store)?)
     }
+}
+
+/// Where `agent` is between turns once `changes` are kept.
+fn turn_after(at: &Home<'_>, agent: &AgentRef, changes: &[HomeChange]) -> Turn {
+    let set = changes.iter().rev().find_map(|change| match change {
+        HomeChange::SetTurn { agent: set, turn } if set == agent => Some(turn.clone()),
+        _ => None,
+    });
+    set.unwrap_or_else(|| at.turn(agent))
 }
 
 /// What the host's records say of a mention besides what its agent gets:

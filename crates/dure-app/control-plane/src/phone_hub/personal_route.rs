@@ -38,7 +38,8 @@ use crate::team::{Mention, Opened, PersonalError, PersonalWorkspace, Planned, Re
 use crate::{BackendDispatchError, ServiceState};
 
 /// How many waiting deliveries, and agents whose turn it follows, one pass
-/// takes up.
+/// takes up besides those it reads at every pass: the next pass goes on
+/// past them, so none waits behind others that can't move.
 const PASS_LIMIT: usize = 64;
 
 /// How soon a pass follows one that moved something.
@@ -51,8 +52,10 @@ const LONGEST_REST: Duration = Duration::from_secs(10);
 /// Where an Agent's turns stand by its runtime's own count.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum AgentTurns {
-    /// Its process is gone, or it was stopped or removed.
+    /// Its process is gone, or it was stopped.
     Ended,
+    /// It was removed from this backend.
+    Removed,
     /// Nothing can be told now: it is between runtimes, or its Host did not
     /// answer or reports no state.
     Unknown,
@@ -100,6 +103,7 @@ async fn read_runtime(
     agent: &AgentIdV1,
 ) -> Result<AgentTurns, BackendDispatchError> {
     Ok(match child_runtime(state, agent).await? {
+        ChildRuntime::Gone if removed(state, agent).await? => AgentTurns::Removed,
         ChildRuntime::Stopped { .. } | ChildRuntime::Gone => AgentTurns::Ended,
         ChildRuntime::Changing => match read_from(&state.store, agent).await {
             Ok(AgentRuntimeObservedV1::Transitioning { transition, .. })
@@ -151,6 +155,13 @@ async fn read_runtime(
     })
 }
 
+/// Whether this backend keeps no record of `agent`.
+async fn removed(state: &ServiceState, agent: &AgentIdV1) -> Result<bool, BackendDispatchError> {
+    let record = state.store.agent(agent).await;
+    let record = record.map_err(|_| BackendDispatchError::from("team_route_agent_unreadable"))?;
+    Ok(record.is_none())
+}
+
 /// A terminal Agent's turns, as its Host reads them. A question, approval
 /// or dialog keeps its turn going; a turn that failed ended.
 fn terminal_turns(epoch: &str, inspection: &HmuxSessionInspection) -> AgentTurns {
@@ -171,13 +182,23 @@ fn terminal_turns(epoch: &str, inspection: &HmuxSessionInspection) -> AgentTurns
     }
 }
 
-/// What the route keeps between passes: the count each agent's runtime
-/// gave last, once what that reading decided was kept, since this backend
-/// started. A backend that starts has none, and takes any turn it can't
-/// place as one that ran.
+/// What the route keeps between passes, since this backend started: the
+/// count each agent's runtime gave last, once what that reading decided was
+/// kept, where the next pass goes on in what waits, and the agents it reads
+/// at every pass. A backend that starts has none of it, and takes any turn
+/// it can't place as one that ran.
 #[derive(Default)]
 pub(crate) struct Route {
     counted: BTreeMap<AgentRef, (String, u64)>,
+    /// The last of the busy agents the last pass took up, while more follow.
+    busy_after: Option<AgentRef>,
+    /// The last of the waiting deliveries the last pass took up, while more
+    /// follow.
+    pending_after: Option<DeliveryId>,
+    /// The agents that are here and busy: a turn of theirs runs, or is
+    /// claimed. Their turn's end is seen at the next pass, wherever the
+    /// pages are; one that ended is read only as the pages come to it.
+    live: BTreeSet<AgentRef>,
 }
 
 /// What a reading does to the count the route keeps, once kept.
@@ -193,6 +214,7 @@ impl Route {
     fn reading(&self, agent: &AgentRef, turns: AgentTurns) -> Option<(Reading, Count)> {
         let (epoch, finished, working) = match turns {
             AgentTurns::Ended => return Some((Reading::Exited, Count::Forget)),
+            AgentTurns::Removed => return Some((Reading::Removed, Count::Forget)),
             AgentTurns::Asleep => return Some((Reading::Waiting { ran: None }, Count::Keep)),
             AgentTurns::Unknown => return None,
             AgentTurns::Counted {
@@ -313,10 +335,13 @@ pub(crate) struct Passed {
     pub(crate) waiting: bool,
 }
 
-/// One pass: each agent something waits for is read and its record brought
-/// in step, then each waiting delivery is decided. A delivery is decided
-/// only for an agent read in this pass: one whose turns can't be told now
-/// waits, and one that ended is no longer here to take it.
+/// One pass: each agent something may wait for is read and its record
+/// brought in step, then each waiting delivery is decided. A pass takes up a
+/// page of the busy agents, one of the waiting deliveries, and the agents
+/// it reads at every pass; the next goes on past the pages, so what can't
+/// move now holds up nothing behind it. A delivery is decided only for an
+/// agent read in this pass: one whose turns can't be told now waits, and one
+/// that ended is no longer here to take it.
 ///
 /// What the rules refuse for one item is said and passed over; the store
 /// failing ends the pass.
@@ -328,8 +353,19 @@ pub(crate) async fn pass(
 ) -> Result<Passed, PersonalError> {
     let home = HomeId::new(state.scope_id.as_str())
         .map_err(|_| PersonalError::Unavailable("this backend has no home id".to_string()))?;
-    let pending = opened.pending(&home, PASS_LIMIT).await?;
-    let mut agents: BTreeSet<AgentRef> = opened.busy(PASS_LIMIT).await?.into_iter().collect();
+    let pending = opened
+        .pending(&home, route.pending_after.clone(), PASS_LIMIT)
+        .await?;
+    let busy = opened.busy(route.busy_after.clone(), PASS_LIMIT).await?;
+    // Where the next pass goes on: past a full page, or from the start.
+    let pending_after = (pending.len() == PASS_LIMIT)
+        .then(|| pending.last().map(|(delivery, _)| delivery.clone()))
+        .flatten();
+    let busy_after = (busy.len() == PASS_LIMIT)
+        .then(|| busy.last().cloned())
+        .flatten();
+    let mut agents: BTreeSet<AgentRef> = busy.into_iter().collect();
+    agents.extend(route.live.iter().cloned());
     agents.extend(pending.iter().map(|(_, agent)| agent.clone()));
     let mut passed = Passed::default();
     // Each agent read in this pass, and whether it is still here.
@@ -343,19 +379,33 @@ pub(crate) async fn pass(
             passed.waiting = true;
             continue;
         };
-        let here = reading != Reading::Exited;
+        let here = !matches!(reading, Reading::Exited | Reading::Removed);
         read.insert(agent.clone(), here);
         let present = present(state, agent, here).await?;
         let planned = opened
             .plan_turn(&home, agent.clone(), reading, present)
             .await;
-        match handed(state, opened, &home, planned).await? {
+        let busy_after_it = planned.as_ref().is_ok_and(|planned| planned.busy);
+        let busy = match handed(state, opened, &home, planned).await? {
             Handed::Kept => {
                 passed.moved = true;
                 route.keep(agent, count);
+                busy_after_it
             }
-            Handed::Nothing => route.keep(agent, count),
-            Handed::Not => passed.waiting = true,
+            Handed::Nothing => {
+                route.keep(agent, count);
+                busy_after_it
+            }
+            // Its record is as it was: read it again at the next pass.
+            Handed::Not => {
+                passed.waiting = true;
+                true
+            }
+        };
+        if here && busy {
+            route.live.insert(agent.clone());
+        } else {
+            route.live.remove(agent);
         }
     }
     for (delivery, agent) in pending {
@@ -364,15 +414,25 @@ pub(crate) async fn pass(
         };
         let present = present(state, &agent, here).await?;
         let planned = opened.plan_delivery(&home, delivery, present).await;
+        // What it took claims the agent's next turn.
+        let busy = planned.as_ref().is_ok_and(|planned| planned.busy);
         match handed(state, opened, &home, planned).await? {
-            Handed::Kept => passed.moved = true,
+            Handed::Kept => {
+                passed.moved = true;
+                if busy {
+                    route.live.insert(agent);
+                }
+            }
             Handed::Nothing => {}
             Handed::Not => passed.waiting = true,
         }
     }
-    // An agent that ended reads nothing of what still claims its turn.
-    let busy = opened.busy(PASS_LIMIT).await?;
-    passed.waiting |= busy.iter().any(|agent| read.get(agent) != Some(&false));
+    route.busy_after = busy_after;
+    route.pending_after = pending_after;
+    // An agent that ended reads nothing of what still claims its turn, and
+    // is waited for only as the pages come to it.
+    passed.waiting |=
+        !route.live.is_empty() || route.busy_after.is_some() || route.pending_after.is_some();
     Ok(passed)
 }
 
