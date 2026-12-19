@@ -34,11 +34,9 @@ import { cn } from "@/lib/utils";
 
 function AgentUpdateListRow({
 	row,
-	version,
 	stoppedHere,
 }: {
 	row: AgentUpdateRow;
-	version: string;
 	/** The run stopped at this agent. */
 	stoppedHere: boolean;
 }) {
@@ -76,7 +74,7 @@ function AgentUpdateListRow({
 						{row.name}
 					</span>
 					<span className="text-xs text-muted-foreground tabular-nums">
-						{row.fromVersion} → {version}
+						{row.fromVersion} → {row.toVersion}
 					</span>
 				</span>
 				<span
@@ -87,7 +85,7 @@ function AgentUpdateListRow({
 				>
 					{agentUpdateRowText(row.state, {
 						from: row.fromVersion,
-						to: version,
+						to: row.toVersion,
 					})}
 				</span>
 			</button>
@@ -140,7 +138,6 @@ export function AgentUpdateDialog() {
 							<AgentUpdateListRow
 								key={row.agentId}
 								row={row}
-								version={version}
 								stoppedHere={row.agentId === run.stoppedAt}
 							/>
 						))}

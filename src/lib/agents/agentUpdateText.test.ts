@@ -115,6 +115,7 @@ describe("Update agents texts", () => {
 			sessionId: `session-${agentId}`,
 			name: agentId,
 			fromVersion: "0.2.142",
+			toVersion: "0.2.150",
 			state,
 		});
 		const status = (

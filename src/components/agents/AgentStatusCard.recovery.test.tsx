@@ -12,7 +12,6 @@ import {
 } from "@/lib/agents/agentUpdateRun";
 import { t } from "@/lib/i18n";
 import type { HmuxSessionSummary } from "@/lib/ipc";
-import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import {
 	beginHmuxPaneRecovery,
 	clearHmuxPaneHealth,
@@ -135,18 +134,22 @@ afterEach(() => {
 	vi.clearAllMocks();
 	useAgentAttention.setState(useAgentAttention.getInitialState(), true);
 	resetAgentUpdateRunForTest();
-	useBackendCompatibilityStore.setState({ localBackend: null });
 });
 
 /** Update agents restarting this card's agent on 0.2.150; the restart's
  * answer comes when the test gives it. */
 async function updating() {
-	useBackendCompatibilityStore.setState({
-		localBackend: { profileId: "local", remote: null, kind: "current", version: "0.2.150" },
-	});
 	let answer!: (state: AgentUpdateRowState) => void;
 	startAgentUpdate(
-		[{ agentId: agent.id, sessionId: agent.sessionId, name: "Fix the build", fromVersion: "0.2.142" }],
+		[
+			{
+				agentId: agent.id,
+				sessionId: agent.sessionId,
+				name: "Fix the build",
+				fromVersion: "0.2.142",
+				toVersion: "0.2.150",
+			},
+		],
 		{
 			update: () => new Promise((resolve) => (answer = resolve)),
 			check: async () => ({ kind: "updated" }),

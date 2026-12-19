@@ -111,12 +111,14 @@ describe("olderLocalAgents", () => {
 				sessionId: "session-a",
 				name: "Builder",
 				fromVersion: "0.2.142",
+				toVersion: "0.2.150",
 			},
 			{
 				agentId: "b",
 				sessionId: "session-b",
 				name: "Reviewer",
 				fromVersion: "0.2.136",
+				toVersion: "0.2.150",
 			},
 		]);
 	});
@@ -131,6 +133,7 @@ describe("olderLocalAgents", () => {
 				sessionId: "session-b",
 				name: "Other",
 				fromVersion: "0.2.142",
+				toVersion: "0.2.150",
 			},
 		]);
 		expect(olderLocalAgents(agents, [], observed, "0.2.150")).toEqual([]);

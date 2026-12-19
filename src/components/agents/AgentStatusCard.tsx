@@ -6,7 +6,7 @@ import {
 	type AgentRowPlacement,
 	useAgentRowFacts,
 } from "@/components/agents/useAgentRowFacts";
-import { useAgentUpdatingTo } from "@/components/agents/useAgentUpdate";
+import { useAgentUpdatingLine } from "@/components/agents/useAgentUpdate";
 import { useAgentAttentionPlacement } from "@/components/agents/useNextUp";
 import { StatusCardMessage } from "@/components/common/StatusCardMessage";
 import { Button } from "@/components/ui/button";
@@ -74,8 +74,8 @@ export function AgentStatusCard({
 				)
 		: undefined;
 	const rehosting = usePaneActionPending(paneId, "rehost");
-	const updatingTo = useAgentUpdatingTo(agent.id);
-	const replacing = rehosting || updatingTo !== null;
+	const updating = useAgentUpdatingLine(agent.id);
+	const replacing = rehosting || updating !== null;
 	const usual = (
 		<div className={cn("flex flex-col items-start gap-1", REACH_OUT)}>
 			{openLargeWindow && (
@@ -111,9 +111,9 @@ export function AgentStatusCard({
 				{replacing && (
 					<StatusCardMessage
 						text={
-							rehosting || updatingTo === null
+							rehosting || updating === null
 								? t("workspace.rehost.progress")
-								: t("agents.update.paneUpdating", { version: updatingTo })
+								: updating
 						}
 					/>
 				)}

@@ -1,21 +1,44 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import type { ReactNode } from "react";
+import {
+	act,
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+} from "@testing-library/react";
+import { createDockview, type DockviewPanelApi } from "dockview-react";
+import { memo, useRef } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { PaneRehostBoundary } from "./PaneRehostBoundary";
+import { usePaneInputFocus } from "./usePaneInputFocus";
 import { StructuredTerminalRecoveryStatus } from "@/components/terminal/structured/StructuredTerminalRecoveryStatus";
 import {
 	beginPaneActionProgress,
 	paneActionSnapshot,
 } from "@/lib/workspace/pane/paneActionRegistry";
 import { t } from "@/lib/i18n";
+import { CurrentWindowFocusAuthority } from "@/lib/workspace/window/currentWindowFocus";
 
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({ writeText: vi.fn() }));
-afterEach(cleanup);
+const cleanups: (() => void)[] = [];
+afterEach(() => {
+	cleanup();
+	for (const end of cleanups.splice(0).reverse()) end();
+	vi.unstubAllGlobals();
+});
+
+/** A pane as the boundary takes it, outside a dock. */
+function pane(id: string) {
+	return {
+		id,
+		group: { element: document.createElement("div") },
+		getWindow: () => window,
+	};
+}
 
 it("keeps the pane mounted, blocks stale input, and restores it after Rehost", () => {
 	const view = render(
-		<PaneRehostBoundary paneId="term:body">
+		<PaneRehostBoundary pane={pane("term:body")}>
 			<textarea defaultValue="retained draft" />
 		</PaneRehostBoundary>,
 	);
@@ -48,7 +71,7 @@ it("keeps the pane mounted, blocks stale input, and restores it after Rehost", (
 it("covers the pane in the words of a replacement it didn't ask for, while that runs", () => {
 	const view = render(
 		<PaneRehostBoundary
-			paneId="agent:update"
+			pane={pane("agent:update")}
 			replacement="Updating to 0.2.150…"
 		>
 			<textarea defaultValue="retained draft" />
@@ -62,7 +85,7 @@ it("covers the pane in the words of a replacement it didn't ask for, while that 
 	expect(input.closest("[data-replaced]")).not.toBeNull();
 
 	view.rerender(
-		<PaneRehostBoundary paneId="agent:update">
+		<PaneRehostBoundary pane={pane("agent:update")}>
 			<textarea defaultValue="retained draft" />
 		</PaneRehostBoundary>,
 	);
@@ -72,59 +95,186 @@ it("covers the pane in the words of a replacement it didn't ask for, while that 
 	expect(input.value).toBe("retained draft");
 });
 
-/** The pane with its draft focused, the caret in it, and then covered: the
- * browser takes the focus off what turns inert. */
-function coveredWithCaret(outside?: ReactNode) {
-	const pane = (replacement?: string) => (
-		<>
-			<PaneRehostBoundary paneId="agent:focus" replacement={replacement}>
-				<textarea defaultValue="retained draft" />
-			</PaneRehostBoundary>
-			{outside}
-		</>
-	);
-	const view = render(pane());
-	const input = view.container.querySelector("textarea")!;
-	input.focus();
-	input.setSelectionRange(3, 7);
-	view.rerender(pane("Updating to 0.2.150…"));
-	expect(input.closest("[inert]")).not.toBeNull();
-	input.blur();
-	input.setSelectionRange(0, 0);
-	return { view, input, uncover: () => view.rerender(pane()) };
+/** A pane in a real dock, in a window that takes input, with an input
+ * outside it. */
+function dockedPane() {
+	let nativeFocus!: (focused: boolean) => void;
+	const authority = new CurrentWindowFocusAuthority(false, {
+		listen: (listener) => {
+			nativeFocus = listener;
+			return new Promise(() => {});
+		},
+		read: () => new Promise(() => {}),
+	});
+	cleanups.push(authority.subscribe(() => {}));
+	nativeFocus(false);
+	vi.stubGlobal("__dureCurrentWindowFocusAuthorityV1", authority);
+	authority.updateFallback(true);
+	nativeFocus(true);
+	const container = document.createElement("div");
+	const elsewhere = document.createElement("input");
+	document.body.append(container, elsewhere);
+	let element!: HTMLElement;
+	const dock = createDockview(container, {
+		createComponent: () => {
+			element = document.createElement("div");
+			return { element, init() {} };
+		},
+	});
+	const panel = dock.addPanel({ id: "agent:docked", component: "test" });
+	dock.layout(800, 600);
+	panel.api.setActive();
+	cleanups.push(() => {
+		dock.dispose();
+		container.remove();
+		elsewhere.remove();
+	});
+	return { api: panel.api, element, elsewhere };
 }
 
-it("gives the focus and the caret back when the cover goes", () => {
-	const { input, uncover } = coveredWithCaret();
+/** The pane's input as a terminal or a composer holds it, through the
+ * pane's one focus request. A new `epoch` is a new input, as a terminal's
+ * after it reattaches. */
+function PaneInput({
+	api,
+	ready,
+	epoch,
+}: {
+	api: DockviewPanelApi;
+	ready: boolean;
+	epoch: number;
+}) {
+	const ref = useRef<HTMLTextAreaElement>(null);
+	usePaneInputFocus({ paneApi: api, inputRef: ref, inputReady: ready });
+	return (
+		<textarea
+			key={epoch}
+			ref={ref}
+			aria-label="Input"
+			disabled={!ready}
+			defaultValue="retained draft"
+		/>
+	);
+}
+/** A composer that nothing renders again while the pane is covered. */
+const StillInput = memo(PaneInput);
+
+const UPDATING = "Updating to 0.2.150…";
+
+/** The docked pane's input, focused with the caret in it. */
+function focusedWithCaret(element: HTMLElement) {
+	const input = element.querySelector("textarea")!;
+	act(() => {
+		input.focus();
+		input.setSelectionRange(3, 7);
+	});
+	return input;
+}
+
+/** What the browser does to an input that turns inert or disabled: it takes
+ * the focus off it at its next style update. */
+function browserTakesFocus(input: HTMLTextAreaElement) {
+	act(() => {
+		input.blur();
+		input.setSelectionRange(0, 0);
+	});
+	expect(document.activeElement).toBe(document.body);
+}
+
+it("gives a terminal's new input the focus and caret once it is ready after the restart", () => {
+	const docked = dockedPane();
+	const view = (cover: boolean, ready: boolean, epoch: number) => (
+		<PaneRehostBoundary
+			pane={docked.api}
+			replacement={cover ? UPDATING : undefined}
+		>
+			<PaneInput api={docked.api} ready={ready} epoch={epoch} />
+		</PaneRehostBoundary>
+	);
+	const rendered = render(view(false, true, 1), { container: docked.element });
+	const before = focusedWithCaret(docked.element);
+	// Its agent ended: the input turns inert and disabled at once, and the
+	// browser moves the focus off it after that. jsdom blurs no disabled
+	// input, so the test lets the browser act before it disables this one.
+	rendered.rerender(view(true, true, 1));
+	expect(before.closest("[inert]")).not.toBeNull();
+	browserTakesFocus(before);
+	rendered.rerender(view(true, false, 1));
+	// Still disabled right after the cover, until the new session attaches.
+	rendered.rerender(view(false, false, 1));
 	expect(document.activeElement).toBe(document.body);
 
-	uncover();
+	rendered.rerender(view(false, true, 2));
+	const after = docked.element.querySelector("textarea")!;
+	expect(after).not.toBe(before);
+	expect(document.activeElement).toBe(after);
+	expect([after.selectionStart, after.selectionEnd]).toEqual([3, 7]);
+});
 
-	expect(document.activeElement).toBe(input);
-	expect([input.selectionStart, input.selectionEnd]).toEqual([3, 7]);
+/** The docked pane with a composer that nothing renders again meanwhile,
+ * focused with the caret in it, then covered. */
+function coveredComposer() {
+	const docked = dockedPane();
+	const view = (cover: boolean) => (
+		<PaneRehostBoundary
+			pane={docked.api}
+			replacement={cover ? UPDATING : undefined}
+		>
+			<StillInput api={docked.api} ready epoch={1} />
+		</PaneRehostBoundary>
+	);
+	const rendered = render(view(false), { container: docked.element });
+	const input = focusedWithCaret(docked.element);
+	rendered.rerender(view(true));
+	browserTakesFocus(input);
+	return { ...docked, input, uncover: () => rendered.rerender(view(false)) };
+}
+
+it("gives a composer that stays mounted its focus and caret back when the cover goes", () => {
+	const covered = coveredComposer();
+	covered.uncover();
+	expect(document.activeElement).toBe(covered.input);
+	expect([covered.input.selectionStart, covered.input.selectionEnd]).toEqual([
+		3, 7,
+	]);
 });
 
 it("leaves the focus where the person put it while the pane was covered", () => {
-	const elsewhere = coveredWithCaret(<input aria-label="Elsewhere" />);
-	const other = elsewhere.view.getByRole("textbox", { name: "Elsewhere" });
-	other.focus();
-	elsewhere.uncover();
-	expect(document.activeElement).toBe(other);
+	const focusedElsewhere = coveredComposer();
+	act(() => focusedElsewhere.elsewhere.focus());
+	focusedElsewhere.uncover();
+	expect(document.activeElement).toBe(focusedElsewhere.elsewhere);
 	cleanup();
+	for (const end of cleanups.splice(0).reverse()) end();
 
-	const pressed = coveredWithCaret(<button type="button">Elsewhere</button>);
-	fireEvent.pointerDown(
-		pressed.view.getByRole("button", { name: "Elsewhere" }),
-	);
-	pressed.uncover();
+	const pressedElsewhere = coveredComposer();
+	fireEvent.pointerDown(pressedElsewhere.elsewhere);
+	pressedElsewhere.uncover();
 	expect(document.activeElement).toBe(document.body);
+});
+
+it("asks no focus back for a pane that didn't have it", () => {
+	const docked = dockedPane();
+	const view = (cover: boolean) => (
+		<PaneRehostBoundary
+			pane={docked.api}
+			replacement={cover ? UPDATING : undefined}
+		>
+			<PaneInput api={docked.api} ready epoch={1} />
+		</PaneRehostBoundary>
+	);
+	const rendered = render(view(false), { container: docked.element });
+	act(() => docked.elsewhere.focus());
+	rendered.rerender(view(true));
+	rendered.rerender(view(false));
+	expect(document.activeElement).toBe(docked.elsewhere);
 });
 
 it("leaves content that speaks for itself in view, and only blocks its input", () => {
 	const finish = beginPaneActionProgress("agent:card", "rehost");
 	try {
 		const view = render(
-			<PaneRehostBoundary paneId="agent:card" contentSpeaks>
+			<PaneRehostBoundary pane={pane("agent:card")} contentSpeaks>
 				<button type="button">Card</button>
 			</PaneRehostBoundary>,
 		);
@@ -141,7 +291,7 @@ it("does not show another pane's Rehost progress", () => {
 	const finish = beginPaneActionProgress("term:other", "rehost");
 	try {
 		const view = render(
-			<PaneRehostBoundary paneId="term:unaffected">
+			<PaneRehostBoundary pane={pane("term:unaffected")}>
 				<button type="button">Continue</button>
 			</PaneRehostBoundary>,
 		);
