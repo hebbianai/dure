@@ -10,10 +10,10 @@ use crate::local_session::resize_before;
 use crate::{ClientError, LocalConnection, TerminalSurfaceAttachment};
 use std::time::{Duration, Instant};
 
-/// Tried first. Those Hosts spend 16 MiB on a view, 88 bytes and the text on
-/// each cell, and copy two screens once there is history: 80,000 cells leave
-/// room for emoji and some links.
-const FIRST_CELL_LIMIT: u32 = 80_000;
+/// How many cells those Hosts show in nearly every case. They spend 16 MiB on
+/// a view, 88 bytes and the text on each cell, and copy two screens once there
+/// is history: this leaves room for emoji and some links.
+pub const OLDER_HOST_TERMINAL_CELLS: u32 = 80_000;
 /// The size isn't why a smaller terminal is refused.
 const LEAST_CELL_LIMIT: u32 = 20_000;
 /// Width goes first, down to this: lines end long before it, and the height
@@ -81,34 +81,47 @@ pub fn attach_fitted_terminal_surface<E>(
         let Ok(mut writer) = connect_writer() else {
             return Err(refusal);
         };
-        match make_smaller(&mut writer) {
+        match make_smaller(&mut writer, cell_limit) {
             Ok(Some(limit)) => cell_limit = Some(limit),
             Ok(None) | Err(_) => return Err(refusal),
         }
     }
 }
 
-/// Makes the terminal one step smaller and returns the cells it may have now,
-/// or `None` when it is small already. Every step at least halves what is above
-/// the first limit's reach, so the steps end.
-fn make_smaller(writer: &mut LocalConnection) -> Result<Option<u32>, ClientError> {
+/// Makes the terminal one step smaller than `tried` and returns the cells it
+/// may have now, or `None` when the size can't be the reason any more.
+fn make_smaller(
+    writer: &mut LocalConnection,
+    tried: Option<u32>,
+) -> Result<Option<u32>, ClientError> {
     let screen = writer.require_initial_snapshot()?;
     let (columns, rows) = (u32::from(screen.columns), u32::from(screen.rows));
-    let Some(limit) = next_cell_limit(columns * rows) else {
+    let Some(limit) = next_cell_limit(columns * rows, tried) else {
         return Ok(None);
     };
-    let (columns, rows) = fitted_grid(columns, rows, limit);
-    resize_before(writer, rows, columns, Instant::now() + RESIZE_TIMEOUT)?;
+    if columns * rows > limit {
+        let (columns, rows) = fitted_grid(columns, rows, limit);
+        resize_before(writer, rows, columns, Instant::now() + RESIZE_TIMEOUT)?;
+    }
     Ok(Some(limit))
 }
 
-fn next_cell_limit(cells: u32) -> Option<u32> {
-    let limit = if cells > FIRST_CELL_LIMIT {
-        FIRST_CELL_LIMIT
-    } else {
-        cells / 2
-    };
-    (limit >= LEAST_CELL_LIMIT).then_some(limit)
+/// The first step never goes below the usual limit, also for a terminal that
+/// is smaller already: another pane may have made it so since the refusal, and
+/// then the next attach is let in.
+fn next_cell_limit(cells: u32, tried: Option<u32>) -> Option<u32> {
+    match tried {
+        None => Some(OLDER_HOST_TERMINAL_CELLS),
+        Some(tried) => smaller_terminal_cells(cells, tried),
+    }
+}
+
+/// Half of a terminal of `cells` that its Host didn't show within `limit`, or
+/// `None` when the size can't be the reason any more.
+#[must_use]
+pub fn smaller_terminal_cells(cells: u32, limit: u32) -> Option<u32> {
+    let half = cells.min(limit) / 2;
+    (half >= LEAST_CELL_LIMIT).then_some(half)
 }
 
 /// `fitTerminalGrid` in the app gives the pane the same size.
@@ -200,13 +213,17 @@ mod tests {
 
     #[test]
     fn the_steps_end_where_the_size_is_not_the_reason() {
-        let mut cells = 1024 * 1024;
-        let mut limits = Vec::new();
-        while let Some(limit) = next_cell_limit(cells) {
-            limits.push(limit);
-            cells = limit;
-        }
-        assert_eq!(limits, [80_000, 40_000, 20_000]);
-        assert_eq!(next_cell_limit(80 * 24), None);
+        let steps = |mut cells: u32| {
+            let mut limits = Vec::new();
+            while let Some(limit) = next_cell_limit(cells, limits.last().copied()) {
+                limits.push(limit);
+                cells = cells.min(limit);
+            }
+            limits
+        };
+
+        assert_eq!(steps(1024 * 1024), [80_000, 40_000, 20_000]);
+        assert_eq!(steps(500 * 137), [80_000, 34_250]);
+        assert_eq!(steps(80 * 24), [80_000]);
     }
 }

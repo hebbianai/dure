@@ -31,7 +31,8 @@ use super::wire::stream::{
 };
 use super::{
     observer_webview_lifecycle::ObserverWebviewBinding, product_catalog, project_session,
-    retirement::PaneAttachmentIdentity, validate_identifier, HmuxManager, SessionSummary,
+    retirement::PaneAttachmentIdentity, terminal_cell_limits::TerminalCellLimits,
+    validate_identifier, HmuxManager, SessionSummary,
 };
 
 mod upstream_actor;
@@ -472,6 +473,9 @@ struct StructuredTerminalPull {
     ended: Arc<AtomicBool>,
     conversation_generation: Option<StructuredTerminalGenerationProof>,
     delivery: StructuredTerminalDelivery,
+    cell_limits: TerminalCellLimits,
+    /// The limit this pane was told, if the terminal has one.
+    max_cells: Option<u32>,
 }
 
 struct StructuredTerminalPullState {
@@ -602,6 +606,14 @@ impl StructuredTerminalPull {
                     return Err(StructuredTerminalPullFailure::Retired);
                 }
                 self.ended.store(true, Ordering::Release);
+                if error.is_terminal_too_large_to_show() {
+                    let shown = surface.current_frame();
+                    self.cell_limits.after_size_close(
+                        shown.terminal_epoch(),
+                        shown.viewport().canonical_columns * shown.viewport().viewport_rows,
+                        self.max_cells,
+                    );
+                }
                 Ok(encode_closed_pull_record(&error))
             }
         }
@@ -877,14 +889,18 @@ impl HmuxManager {
                         .into(),
                 );
             }
+            // What the last try may have left behind. One before it was
+            // refused by the Host, which closed it.
+            let mut unconfirmed = None;
             let surface = attach_surface(
                 access,
                 || {
+                    unconfirmed = None;
                     let connection = session.connect_with_options(
                         TerminalSurfaceAttachment::connection_options(access.surface_access(), None),
                     )?;
                     TerminalSurfaceAttachment::from_connection(connection).inspect_err(|error| {
-                        reservation.fail_cleanup(format!(
+                        unconfirmed = Some(format!(
                             "hmux_structured_attach_negotiation_unconfirmed: {}: {error}",
                             error.code()
                         ));
@@ -892,7 +908,11 @@ impl HmuxManager {
                 },
                 || session.connect_resizer(),
                 |error: &ClientError| Some(error),
-            )?;
+            );
+            if let (Err(_), Some(error)) = (&surface, unconfirmed) {
+                reservation.fail_cleanup(error);
+            }
+            let surface = surface?;
             self.attach_structured_terminal_surface(
                 &reservation,
                 surface,
@@ -1000,6 +1020,10 @@ impl HmuxManager {
             surface,
             cell_limit,
         } = fitted;
+        // Kept first: the terminal is smaller now, whatever becomes of this pane.
+        let max_cells = self
+            .terminal_cell_limits
+            .after_attach(surface.current_frame().terminal_epoch(), cell_limit);
         let prepared = (|| {
             reservation.webview.require_live(
                 "hmux_structured_webview_stale: structured terminal attach belongs to an inactive WebView generation",
@@ -1056,6 +1080,8 @@ impl HmuxManager {
             ended: Arc::new(AtomicBool::new(false)),
             conversation_generation: generation_proof.clone(),
             delivery,
+            cell_limits: self.terminal_cell_limits.clone(),
+            max_cells,
         };
         let failed_registry = Arc::downgrade(&self.structured_terminals);
         let failed_slot = reservation.slot.clone();
@@ -1087,7 +1113,6 @@ impl HmuxManager {
             pull,
         };
         self.commit_structured_terminal(reservation, task)?;
-        let max_cells = self.terminal_cell_limit(initial.terminal_epoch(), cell_limit);
 
         Ok(StructuredTerminalAttachReceipt {
             terminal_epoch: initial.terminal_epoch().to_string(),
@@ -1099,20 +1124,6 @@ impl HmuxManager {
             max_cells,
             session,
         })
-    }
-
-    /// How many cells the terminal may have for its Host to show it. Kept for
-    /// as long as the app runs, for every pane that shows this terminal next:
-    /// one that asked for its full size again would lose the view first.
-    fn terminal_cell_limit(&self, terminal_epoch: &str, found: Option<u32>) -> Option<u32> {
-        let mut limits = self
-            .terminal_cell_limits
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(found) = found {
-            limits.insert(terminal_epoch.to_string(), found);
-        }
-        limits.get(terminal_epoch).copied()
     }
 
     pub(crate) fn detach_structured_terminal(&self, observer_id: &str) -> Result<(), String> {
@@ -1731,15 +1742,33 @@ mod tests {
     }
 
     #[test]
-    fn every_later_pane_learns_how_large_a_terminal_may_be() {
-        let manager = HmuxManager::default();
+    fn only_a_pane_on_screen_makes_a_terminal_smaller() {
+        let writers_for = |access| {
+            let mut writers = 0;
+            let attached = attach_surface(
+                access,
+                || {
+                    Err(ClientError::HostRefused {
+                        code: hmux_client::HostErrorCode::TransportClosed,
+                        message: "Hmux could not prepare the initial terminal viewport: terminal viewport capture requires 16777217 bytes, maximum is 16777216".into(),
+                        retry: RetryDirective::Reconnect,
+                    })
+                },
+                || {
+                    writers += 1;
+                    Err(ClientError::ProtocolVersionMismatch)
+                },
+                |error: &ClientError| Some(error),
+            );
+            // Whatever the writer ran into, the person reads the Host's answer.
+            assert!(attached.err().unwrap().is_terminal_too_large_to_show());
+            writers
+        };
 
-        assert_eq!(manager.terminal_cell_limit("terminal-1", None), None);
-        assert_eq!(manager.terminal_cell_limit("terminal-1", Some(80_000)), Some(80_000));
-        assert_eq!(manager.terminal_cell_limit("terminal-1", None), Some(80_000));
-        assert_eq!(manager.terminal_cell_limit("terminal-1", Some(40_000)), Some(40_000));
-        // A session started again has a new epoch, on a Host that shows it all.
-        assert_eq!(manager.terminal_cell_limit("terminal-2", None), None);
+        assert_eq!(writers_for(RequestedTerminalSurfaceAccess::Writer), 1);
+        assert_eq!(writers_for(RequestedTerminalSurfaceAccess::Hidden), 0);
+        assert_eq!(writers_for(RequestedTerminalSurfaceAccess::ReadOnly), 0);
+        assert_eq!(writers_for(RequestedTerminalSurfaceAccess::Semantic), 0);
     }
 
     #[test]
@@ -1754,10 +1783,17 @@ mod tests {
         };
 
         assert_eq!(
-            closed("complete viewport requires more than 16777216 capture bytes")["retryDirective"],
-            "reconnect"
+            closed("complete viewport requires more than 16777216 capture bytes"),
+            serde_json::json!({
+                "kind": "closed",
+                "code": "hmux_terminal_too_large",
+                "message": "Hmux Host refused attach (ResourceLimit): complete viewport requires more than 16777216 capture bytes",
+                "retryDirective": "reconnect",
+            })
         );
-        assert_eq!(closed("something else is used up")["retryDirective"], "never");
+        let other = closed("something else is used up");
+        assert_eq!(other["code"], "hmux_resource_limit");
+        assert_eq!(other["retryDirective"], "never");
     }
 
     #[test]
@@ -1936,6 +1972,8 @@ mod tests {
             ended: Arc::new(AtomicBool::new(false)),
             conversation_generation: None,
             delivery: RequestedTerminalSurfaceAccess::Writer.delivery("webview"),
+            cell_limits: TerminalCellLimits::default(),
+            max_cells: None,
         }
     }
 

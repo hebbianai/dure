@@ -58,7 +58,7 @@ import type {
 import { useStructuredTerminalAttachmentRecovery } from "./useStructuredTerminalAttachmentRecovery";
 import { useStructuredTerminalFailurePresentation } from "./useStructuredTerminalFailurePresentation";
 import { useStructuredTerminalOutboundIntents } from "./useStructuredTerminalOutboundIntents";
-import { useStructuredTerminalRecoverAttachment } from "./useStructuredTerminalRecoverAttachment";
+import { boundRecoveryOfSizeClose, useStructuredTerminalRecoverAttachment } from "./useStructuredTerminalRecoverAttachment";
 export function useStructuredTerminalViewportTransport({
 	paneApi,
 	surfaceId,
@@ -123,6 +123,7 @@ export function useStructuredTerminalViewportTransport({
 		state: "armed",
 	});
 	const attachReconnectRef = useRef({ attachmentKey, failures: 0 });
+	const sizeClosesRef = useRef<readonly number[]>([]);
 	const attachedSessionRef = useRef<string | null>(null);
 	const upstreamSequenceRef = useRef<UpstreamSequence | undefined>(undefined);
 	const selectedCapabilitiesRef = useRef<ReadonlySet<string>>(new Set());
@@ -680,6 +681,7 @@ export function useStructuredTerminalViewportTransport({
 					retryDirective: record.retryDirective,
 					pendingInput: pending?.input === true,
 				});
+				boundRecoveryOfSizeClose(record.code, sizeClosesRef, recoveryHighWaterRef);
 				if (close.disposition === "recoverable") {
 					reportRecoverableFailure(attachment, "carrier_closed", close.cause);
 				} else {

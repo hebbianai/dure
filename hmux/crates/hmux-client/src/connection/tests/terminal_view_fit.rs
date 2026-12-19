@@ -4,7 +4,7 @@ use super::*;
 use crate::{FittedTerminalSurface, attach_fitted_terminal_surface};
 use hmux_local_platform::transport::fd::{FdFrameReader, UnixSocketFrameWriter};
 use hmux_session_protocol::{ResizeReceipt, ResizeReceiptState};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io::Write;
 use std::os::unix::net::UnixStream;
 use std::sync::mpsc;
@@ -57,6 +57,8 @@ fn writer(columns: u16, rows: u16, resized: mpsc::Sender<(u16, u16)>) -> LocalCo
         let FrameBody::Resize(resize) = frame.body else {
             panic!("the writer only resizes");
         };
+        // First, so the next attach sees the new size.
+        resized.send((resize.columns, resize.rows)).unwrap();
         send(
             &mut host,
             3,
@@ -69,7 +71,6 @@ fn writer(columns: u16, rows: u16, resized: mpsc::Sender<(u16, u16)>) -> LocalCo
                 reason: None,
             }),
         );
-        resized.send((resize.columns, resize.rows)).unwrap();
         // Read until the writer detaches.
         while codec().read_from(&mut host).is_ok() {}
     });
@@ -146,6 +147,23 @@ fn a_refusal_the_size_does_not_explain_is_reported() {
     let (fitted, sizes) = attach((788, 137), 0);
     assert!(fitted.err().unwrap().is_terminal_too_large_to_show());
     assert_eq!(sizes, [(583, 137), (291, 137)]);
+}
+
+#[test]
+fn a_terminal_another_pane_has_made_smaller_is_left_as_it_is() {
+    let refused = Cell::new(false);
+    let (resized, sizes) = mpsc::channel();
+    // Refused at 788x137. Before the writer is there, it is 583x137 already.
+    let fitted = attach_fitted_terminal_surface(
+        || match refused.replace(true) {
+            false => Err(refusal()),
+            true => Ok(terminal_surface_with_live_host().0),
+        },
+        || Ok(writer(583, 137, resized.clone())),
+        |error: &ClientError| Some(error),
+    );
+    assert_eq!(fitted.unwrap().cell_limit, Some(80_000));
+    assert!(sizes.try_recv().is_err());
 }
 
 #[test]

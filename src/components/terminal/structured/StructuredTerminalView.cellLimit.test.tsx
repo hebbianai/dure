@@ -2,11 +2,13 @@
 import { act, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
+	closedRecord,
 	resizeAppliedReceiptRecord,
 	viewportFrameRecord,
 } from "@/test/terminalRecordFixtures";
 import { StructuredTerminalView } from "./StructuredTerminalView";
 import {
+	deliverRecord,
 	deliverRecords,
 	deliverViewportFrame,
 	flushFrames,
@@ -22,6 +24,8 @@ import {
 	sizeStructuredHost,
 	terminalElement,
 } from "./structuredTerminalTestHarness";
+import type { AttachmentRecoveryHighWater } from "./structuredTerminalViewportTransportContract";
+import { boundRecoveryOfSizeClose } from "./useStructuredTerminalRecoverAttachment";
 
 vi.mock("@/components/workspace/WorkspaceRuntimeContext", async () =>
 	(
@@ -75,6 +79,13 @@ registerStructuredTerminalView(StructuredTerminalView);
 
 beforeEach(resetStructuredTerminalHarness);
 afterEach(restoreStructuredTerminalHarness);
+
+const closedForSize = () =>
+	closedRecord(
+		"hmux_terminal_too_large",
+		"complete viewport requires more than 16777216 capture bytes",
+		"reconnect",
+	);
 
 /** A Host that shows `maxCells` at most, and a pane of 500 × 50 cells. */
 async function attachLargePane(maxCells: number | undefined) {
@@ -135,4 +146,72 @@ it("asks for no more cells than its Host can show, until the pane is small enoug
 
 	await resizePane(4_000, 1_000);
 	expect(semanticResizeCalls()).toMatchObject([{ columns: 400, rows: 50 }]);
+});
+
+it("asks within the limit once its view has closed for the size", async () => {
+	const records = installAttachMock((attach) => ({
+		maxCells: attach > 1 ? 20_000 : undefined,
+		initialDeliveryRecordCount: attach > 1 ? 1 : 0,
+	}));
+	const view = renderTerminalView();
+	sizeStructuredHost(view, 5_000, 1_000);
+	await waitFor(() => expect(mocks.attach).toHaveBeenCalledOnce());
+	await deliverViewportFrame(records[0], { columns: 80, texts: ["ready"] });
+	await flushFrames();
+	expect(semanticResizeCalls()).toMatchObject([{ columns: 500, rows: 50 }]);
+	mocks.send.mockClear();
+
+	await deliverRecord(records[0], closedForSize());
+	await waitFor(() => expect(mocks.attach).toHaveBeenCalledTimes(2));
+	await deliverViewportFrame(records[1], {
+		columns: 80,
+		texts: ["back"],
+		projectionRevision: 10n,
+	});
+	await flushFrames();
+	expect(semanticResizeCalls()).toMatchObject([{ columns: 425, rows: 47 }]);
+});
+
+it("stops coming back to a view that keeps closing for its size", async () => {
+	const records = installAttachMock((attach) => ({
+		maxCells: 20_000,
+		initialDeliveryRecordCount: attach > 1 ? 1 : 0,
+	}));
+	const view = renderTerminalView();
+	sizeStructuredHost(view, 800, 400);
+	await waitFor(() => expect(mocks.attach).toHaveBeenCalledOnce());
+	// Each view shows two frames before it closes: enough to count as progress.
+	const showThenClose = async (attach: number) => {
+		for (const projectionRevision of [1n, 2n])
+			await deliverViewportFrame(records[attach], {
+				texts: [`picture ${attach}.${projectionRevision}`, ...Array(19).fill("")],
+				projectionRevision: BigInt(attach) * 10n + projectionRevision,
+			});
+		await deliverRecord(records[attach], closedForSize());
+	};
+	await showThenClose(0);
+	await waitFor(() => expect(mocks.attach).toHaveBeenCalledTimes(2));
+	await showThenClose(1);
+	await waitFor(() => expect(mocks.attach).toHaveBeenCalledTimes(3));
+	await showThenClose(2);
+
+	await waitFor(() =>
+		expect(view.getByText("터미널에 연결하지 못했습니다.")).toBeTruthy(),
+	);
+	await flushFrames();
+	expect(mocks.attach).toHaveBeenCalledTimes(3);
+});
+
+it("comes back as often as closes for the size are far apart", () => {
+	const closes = { current: [] as readonly number[] };
+	const recovery = {
+		current: { state: "armed" } as AttachmentRecoveryHighWater,
+	};
+	const close = (at: number, code = "hmux_terminal_too_large") =>
+		boundRecoveryOfSizeClose(code, closes, recovery, at);
+	for (const at of [0, 6_000, 12_000, 18_000]) close(at);
+	for (const at of [18_100, 18_200]) close(at, "hmux_resource_limit");
+	expect(recovery.current.state).toBe("armed");
+	close(19_000);
+	expect(recovery.current.state).toBe("waiting_for_seed");
 });

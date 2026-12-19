@@ -164,7 +164,10 @@ pub use terminal_surface::{
     TerminalSurfaceFrame, agent_prompt_receipt_margin,
 };
 #[cfg(feature = "terminal-state-stream")]
-pub use terminal_view_fit::{FittedTerminalSurface, attach_fitted_terminal_surface};
+pub use terminal_view_fit::{
+    FittedTerminalSurface, OLDER_HOST_TERMINAL_CELLS, attach_fitted_terminal_surface,
+    smaller_terminal_cells,
+};
 pub mod transport;
 
 // `SessionFence` is part of the public attach seam: a caller supplying its own

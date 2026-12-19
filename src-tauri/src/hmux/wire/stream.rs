@@ -237,15 +237,16 @@ pub(crate) fn encode_control_pull_record(
 /// string is what `hmux_client`'s error contract forbids.
 ///
 /// A terminal that got too large for its Host is the exception: the Host can
-/// only refuse it, but a pane that attaches again makes it smaller first.
+/// only refuse it, but a pane that attaches again makes it smaller first. It
+/// has a code of its own, because a pane does that only so many times.
 pub(crate) fn encode_closed_pull_record(error: &ClientError) -> StructuredTerminalPullRecord {
-    let retry = if error.is_terminal_too_large_to_show() {
-        RetryDirective::Reconnect
+    let (code, retry) = if error.is_terminal_too_large_to_show() {
+        ("hmux_terminal_too_large", RetryDirective::Reconnect)
     } else {
-        error.retry_directive()
+        (error.code(), error.retry_directive())
     };
     StructuredTerminalPullRecord {
-        encoded: encode_closed_record(error.code(), error.to_string(), retry),
+        encoded: encode_closed_record(code, error.to_string(), retry),
         terminal: true,
     }
 }
