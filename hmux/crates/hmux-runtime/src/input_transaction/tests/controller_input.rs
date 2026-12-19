@@ -322,7 +322,7 @@ fn prompt_open_after(presses: &[KeyPress]) -> bool {
     for press in presses {
         press.apply(&mut host, &mut scanner);
     }
-    let draft = host.has_unsubmitted_controller_draft(&fence()).unwrap();
+    let draft = host.unsent_text_holds_prompts(&fence()).unwrap();
     let report = draft_guarded(b"lane report", true);
     let sent = apply_recorded(
         &mut host,
@@ -693,7 +693,7 @@ fn a_key_sequence_split_across_pty_writes_is_not_typed_text() {
         backspace().apply(&mut host, &mut scanner);
     }
     assert!(
-        host.has_unsubmitted_controller_draft(&fence()).unwrap(),
+        host.unsent_text_holds_prompts(&fence()).unwrap(),
         "the recalled line has no countable length"
     );
 }
@@ -804,6 +804,9 @@ fn unsent_input_publishes_the_inbox_messages_it_holds_until_it_is_submitted() {
 
 /// What a person's Enter opened holds a message too. The sender keeps the
 /// reason it always had: there is no unsent text to wait for.
+const BEHIND_AN_ENTER: InputTransactionOutcome =
+    InputTransactionOutcome::NotWritten(OperationReceiptReason::AgentRuntimeChanged);
+
 #[test]
 fn a_message_behind_a_persons_enter_is_counted_under_its_own_reason() {
     let mut host = ready_host(true);
@@ -811,11 +814,12 @@ fn a_message_behind_a_persons_enter_is_counted_under_its_own_reason() {
     press(&mut host, &mut scanner, &typed("/status"));
     press(&mut host, &mut scanner, &KeyPress::Bytes(b"\r"));
     let (outcome, published) = inbox_wake(&mut host, &mut scanner, "0123456789ab");
-    assert_eq!(
-        outcome,
-        InputTransactionOutcome::NotWritten(OperationReceiptReason::AgentRuntimeChanged)
-    );
+    assert_eq!(outcome, BEHIND_AN_ENTER);
     assert_eq!(published, None, "the Enter may have opened nothing");
+    // An arrow moves through what is open and types nothing.
+    press(&mut host, &mut scanner, &KeyPress::Bytes(b"\x1b[B"));
+    let (outcome, _) = inbox_wake(&mut host, &mut scanner, "0123456789ab");
+    assert_eq!(outcome, BEHIND_AN_ENTER);
     let later = std::time::Instant::now() + std::time::Duration::from_secs(60);
     let held = host
         .expire_agent_runtime_state(&fence(), later)

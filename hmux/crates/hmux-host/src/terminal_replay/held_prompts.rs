@@ -230,6 +230,13 @@ impl TerminalReplay {
         }
     }
 
+    /// Whether the person's unsent text is what holds agent prompts back, so
+    /// that a refused sender can be told.
+    #[must_use]
+    pub fn unsent_text_holds_prompts(&self) -> bool {
+        self.prompts_held_by() == Some(PromptsHeldBy::UnsentText)
+    }
+
     /// Releases the held prompts to their senders' retries once what held
     /// them back no longer does. Asked at every report and republication, so
     /// the count never outlives the hold. Text typed where an Enter had held

@@ -290,11 +290,11 @@ impl InputAdmission {
     /// Names why an agent prompt was not written. A message from another
     /// agent that waits out the provider's limit says so
     /// (`SessionHost::holds_agent_prompt`); only a sender that declared the
-    /// hold gets that reason. An unsubmitted draft refuses a prompt to an
-    /// existing conversation: say so, so the sender learns the agent reads
-    /// its inbox once that input is submitted rather than that the provider
-    /// runtime changed. A prompt the person's input holds back, that draft or
-    /// what their Enter opened, is counted among the held ones
+    /// hold gets that reason. Unsent text refuses a prompt to an existing
+    /// conversation: say so, so the sender learns the agent reads its inbox
+    /// once that text is submitted rather than that the provider runtime
+    /// changed. A prompt the person's input holds back, that text or what
+    /// their Enter opened, is counted among the held ones
     /// (`SessionHost::hold_agent_prompt`). Returns the projection to publish
     /// when that count changed. A fresh prompt keeps its own reason: any
     /// earlier write has used its one-shot authority.
@@ -321,7 +321,7 @@ impl InputAdmission {
         {
             return (reason, None);
         }
-        let reason = if matches!(host.has_unsubmitted_controller_draft(fence), Ok(true)) {
+        let reason = if matches!(host.unsent_text_holds_prompts(fence), Ok(true)) {
             OperationReceiptReason::UnsubmittedDraft
         } else {
             reason

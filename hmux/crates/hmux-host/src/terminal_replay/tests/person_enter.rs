@@ -4,7 +4,7 @@
 use super::super::held_prompts::{
     ENTER_OPENED_SOMETHING, HELD_PROMPTS_DUE_COUNT, HELD_PROMPTS_GRACE,
 };
-use super::super::line_reading::TURNLESS_SUBMIT_SETTLE;
+use super::super::line_reading::{COUNTED_TEXT_GONE, TURNLESS_SUBMIT_SETTLE};
 use super::emptied_line::{after_a_turn, at_prompt, input_box, presses_uncounted_key};
 use super::line_steps::{draws, ticks_for, ticks_from, types};
 use super::*;
@@ -966,6 +966,42 @@ fn keys_pressed_in_a_panel_leave_no_unsent_text_once_it_is_closed() {
             assert!(!holds(&replay), "{name}");
             assert!(replay.has_unsubmitted_controller_draft(), "{name}");
         }
+    }
+}
+
+/// An arrow's draft is read as soon as it may have been drawn; text a person
+/// typed after it may come late from a busy program.
+#[test]
+fn text_typed_after_a_key_in_a_panel_stays_while_a_slow_program_draws_it() {
+    for program in &PROGRAMS {
+        let name = program.name;
+        let mut replay = program.rests();
+        program.opens_a_panel(&mut replay);
+        presses_uncounted_key(&mut replay);
+        draws(&mut replay, &(program.screen)(""));
+        let closed = Instant::now();
+        for look in [Duration::ZERO, TURNLESS_SUBMIT_SETTLE] {
+            ticks_from(&mut replay, closed + look, Duration::ZERO);
+        }
+        assert!(!holds(&replay), "{name}: the prompt is back");
+        assert!(replay.has_unsubmitted_controller_draft(), "{name}");
+        types(&mut replay, "fix");
+        let typed = Instant::now();
+        ticks_from(&mut replay, typed, COUNTED_TEXT_GONE * 2);
+        assert!(replay.has_unsubmitted_controller_draft(), "{name}");
+
+        // A frame from before the text comes first.
+        draws(&mut replay, &(program.screen)(""));
+        ticks_from(&mut replay, typed, COUNTED_TEXT_GONE / 2);
+        assert!(replay.has_unsubmitted_controller_draft(), "{name}");
+        draws(&mut replay, &(program.screen)("fix"));
+        ticks_from(&mut replay, typed, LONG);
+        assert!(replay.has_unsubmitted_controller_draft(), "{name}");
+
+        // Taken off the line, it is gone.
+        draws(&mut replay, &(program.screen)(""));
+        ticks_from(&mut replay, typed + LONG, LONG);
+        assert!(!replay.has_unsubmitted_controller_draft(), "{name}");
     }
 }
 

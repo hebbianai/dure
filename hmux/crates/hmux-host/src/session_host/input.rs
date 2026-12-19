@@ -132,10 +132,9 @@ impl SessionHost {
             .map_err(SessionHostError::from)
     }
 
-    /// Reports whether accepted draft-capable controller input still awaits a
-    /// submit. Draft-guarded automation reads this under the serialized PTY
-    /// writer before its first byte, so no keystroke can interleave.
-    pub fn has_unsubmitted_controller_draft(
+    /// Reports whether the person's unsent text is what holds agent prompts
+    /// back. A refused sender is told so (`hmux_input_draft_pending`).
+    pub fn unsent_text_holds_prompts(
         &self,
         expected_fence: &SessionFence,
     ) -> Result<bool, SessionHostError> {
@@ -145,7 +144,7 @@ impl SessionHost {
         expected_fence
             .ensure_matches(replay.fence())
             .map_err(|_| SessionHostError::FenceMismatch)?;
-        Ok(replay.has_unsubmitted_controller_draft())
+        Ok(replay.unsent_text_holds_prompts())
     }
 
     /// Reports whether draft-guarded automation within `scope` must leave
