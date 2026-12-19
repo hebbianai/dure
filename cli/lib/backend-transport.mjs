@@ -726,13 +726,7 @@ function ownerOnlySocket(pathname, lstat) {
 export function exchangeSshBackendRequest(
   argv,
   input,
-  {
-    deadlineMs,
-    maxResponseBytes = MAX_BACKEND_TRANSPORT_RESPONSE_BYTES,
-    signal,
-    spawnProcess,
-    onStdout,
-  },
+  { deadlineMs, maxResponseBytes = MAX_BACKEND_TRANSPORT_RESPONSE_BYTES, ...options },
 ) {
   if (
     !Array.isArray(argv) || !validMessage(argv[0]) ||
@@ -742,7 +736,7 @@ export function exchangeSshBackendRequest(
     return Promise.resolve({ kind: "unavailable", stdout: Buffer.alloc(0) });
   }
   return exchangeSshStdio(argv, input, {
-    deadlineMs, maxResponseBytes, signal, spawnProcess, onStdout,
+    ...options, deadlineMs, maxResponseBytes,
   });
 }
 
