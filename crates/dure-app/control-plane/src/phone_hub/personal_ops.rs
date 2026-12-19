@@ -160,12 +160,11 @@ async fn opened(
     Ok((workspace, opened, home))
 }
 
-/// The workspace, open, and the home a request names: for a test to reach
-/// what a request does not.
+/// The workspace, open: for a test to reach what a request does not.
 #[cfg(test)]
-pub(crate) async fn opened_at_home(state: &ServiceState) -> (Opened, HomeId) {
-    let (_, opened, home) = opened(state).await.expect("the workspace opens");
-    (opened, home)
+pub(crate) async fn opened_at_home(state: &ServiceState) -> Opened {
+    let (_, opened, _) = opened(state).await.expect("the workspace opens");
+    opened
 }
 
 /// What failed, as the caller is told. A store that closed under a request

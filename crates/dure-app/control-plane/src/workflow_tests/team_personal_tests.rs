@@ -245,9 +245,10 @@ async fn an_agent_of_this_backend_posts_and_its_person_reads_it() {
 }
 
 /// What an agent works for comes from this backend's own record of its
-/// turn, as the home of its agents. With none it posts as itself. A turn its
-/// home says is for a delivery the host never gave it is refused: no turn
-/// started with that delivery, so nothing is done in its sender's name.
+/// turn, as the home of its agents. With no record it posts. Once its home
+/// says its turn is for a delivery the host never gave it, it is refused:
+/// no turn started with that delivery, so nothing is done in a sender's
+/// name. With the home's records unread, the second post would go through.
 #[tokio::test]
 async fn an_agent_works_for_what_its_home_records_its_turn_is_for() {
     let (_root, state) = turned_on().await;
@@ -258,7 +259,7 @@ async fn an_agent_works_for_what_its_home_records_its_turn_is_for() {
     let posted = command(&state, Some("agent-lead"), &first).await.unwrap();
     assert_eq!(posted["reply"]["reply"], "posted", "{posted}");
 
-    let (opened, _) = crate::phone_hub::personal_ops::opened_at_home(&state).await;
+    let opened = crate::phone_hub::personal_ops::opened_at_home(&state).await;
     let origin = TeamOrigin {
         organization: opened.organization.clone(),
         requester: opened.person.clone(),

@@ -16,13 +16,14 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use dure_team::conversation::DeliveryState;
 use dure_team::home::{
     AgentSettings, Held, HomeAgent, HomeFacts, HomeRefusal, InboxRef, Turn, act, for_person,
     outgoing,
 };
 use dure_team::host::{
     Acting, Answer, Caller, Command, Deliver, Host, HostFacts, IdSource, PERSONAL_FEATURES, Query,
-    Refusal, Reply, Route, Served, found_personal, serve_query,
+    Refusal, Reply, Route, Served, found_personal, serve_command, serve_query,
 };
 use dure_team::id::{AgentRef, HomeId, OrgId, PrincipalId};
 use dure_team::policy::{Attested, Context};
@@ -302,19 +303,10 @@ impl Opened {
         who: Who,
         query: Query,
     ) -> Result<Decided<Answer>, PersonalError> {
-        let caller = match self.caller(home, &who).await? {
-            Ok(caller) => caller,
-            Err(refusal) => return Ok(Decided::RefusedAtHome(refusal)),
+        let asked = move |host: &Host<'_>, caller: &Caller, _: &mut dyn IdSource| {
+            serve_query(host, caller, &query)
         };
-        let asked = self
-            .store
-            .serve(move |host, _| serve_query(host, &caller, &query))
-            .await
-            .map_err(PersonalError::Store)?;
-        Ok(match asked {
-            Ok(answer) => Decided::Done(answer),
-            Err(refusal) => Decided::Refused(refusal),
-        })
+        self.serve_as(home, &who, asked).await
     }
 
     /// Carries out a command of `who`: an agent's as it leaves this
@@ -333,10 +325,6 @@ impl Opened {
         ) {
             return Ok(Decided::RefusedAtHome(HomeRefusal::BackendOnly));
         }
-        let caller = match self.caller(home, &who).await? {
-            Ok(caller) => caller,
-            Err(refusal) => return Ok(Decided::RefusedAtHome(refusal)),
-        };
         let commands = match &who {
             Who::Agent(_) => outgoing(&command).map(|command| vec![command]),
             Who::Person { present } => {
@@ -353,43 +341,79 @@ impl Opened {
         };
         let mut reply = Reply::Done;
         for command in commands {
-            let caller = caller.clone();
-            let ran = self
-                .store
-                .run(caller, command)
-                .await
-                .map_err(PersonalError::Store)?;
-            match ran {
-                Ok(done) => reply = done,
-                Err(refusal) => return Ok(Decided::Refused(refusal)),
+            let ran = move |host: &Host<'_>, caller: &Caller, ids: &mut dyn IdSource| {
+                serve_command(host, ids, caller, &command)
+            };
+            match self.serve_as(home, &who, ran).await? {
+                Decided::Done(done) => reply = done,
+                refused => return Ok(refused),
             }
         }
         Ok(Decided::Done(reply))
     }
 
-    /// How a request of `who` reaches the rules: as the person, on this
+    /// Serves a request of `who` in one transaction: as the person, on this
     /// backend; or as one of its agents, which says neither who it is there
-    /// nor which request it works on.
-    async fn caller(
+    /// nor which request it works on. The home says that, from its record
+    /// of the agent's turn as the request is served: a turn that ends
+    /// meanwhile gives the request nothing of its own.
+    async fn serve_as<T: Send + 'static>(
         &self,
         home: &HomeId,
         who: &Who,
-    ) -> Result<Result<Caller, HomeRefusal>, PersonalError> {
-        let acting = match who {
+        serve: impl FnOnce(&Host<'_>, &Caller, &mut dyn IdSource) -> Served<T> + Send + 'static,
+    ) -> Result<Decided<T>, PersonalError> {
+        let agent = match who {
             Who::Person { .. } => None,
-            Who::Agent(agent) => {
-                let (organization, agent) = (self.organization.clone(), agent.clone());
-                let present = BTreeSet::from([agent.clone()]);
-                let acting = self
-                    .at_home(home, present, move |home| act(home, &agent, &organization))
-                    .await?;
-                match acting {
-                    Ok(acting) => Some(acting),
-                    Err(refusal) => return Ok(Err(refusal)),
-                }
-            }
+            Who::Agent(agent) => Some(agent.clone()),
         };
-        Ok(Ok(local_caller(&self.person, home, acting, (self.clock)())))
+        let (organization, person, home) =
+            (self.organization.clone(), self.person.clone(), home.clone());
+        let now_ms = (self.clock)();
+        let served = self.store.serve_home(move |host, records, ids| {
+            let acting = match &agent {
+                None => None,
+                Some(agent) => {
+                    let present = BTreeSet::from([agent.clone()]);
+                    let at_home = Home {
+                        facts: host.facts,
+                        records,
+                        organization: &organization,
+                        person: &person,
+                        home: &home,
+                        present: &present,
+                    };
+                    match act(&at_home, agent, &organization) {
+                        Ok(acting) => Some(acting),
+                        Err(refusal) => {
+                            let refused = Served {
+                                answer: Ok(Err(refusal)),
+                                changes: Vec::new(),
+                                effects: Vec::new(),
+                            };
+                            return (refused, Vec::new());
+                        }
+                    }
+                }
+            };
+            let caller = local_caller(&person, &home, acting, now_ms);
+            let Served {
+                answer,
+                changes,
+                effects,
+            } = serve(host, &caller, ids);
+            let served = Served {
+                answer: answer.map(Ok),
+                changes,
+                effects,
+            };
+            (served, Vec::new())
+        });
+        Ok(match served.await.map_err(PersonalError::Store)? {
+            Ok(Ok(done)) => Decided::Done(done),
+            Ok(Err(refusal)) => Decided::RefusedAtHome(refusal),
+            Err(refusal) => Decided::Refused(refusal),
+        })
     }
 
     /// The agent of this backend that a principal of the workspace is, if
@@ -555,15 +579,20 @@ impl HomeFacts for Home<'_> {
         self.records.dropped(item)
     }
 
-    /// The host is this same backend: its own record says whether the
-    /// message is still there.
+    /// The host is this same backend: its own records say whether the
+    /// message is still there, and whether the host still has the delivery
+    /// as held here. A delivery it has not is given to nobody.
     fn withdrawn(&self, deliver: &Deliver) -> bool {
         let delivery = &deliver.delivery;
-        &deliver.organization == self.organization
-            && self
-                .facts
-                .message(&delivery.conversation, delivery.seq)
-                .is_none_or(|message| message.deleted_at_ms.is_some())
+        let held = self
+            .facts
+            .delivery(&delivery.id)
+            .is_some_and(|found| found.state == DeliveryState::Held);
+        let there = self
+            .facts
+            .message(&delivery.conversation, delivery.seq)
+            .is_some_and(|message| message.deleted_at_ms.is_none());
+        &deliver.organization == self.organization && !(held && there)
     }
 }
 

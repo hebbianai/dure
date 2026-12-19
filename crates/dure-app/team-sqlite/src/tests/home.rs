@@ -3,9 +3,11 @@
 //! in one transaction, and holding no text a delete took.
 
 use dure_team::conversation::{DeliveryState, Visibility};
-use dure_team::home::{Held, HomeChange, HomeFacts, InboxRef, Origin, Turn};
-use dure_team::host::{Caller, Command, Deliver, Reply, Served, Settlement, serve_command};
-use dure_team::id::{AgentRef, ClientId, InputId, PrincipalId, ResourceId, TurnId};
+use dure_team::home::{Held, HomeChange, HomeFacts, InboxRef, Origin, TeamOrigin, Turn};
+use dure_team::host::{
+    Caller, Command, Deliver, Refusal, Reply, Served, Settlement, serve_command,
+};
+use dure_team::id::{AgentRef, ClientId, DeliveryId, InputId, PrincipalId, ResourceId, TurnId};
 use dure_team::memory::MemoryHome;
 use dure_team::policy::{Attested, Context};
 
@@ -123,8 +125,17 @@ async fn the_home_s_records_are_kept_as_the_in_memory_home_keeps_them() {
     let input = InputId::new("in-child").expect("an input id");
     let produced = InboxRef::Input(input.clone());
     let items = vec![delivery.clone(), produced.clone()];
+    let theirs = Origin::Team(TeamOrigin {
+        organization: org(HARBOR),
+        requester: mina.clone(),
+        through: Vec::new(),
+        by_owner: true,
+        conversation: deliver.delivery.conversation.clone(),
+        thread: deliver.delivery.thread,
+        delivery: deliver.delivery.id.clone(),
+    });
     let running = Turn::Running {
-        origin: Origin::Direct,
+        origin: theirs.clone(),
         turn: TurnId::new("turn-1").expect("a turn id"),
     };
     let steps = vec![
@@ -143,7 +154,7 @@ async fn the_home_s_records_are_kept_as_the_in_memory_home_keeps_them() {
                 agent: lead.clone(),
                 held: Held::Produced {
                     input,
-                    origin: Origin::Direct,
+                    origin: theirs.clone(),
                 },
             },
         ],
@@ -164,6 +175,10 @@ async fn the_home_s_records_are_kept_as_the_in_memory_home_keeps_them() {
                 },
             },
         ],
+        vec![HomeChange::SetTurn {
+            agent: lead.clone(),
+            turn: Turn::Idle { last: theirs },
+        }],
     ];
     let mut memory = MemoryHome::new(home());
     assert_eq!(
@@ -250,17 +265,57 @@ async fn a_hold_and_the_host_s_settle_are_kept_together_or_not_at_all() {
     );
 }
 
+/// What the home decided goes only with an answer of the host: with a
+/// refusal, the home keeps nothing, so it never holds what its host did not
+/// hear of.
+#[tokio::test]
+async fn the_home_keeps_nothing_of_a_request_the_host_refused() {
+    let (mut both, mina) = Both::personal().await;
+    let (_, deliver) = named(&mut both, &mina).await;
+    let item = InboxRef::Delivery(deliver.delivery.id.clone());
+    let unknown = Command::Settle {
+        delivery: DeliveryId::new("dlv-unknown").expect("a delivery id"),
+        settlement: Settlement::Held,
+    };
+    let at_home = vec![
+        HomeChange::Seen(item.clone()),
+        HomeChange::Hold {
+            agent: agent("lead"),
+            held: Held::Team(deliver.clone()),
+        },
+    ];
+    let caller = local(&mina);
+    let refused = both
+        .store
+        .serve_home(move |host, _, ids| (serve_command(host, ids, &caller, &unknown), at_home));
+    assert_eq!(
+        refused.await.expect("served"),
+        Err(Refusal::UnknownDelivery)
+    );
+    let (_, held, marks) = recorded(&both.store, agent("lead"), vec![item]).await;
+    assert_eq!((held, marks), (Vec::new(), vec![(false, false)]));
+}
+
 /// A message deleted while its delivery is held at the home leaves no text
-/// in the home's copy either.
+/// in the home's copy either; what else is held keeps its own.
 #[tokio::test]
 async fn a_delete_takes_the_text_of_what_is_held_too() {
     let (mut both, mina) = Both::personal().await;
     let (notes, deliver) = named(&mut both, &mina).await;
+    let mut other = deliver.clone();
+    other.delivery.id = DeliveryId::new("dlv-other").expect("a delivery id");
+    other.delivery.seq += 1;
+    other.delivery.body = "and the docs".to_string();
     let changes = vec![
         HomeChange::Seen(InboxRef::Delivery(deliver.delivery.id.clone())),
         HomeChange::Hold {
             agent: agent("lead"),
             held: Held::Team(deliver.clone()),
+        },
+        HomeChange::Seen(InboxRef::Delivery(other.delivery.id.clone())),
+        HomeChange::Hold {
+            agent: agent("lead"),
+            held: Held::Team(other.clone()),
         },
     ];
     let stored = both.store.serve_home(move |_, _, _| {
@@ -279,9 +334,12 @@ async fn a_delete_takes_the_text_of_what_is_held_too() {
     };
     assert_eq!(both.run(&local(&mina), &delete).await, Ok(Reply::Done));
     let (_, held, _) = recorded(&both.store, agent("lead"), Vec::new()).await;
-    let Some(Held::Team(kept)) = held.first() else {
-        panic!("still held: {held:?}");
+    let [Held::Team(deleted), Held::Team(kept)] = held.as_slice() else {
+        panic!("both still held: {held:?}");
     };
-    assert_eq!(kept.delivery.body, "");
-    assert_eq!(kept.delivery.id, deliver.delivery.id);
+    assert_eq!(
+        (&deleted.delivery.id, deleted.delivery.body.as_str()),
+        (&deliver.delivery.id, "")
+    );
+    assert_eq!(kept, &other);
 }

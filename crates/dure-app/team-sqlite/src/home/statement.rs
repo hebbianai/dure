@@ -10,7 +10,7 @@ statements! {
          ON CONFLICT (agent) DO UPDATE SET turn = excluded.turn";
     HELD = "SELECT held FROM home_held WHERE agent = ?1 ORDER BY written LIMIT ?2";
     HOLD = "INSERT INTO home_held (agent, kind, item, held) VALUES (?1, ?2, ?3, ?4)";
-    LET_GO = "DELETE FROM home_held WHERE kind = ?1 AND item = ?2";
+    LET_GO = "DELETE FROM home_held WHERE kind = ?1 AND item = ?2 AND agent = ?3";
     SEEN = "SELECT dropped FROM home_seen WHERE kind = ?1 AND item = ?2";
     SEE = "INSERT INTO home_seen (kind, item) VALUES (?1, ?2) ON CONFLICT DO NOTHING";
     DROPPED =

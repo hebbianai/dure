@@ -101,13 +101,15 @@ pub(crate) fn write(connection: &Connection, change: &HomeChange) -> Result<(), 
             let values = params![agent.as_str(), kind, id, json(held)?];
             sql::HOLD.write_one(connection, values)
         }
-        HomeChange::Release { held, .. } => {
+        HomeChange::Release { agent, held } => {
             let (kind, id) = key(held);
-            sql::LET_GO.write(connection, [kind, id]).map(drop)
+            sql::LET_GO
+                .write(connection, [kind, id, agent.as_str()])
+                .map(drop)
         }
-        HomeChange::Drop { held, .. } => {
+        HomeChange::Drop { agent, held } => {
             let (kind, id) = key(held);
-            sql::LET_GO.write(connection, [kind, id])?;
+            sql::LET_GO.write(connection, [kind, id, agent.as_str()])?;
             sql::DROPPED.write(connection, [kind, id]).map(drop)
         }
         HomeChange::Seen(item) => {
@@ -115,6 +117,11 @@ pub(crate) fn write(connection: &Connection, change: &HomeChange) -> Result<(), 
             sql::SEE.write(connection, [kind, id]).map(drop)
         }
     }
+}
+
+/// Whether it takes away a held copy, which may keep a message's text.
+pub(crate) fn takes_text_away(change: &HomeChange) -> bool {
+    matches!(change, HomeChange::Release { .. } | HomeChange::Drop { .. })
 }
 
 /// Takes away the text the held copies of a message keep, as the message's

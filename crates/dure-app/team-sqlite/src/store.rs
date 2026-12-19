@@ -252,6 +252,9 @@ impl TeamStore {
     /// decide: the home's records and the host's are stored in one
     /// transaction, or neither is. A delivery held at the home is so on disk
     /// before the host hears that it is.
+    ///
+    /// What the home decided goes with an answer the host gave, never with
+    /// a refusal: the home holds nothing its host did not hear of.
     pub async fn serve_home<T, D>(&self, decide: D) -> Result<Result<T, Refusal>, StoreError>
     where
         T: Send + 'static,
@@ -393,11 +396,12 @@ impl Organization {
         facts.finish()?;
         records.finish()?;
         apply(&transaction, &self.id, &changes)?;
+        let at_home = if answer.is_ok() { at_home } else { Vec::new() };
         for change in &at_home {
             home::write(&transaction, change)?;
         }
         transaction.commit()?;
-        if changes.iter().any(takes_text_away) {
+        if changes.iter().any(takes_text_away) || at_home.iter().any(home::takes_text_away) {
             // It is deleted whether or not this works. If it does not, the
             // text goes with the next request that takes some away, or when
             // the file is next opened or closed.
