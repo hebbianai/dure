@@ -48,7 +48,8 @@ export type TeamChannelsScenario =
 	| "owner"
 	| "unsent"
 	| "refused"
-	| "personal";
+	| "personal"
+	| "personal-channel";
 
 /** This computer's agents and projects as the app holds them, which the
  * personal workspace offers (#2651). */
@@ -642,7 +643,8 @@ export function teamChannelsScenario(value: string | null): TeamChannelsScenario
 		value === "owner" ||
 		value === "unsent" ||
 		value === "refused" ||
-		value === "personal"
+		value === "personal" ||
+		value === "personal-channel"
 		? value
 		: "few";
 }
@@ -889,7 +891,42 @@ function written(scenario: TeamChannelsScenario): Written {
 			return ownerFixture();
 		case "personal":
 			return personalFixture();
+		case "personal-channel":
+			return personalChannelFixture();
 	}
+}
+
+/** The personal workspace with a channel its person made with two of this
+ * computer's agents, who have posted there. */
+function personalChannelFixture(): Written {
+	const first = personalFixture();
+	const release = agent("a-local-release", "Release lead", VIEWER, { state: "working", agentId: "ag-release" });
+	const docs = agent("a-local-docs", "Docs", VIEWER, { provider: "codex", agentId: "ag-docs" });
+	return {
+		...first,
+		snapshot: {
+			...first.snapshot,
+			organizationMembers: keyed({ "o-personal": [VIEWER, release.id, docs.id] }),
+			directory: directoryOf([PEOPLE[0], release, docs]),
+			conversations: keyed({ "o-personal": [listed("c-launch", { name: "launch", lastSeq: 3 })] }),
+			members: keyed({ "c-launch": [VIEWER, release.id, docs.id] }),
+			messages: keyed({
+				"c-launch": [
+					message("c-launch", 1, VIEWER, at(9, 2), "@release-lead @docs we ship 0.2.150 today. Post here as you go.", {
+						mentions: [release.id, docs.id],
+						shownAs: "local",
+					}),
+					message("c-launch", 2, release.id, at(9, 6), "The build is green. Notarization is waiting on Apple; I'll post when it clears.", {
+						shownAs: "agent",
+					}),
+					message("c-launch", 3, docs.id, at(9, 11), "The release notes are drafted. Two lines need your call before they go out.", {
+						shownAs: "agent",
+					}),
+				],
+			}),
+		},
+		start: { organization: "o-personal", conversation: "c-launch" },
+	};
 }
 
 /** The person's own workspace before its first channel (#2651), on a
