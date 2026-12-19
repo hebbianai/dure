@@ -6,6 +6,7 @@ import {
 	useState,
 } from "react";
 import { useWorkspaceRuntimeDesktopId } from "@/components/workspace/WorkspaceRuntimeContext";
+import { canRunBrowserOn } from "@/lib/browser/browserAvailability";
 import { openFileViewer } from "@/lib/files/fileViewerPane";
 import { t } from "@/lib/i18n";
 import { homeDir } from "@/lib/ipc";
@@ -202,9 +203,10 @@ export function useStructuredTerminalLinkActivation(
 					return;
 				case "host_browser": {
 					// The Browser runs on the backend that serves the pane's Host,
-					// where the server listens. Without one, the page opens on this
-					// computer through a forward of its port, in a Browser on this
-					// computer's own backend. Without a Space to place it in, the
+					// where the server listens. Without one, or where it can't run
+					// there, the page opens on this computer through a forward of
+					// its port, in a Browser on this computer's own backend. Where
+					// that can't run either, or without a Space to place it in, the
 					// address goes to the operating system.
 					const route = await resolveSshHostDureBackendRouteAuthority(
 						destination.hostId,
@@ -216,7 +218,7 @@ export function useStructuredTerminalLinkActivation(
 						const desktop = desktopIdRef.current;
 						return desktop ? getDockview(desktop) : undefined;
 					};
-					if (route) {
+					if (route && (await canRunBrowserOn(route.profileId))) {
 						const api = dock();
 						if (api) openBrowserPanelOn(api, destination.url, route.profileId);
 						else await openExternalUrl(destination.url);
@@ -231,7 +233,8 @@ export function useStructuredTerminalLinkActivation(
 						optionsRef.current.paneId,
 					);
 					if (page === undefined) return;
-					const api = dock();
+					const here = await canRunBrowserOn(LOCAL_BACKEND_PROFILE_ID);
+					const api = here ? dock() : undefined;
 					if (api) openBrowserPanelOn(api, page, LOCAL_BACKEND_PROFILE_ID);
 					else await openExternalUrl(page);
 					return;
