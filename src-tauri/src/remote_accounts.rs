@@ -124,6 +124,7 @@ append_names=$9
 sync_names=${10}
 upload_name=${11}
 fail_after=${12}
+settings_names=${13}
 
 typed_fail() {
   code=$1
@@ -229,8 +230,14 @@ reserve_canonical_append_file() {
 acquire_lock() {
   attempts=0
   while ! mkdir "$lock" 2>/dev/null; do
-    require_real_directory "$lock" "profile lock"
     attempts=$((attempts + 1))
+    if ! exists "$lock"; then
+      # Nobody has it. More than once in a row means that none can be made.
+      if [ "$attempts" -lt 4 ]; then continue; fi
+      start_as_it_is "create the profile lock"
+      return 0
+    fi
+    require_real_directory "$lock" "profile lock"
     lock_pid=
     if [ -f "$lock/owner" ] && [ ! -L "$lock/owner" ]; then
       lock_pid=$(sed -n '1p' "$lock/owner" 2>/dev/null || true)
@@ -295,6 +302,156 @@ rollback() {
           ;;
       esac
     done
+}
+
+# The account's settings files follow the provider's own here. Before one is
+# replaced that has something a person set, it is linked under a second name.
+# A host with a Dure backend merges the two instead (kept_settings.rs).
+record="$HOME/$remote_directory/.dure-kept-settings-v1"
+kept_copies=5
+as_it_is=0
+
+if command -v sha256sum >/dev/null 2>&1; then
+  digest() { sha256sum | cut -c1-64; }
+elif command -v shasum >/dev/null 2>&1; then
+  digest() { shasum -a 256 | cut -c1-64; }
+elif command -v openssl >/dev/null 2>&1; then
+  digest() { openssl dgst -sha256 | sed 's/^.*[= ]//'; }
+else
+  # Nothing is known then, so more is kept and less is started on.
+  digest() { cat >/dev/null; }
+fi
+
+is_settings_file() {
+  case " $settings_names " in *" $1 "*) return 0 ;; esac
+  return 1
+}
+
+# The settings in a file, a line each, with the table they are in and without
+# what a provider saves by itself. A file that is one text is one setting.
+settings_in() {
+  case "$1" in
+    *.toml)
+      LC_ALL=C awk '
+        { gsub(/^[ \t]+|[ \t\r]+$/, "") }
+        /^#/ || /^$/ { next }
+        /^\[/ && !/=/ { table = $0; next }
+        table ~ /^\[tui\.model_availability_nux\]/ { next }
+        table ~ /^\[notice\.external_config_migration_prompts/ { next }
+        table == "[tui]" && /^screen_reader_detection_done[ =]/ { next }
+        table ~ /^\[projects\./ && /^trust_level *= *"trusted"$/ { next }
+        { print table " " $0 }' "$2"
+      ;;
+    *.json)
+      LC_ALL=C awk '
+        { gsub(/^[ \t]+|[ \t\r]+$/, ""); sub(/,$/, "") }
+        /^[]}]/ { depth--; next }
+        /^$/ { next }
+        { place = ""; for (at = 1; at <= depth; at++) place = place table[at] " " }
+        /[[{]$/ { table[++depth] = $0; next }
+        { print place $0 }' "$2"
+      ;;
+    *) if [ -s "$2" ]; then digest < "$2"; fi ;;
+  esac | LC_ALL=C sort -u
+}
+
+# Whether the settings in "$stage/lost" are in a file, all of them.
+has_every_lost_one() {
+  settings_in "$1" "$2" > "$stage/held"
+  [ -z "$(LC_ALL=C comm -23 "$stage/lost" "$stage/held" | sed -n 1p)" ]
+}
+
+# Keeps the account's file when something in it is neither in the next one nor
+# from the provider's own file. Returns 1 when it can't.
+keep_before_replacing() {
+  settings_in "$1" "$2" > "$stage/own" && settings_in "$1" "$3" > "$stage/next" || return 1
+  LC_ALL=C comm -23 "$stage/own" "$stage/next" > "$stage/differing" || return 1
+  : > "$stage/lost" || return 1
+  while IFS= read -r setting; do
+    of_home=$(printf '%s' "$setting" | digest)
+    if [ -n "$of_home" ] && [ -f "$record" ] && grep -qxF "S $1 $of_home" "$record"; then continue; fi
+    printf '%s\n' "$setting" >> "$stage/lost" || return 1
+  done < "$stage/differing"
+  if [ ! -s "$stage/lost" ]; then return 0; fi
+
+  kept="$2.kept-$(date -u +%Y-%m-%dT%H%M%SZ)"
+  while exists "$kept"; do
+    sleep 1
+    kept="$2.kept-$(date -u +%Y-%m-%dT%H%M%SZ)"
+  done
+  newest=
+  holder=
+  for copy in "$2".kept-????-??-??T??????Z; do
+    if ! exists "$copy"; then continue; fi
+    newest=$copy
+    if has_every_lost_one "$1" "$copy"; then holder=$copy; fi
+  done
+  if [ -n "$holder" ] && [ "$holder" = "$newest" ]; then return 0; fi
+  if [ -n "$holder" ]; then
+    # Lost again: the copy that has it becomes the newest.
+    mv "$holder" "$kept" 2>/dev/null || return 1
+    return 0
+  fi
+  ln "$2" "$kept" 2>/dev/null || return 1
+  record_created "$kept"
+}
+
+# Removes the oldest copies of a file beyond the last few.
+prune_copies() {
+  copies=0
+  for copy in "$1".kept-????-??-??T??????Z; do
+    if exists "$copy"; then copies=$((copies + 1)); fi
+  done
+  for copy in "$1".kept-????-??-??T??????Z; do
+    if [ "$copies" -le "$kept_copies" ]; then return 0; fi
+    rm -f "$copy" 2>/dev/null || true
+    copies=$((copies - 1))
+  done
+}
+
+# Writes what the provider's own files have now, as digests, for the next launch.
+write_record() {
+  : > "$stage/record"
+  for name in $settings_names; do
+    known=
+    if [ -f "$stage/home-$name" ]; then
+      whole=$(digest < "$stage/home-$name")
+      if [ -n "$whole" ]; then printf 'F %s %s\n' "$name" "$whole" >> "$stage/record"; fi
+      if ! [ -f "$record" ] || ! grep -qxF "F $name $whole" "$record"; then
+        known=1
+        settings_in "$name" "$stage/home-$name" | while IFS= read -r setting; do
+          printf 'S %s %s\n' "$name" "$(printf '%s' "$setting" | digest)"
+        done >> "$stage/record"
+      fi
+    fi
+    # The same file, or none: the account has what it had from there.
+    if [ -z "$known" ] && [ -f "$record" ]; then
+      grep -F "S $name " "$record" >> "$stage/record" || true
+    fi
+  done
+  chmod 600 "$stage/record"
+  mv "$stage/record" "$record"
+}
+
+# Goes on without writing anything. The account has to have every settings file
+# of the provider's own, and those have to be the ones it was last written from:
+# otherwise it could miss a rule, and the launch is refused.
+start_as_it_is() {
+  unwritable=1
+  if [ -f "$record" ] && [ ! -L "$record" ]; then
+    unwritable=0
+    for name in $settings_names; do
+      if ! exists "$canonical/$name"; then continue; fi
+      own="$profile/$name"
+      if [ ! -f "$own" ] || [ -L "$own" ] || [ "$(owner_of "$own")" != "$uid" ]; then
+        unwritable=1
+      fi
+      whole=$(digest < "$canonical/$name" 2>/dev/null) || whole=
+      if [ -z "$whole" ] || ! grep -qxF "F $name $whole" "$record"; then unwritable=1; fi
+    done
+  fi
+  if [ "$unwritable" = 1 ]; then typed_fail remote_credential_overlay_io "$1"; fi
+  as_it_is=1
 }
 
 cleanup_stage() {
@@ -374,12 +531,18 @@ journal=
 committed=0
 mutations=0
 trap finish EXIT HUP INT TERM
-stage="$profile/.overlay-stage-$$-$(date +%s)"
-mkdir "$stage" || typed_fail remote_credential_overlay_io "create transaction stage"
-chmod 700 "$stage"
-journal="$stage/journal"
-: > "$journal"
-chmod 600 "$journal"
+if [ "$as_it_is" = 0 ]; then
+  stage="$profile/.overlay-stage-$$-$(date +%s)"
+  if mkdir "$stage" 2>/dev/null; then
+    chmod 700 "$stage"
+    journal="$stage/journal"
+    : > "$journal"
+    chmod 600 "$journal"
+  else
+    stage=
+    start_as_it_is "create transaction stage"
+  fi
+fi
 
 credential="$profile/$credential_name"
 
@@ -571,37 +734,68 @@ for name in $append_names; do
   fi
 done
 
-for name in $sync_names; do
-  source="$canonical/$name"
-  destination="$profile/$name"
-  if ! exists "$source"; then continue; fi
-  require_real_file "$source" "canonical spawn state"
-  temporary="$stage/sync-$name"
-  cp "$source" "$temporary" ||
-    typed_fail remote_credential_overlay_io "stage spawn state"
-  chmod 600 "$temporary"
-  if exists "$destination"; then
+# Everything that takes room comes first, so that nothing of the account has
+# changed when it fails.
+stage_spawn_state() {
+  for name in $sync_names; do
+    source="$canonical/$name"
+    destination="$profile/$name"
+    if ! exists "$source"; then continue; fi
+    require_real_file "$source" "canonical spawn state"
+    temporary="$stage/sync-$name"
+    cp "$source" "$temporary" 2>/dev/null || return 1
+    chmod 600 "$temporary"
+    if is_settings_file "$name"; then cp "$temporary" "$stage/home-$name" 2>/dev/null || return 1; fi
+    if ! exists "$destination"; then continue; fi
     require_real_file "$destination" "spawn-synced entry"
+    ln "$destination" "$stage/backup-$name" 2>/dev/null || return 1
+    if is_settings_file "$name"; then
+      keep_before_replacing "$name" "$destination" "$temporary" || return 1
+    fi
+  done
+}
+
+if [ "$as_it_is" = 0 ] && ! stage_spawn_state; then
+  rollback
+  : > "$journal" 2>/dev/null || true
+  start_as_it_is "stage spawn state"
+fi
+
+if [ "$as_it_is" = 0 ]; then
+  # A launch that ends before the new one is written must not leave the old one.
+  for name in $settings_names; do
+    if [ ! -f "$stage/home-$name" ] || [ ! -f "$record" ]; then continue; fi
+    if ! grep -qxF "F $name $(digest < "$stage/home-$name")" "$record"; then mv "$record" "$stage/record-before"; fi
+  done
+  for name in $sync_names; do
+    destination="$profile/$name"
+    temporary="$stage/sync-$name"
     backup="$stage/backup-$name"
-    ln "$destination" "$backup" ||
-      typed_fail remote_credential_overlay_io "backup spawn state"
-    mv "$temporary" "$destination" ||
-      typed_fail remote_credential_overlay_io "publish spawn state"
-    record_replaced "$destination" "$backup"
-  else
-    ln "$temporary" "$destination" ||
-      typed_fail remote_credential_overlay_io "publish spawn state"
-    rm -f "$temporary" ||
-      typed_fail remote_credential_overlay_io "finish spawn state publish"
-    record_created "$destination"
-  fi
-  after_mutation
-done
+    if ! exists "$temporary"; then continue; fi
+    if exists "$backup"; then
+      mv "$temporary" "$destination" ||
+        typed_fail remote_credential_overlay_io "publish spawn state"
+      record_replaced "$destination" "$backup"
+    else
+      ln "$temporary" "$destination" ||
+        typed_fail remote_credential_overlay_io "publish spawn state"
+      rm -f "$temporary" ||
+        typed_fail remote_credential_overlay_io "finish spawn state publish"
+      record_created "$destination"
+    fi
+    after_mutation
+  done
+fi
 
 if [ "$require_credential" = "1" ] && [ "$credential_present" != "1" ]; then
   typed_fail remote_credential_unavailable "remote profile has no credential"
 fi
 
+if [ "$as_it_is" = 0 ]; then
+  for name in $settings_names; do prune_copies "$profile/$name"; done
+  if [ -f "$stage/record-before" ]; then record_source="$stage/record-before"; else record_source=$record; fi
+  write_record || rm -f "$record"
+fi
 committed=1
 printf 'profile=%s\nhome=%s\nprofile_path=%s\ncredential_present=%s\n' "$remote_directory" "$home" "$profile" "$credential_present"
 "#;
@@ -643,6 +837,7 @@ fn overlay_command(
         fail_after
             .map(|value| value.to_string())
             .unwrap_or_default(),
+        policy.settings_file_names().join(" "),
     ]);
     Ok(format!(
         "/bin/sh -s -- {arguments} <<'HEBBIAN_REMOTE_OVERLAY_V1'\n{REMOTE_OVERLAY_SCRIPT}\nHEBBIAN_REMOTE_OVERLAY_V1"
