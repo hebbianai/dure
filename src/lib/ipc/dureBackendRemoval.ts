@@ -87,7 +87,7 @@ export interface RemovalLoss {
 
 /** What of Dure's a removal leaves on the server besides sign-ins and
  * history. */
-export interface BackendRemovalStays {
+interface BackendRemovalStays {
 	/** The releases that something there still uses. */
 	readonly inUse: readonly string[];
 	/** The ones whose files changed since Dure installed them. */
