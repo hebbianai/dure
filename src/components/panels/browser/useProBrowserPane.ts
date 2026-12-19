@@ -8,6 +8,7 @@ import {
 } from "react";
 import { usePaneFirstReveal } from "@/components/workspace/usePaneFirstReveal";
 import { useWorkspaceRuntimeActive } from "@/components/workspace/WorkspaceRuntimeContext";
+import { requireBrowserPlatform } from "@/lib/browser/browserAvailability";
 import {
 	type BrowserPaneBinding,
 	type BrowserPaneCreation,
@@ -244,7 +245,11 @@ export function useProBrowserPane(
 				const rebound = binding !== savedBinding.current;
 				let resource = pending ? undefined : binding?.resource;
 				const client = createDureBrowserClient(authority);
-				let resources = await client.list();
+				// A pane with no browser yet says at once when none can run there.
+				let [resources] = await Promise.all([
+					client.list(),
+					pending || resource ? undefined : requireBrowserPlatform(client),
+				]);
 				if (!current()) return;
 				setConnection({ authority, client });
 				if (pending) {

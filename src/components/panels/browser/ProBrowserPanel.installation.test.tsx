@@ -48,6 +48,8 @@ let requests: Body[];
 /** What creating a Browser fails with; undefined once it works. */
 let createFailure: string | undefined;
 let install: Record<string, unknown>;
+/** The state of the Browser there, before any install. */
+let runtime: Record<string, unknown>;
 /** Holds a create's or an install's answer back until it resolves. */
 let createAnswer: Promise<void>;
 let installAnswer: Promise<void>;
@@ -73,6 +75,8 @@ function answer(body: Body): unknown {
 	switch (body.kind) {
 		case "list":
 			return { resources: [] };
+		case "runtime_status":
+			return runtime;
 		case "runtime_install":
 			if (install.state === "ready") createFailure = undefined;
 			return install;
@@ -101,6 +105,7 @@ beforeEach(() => {
 	requests = [];
 	createFailure = "browser_engine_not_installed";
 	install = { state: "ready" };
+	runtime = { state: "missing" };
 	createAnswer = Promise.resolve();
 	installAnswer = Promise.resolve();
 	vi.stubGlobal(
@@ -151,10 +156,14 @@ let show: (visible: boolean) => void;
 type Deliver = () => void;
 /** The pane a link opened for ADDRESS. What it saves in its parameters comes
  *  back to it by a later render: at once, or when `held` hands it over. */
-function OpenedPane({ held }: { held?: Deliver[] }) {
-	const [params, setParams] = useState<Record<string, unknown>>({
-		url: ADDRESS,
-	});
+function OpenedPane({
+	url = ADDRESS,
+	held,
+}: {
+	url?: string;
+	held?: Deliver[];
+}) {
+	const [params, setParams] = useState<Record<string, unknown>>({ url });
 	const api = useMemo(() => {
 		const listeners = new Set<() => void>();
 		const pane = {
@@ -185,6 +194,8 @@ function OpenedPane({ held }: { held?: Deliver[] }) {
 }
 
 const settle = () => act(() => new Promise((done) => setTimeout(done, 50)));
+/** What an empty pane asks as it connects. */
+const CONNECTED = ["list", "runtime_status"];
 const asked = () => requests.map(({ kind }) => kind);
 const installButton = () =>
 	screen.queryByRole("button", { name: "panels.browser.installRuntime" });
@@ -209,7 +220,7 @@ it.each([
 	await pressInstall();
 
 	expect(screen.getByRole("alert").textContent).toBe(words);
-	expect(asked()).toEqual(["list", "create", "runtime_install"]);
+	expect(asked()).toEqual([...CONNECTED, "create", "runtime_install"]);
 });
 
 it("opens the address it was opened for once the install is done", async () => {
@@ -255,7 +266,7 @@ it("keeps the refusal of a create when its own saved parameters arrive late", as
 		refuse = resolve;
 	});
 	render(<OpenedPane held={held} />);
-	await waitFor(() => expect(asked()).toEqual(["list", "create"]));
+	await waitFor(() => expect(asked()).toEqual([...CONNECTED, "create"]));
 	refuse();
 	await screen.findByRole("alert");
 
@@ -269,17 +280,20 @@ it("keeps the refusal of a create when its own saved parameters arrive late", as
 	expect(screen.getByRole("alert").textContent).toBe(
 		"ipc.browser.runtimeRequired",
 	);
-	expect(asked()).toEqual(["list", "create"]);
+	expect(asked()).toEqual([...CONNECTED, "create"]);
 });
 
-it("says at once that this computer can't run the Browser, and offers no install", async () => {
-	createFailure = "browser_engine_platform_unavailable";
-	render(<OpenedPane />);
-	await settle();
+it.each(["about:blank", ADDRESS])(
+	"says at once that this computer can't run the Browser, and offers no install: %s",
+	async (url) => {
+		runtime = { state: "unsupported" };
+		render(<OpenedPane url={url} />);
+		await settle();
 
-	expect(screen.getByRole("alert").textContent).toBe(
-		"ipc.browser.platformUnavailable",
-	);
-	expect(installButton()).toBeNull();
-	expect(asked()).toEqual(["list", "create"]);
-});
+		expect(screen.getByRole("alert").textContent).toBe(
+			"ipc.browser.platformUnavailable",
+		);
+		expect(installButton()).toBeNull();
+		expect(asked()).toEqual(CONNECTED);
+	},
+);
