@@ -1,6 +1,7 @@
 import type { LucideIcon } from "lucide-react";
 import type { ComponentProps, ReactNode } from "react";
 import { ChatDisclosure } from "@/components/agents/chat/ChatDisclosure";
+import { NoChatFileLinks } from "@/components/agents/chat/ChatFileLinks";
 import { ChatMarkdown } from "@/components/agents/chat/ChatMarkdown";
 import { DisclosureChevron } from "@/components/ui/disclosure-chevron";
 import { messageLang } from "@/lib/i18n";
@@ -110,7 +111,11 @@ export function ChatSystemText({
 					{command}
 				</p>
 			)}
-			{markdown.trim() && <ChatMarkdown markdown={markdown} />}
+			{markdown.trim() && (
+				<NoChatFileLinks>
+					<ChatMarkdown markdown={markdown} />
+				</NoChatFileLinks>
+			)}
 		</div>
 	);
 }
