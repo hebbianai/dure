@@ -848,6 +848,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
         remote_inboxes: Arc::new(crate::client_link::SshInboxes {
             config: profile_dialing,
         }),
+        agent_mutes: crate::agent_mute::AgentMutes::new(Arc::clone(&store)),
         store,
         credential_profiles,
         structured_runtimes,

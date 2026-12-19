@@ -398,12 +398,7 @@ pub(crate) fn launch_command(
         Some(integration) => {
             let provider_id = ProviderIdV1::new(provider_id)
                 .map_err(|error| format!("remote_hmux_provider_unsupported: {error}"))?;
-            let render = if provider_id.as_str() == "codex" {
-                dure_provider_adapter::provider_notification_arguments
-            } else {
-                dure_provider_adapter::provider_runtime_integration_arguments
-            };
-            render(&provider_id, integration)
+            dure_provider_adapter::provider_runtime_integration_arguments(&provider_id, integration)
                 .map_err(|error| {
                     format!("remote_provider_integration_invalid: {}", error.as_str())
                 })?

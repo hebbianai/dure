@@ -24,8 +24,9 @@ export function InlineConfirmRow({
 	className,
 }: {
 	question: string;
-	/** Shows every line of the question, the row growing to fit, where each
-	 * sentence matters; otherwise it stops at two lines. */
+	/** Shows every line of the question at the row's full width, with the
+	 * buttons below, where each sentence matters; otherwise it stops at two
+	 * lines beside them. */
 	wholeQuestion?: boolean;
 	/** Names the exact result, e.g. "Remove" — never a bare "OK". */
 	confirmLabel: string;
@@ -48,7 +49,8 @@ export function InlineConfirmRow({
 			data-slot="inline-confirm"
 			aria-label={question}
 			className={cn(
-				"flex min-w-0 items-center gap-2 rounded-md bg-glass-tint px-3 py-1.5",
+				"flex min-w-0 gap-2 rounded-md bg-glass-tint px-3 py-1.5",
+				wholeQuestion ? "flex-col" : "items-center",
 				className,
 			)}
 			onKeyDown={(event) => {
@@ -70,29 +72,36 @@ export function InlineConfirmRow({
 			>
 				{question}
 			</span>
-			<ConfirmationButton
-				type="button"
-				disabled={busy}
-				onClick={onCancel}
-				variant="glass"
-				// xs and 11px: the sidebar\'s scale; the pill sat over the 13px rows
-				// around it (owner call 2026-09-14).
-				size="xs"
-				className="text-meta"
+			<div
+				className={cn(
+					"flex shrink-0 items-center gap-2",
+					wholeQuestion && "self-end",
+				)}
 			>
-				{cancelLabel ?? t("common.cancel")}
-			</ConfirmationButton>
-			<ConfirmationButton
-				ref={confirmRef}
-				type="button"
-				disabled={busy}
-				onClick={onConfirm}
-				variant={confirmVariant}
-				size="xs"
-				className="text-meta"
-			>
-				{confirmLabel}
-			</ConfirmationButton>
+				<ConfirmationButton
+					type="button"
+					disabled={busy}
+					onClick={onCancel}
+					variant="glass"
+					// xs and 11px: the sidebar\'s scale; the pill sat over the 13px rows
+					// around it (owner call 2026-09-14).
+					size="xs"
+					className="text-meta"
+				>
+					{cancelLabel ?? t("common.cancel")}
+				</ConfirmationButton>
+				<ConfirmationButton
+					ref={confirmRef}
+					type="button"
+					disabled={busy}
+					onClick={onConfirm}
+					variant={confirmVariant}
+					size="xs"
+					className="text-meta"
+				>
+					{confirmLabel}
+				</ConfirmationButton>
+			</div>
 		</div>
 	);
 }

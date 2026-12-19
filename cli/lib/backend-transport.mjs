@@ -448,6 +448,10 @@ export function parseBackendTransportResponse(
         : {}),
       ...integrationRefusalDetails(response.error.details),
       ...(backgroundWork ? { backgroundWork } : {}),
+      // The profile a consent refused for another of its backend's is on through.
+      ...(validToken(response.error.details?.throughProfileId)
+        ? { throughProfileId: response.error.details.throughProfileId }
+        : {}),
     };
     if (details.code === "backend_operation_unsupported") {
       failBackendLacks(profile, "backend_transport_remote_error", details);

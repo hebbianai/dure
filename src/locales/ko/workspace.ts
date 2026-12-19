@@ -161,6 +161,8 @@ export const workspace: Record<string, string> = {
 	"workspace.backendRelease.lacksFix": "Dure {minimum}에는 {backend}에 없는 수정이 있습니다.",
 	"workspace.backendRelease.replaced": "{backend}: 호스트에서 새 백엔드로 교체되었습니다. 여기서 쓰려면 다시 고정하세요.",
 	"workspace.backendRelease.action": "클릭하면 백엔드 목록을 엽니다.",
+	"workspace.previousBackend.label": "이전 백엔드 실행 중",
+	"workspace.previousBackend.detail": "이 컴퓨터에서 이전 Dure 백엔드가 아직 실행 중이라 이 앱의 백엔드가 이어받지 못합니다.",
 	"workspace.paneDrop.insertRow": "행으로 삽입",
 	"workspace.rehost.success": "현재 Hmux 빌드로 재호스트했습니다",
 	"workspace.paneInfo.description": "현재 Pane의 위치, 세션 및 연결 상태입니다.",

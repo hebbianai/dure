@@ -29,7 +29,7 @@ fn second_server() -> Value {
 /// (pinned to `known-hosts-a` and `-b`), each of its own server, and the
 /// local one.
 pub(super) fn profiles(state: &ServiceState) -> std::collections::BTreeMap<String, PathBuf> {
-    let paths = write_ssh_reference_fixture(&state.home);
+    let paths = ssh_references(state);
     write_catalog_profiles(
         &state.home,
         vec![
@@ -39,6 +39,72 @@ pub(super) fn profiles(state: &ServiceState) -> std::collections::BTreeMap<Strin
         ],
     );
     paths
+}
+
+/// The host key `remote-a` and `remote-b` pin at [`HOST`], unless a test pins
+/// others.
+pub(super) const HOST_KEY: (&str, &str) = (
+    "ssh-ed25519",
+    "AAAAC3NzaC1lZDI1NTE5AAAAIAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB",
+);
+
+/// The files the fixture's profiles name, by placeholder, with [`HOST_KEY`]
+/// pinned in both known_hosts files.
+fn ssh_references(state: &ServiceState) -> std::collections::BTreeMap<String, PathBuf> {
+    let paths = write_ssh_reference_fixture(&state.home);
+    for profile in ["remote-a", "remote-b"] {
+        pin_keys(state, profile, HOST, &[HOST_KEY]);
+    }
+    paths
+}
+
+/// Another server's host key, of another type.
+pub(super) const OTHER_KEY: (&str, &str) = (
+    "ecdsa-sha2-nistp256",
+    "AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBAICAgICAgIC",
+);
+
+/// Pins `keys` for `profile`, `remote-a` or `remote-b`, under the known_hosts
+/// name `name`, as Dure writes a profile's copy.
+pub(super) fn pin_keys(state: &ServiceState, profile: &str, name: &str, keys: &[(&str, &str)]) {
+    let file = profile.replace("remote-", "known-hosts-");
+    let copy = dure_backend_client::pinned_keys::pinned_copy(name, keys.iter().copied());
+    std::fs::write(state.home.join(file), copy).unwrap();
+}
+
+/// `remote-a` and `remote-b` as two Hosts of one server, under two names,
+/// with consent for both from before anything said they reach one backend:
+/// `a` is given first, each with its scope. For a home that has the fixture's
+/// profiles ([`profiles`]).
+pub(super) async fn two_consents_for_one_backend(state: &ServiceState, a: &str, b: &str) {
+    two_consents_pinning(state, (a, b), &[HOST_KEY]).await;
+}
+
+/// [`two_consents_for_one_backend`], where `remote-b` pins `keys`.
+async fn two_consents_pinning(state: &ServiceState, (a, b): (&str, &str), keys: &[(&str, &str)]) {
+    pin_keys(state, "remote-b", GPU, keys);
+    let catalog = |generation: &str| {
+        let mut by_name = remote_profile("remote-b", false);
+        by_name["transport"]["host"] = json!(GPU);
+        by_name["expected"]["generation"] = json!(generation);
+        vec![
+            local_profile(&state.home.join("backend.sock")),
+            remote_profile("remote-a", false),
+            by_name,
+        ]
+    };
+    replace_catalog_profiles(&state.home, catalog("generation-before"));
+    for (profile, host, scope) in [("remote-a", HOST, a), ("remote-b", GPU, b)] {
+        give_scoped(state, profile, host, scope).await;
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    replace_catalog_profiles(&state.home, catalog("generation-remote-a"));
+}
+
+async fn give_scoped(state: &ServiceState, profile: &str, host: &str, scope: &str) {
+    let mut body = put(profile, Some(host));
+    body["scope"] = json!(scope);
+    give(state, body).await.unwrap();
 }
 
 /// The system's prompt, answering `answer` after `delay` and keeping what
@@ -192,13 +258,15 @@ async fn a_terminal_gives_consent_that_holds_for_where_the_profile_points() {
     let list = listed(&state).await;
     assert_eq!(list["asks"], "terminal");
     assert_eq!(list["consents"][0]["holds"], true);
+    assert_eq!(list["consents"][0]["alsoFor"], json!([]));
 
     // The pinned host key changes: the consent no longer holds.
     std::fs::write(&paths["__KNOWN_HOSTS_A__"], b"another-host-key\n").unwrap();
     let list = listed(&state).await;
     assert_eq!(list["consents"][0]["holds"], false);
     assert_eq!(list["consents"][0]["lapsed"], "moved");
-    std::fs::write(&paths["__KNOWN_HOSTS_A__"], b"fixture-material\n").unwrap();
+    assert!(list["consents"][0].get("alsoFor").is_none());
+    pin_keys(&state, "remote-a", HOST, &[HOST_KEY]);
     assert_eq!(listed(&state).await["consents"][0]["holds"], true);
 
     let removed = link_request(
@@ -360,7 +428,7 @@ async fn consents_and_relays_outlive_an_update_of_their_backends() {
     pin(a(HOME_A), b_updated.clone());
     assert!(!holds(&state, "remote-a").await);
     assert_eq!(relays(&state).await, lapsed);
-    std::fs::write(&paths["__KNOWN_HOSTS_A__"], b"fixture-material\n").unwrap();
+    pin_keys(&state, "remote-a", HOST, &[HOST_KEY]);
     assert!(holds(&state, "remote-a").await);
 
     // Turned off, then updated: still off.
@@ -418,6 +486,70 @@ async fn a_second_profile_pinned_before_an_update_is_still_the_same_backend() {
     assert!(!holds(&state, "remote-a").await);
 }
 
+/// After an update, one of a server's two Hosts is pinned again before the
+/// other. Messages turned off on either then are off on both, also once the
+/// other is pinned again, and no Run started through either comes back.
+#[tokio::test]
+async fn messages_turned_off_before_the_other_host_is_pinned_again_stay_off() {
+    const HOME: &str = "/tmp/d.1000/b.aaaaaaaaaaaaaaaa";
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    profiles(&state);
+    pin_keys(&state, "remote-b", GPU, &[HOST_KEY]);
+    let (before, updated) = (random_generation().unwrap(), random_generation().unwrap());
+    let pin = |a: &str, b: &str| {
+        let local = local_profile(&state.home.join("backend.sock"));
+        let mut by_name = remote_profile("remote-b", false);
+        by_name["transport"]["host"] = json!(GPU);
+        replace_catalog_profiles(
+            &state.home,
+            vec![
+                local,
+                pinned(remote_profile("remote-a", false), HOME, a),
+                pinned(by_name, HOME, b),
+            ],
+        );
+    };
+    // Both pinned again, Dure may have stopped trusting what `remote-b` pins
+    // for the moment messages are turned off.
+    let pins = state.home.join("known-hosts-b");
+    let pinned_before = std::fs::read(&pins).unwrap();
+    for (off_on, both_have_consent, b_unreadable) in [
+        ("remote-a", true, false),
+        ("remote-b", true, false),
+        ("remote-a", false, false),
+        ("remote-a", true, true),
+        ("remote-b", true, true),
+    ] {
+        pin(&updated, &before);
+        give(&state, put("remote-a", Some(HOST))).await.unwrap();
+        if both_have_consent {
+            give(&state, put("remote-b", Some(GPU))).await.unwrap();
+        }
+        for profile in ["remote-a", "remote-b"] {
+            let run = dure_app::ClientLinkRunV1 {
+                profile_id: profile.into(),
+                backend_id: format!("backend-{profile}"),
+                operation_id: dure_app::OperationIdV1::new("operation-1").unwrap(),
+                parent_agent_id: AgentIdV1::new("parent").unwrap(),
+                child_agent_id: AgentIdV1::new("child").unwrap(),
+                recorded_at_ms: 1,
+            };
+            state.store.record_client_link_run(&run).await.unwrap();
+        }
+        if b_unreadable {
+            pin(&updated, &updated);
+            std::fs::write(&pins, b"# Dure stopped trusting it\n").unwrap();
+        }
+        turn_off(&state, off_on).await;
+        std::fs::write(&pins, &pinned_before).unwrap();
+        pin(&updated, &updated);
+        assert!(!holds(&state, "remote-a").await && !holds(&state, "remote-b").await);
+        let children = [AgentIdV1::new("child").unwrap()];
+        let runs = state.store.client_link_runs_of_children(&children).await;
+        assert_eq!(runs.unwrap(), []);
+    }
+}
+
 /// Two servers can answer at one address, behind two jump hosts, with one
 /// account and Dure home each, so their sockets share a folder's name. Their
 /// host keys tell them apart: both consents and the relay between them hold,
@@ -426,8 +558,8 @@ async fn a_second_profile_pinned_before_an_update_is_still_the_same_backend() {
 async fn two_servers_at_one_address_stay_two_backends() {
     const HOME: &str = "/tmp/d.1000/b.aaaaaaaaaaaaaaaa";
     let (_root, state, _, _) = fixture(Vec::new()).await;
-    let paths = profiles_on_two_hosts(&state);
-    std::fs::write(&paths["__KNOWN_HOSTS_B__"], b"another-server\n").unwrap();
+    profiles_on_two_hosts(&state);
+    pin_keys(&state, "remote-b", HOST, &[OTHER_KEY]);
     let pin = || {
         let local = local_profile(&state.home.join("backend.sock"));
         let remote = |id| {
@@ -1136,8 +1268,12 @@ struct RemoteLog {
     settled: Vec<(String, dure_app::ClientOutboxOutcomeV1)>,
     /// The next report fails, as a connection that drops does.
     fail_next_settle: bool,
+    /// Its profile reaches nothing from then on.
+    unreachable_after_a_failed_settle: bool,
     /// The kinds each read accepted.
     accepts: Vec<Vec<String>>,
+    /// The profiles that reach nothing now.
+    unreachable: Vec<String>,
 }
 
 struct FakeRemotes {
@@ -1177,6 +1313,9 @@ impl crate::client_link::RemoteOutboxes for FakeRemotes {
                 let mut log = self.log.lock().unwrap();
                 log.opens.push(consent.profile_id.clone());
                 log.dialed.push(consent.destination.host.clone());
+                if log.unreachable.contains(&consent.profile_id) {
+                    return Err(crate::client_link::LinkFailure::Unreachable);
+                }
             }
             match self.remote {
                 Remote::Unreachable => Err(crate::client_link::LinkFailure::Unreachable),
@@ -1401,6 +1540,9 @@ impl crate::client_link::RemoteOutbox for FakeRemote {
         Box::pin(async move {
             let mut log = self.log.lock().unwrap();
             if std::mem::take(&mut log.fail_next_settle) {
+                if log.unreachable_after_a_failed_settle {
+                    log.unreachable.push(self.profile_id.clone());
+                }
                 return Err(crate::client_link::LinkFailure::Unreachable);
             }
             log.settled.extend(
@@ -1682,6 +1824,157 @@ async fn a_sweep_gives_a_parked_link_one_try() {
     keeper.abort();
 }
 
+/// [`linked_with`], with consent for both Hosts of one backend.
+async fn linked_twice(
+    remote: Remote,
+    (a, b): (&str, &str),
+    timing: crate::client_link::LinkTiming,
+) -> (TempDir, Arc<ServiceState>, Arc<Mutex<RemoteLog>>) {
+    let (root, state, log) = linked_with(remote, true, timing).await;
+    two_consents_for_one_backend(&state, a, b).await;
+    (root, state, log)
+}
+
+/// What each profile's link is doing.
+fn phases(state: &ServiceState) -> [Option<crate::client_link::LinkPhase>; 2] {
+    ["remote-a", "remote-b"].map(|profile| state.client_links.state(profile).map(|link| link.phase))
+}
+
+/// One link reads a backend that two profiles have consent for: over the
+/// wider scope, and where they are alike, the older consent.
+#[tokio::test]
+async fn one_link_reads_a_backend_with_two_consents() {
+    for (scopes, reader) in [
+        (("introduced", "introduced"), "remote-a"),
+        (("introduced", "any"), "remote-b"),
+        (("any", "introduced"), "remote-a"),
+    ] {
+        let (_root, state, log) = linked_twice(Remote::OneUnsettled, scopes, FAST).await;
+        let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
+        eventually(|| log.lock().unwrap().reads.len() >= 3).await;
+        assert_eq!(log.lock().unwrap().opens, [reader], "{scopes:?}");
+        keeper.abort();
+    }
+}
+
+/// Where two profiles of one backend don't pin the same keys, the one that
+/// pins fewer is read, whatever scope and age their consents have: its server
+/// proved itself to the other too. So a server that only shows another's key
+/// beside its own, and claims its generation, never takes that one's place.
+/// While the stricter one can't reach it, the other reads, and isn't stopped
+/// for each try.
+#[tokio::test]
+async fn the_profile_that_pins_fewer_keys_is_read() {
+    use crate::client_link::LinkPhase::{Parked, Reading};
+    let timing = crate::client_link::LinkTiming {
+        sweep: Duration::from_millis(1_500),
+        ..FAST
+    };
+    for scopes in [("introduced", "any"), ("any", "introduced")] {
+        let (_root, state, log) = linked_with(Remote::OneUnsettled, true, timing).await;
+        two_consents_pinning(&state, scopes, &[HOST_KEY, OTHER_KEY]).await;
+        let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
+        eventually(|| log.lock().unwrap().reads.len() >= 3).await;
+        assert_eq!(log.lock().unwrap().opens, ["remote-a"], "{scopes:?}");
+        keeper.abort();
+
+        *log.lock().unwrap() = RemoteLog {
+            unreachable: vec!["remote-a".into()],
+            ..RemoteLog::default()
+        };
+        let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
+        eventually(|| phases(&state) == [Some(Parked), Some(Reading)]).await;
+        let (tries, cut_short) = {
+            let log = log.lock().unwrap();
+            (log.opens.len(), log.cut_short)
+        };
+        eventually(|| log.lock().unwrap().opens.len() == tries + 1).await;
+        assert_eq!(log.lock().unwrap().opens.last().unwrap(), "remote-a");
+        eventually(|| phases(&state) == [Some(Parked), Some(Reading)]).await;
+        // Nor while the stricter one is still trying and the keeper looks.
+        for _ in 0..3 {
+            state.client_links.consents_changed();
+            tokio::time::sleep(Duration::from_millis(60)).await;
+        }
+        assert_eq!(phases(&state)[1], Some(Reading));
+        eventually(|| phases(&state) == [Some(Parked), Some(Reading)]).await;
+        assert_eq!(log.lock().unwrap().cut_short, cut_short, "{scopes:?}");
+        keeper.abort();
+    }
+}
+
+/// While its link can't reach the backend, the other profile's takes over,
+/// under its own scope: an agent only the wider consent opens up gets nothing.
+/// It stays while it runs, and a restart begins with the wider one again.
+#[tokio::test]
+async fn another_profile_takes_over_from_a_link_that_parked_under_its_own_scope() {
+    use crate::client_link::LinkPhase::{Parked, Reading};
+    let timing = crate::client_link::LinkTiming {
+        sweep: Duration::from_millis(1_500),
+        ..FAST
+    };
+    let (_root, state, log) = linked_twice(Remote::Carrying, ("any", "introduced"), timing).await;
+    let _chat = super::child_result_delivery_tests::chat_coordinator(&state).await;
+    log.lock().unwrap().unreachable = vec!["remote-a".into()];
+    let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
+    eventually(|| log.lock().unwrap().settled.len() == 3).await;
+    assert_eq!(phases(&state), [Some(Parked), Some(Reading)]);
+    let opens = log.lock().unwrap().opens.clone();
+    assert_eq!(opens.last().unwrap(), "remote-b");
+    {
+        let log = log.lock().unwrap();
+        assert!(log.reads.iter().all(|(profile, _)| profile == "remote-b"));
+        // `chat-coordinator` was never introduced there.
+        assert!(
+            log.settled
+                .iter()
+                .all(|(_, outcome)| *outcome == dure_app::ClientOutboxOutcomeV1::NotDelivered)
+        );
+    }
+    log.lock().unwrap().unreachable.clear();
+    tokio::time::sleep(Duration::from_millis(1_700)).await;
+    assert_eq!(log.lock().unwrap().opens, opens, "a sweep leaves it");
+    assert_eq!(phases(&state), [None, Some(Reading)]);
+    keeper.abort();
+
+    let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
+    eventually(|| log.lock().unwrap().opens.len() == opens.len() + 1).await;
+    assert_eq!(log.lock().unwrap().opens.last().unwrap(), "remote-a");
+    keeper.abort();
+}
+
+/// What was delivered over one profile and not reported before its link
+/// parked is reported by the other's, and isn't given again.
+#[tokio::test]
+async fn a_delivery_the_first_link_never_reported_is_reported_by_the_next() {
+    let (_root, state, log) = linked_twice(Remote::Carrying, ("any", "any"), FAST).await;
+    let (chat, _provider) = super::child_result_delivery_tests::chat_coordinator(&state).await;
+    {
+        let mut log = log.lock().unwrap();
+        log.fail_next_settle = true;
+        log.unreachable_after_a_failed_settle = true;
+    }
+    let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
+    eventually(|| log.lock().unwrap().settled.len() == 3).await;
+    {
+        let log = log.lock().unwrap();
+        assert_eq!(log.opens.first().unwrap(), "remote-a");
+        assert_eq!(log.opens.last().unwrap(), "remote-b");
+        assert_eq!(
+            log.settled[0],
+            (carried(1), dure_app::ClientOutboxOutcomeV1::Delivered)
+        );
+    }
+    let queued = state
+        .store
+        .read_queued_agent_turns(&chat.binding.interaction_session_id, 0)
+        .await
+        .unwrap()
+        .inputs;
+    assert_eq!(queued.len(), 1);
+    keeper.abort();
+}
+
 /// Every entry a remote hands out spends its profile's budget, even one this
 /// computer can't report: a remote that keeps inventing entries is read only
 /// as fast as that budget allows.
@@ -1942,7 +2235,7 @@ const GPU: &str = "gpu.example.test";
 
 /// The fixture's profiles, with `remote-b` on [`GPU`].
 fn profiles_on_two_hosts(state: &ServiceState) -> std::collections::BTreeMap<String, PathBuf> {
-    let paths = write_ssh_reference_fixture(&state.home);
+    let paths = ssh_references(state);
     let mut gpu = remote_profile("remote-b", false);
     gpu["transport"]["host"] = json!(GPU);
     write_catalog_profiles(
@@ -2195,7 +2488,7 @@ async fn a_relay_holds_only_where_both_profiles_pointed() {
         relays(&state).await,
         [("remote-a>remote-b".to_owned(), false)]
     );
-    std::fs::write(&paths["__KNOWN_HOSTS_B__"], b"fixture-material\n").unwrap();
+    pin_keys(&state, "remote-b", HOST, &[HOST_KEY]);
     assert_eq!(
         relays(&state).await,
         [("remote-a>remote-b".to_owned(), true)]
@@ -2307,14 +2600,15 @@ async fn a_mac_asks_for_a_relay_at_its_prompt_naming_both_servers() {
     );
 }
 
-/// One backend's messages are on through one of its profiles at a time, given
-/// at a terminal or at the prompt: what is delivered is kept by profile, so a
-/// second would deliver again. Two that were on before this rule both go on,
-/// and either can be withdrawn.
+/// One backend's messages are on or off, whichever of its profiles consent
+/// was given for: a second consent is refused, at a terminal or at the prompt,
+/// and turned off on any of them they are off. Each answer names the others.
+/// Two that were on before this rule both hold, and are withdrawn together,
+/// on either.
 #[tokio::test]
 async fn a_second_profile_of_one_backend_is_refused_consent_until_the_first_is_withdrawn() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
-    write_ssh_reference_fixture(&state.home);
+    ssh_references(&state);
     let local = || local_profile(&state.home.join("backend.sock"));
     // The same place, and the same backend under another host name.
     let same_place = remote_profile("remote-b", false);
@@ -2323,16 +2617,25 @@ async fn a_second_profile_of_one_backend_is_refused_consent_until_the_first_is_w
     alias["expected"]["generation"] = json!("generation-remote-a");
     let remove = |profile: &str| json!({ "schemaVersion": 1, "profileId": profile });
     write_catalog_profiles(&state.home, vec![local()]);
-    for (second, host) in [(same_place, HOST), (alias, GPU)] {
+    // Refusing and turning off grant nothing: the generation is enough, also
+    // where the two pin different keys of one server.
+    for (second, host, key) in [
+        (same_place, HOST, HOST_KEY),
+        (alias.clone(), GPU, HOST_KEY),
+        (alias, GPU, OTHER_KEY),
+    ] {
+        pin_keys(&state, "remote-b", host, &[key]);
         replace_catalog_profiles(
             &state.home,
             vec![local(), remote_profile("remote-a", false), second],
         );
         give(&state, put("remote-a", Some(HOST))).await.unwrap();
-        assert_eq!(
-            refused(give(&state, put("remote-b", Some(host))).await),
-            "client_link_consent_same_backend"
-        );
+        let refusal =
+            backend_error_body(give(&state, put("remote-b", Some(host))).await.unwrap_err());
+        assert_eq!(refusal["code"], "client_link_consent_same_backend");
+        assert_eq!(refusal["details"]["throughProfileId"], "remote-a");
+        let list = listed(&state).await;
+        assert_eq!(list["consents"][0]["alsoFor"], json!(["remote-b"]));
         // Its own scope can change.
         give(&state, put("remote-a", Some(HOST))).await.unwrap();
         link_request(&state, "client_link.consent.remove", remove("remote-a"))
@@ -2343,9 +2646,13 @@ async fn a_second_profile_of_one_backend_is_refused_consent_until_the_first_is_w
             refused(give(&state, put("remote-a", Some(HOST))).await),
             "client_link_consent_same_backend"
         );
-        link_request(&state, "client_link.consent.remove", remove("remote-b"))
+        // Turned off on the one that has no consent of its own.
+        let off = link_request(&state, "client_link.consent.remove", remove("remote-a"))
             .await
             .unwrap();
+        assert_eq!(off["removed"], true);
+        assert_eq!(off["alsoFor"], json!(["remote-b"]));
+        assert!(!holds(&state, "remote-b").await);
     }
 
     // Both on already: `remote-b` was found to reach `remote-a`'s backend
@@ -2365,25 +2672,18 @@ async fn a_second_profile_of_one_backend_is_refused_consent_until_the_first_is_w
         link_request(&state, "client_link.consent.remove", remove(withdrawn))
             .await
             .unwrap();
-        assert_eq!(holds(&state, "remote-a").await, withdrawn != "remote-a");
-        assert_eq!(holds(&state, "remote-b").await, withdrawn != "remote-b");
-        let left = if withdrawn == "remote-a" {
-            "remote-b"
-        } else {
-            "remote-a"
-        };
-        link_request(&state, "client_link.consent.remove", remove(left))
-            .await
-            .unwrap();
+        assert!(!holds(&state, "remote-a").await && !holds(&state, "remote-b").await);
+        assert_eq!(rows(&state).await, []);
     }
 }
 
-/// A consent that lapsed doesn't come back beside the one given since for
-/// the same backend, when its profile points there again.
+/// A consent that lapsed doesn't come back when its profile points there
+/// again, once another was given for that place or messages from there were
+/// turned off, whatever either profile pins.
 #[tokio::test]
 async fn a_lapsed_consent_never_holds_again_beside_another_for_its_backend() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
-    write_ssh_reference_fixture(&state.home);
+    ssh_references(&state);
     let catalog = |first: Value| {
         vec![
             local_profile(&state.home.join("backend.sock")),
@@ -2394,14 +2694,34 @@ async fn a_lapsed_consent_never_holds_again_beside_another_for_its_backend() {
     let mut elsewhere = remote_profile("remote-a", false);
     elsewhere["transport"]["port"] = json!(2222);
     write_catalog_profiles(&state.home, catalog(remote_profile("remote-a", false)));
-    give(&state, put("remote-a", Some(HOST))).await.unwrap();
+    for key in [HOST_KEY, OTHER_KEY] {
+        pin_keys(&state, "remote-b", HOST, &[key]);
+        for given_since in [true, false] {
+            give(&state, put("remote-a", Some(HOST))).await.unwrap();
+            replace_catalog_profiles(&state.home, catalog(elsewhere.clone()));
+            assert!(!holds(&state, "remote-a").await);
+            if given_since {
+                give(&state, put("remote-b", Some(HOST))).await.unwrap();
+            } else {
+                turn_off(&state, "remote-b").await;
+            }
+            replace_catalog_profiles(&state.home, catalog(remote_profile("remote-a", false)));
+            assert!(!holds(&state, "remote-a").await);
+            assert_eq!(holds(&state, "remote-b").await, given_since);
+            turn_off(&state, "remote-b").await;
+        }
+    }
+}
 
-    replace_catalog_profiles(&state.home, catalog(elsewhere));
-    assert!(!holds(&state, "remote-a").await);
-    give(&state, put("remote-b", Some(HOST))).await.unwrap();
-
-    replace_catalog_profiles(&state.home, catalog(remote_profile("remote-a", false)));
-    assert!(!holds(&state, "remote-a").await && holds(&state, "remote-b").await);
+/// The person turns messages off on `profile`.
+async fn turn_off(state: &ServiceState, profile: &str) {
+    link_request(
+        state,
+        "client_link.consent.remove",
+        json!({ "schemaVersion": 1, "profileId": profile }),
+    )
+    .await
+    .unwrap();
 }
 
 /// The person isn't asked for what would be refused: no prompt shows for a
@@ -2409,7 +2729,7 @@ async fn a_lapsed_consent_never_holds_again_beside_another_for_its_backend() {
 #[tokio::test]
 async fn no_prompt_shows_for_a_second_profile_of_one_backend() {
     let (_root, mut state, _, _) = fixture(Vec::new()).await;
-    write_ssh_reference_fixture(&state.home);
+    ssh_references(&state);
     write_catalog_profiles(
         &state.home,
         vec![
@@ -2439,7 +2759,7 @@ async fn no_prompt_shows_for_a_second_profile_of_one_backend() {
 #[tokio::test]
 async fn a_relay_between_two_profiles_of_one_backend_is_refused() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
-    write_ssh_reference_fixture(&state.home);
+    ssh_references(&state);
     let mut alias = remote_profile("remote-b", false);
     alias["transport"]["host"] = json!(GPU);
     alias["expected"]["generation"] = json!("generation-remote-a");
@@ -2785,7 +3105,7 @@ async fn a_gate_stays_closed_while_its_change_runs() {
 #[tokio::test]
 async fn real_backends_are_told_apart_by_place_and_generation_not_by_name() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
-    write_ssh_reference_fixture(&state.home);
+    ssh_references(&state);
     let real = |profile: &str, host: &str, generation: &str| {
         let mut real = remote_profile(profile, false);
         real["transport"]["host"] = json!(host);

@@ -8,19 +8,15 @@
 //!
 //! An id only names a device. Nothing here opens anything.
 
+use super::kept::Kept;
 use serde::{Deserialize, Serialize};
-use std::io::Write as _;
-use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::path::Path;
 
 const FILE: &str = "hub-open-codes.json";
 
-/// Each change reads the list and writes it again.
-static CHANGES: Mutex<()> = Mutex::new(());
+pub(super) struct OpenCodes(Kept<Listed>);
 
-pub(super) struct OpenCodes(PathBuf);
-
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Listed {
     device_ids: Vec<String>,
@@ -28,54 +24,25 @@ struct Listed {
 
 impl OpenCodes {
     pub(super) fn new(directory: &Path) -> Self {
-        Self(directory.join(FILE))
+        Self(Kept::new(directory, FILE, "the open pairing codes"))
     }
 
     /// The devices the codes were drawn for, the oldest first.
     pub(super) fn all(&self) -> Result<Vec<String>, String> {
-        let bytes = match std::fs::read(&self.0) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => return Err(format!("Could not read the open pairing codes: {error}")),
-        };
-        // Pairing goes on without a list that is no longer one.
-        Ok(serde_json::from_slice::<Listed>(&bytes)
-            .inspect_err(|error| eprintln!("[hub] The open pairing codes are not a list: {error}"))
-            .unwrap_or_default()
-            .device_ids)
+        self.0.read().map(|listed| listed.device_ids)
     }
 
     pub(super) fn add(&self, device_id: &str) -> Result<(), String> {
-        self.change(|ids| {
-            if !ids.iter().any(|id| id == device_id) {
-                ids.push(device_id.to_string());
+        self.0.change(|Listed { device_ids }| {
+            if !device_ids.iter().any(|id| id == device_id) {
+                device_ids.push(device_id.to_string());
             }
         })
     }
 
     pub(super) fn remove(&self, device_id: &str) -> Result<(), String> {
-        self.change(|ids| ids.retain(|id| id != device_id))
-    }
-
-    fn change(&self, change: impl FnOnce(&mut Vec<String>)) -> Result<(), String> {
-        let _one_at_a_time = CHANGES.lock().unwrap_or_else(PoisonError::into_inner);
-        let before = self.all()?;
-        let mut device_ids = before.clone();
-        change(&mut device_ids);
-        if device_ids == before {
-            return Ok(());
-        }
-        self.save(&Listed { device_ids })
-            .map_err(|error| format!("Could not save the open pairing codes: {error}"))
-    }
-
-    fn save(&self, listed: &Listed) -> std::io::Result<()> {
-        let directory = self.0.parent().unwrap_or(Path::new("."));
-        let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
-        temporary.write_all(&serde_json::to_vec_pretty(listed)?)?;
-        temporary.as_file().sync_all()?;
-        temporary.persist(&self.0).map_err(|error| error.error)?;
-        Ok(())
+        self.0
+            .change(|Listed { device_ids }| device_ids.retain(|id| id != device_id))
     }
 }
 

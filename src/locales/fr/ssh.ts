@@ -143,6 +143,8 @@ export const ssh: Record<string, string> = {
 	"ssh.removeHost.failedTitle": "Échec de la suppression de l'hôte SSH",
 	"ssh.removeHost.keepsRemoteData": "Les dossiers distants et les worktrees ne sont pas supprimés.",
 	"ssh.removeHost.keepsBackend": "Son backend continue de tourner là-bas.",
+	"ssh.removeHost.messagesStop": "Les messages de ses agents vers les vôtres s'arrêtent.",
+	"ssh.removeHost.messagesStopAlso": "Les messages de ses agents vers les vôtres s'arrêtent, pour {hosts} aussi.",
 	"ssh.removeHost.profileLeft": "L'hôte a été retiré, mais cet ordinateur garde son profil de backend ({error}). Retirez-le avec dure profiles remove.",
 	"ssh.ports.menu": "Ports…",
 	"ssh.ports.title": "Ports sur {name}",

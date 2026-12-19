@@ -97,6 +97,44 @@ describe("the Dependency advisories check", () => {
     expect(originStep.run).toBe('node scripts/dependency-advisory-origin.mjs "$RUNNER_TEMP/failed-audits"');
   });
 
+  it("audits again when the advisory database could not be fetched, three times in all", () => {
+    const run = (failedFetches) => {
+      const folder = scratch();
+      const bin = join(folder, "bin");
+      mkdirSync(bin);
+      const audited = join(folder, "audited");
+      const message = "error: couldn't fetch advisory database: git operation failed: An IO error occurred";
+      writeFileSync(
+        join(bin, "cargo-audit"),
+        `#!/bin/sh\necho "$3" >> "${audited}"\n[ "$(wc -l < "${audited}")" -gt ${failedFetches} ] || { echo "${message}" >&2; exit 1; }\n`,
+        { mode: 0o755 },
+      );
+      writeFileSync(join(bin, "sleep"), "#!/bin/sh\n", { mode: 0o755 });
+      // GitHub's default shell for a step that names none.
+      const result = spawnSync("bash", ["-e", "-c", cargoStep.run], {
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, RUNNER_TEMP: folder },
+        encoding: "utf8",
+      });
+      const recorded = join(folder, "failed-audits");
+      return {
+        status: result.status,
+        shown: result.stdout.split(message).length - 1,
+        recorded: existsSync(recorded) ? readFileSync(recorded, "utf8").trim().split("\n") : [],
+        audited: readFileSync(audited, "utf8").trim().split("\n"),
+      };
+    };
+    const [first, ...others] = ["src-tauri", "crates/dure-app", "hmux", "mobile/src-tauri"].map((tree) => `${tree}/Cargo.lock`);
+    expect(run(1)).toEqual({ status: 0, shown: 1, recorded: [], audited: [first, first, ...others] });
+    expect(run(3)).toEqual({ status: 0, shown: 3, recorded: [], audited: [first, first, first, first, ...others] });
+    // GitHub stays away: the check fails, and the later lockfiles don't wait again.
+    expect(run(99)).toEqual({
+      status: 1,
+      shown: 7,
+      recorded: [first, ...others].map((lockfile) => `cargo ${lockfile}`),
+      audited: [first, first, first, first, ...others],
+    });
+  });
+
   it("says why only on a failed pull request run, which has a merge commit to compare", () => {
     const says = (event_name, failed) => evaluate(originStep.if, { github: { event_name }, failure: () => failed });
     expect(says("pull_request", true)).toBe(true);
