@@ -54,6 +54,7 @@ async fn explicit_transition_replaces_failed_target(change_model: bool) {
         target_interaction_profile: parked.intent.target_interaction_profile,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
         only_if_ended: false,
+        share_conversations: false,
         target_execution_profile: Some(parked.intent.target_execution_profile.clone()),
         target_launch_selection: change_model.then(|| dure_app::AgentRuntimeLaunchSelectionV1 {
             model: Some(dure_app::AgentSpawnModelSelectionV1::parse("gpt-5.6-sol").unwrap()),
@@ -187,6 +188,7 @@ async fn stale_discard_revision_is_rejected_before_source_stop() {
             expected_operation_id: None,
             source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Discard,
             only_if_ended: false,
+            share_conversations: false,
             target_execution_profile: None,
             target_launch_selection: target_launch_selection.clone(),
         }
@@ -1163,6 +1165,7 @@ async fn replacement_fences_the_exact_failed_operation_at_an_unchanged_selection
         target_interaction_profile: parked.intent.target_interaction_profile,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
         only_if_ended: false,
+        share_conversations: false,
         target_execution_profile: Some(parked.intent.target_execution_profile.clone()),
         target_launch_selection: None,
     };

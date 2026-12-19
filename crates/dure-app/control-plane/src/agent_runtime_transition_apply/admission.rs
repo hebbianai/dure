@@ -418,6 +418,15 @@ pub(super) async fn load_or_admit_with_activation(
         &provider_conversation_ref,
     )
     .await?;
+    account_conversations::admit(
+        state,
+        &source,
+        &target_execution_profile,
+        &provider_conversation_ref,
+        source_already_stopped,
+        body.share_conversations,
+    )
+    .await?;
 
     crate::agent_runtime_checkout::ensure(state, &source, &source_authority).await?;
     let requested_at_ms = clock_at_least(source_boundary_ms)?;

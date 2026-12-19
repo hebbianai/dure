@@ -335,6 +335,7 @@ async fn a_chat_agent_that_was_not_stopped_is_not_switched_only_if_ended() {
             expected_operation_id: None,
             source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
             only_if_ended: true,
+            share_conversations: false,
             target_execution_profile: None,
             target_launch_selection: None,
         },

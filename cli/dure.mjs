@@ -4100,7 +4100,7 @@ async function main() {
       requestId: opts.idempotencyKey,
       operationId: opts.operationId,
       conversationId: opts.conversationId,
-      account: opts.account,
+      account: opts.account, shareConversations: opts.shareConversations, loadRegistry: loadRegistryOptional,
       expectedOperationId: opts.expectedOperationId,
       credentialGeneration: opts.credentialGeneration, onlyIfEnded: opts.onlyIfEnded, wakeAfterStop: opts.wakeAfterStop,
       ...(opts.expectedRevision === undefined ? {} : { expectedRevision: Number(opts.expectedRevision) }),

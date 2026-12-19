@@ -76,6 +76,8 @@ export interface AgentRuntimeTransitionRequest {
 	targetLaunchSelection?: DureAgentRuntimeLaunchSelectionTargetV1;
 	targetLaunchSelectionUpdate?: AgentRuntimeLaunchSelectionUpdateV1;
 	credentialAction?: AgentRuntimeCredentialAction;
+	/** The person agreed that the accounts share their conversations. */
+	shareConversations?: true;
 	/** Recheck a queued UI request after preparation, immediately before dispatch. */
 	beforeTransition?(): void;
 }
@@ -100,6 +102,7 @@ export async function transitionAgentRuntime(
 		targetLaunchSelection,
 		targetLaunchSelectionUpdate,
 		credentialAction,
+		shareConversations,
 		beforeTransition,
 	}: AgentRuntimeTransitionRequest,
 	observer?: AgentRuntimeTransitionObserver,
@@ -336,6 +339,7 @@ export async function transitionAgentRuntime(
 						expectedOperationId: repairIntent.operationId,
 						targetExecutionProfile: plan.target.executionProfile,
 						targetLaunchSelection: plan.target.launchSelection,
+						shareConversations,
 						routeAuthority: observation.routeAuthority,
 					});
 				},
@@ -354,6 +358,7 @@ export async function transitionAgentRuntime(
 			targetExecutionProfile: executionProfile,
 			targetLaunchSelection: resolvedTargetLaunchSelection,
 			sourceStopPolicy,
+			shareConversations,
 			routeAuthority: observation.routeAuthority,
 		});
 		return commit(result);
@@ -395,8 +400,9 @@ export function switchAgentRuntimeCredential(
 	agentId: string,
 	targetCredentialId: string | null,
 	options?: {
-		sourceStopPolicy: DureAgentRuntimeSourceStopPolicyV1;
+		sourceStopPolicy?: DureAgentRuntimeSourceStopPolicyV1;
 		expectedSourceRevision?: number;
+		shareConversations?: true;
 		beforeTransition?(): void;
 	},
 ) {
