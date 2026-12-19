@@ -16,11 +16,11 @@ import {
   LIFECYCLE_SCRIPT,
   MCP_NAME,
   MCP_SERVER_SCRIPT,
-  RECEIPT,
   relayEntryLayout,
   removeClaudeServer,
   removeHooks,
 } from "./orchestration-integration-entries.mjs";
+import { RECEIPT } from "./orchestration-integration-target.mjs";
 
 /** Between a payload's name and the process that set it aside to delete it. */
 const SET_ASIDE = ".remove-";

@@ -4,8 +4,6 @@
 // codex-dure-server.mjs does it for the server in a Codex config.
 import path from "node:path";
 
-/** The file, beside the payload, that says what an install put there. */
-export const RECEIPT = "install-receipt.json";
 export const MCP_NAME = "dure-orchestration";
 export const MCP_SERVER_SCRIPT = "orchestration-mcp-server.mjs";
 export const LIFECYCLE_SCRIPT = "orchestration-lifecycle.mjs";
