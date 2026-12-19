@@ -44,8 +44,8 @@ export function ProBrowserPanel(
 	);
 	const [optionsOpen, setOptionsOpen] = useState(false);
 	const [navigation, setNavigation] = useState<{ url: string }>();
-	// What the pane opens as soon as it can: the address it was opened for, or
-	// one it was hidden for.
+	// What the pane opens as soon as it can: the last address asked of it that
+	// could not be opened yet. Choosing another browser drops it.
 	const [pendingAddress, setPendingAddress] = useState(
 		!props.params.browserBinding && !props.params.browserCreation
 			? props.params.url
@@ -115,6 +115,7 @@ export function ProBrowserPanel(
 			);
 			setAddress(url);
 			if (canNavigate) void navigate(url);
+			else setPendingAddress(url);
 		};
 		window.addEventListener(`browser-navigate:${props.api.id}`, requested);
 		return () =>
@@ -238,7 +239,10 @@ export function ProBrowserPanel(
 							aria-label={t("panels.browser.resource")}
 							value={pane.session?.resource.resource_id ?? ""}
 							disabled={pane.busy || !pane.connected}
-							onValueChange={(nextValue) => pane.attach(nextValue)}
+							onValueChange={(nextValue) => {
+								setPendingAddress(undefined);
+								pane.attach(nextValue);
+							}}
 						>
 							<SelectOption value="">
 								{t("panels.browser.chooseBrowser")}
@@ -256,7 +260,10 @@ export function ProBrowserPanel(
 					<IconButton
 						title={t("panels.browser.newBrowser")}
 						disabled={pane.busy || !pane.connected}
-						onClick={() => void pane.create()}
+						onClick={() => {
+							setPendingAddress(undefined);
+							void pane.create();
+						}}
 					>
 						<Plus className="size-3.5" />
 					</IconButton>

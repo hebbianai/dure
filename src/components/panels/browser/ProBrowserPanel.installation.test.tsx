@@ -11,6 +11,7 @@ import type { IDockviewPanelProps } from "dockview-react";
 import { useMemo, useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ProBrowserPanel } from "@/components/panels/browser/ProBrowserPanel";
+import { chooseSelectValue } from "@/test/select";
 
 const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
@@ -41,7 +42,8 @@ const resource = {
 	generation: "generation:one",
 	workspace_id: "workspace:one",
 };
-const page = { resource, page_id: "page:one", document_revision: "1" };
+/** Another browser on the same backend, on a page of its own. */
+const other = { ...resource, resource_id: "browser:two" };
 
 type Body = { kind: string } & Record<string, unknown>;
 let requests: Body[];
@@ -54,9 +56,15 @@ let runtime: Record<string, unknown>;
 let createAnswer: Promise<void>;
 let installAnswer: Promise<void>;
 
-function answer(body: Body): unknown {
-	const controller = requests.filter(({ kind }) => kind === "control").pop();
-	const control = {
+function controlOf(resource: typeof other) {
+	const controller = requests
+		.filter(
+			(body) =>
+				body.kind === "control" &&
+				(body.resource as typeof other).resource_id === resource.resource_id,
+		)
+		.pop();
+	return {
 		resource,
 		revision: "1",
 		phase: "ready",
@@ -66,15 +74,31 @@ function answer(body: Body): unknown {
 		requested_controller: null,
 		in_flight: null,
 		next_command_sequence: "1",
-		current_page: page,
+		current_page: pageOf(resource),
 	};
+}
+const pageOf = (resource: typeof other) => ({
+	resource,
+	page_id: `page:${resource.resource_id}`,
+	document_revision: "1",
+});
+
+function answer(body: Body): unknown {
+	const named = JSON.stringify(body).includes(other.resource_id)
+		? other
+		: resource;
+	const control = controlOf(named);
+	const page = pageOf(named);
 	const observation = {
 		control,
 		pages: [{ page, url: "about:blank", title: "", profile_id: "default" }],
 	};
 	switch (body.kind) {
 		case "list":
-			return { resources: [] };
+			return {
+				workspace_id: other.workspace_id,
+				resources: [controlOf(other)],
+			};
 		case "runtime_status":
 			return runtime;
 		case "runtime_install":
@@ -237,7 +261,13 @@ it("opens the address it was opened for once the install is done", async () => {
 	expect(screen.queryByRole("alert")).toBeNull();
 });
 
-it("opens the address when the pane is shown again after an install it was hidden for", async () => {
+/** The addresses the pane sent a browser to. */
+const opened = () =>
+	requests
+		.filter(({ kind }) => kind === "action")
+		.map(({ action }) => (action as { url?: string }).url);
+
+async function finishInstallHidden() {
 	let finish!: () => void;
 	installAnswer = new Promise((resolve) => {
 		finish = resolve;
@@ -247,16 +277,61 @@ it("opens the address when the pane is shown again after an install it was hidde
 	act(() => show(false));
 	finish();
 	await settle();
-	expect(asked()).not.toContain("action");
+	expect(opened()).toEqual([]);
+}
+
+it("opens the address when the pane is shown again after an install it was hidden for", async () => {
+	await finishInstallHidden();
 
 	act(() => show(true));
+	await settle();
 
-	await waitFor(() =>
-		expect(requests.find(({ kind }) => kind === "action")).toMatchObject({
-			action: { kind: "navigate", url: ADDRESS },
-		}),
+	expect(opened()).toEqual([ADDRESS]);
+});
+
+it("opens the later of two links when the first still waits for the pane", async () => {
+	await finishInstallHidden();
+	const later = "http://localhost:9000/";
+
+	act(() => {
+		window.dispatchEvent(
+			new CustomEvent("browser-navigate:browser:main", { detail: later }),
+		);
+		show(true);
+	});
+	await settle();
+
+	expect(opened()).toEqual([later]);
+});
+
+it("leaves a browser the person attached on its own page", async () => {
+	let finish!: () => void;
+	createFailure = undefined;
+	createAnswer = new Promise((resolve) => {
+		finish = resolve;
+	});
+	render(<OpenedPane />);
+	await waitFor(() => expect(asked()).toContain("create"));
+	act(() => show(false));
+	finish();
+	await settle();
+	act(() => show(true));
+
+	fireEvent.click(
+		screen.getByRole("button", { name: "panels.browser.options" }),
 	);
-	expect(requests.filter(({ kind }) => kind === "action")).toHaveLength(1);
+	await chooseSelectValue(
+		await screen.findByRole("combobox", { name: "panels.browser.resource" }),
+		other.resource_id,
+	);
+	await settle();
+	fireEvent.click(
+		screen.getByRole("button", { name: "panels.browser.takeControl" }),
+	);
+	await settle();
+
+	expect(asked()).toContain("control");
+	expect(opened()).toEqual([]);
 });
 
 it("keeps the refusal of a create when its own saved parameters arrive late", async () => {
