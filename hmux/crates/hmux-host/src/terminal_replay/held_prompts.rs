@@ -425,7 +425,8 @@ mod tests {
         assert_eq!(held.count(), 4);
         assert_eq!(held.senders(), &[lead(2), nightly][..]);
 
-        assert!(held.release());
+        held.release();
+        assert!(!held.holds_any());
         let released = held.projection(PromptsHeldBy::UnsentText, || None);
         assert_eq!(released, None);
         assert!(held.hold(AgentPromptKey::of(b"later").into(), 2_000, start));

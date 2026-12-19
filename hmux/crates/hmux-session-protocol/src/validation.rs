@@ -2028,6 +2028,7 @@ mod tests {
             held_prompts: Some(crate::HeldAgentPromptsProjection {
                 count,
                 since_unix_ms: 1_000,
+                opened_by_enter: false,
                 draft: None,
                 senders,
             }),

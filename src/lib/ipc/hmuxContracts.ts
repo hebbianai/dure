@@ -104,13 +104,17 @@ export interface HmuxAgentRuntimeState {
 	inputReason?: AgentInputReason;
 }
 
-/** How many distinct messages unsent input at the prompt holds back, and
- * when the first of them was refused (Unix ms). The Host counts a prompt
+/** How many distinct messages the person's input holds back, and when the
+ * first of them was refused (Unix ms). The Host counts a prompt
  * once however often it is retried, and an inbox wake's sender counts a
  * repeated or replaced message once. */
 export interface HmuxHeldPrompts {
 	count: number;
 	sinceUnixMs: number;
+	/** What the person's Enter opened in the terminal holds them, such as a
+	 * status panel, not unsent text: they close it there. Older Hosts count
+	 * only what unsent text holds. */
+	openedByEnter?: true;
 	/** Who sent them, most first, at most five, when an inbox wake's sender
 	 * counted them; the rest of `count` came from others. Older Hosts and
 	 * older backends omit it. */

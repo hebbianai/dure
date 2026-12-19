@@ -98,6 +98,8 @@ export function attentionNoticeText(notice: AttentionNotice): string {
       return notice.count === 1
         ? t("chat.attention.heldPrompts.one")
         : t("chat.attention.heldPrompts.other", { n: notice.count });
+    case "dialog":
+      return t("chat.attention.dialog");
     case "asking":
       return t("chat.attention.asking");
   }

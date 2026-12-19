@@ -945,7 +945,7 @@ export function sessionQueryExitCode(report) {
   return report.backends?.every((backend) => backend.status === "error") ? 2 : 0;
 }
 
-// Messages unsent input holds back, and for how long, measured against the
+// Messages the person's input holds back, and for how long, measured against the
 // same observation as IDLE. An agent with held messages is not idle.
 function heldColumn(session) {
   const held = session.heldPrompts;

@@ -742,6 +742,7 @@ fn messages_behind_what_an_enter_opened_are_counted_and_then_wait_on_the_person(
 
         ticks_from(&mut replay, shown, Duration::ZERO);
         assert_eq!(published(&replay), (Some((1, true)), None), "{name}");
+        let stoppable = replay.is_stop_boundary();
         let due = start + HELD_PROMPTS_GRACE;
         ticks_from(&mut replay, due - Duration::from_secs(1), Duration::ZERO);
         assert_eq!(published(&replay), (Some((1, true)), None), "{name}");
@@ -752,15 +753,16 @@ fn messages_behind_what_an_enter_opened_are_counted_and_then_wait_on_the_person(
             "{name}: the person closes what is open"
         );
         assert_eq!(admission(&replay), AgentPromptAdmission::Refused, "{name}");
-        assert!(
+        assert_eq!(
             replay.is_stop_boundary(),
-            "{name}: what they opened holds no work, so an account switch goes on"
+            stoppable,
+            "{name}: raising it decides nothing about a stop"
         );
 
         draws(&mut replay, &(program.screen)(""));
         ticks_from(&mut replay, due, TURNLESS_SUBMIT_SETTLE);
         assert_eq!(published(&replay), NOTHING_HELD, "{name}: closed");
-        assert_eq!(admission(&replay), AgentPromptAdmission::Eligible, "{name}");
+        assert!(!holds(&replay), "{name}");
     }
 }
 
@@ -805,7 +807,7 @@ fn an_enter_that_opened_nothing_never_says_that_messages_wait() {
             assert_eq!(published(&replay), NOTHING_HELD, "{name}");
             now += Duration::from_millis(250);
         }
-        assert_eq!(admission(&replay), AgentPromptAdmission::Eligible, "{name}");
+        assert!(!holds(&replay), "{name}");
     }
 }
 
@@ -824,13 +826,14 @@ fn a_turn_that_began_after_the_enter_holds_no_message_behind_it() {
 
 #[test]
 fn messages_behind_a_panel_wait_for_the_turn_before_they_wait_on_the_person() {
-    let (mut replay, _) = provider_ready(at_prompt());
+    let program = &PROGRAMS[0];
+    let mut replay = program.rests();
     reports(
         &mut replay,
         AgentRuntimeObservation::working(AgentRuntimeStateSource::ProviderEvent),
     );
-    draws(&mut replay, PANEL);
-    presses_enter(&mut replay);
+    draws(&mut replay, WORKING);
+    program.opens_a_panel(&mut replay);
     let start = Instant::now();
     message_arrives(&mut replay, b"message 1", start);
     let due = start + HELD_PROMPTS_GRACE;
@@ -845,6 +848,7 @@ fn messages_behind_a_panel_wait_for_the_turn_before_they_wait_on_the_person() {
         &mut replay,
         AgentRuntimeObservation::waiting(AgentRuntimeStateSource::ProviderEvent),
     );
+    draws(&mut replay, IDLE);
     ticks_from(&mut replay, due, Duration::ZERO);
     assert_eq!(
         published(&replay),

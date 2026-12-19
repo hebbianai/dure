@@ -247,6 +247,20 @@ describe("dure ls canonical session projection", () => {
     expect(session.fieldSources.heldPrompts).toBe("hmux_host");
     expect(session.runtime.agentRuntimeState.heldPrompts).toEqual({ count: 3, sinceMs });
 
+    const openedRoot = temporaryRoot();
+    const opened = installHmuxStub(openedRoot, [
+      hmuxSession(1, {
+        agentRuntimeState: {
+          ...held("running"),
+          held_prompts: { count: "3", since_unix_ms: String(sinceMs), opened_by_enter: true },
+        },
+      }),
+    ], {
+      capabilities: ["bounded_session_catalog_query_v1", "exact_session_probe_runtime_state_v1"],
+    });
+    expect(JSON.parse(runSessionCli(openedRoot, opened, ["ls", "--json"]).stdout).sessions[0].heldPrompts)
+      .toEqual({ count: 3, sinceMs, openedByEnter: true });
+
     const malformedRoot = temporaryRoot();
     const malformed = installHmuxStub(malformedRoot, [
       hmuxSession(1, {

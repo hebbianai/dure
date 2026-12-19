@@ -113,8 +113,11 @@ as that backend records it, null from backends that predate it.`,
       text: `HELD and heldPrompts ({count, sinceMs}) say how many messages, such as inbox
 wakes, the Host refused because unsent text stands at the agent's prompt, and
 since when. They wait until that text is sent or cleared in the terminal; Dure
-never sends it. HELD shows - and heldPrompts is null when none are held, and
-for Hosts that predate the fact.`,
+never sends it. With openedByEnter: true, what a person's Enter opened there,
+such as a /status panel, holds them instead, until it is closed. After 5
+minutes or 5 messages the row needs input, with inputReason held_prompts for
+text and terminal_dialog for what is open. HELD shows - and heldPrompts is null
+when none are held, and for Hosts that predate the fact.`,
     },
     {
       about: ["list", "show"],

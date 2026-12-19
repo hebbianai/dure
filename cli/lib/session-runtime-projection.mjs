@@ -36,8 +36,9 @@ function workingDirectory(value, generation, outputSequence) {
   };
 }
 
-// Agent prompts the person's unsent input holds back, such as inbox messages,
-// counted once each by the Host, and since when (Unix ms). Only beside a
+// Agent prompts the person's input holds back, such as inbox messages, counted
+// once each by the Host, and since when (Unix ms). openedByEnter: what their
+// Enter opened in the terminal holds them, not unsent text. Only beside a
 // running agent; anything malformed is absent rather than a failed row.
 function heldPrompts(value, lifecycle) {
   if (
@@ -51,7 +52,11 @@ function heldPrompts(value, lifecycle) {
   ) {
     return null;
   }
-  return { count: Number(value.count), sinceMs: Number(value.since_unix_ms) };
+  return {
+    count: Number(value.count),
+    sinceMs: Number(value.since_unix_ms),
+    ...(value.opened_by_enter === true ? { openedByEnter: true } : {}),
+  };
 }
 
 // Why the provider's last turn ended on an API error, as its adapter reported
