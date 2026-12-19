@@ -1,9 +1,11 @@
 import { type ComponentProps, type ReactNode, useState } from "react";
 import { AccountsDialog } from "@/components/agents/AccountsDialog";
 import type { AgentCredentialSwitcher } from "@/components/agents/AgentCredentialSwitcher";
+import { useAccountServersOffer } from "@/components/agents/useAccountServersOffer";
 import { useAgentAccountChoices } from "@/components/agents/useAgentAccountChoices";
 import { useRuntimeOwnedValue } from "@/components/agents/useRuntimeOwnedValue";
 import { useNativeAgentToolbarState } from "@/components/panels/useAgentPanelState";
+import { noteSwitchByHand } from "@/lib/agents/accountServersLeft";
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
 import { evaluateAgentProviderMutation } from "@/lib/agents/agentProviderMutationPolicy";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
@@ -92,6 +94,19 @@ export function useAgentAccountSwitch({
 	const [remoteRecoveryAccount, setRemoteRecoveryAccount] =
 		useRuntimeOwnedValue<AccountProfile>(runtimeOwnerKey);
 
+	// Servers are offered for an agent whose accounts are on this computer.
+	const servers = useAccountServersOffer({
+		agentId: agent.id,
+		provider: agent.provider,
+		accounts: accountChoices.choices,
+		currentId: agentCredentialReferenceId(agent) ?? null,
+		enabled:
+			supportsAccounts(agent.provider) &&
+			!accountChoices.backend &&
+			project?.kind === "local",
+		open: accountMenuOpen,
+	});
+
 	const sourceUnavailable = sourceUnavailableTitle !== undefined;
 	const backendManaged = binding?.runtime === "hmux_managed_v1";
 	const structuredRuntimeActionsAvailable =
@@ -156,7 +171,9 @@ export function useAgentAccountSwitch({
 				if (accountId && !accountChoices.choiceOf(accountId)) {
 					throw new Error("credential_reference_unavailable");
 				}
-				await whileTransitioning(() => port.switch(accountId));
+				await whileTransitioning(() =>
+					servers.switchTo(accountId, () => port.switch(accountId)),
+				);
 			},
 			account: localTarget,
 			onRecovery: (recovery) => {
@@ -184,6 +201,7 @@ export function useAgentAccountSwitch({
 	};
 	const cancelPendingAccountSwitch = () => {
 		setAccountFailure(undefined);
+		noteSwitchByHand(agent.id);
 		void port.cancelPending().catch(reportAccountFailure);
 	};
 	const { backend } = accountChoices;
@@ -211,6 +229,7 @@ export function useAgentAccountSwitch({
 					...(backend?.failed ? { accountsFailure: backend } : {}),
 					accountsChecking: !!backend?.observing,
 					addLogin: backend?.addLoginCommand,
+					...(servers.offer ? { servers: servers.offer } : {}),
 					followsGlobal: false,
 					pending: pendingCredentialSwitch,
 					failure: accountFailure,
