@@ -1191,6 +1191,7 @@ mod tests {
                 scope: crate::allow::ALLOW_ONCE.to_string(),
                 partial: true,
                 rule: None,
+                files: false,
             }),
         };
         let watch = HubRequest::ConversationWatchV1 {
@@ -1454,6 +1455,7 @@ mod tests {
                         scope: "once".to_string(),
                         partial: false,
                         rule: None,
+                        files: false,
                     }),
                 },
             },
