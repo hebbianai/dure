@@ -198,8 +198,10 @@ impl TerminalReplay {
     }
 
     /// Looks for the prompt after a person's Enter, once per periodic tick,
-    /// and ends the hold once it is back. Also notes that the program rests
-    /// now.
+    /// and ends the hold once it is back. What the keys since have typed is
+    /// read there from then on (`read_person_line`,
+    /// `end_counted_draft_gone_from_line`): one that chose something in a
+    /// panel left nothing. Also notes that the program rests now.
     pub(super) fn settle_person_enter(&mut self, now: Instant) {
         if self.person_enter.is_none() {
             return;
@@ -213,16 +215,22 @@ impl TerminalReplay {
             return;
         };
         enter.rested_after = enter.rested_after.or(rests);
-        let at_prompt = row.is_ok_and(|row| {
+        let line_start = row.ok().and_then(|row| {
             self.line_view
-                .line_after_enter(&row, enter.pressed_at.as_ref())
-                .is_some_and(|line| typed_since || line.chars() == 0)
+                .line_start_after_enter(&row, enter.pressed_at.as_ref())
+                .filter(|start| {
+                    row.line_from(start)
+                        .is_some_and(|line| typed_since || line.chars() == 0)
+                })
         });
         if enter
             .prompt_back
-            .seen_for(at_prompt, TURNLESS_SUBMIT_SETTLE, now)
+            .seen_for(line_start.is_some(), TURNLESS_SUBMIT_SETTLE, now)
         {
             self.person_enter = None;
+            if let Some(start) = line_start.filter(|_| typed_since) {
+                self.line_view.line_starts_at(start);
+            }
         }
     }
 }

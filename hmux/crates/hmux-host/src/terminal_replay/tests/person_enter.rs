@@ -932,6 +932,43 @@ fn keys_that_choose_in_what_an_enter_opened_are_no_unsent_text() {
     assert_eq!(published(&replay), (Some((1, false)), None));
 }
 
+/// The Host saw no line typed at this prompt yet, as with a worker that only
+/// had its brief.
+#[test]
+fn keys_pressed_in_a_panel_leave_no_unsent_text_once_it_is_closed() {
+    for program in &PROGRAMS {
+        for key in ["an arrow", "2"] {
+            let name = format!("{}, {key}", program.name);
+            let mut replay = program.rests();
+            program.opens_a_panel(&mut replay);
+            if key == "2" {
+                types(&mut replay, key);
+            } else {
+                presses_uncounted_key(&mut replay);
+            }
+            draws(&mut replay, PANEL);
+            ticks_for(&mut replay, LONG);
+            assert!(replay.has_unsubmitted_controller_draft(), "{name}");
+            replay
+                .record_controller_non_inserting_key()
+                .expect("Escape closes it");
+            draws(&mut replay, &(program.screen)(""));
+            ticks_for(&mut replay, LONG);
+            assert!(!holds(&replay), "{name}");
+            assert!(!replay.has_unsubmitted_controller_draft(), "{name}");
+
+            // What stands at the prompt is a draft still.
+            let mut replay = program.rests();
+            program.opens_a_panel(&mut replay);
+            presses_uncounted_key(&mut replay);
+            draws(&mut replay, &(program.screen)("an earlier line"));
+            ticks_for(&mut replay, LONG);
+            assert!(!holds(&replay), "{name}");
+            assert!(replay.has_unsubmitted_controller_draft(), "{name}");
+        }
+    }
+}
+
 #[test]
 fn text_typed_after_a_panel_closed_has_the_whole_grace() {
     let program = &PROGRAMS[0];
