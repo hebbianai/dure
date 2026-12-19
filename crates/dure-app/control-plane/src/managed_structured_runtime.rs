@@ -11,7 +11,10 @@ use dure_app::{
     ProviderCredentialProfileStore, ProviderIdV1, WorkflowSessionGenerationV1,
 };
 use dure_app_sqlite::SqliteDomainStore;
-use hmux_client::{PresentationCheckpointPredecessor, ProviderStateEnvironment, SessionDescriptor};
+use hmux_client::{
+    ManagedStopOutcome, PresentationCheckpointPredecessor, ProviderStateEnvironment,
+    SessionDescriptor,
+};
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
@@ -63,6 +66,7 @@ struct ActiveManagedRuntime {
 
 #[derive(Debug)]
 struct StoppedManagedRuntime {
+    outcome: ManagedStopOutcome,
     descriptor: Option<SessionDescriptor>,
     files: RuntimeFiles,
 }
@@ -1085,12 +1089,12 @@ where
         &self,
         binding: &AgentInteractionBindingV1,
         require_idle: bool,
-    ) -> Result<bool, Error> {
+    ) -> Result<ManagedStopOutcome, Error> {
         let stopped = self
             .stop_binding_preserving_files(binding, require_idle)
             .await?;
         cleanup_runtime_files(&stopped.files);
-        Ok(true)
+        Ok(stopped.outcome)
     }
 
     async fn stop_binding_preserving_files(
@@ -1141,6 +1145,7 @@ where
                         .runtime_registry
                         .retire(&binding.interaction_session_id, &binding.runtime);
                     return Ok(StoppedManagedRuntime {
+                        outcome: ManagedStopOutcome::AlreadyExited,
                         descriptor: None,
                         files,
                     });
@@ -1178,13 +1183,11 @@ where
             runtime.bridge.cancel_drain();
             return Err(conflict());
         }
-        if let Err(error) =
-            stop_selected_source_exact(&self.configuration, &runtime.descriptor).await
-        {
-            runtime.bridge.cancel_drain();
-            return Err(error);
-        }
+        let outcome = stop_selected_source_exact(&self.configuration, &runtime.descriptor)
+            .await
+            .inspect_err(|_| runtime.bridge.cancel_drain())?;
         let stopped = StoppedManagedRuntime {
+            outcome,
             descriptor: Some(runtime.descriptor.clone()),
             files: runtime.files.clone(),
         };
@@ -1217,8 +1220,10 @@ where
                 if !runtime.binding.same_runtime_authority(binding) {
                     return Err(conflict());
                 }
-                stop_selected_source_exact(&self.configuration, &runtime.descriptor).await?;
+                let outcome =
+                    stop_selected_source_exact(&self.configuration, &runtime.descriptor).await?;
                 let stopped = StoppedManagedRuntime {
+                    outcome,
                     descriptor: Some(runtime.descriptor.clone()),
                     files: runtime.files.clone(),
                 };
@@ -1239,7 +1244,7 @@ where
             .map_err(|_| unavailable())?
             .ok_or_else(invalid)?;
         let files = runtime_files(&self.configuration, binding)?;
-        let descriptor = match claim_managed_connection_driver_for_stop(
+        let (descriptor, outcome) = match claim_managed_connection_driver_for_stop(
             &self.configuration,
             agent.workspace_id.as_str(),
             &files,
@@ -1247,11 +1252,13 @@ where
         .await
         {
             ManagedConnectionDriverStopTargetOutcome::Existing(descriptor) => {
-                stop_selected_source_exact(&self.configuration, &descriptor).await?;
-                Some(*descriptor)
+                let outcome = stop_selected_source_exact(&self.configuration, &descriptor).await?;
+                (Some(*descriptor), outcome)
             }
             ManagedConnectionDriverStopTargetOutcome::NotFound
-            | ManagedConnectionDriverStopTargetOutcome::Terminal => None,
+            | ManagedConnectionDriverStopTargetOutcome::Terminal => {
+                (None, ManagedStopOutcome::AlreadyExited)
+            }
             ManagedConnectionDriverStopTargetOutcome::RetrySame => return Err(stop_failed()),
         };
         self.runtime_registry
@@ -1260,7 +1267,11 @@ where
         if let Some(slot) = slot.as_ref() {
             self.remove_empty_slot(binding, slot).await;
         }
-        Ok(StoppedManagedRuntime { descriptor, files })
+        Ok(StoppedManagedRuntime {
+            descriptor,
+            files,
+            outcome,
+        })
     }
 
     async fn remove_empty_slot(&self, binding: &AgentInteractionBindingV1, slot: &RuntimeSlot) {

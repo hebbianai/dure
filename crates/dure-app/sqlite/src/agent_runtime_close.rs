@@ -210,18 +210,33 @@ async fn admit_validated_on(
     Ok(admitted)
 }
 
+/// The turn the runtime rested after and what the parent had heard
+/// at that boundary. A later delivery or an expired receipt cannot change
+/// this observation. Neither marker is part of the wire record.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RestingTurn {
+    pub turn: String,
+    pub heard_turn: Option<String>,
+}
+
 impl crate::SqliteDomainStore {
     /// The turn this close found at rest, if the runtime proved one. This
     /// fact stays local to the backend, outside the close's wire record.
     pub async fn resting_turn_at_close(
         &self,
         operation_id: &OperationIdV1,
-    ) -> Result<Option<String>, DomainStoreErrorV1> {
-        sqlx::query_scalar("SELECT resting_turn FROM agent_runtime_closes WHERE operation_id = ?1")
-            .bind(operation_id.as_str())
-            .fetch_one(&self.pool)
-            .await
-            .map_err(|error| map_sqlx("read_agent_runtime_close", error))
+    ) -> Result<Option<RestingTurn>, DomainStoreErrorV1> {
+        let json: Option<String> = sqlx::query_scalar(
+            "SELECT resting_turn_json FROM agent_runtime_closes WHERE operation_id = ?1",
+        )
+        .bind(operation_id.as_str())
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("read_agent_runtime_close", error))?;
+        json.as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(|error| serialization("resting turn", error))
     }
 
     /// Commits the observation with the stop. Replaying the advance keeps
@@ -229,7 +244,7 @@ impl crate::SqliteDomainStore {
     pub async fn advance_close_with_resting_turn(
         &self,
         request: &AgentRuntimeCloseAdvanceRequestV1,
-        resting_turn: Option<&str>,
+        resting_turn: Option<&RestingTurn>,
     ) -> Result<AgentRuntimeCloseRecordV1, DomainStoreErrorV1> {
         request.validate()?;
         let mut connection = self
@@ -494,7 +509,7 @@ async fn update(
     connection: &mut SqliteConnection,
     current: &AgentRuntimeCloseRecordV1,
     next: &AgentRuntimeCloseRecordV1,
-    resting_turn: Option<&str>,
+    resting_turn: Option<&RestingTurn>,
 ) -> Result<(), DomainStoreErrorV1> {
     let record_json =
         serde_json::to_string(next).map_err(|error| serialization("agent runtime close", error))?;
@@ -505,7 +520,7 @@ async fn update(
             journal_revision = ?3,
             record_json = ?4,
             updated_at_ms = ?5,
-            resting_turn = CASE WHEN ?2 = 'stopped' THEN ?7 END
+            resting_turn_json = CASE WHEN ?2 = 'stopped' THEN ?7 END
         WHERE operation_id = ?1 AND journal_revision = ?6
         "#,
     )
@@ -515,7 +530,12 @@ async fn update(
     .bind(record_json)
     .bind(next.updated_at_ms)
     .bind(current.journal_revision)
-    .bind(resting_turn)
+    .bind(
+        resting_turn
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|error| serialization("resting turn", error))?,
+    )
     .execute(&mut *connection)
     .await
     .map_err(|error| map_sqlx("advance_agent_runtime_close", error))?;

@@ -1137,7 +1137,7 @@ async fn schema_eighty_four_closes_have_no_resting_turn() {
             None => admitted,
         };
         for statement in [
-            "ALTER TABLE agent_runtime_closes DROP COLUMN resting_turn",
+            "ALTER TABLE agent_runtime_closes DROP COLUMN resting_turn_json",
             "DROP TABLE provider_credential_profile_names",
             "UPDATE store_metadata SET schema_version = 84, min_reader_version = 84, min_writer_version = 84",
         ] {
@@ -1157,9 +1157,12 @@ async fn schema_eighty_four_closes_have_no_resting_turn() {
         );
         assert_eq!(migrated.resting_turn_at_close(id).await.unwrap(), None);
         if advance != Some(AgentRuntimeCloseAdvanceV1::SourceRetained) {
-            let turn = "turn_completed:interaction-1:turn-3";
+            let turn = crate::RestingTurn {
+                turn: "turn_completed:interaction-1:turn-3".into(),
+                heard_turn: None,
+            };
             migrated
-                .advance_close_with_resting_turn(&request, Some(turn))
+                .advance_close_with_resting_turn(&request, Some(&turn))
                 .await
                 .unwrap();
             migrated
@@ -1167,7 +1170,7 @@ async fn schema_eighty_four_closes_have_no_resting_turn() {
                 .await
                 .unwrap();
             assert_eq!(
-                migrated.resting_turn_at_close(id).await.unwrap().as_deref(),
+                migrated.resting_turn_at_close(id).await.unwrap(),
                 advance.is_none().then_some(turn)
             );
         }

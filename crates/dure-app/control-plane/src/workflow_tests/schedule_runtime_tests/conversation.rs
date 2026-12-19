@@ -272,7 +272,10 @@ impl structured_provider_runtime::StructuredProviderRuntime for BackgroundWorkRu
     fn stop_current<'a>(
         &'a self,
         binding: &'a AgentInteractionBindingV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, ()> {
+    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<
+        'a,
+        hmux_client::ManagedStopOutcome,
+    > {
         self.inner.stop_current(binding)
     }
 

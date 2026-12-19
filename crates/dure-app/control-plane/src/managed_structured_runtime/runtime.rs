@@ -119,8 +119,8 @@ impl StructuredProviderRuntime for ManagedStructuredRuntimeManager<SqliteDomainS
     fn stop_current<'a>(
         &'a self,
         binding: &'a AgentInteractionBindingV1,
-    ) -> StructuredProviderRuntimeFuture<'a, ()> {
-        Box::pin(async move { self.stop_binding(binding, false).await.map(|_| ()) })
+    ) -> StructuredProviderRuntimeFuture<'a, hmux_client::ManagedStopOutcome> {
+        Box::pin(self.stop_binding(binding, false))
     }
 
     fn hosted_binding<'a>(

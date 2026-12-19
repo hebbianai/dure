@@ -412,7 +412,10 @@ impl structured_provider_runtime::StructuredProviderRuntime for HostingChatRunti
     fn stop_current<'a>(
         &'a self,
         _binding: &'a AgentInteractionBindingV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, ()> {
+    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<
+        'a,
+        hmux_client::ManagedStopOutcome,
+    > {
         Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
     }
 
@@ -512,8 +515,11 @@ impl structured_provider_runtime::StructuredProviderRuntime for CountingStructur
     fn stop_current<'a>(
         &'a self,
         _binding: &'a AgentInteractionBindingV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, ()> {
-        Box::pin(async { Ok(()) })
+    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<
+        'a,
+        hmux_client::ManagedStopOutcome,
+    > {
+        Box::pin(async { Ok(hmux_client::ManagedStopOutcome::AlreadyExited) })
     }
 }
 
@@ -574,7 +580,10 @@ impl structured_provider_runtime::StructuredProviderRuntime for BusyStructuredRu
     fn stop_current<'a>(
         &'a self,
         _binding: &'a AgentInteractionBindingV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, ()> {
+    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<
+        'a,
+        hmux_client::ManagedStopOutcome,
+    > {
         self.stop_count.fetch_add(1, Ordering::SeqCst);
         let stop_error = self.stop_error;
         Box::pin(async move {
@@ -585,7 +594,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for BusyStructuredRu
                         "busy_structured_runtime_source_busy",
                     ),
                 ),
-                None => Ok(()),
+                None => Ok(hmux_client::ManagedStopOutcome::Stopped),
             }
         })
     }
@@ -697,8 +706,11 @@ impl structured_provider_runtime::StructuredProviderRuntime for RepairableReplac
     fn stop_current<'a>(
         &'a self,
         _binding: &'a AgentInteractionBindingV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, ()> {
-        Box::pin(async { Ok(()) })
+    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<
+        'a,
+        hmux_client::ManagedStopOutcome,
+    > {
+        Box::pin(async { Ok(hmux_client::ManagedStopOutcome::Stopped) })
     }
 }
 
@@ -884,8 +896,11 @@ impl structured_provider_runtime::StructuredProviderRuntime for ReplacementLinea
     fn stop_current<'a>(
         &'a self,
         _binding: &'a AgentInteractionBindingV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, ()> {
-        Box::pin(async { Ok(()) })
+    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<
+        'a,
+        hmux_client::ManagedStopOutcome,
+    > {
+        Box::pin(async { Ok(hmux_client::ManagedStopOutcome::Stopped) })
     }
 }
 

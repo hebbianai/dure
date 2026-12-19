@@ -2201,7 +2201,10 @@ async fn run_phase(
     };
     if policy.stop_after_measurement {
         for binding in &bindings {
-            assert!(manager.stop_binding(binding, false).await.unwrap());
+            assert_eq!(
+                manager.stop_binding(binding, false).await.unwrap(),
+                hmux_client::ManagedStopOutcome::Stopped
+            );
         }
         wait_for_descriptor_absence(&descriptors);
     }

@@ -449,7 +449,7 @@ CREATE TABLE IF NOT EXISTS agent_runtime_closes (
     removal_json TEXT,
     created_at_ms INTEGER NOT NULL CHECK (created_at_ms >= 0),
     updated_at_ms INTEGER NOT NULL CHECK (updated_at_ms >= created_at_ms),
-    resting_turn TEXT,
+    resting_turn_json TEXT,
     CHECK (
         (state = 'admitted' AND journal_revision = 1)
         OR (state IN ('source_retained', 'stopped') AND journal_revision = 2)
@@ -3743,10 +3743,12 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 // Only a new stop can establish which turn the Agent rested
                 // after. Earlier closes keep NULL, so they still notify.
                 let statements =
-                    if table_column_exists(pool, "agent_runtime_closes", "resting_turn").await? {
+                    if table_column_exists(pool, "agent_runtime_closes", "resting_turn_json")
+                        .await?
+                    {
                         Vec::new()
                     } else {
-                        vec!["ALTER TABLE agent_runtime_closes ADD COLUMN resting_turn TEXT"]
+                        vec!["ALTER TABLE agent_runtime_closes ADD COLUMN resting_turn_json TEXT"]
                     };
                 migrate_schema(
                     pool,

@@ -88,15 +88,16 @@ pub(super) async fn drive_locked(
                 .resolve(&close.intent.source.provider_id)
                 .ok_or_else(|| retry("agent_runtime_stop_runtime_unavailable"))?;
             let resting = crate::child_result_delivery::resting_chat(state, binding).await;
-            if let Err(error) = runtime.stop_current(binding).await {
-                if error.retains_source() {
+            match runtime.stop_current(binding).await {
+                Ok(hmux_client::ManagedStopOutcome::Stopped) => match resting {
+                    Some(turn) => turn.confirm(state, binding).await,
+                    None => None,
+                },
+                Ok(hmux_client::ManagedStopOutcome::AlreadyExited) => None,
+                Err(error) if error.retains_source() => {
                     return retain_source(state, close, Some(error.code)).await;
                 }
-                return Err(structured_provider_runtime_error(error));
-            }
-            match resting {
-                Some(turn) => turn.confirm(state, binding).await,
-                None => None,
+                Err(error) => return Err(structured_provider_runtime_error(error)),
             }
         }
         AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
@@ -123,7 +124,7 @@ pub(super) async fn drive_locked(
         state,
         close,
         AgentRuntimeCloseAdvanceV1::Stopped,
-        resting_turn.as_deref(),
+        resting_turn.as_ref(),
     )
     .await?;
     super::agent_runtime_remove_apply::finish_locked(state, &stopped).await?;
@@ -163,6 +164,7 @@ async fn stop_failed_structured_target(
     runtime
         .stop_current(binding)
         .await
+        .map(|_| ())
         .map_err(structured_provider_runtime_error)
 }
 
@@ -197,7 +199,7 @@ async fn advance_close(
     state: &ServiceState,
     close: &AgentRuntimeCloseRecordV1,
     advance: AgentRuntimeCloseAdvanceV1,
-    resting_turn: Option<&str>,
+    resting_turn: Option<&dure_app_sqlite::RestingTurn>,
 ) -> Result<AgentRuntimeCloseRecordV1, BackendDispatchError> {
     let advanced = state
         .store

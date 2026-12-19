@@ -5,13 +5,22 @@ use super::*;
 use dure_app::{
     AgentRuntimeSelectionV1, AgentSpawnJournalStore, AgentTimelineCursorV1, ClientOutboxStateV1,
 };
+use dure_app_sqlite::RestingTurn;
 use hmux_client::ManagedStopQuiescenceFence;
 
 /// An explicit close can still go ahead without an observation. Only a
 /// linked Run needs the additional Host inspection and fenced stop.
-async fn has_parent(state: &ServiceState, agent: &AgentIdV1) -> bool {
-    matches!(state.store.agent_spawn_receipt_by_agent_id(agent).await,
-        Ok(Some(receipt)) if LinkedParent::of(&receipt.plan.request).is_some())
+async fn parent_of(
+    state: &ServiceState,
+    agent: &AgentIdV1,
+) -> Option<(OperationIdV1, LinkedParent)> {
+    let receipt = state
+        .store
+        .agent_spawn_receipt_by_agent_id(agent)
+        .await
+        .ok()??;
+    let parent = LinkedParent::of(&receipt.plan.request)?;
+    Some((receipt.operation_id, parent))
 }
 
 /// The marker is valid only if the Host stops at the accompanying fence.
@@ -19,12 +28,12 @@ pub(crate) async fn resting_terminal(
     state: &ServiceState,
     source: &AgentRuntimeSelectionV1,
     authority: &AgentCheckpointBindingAuthorityV1,
-) -> Option<(ManagedStopQuiescenceFence, String)> {
-    if !has_parent(state, &source.agent_id).await {
-        return None;
-    }
+) -> Option<(ManagedStopQuiescenceFence, RestingTurn)> {
+    let (run, parent) = parent_of(state, &source.agent_id).await?;
     let inspection = inspect_terminal(state, source, authority).await.ok()??;
-    idle_stop(&inspection)
+    let (fence, turn) = idle_stop(&inspection)?;
+    let heard_turn = heard_at_stop(state, &run, &parent, &turn).await;
+    Some((fence, RestingTurn { turn, heard_turn }))
 }
 
 pub(super) fn idle_stop(
@@ -47,7 +56,7 @@ pub(super) fn idle_stop(
 
 pub(crate) struct RestingChat {
     cursor: AgentTimelineCursorV1,
-    marker: String,
+    resting: RestingTurn,
 }
 
 /// The close has blocked new commands on this binding. Read the committed
@@ -56,16 +65,16 @@ pub(crate) async fn resting_chat(
     state: &ServiceState,
     binding: &AgentInteractionBindingV1,
 ) -> Option<RestingChat> {
-    if !has_parent(state, &binding.agent_id).await {
-        return None;
-    }
+    let (run, parent) = parent_of(state, &binding.agent_id).await?;
     let (page, outcome) = read_chat(state, binding).await.ok()??;
-    outcome
-        .filter(|o| o.outcome == ChildOutcomeV1::TurnCompleted)
-        .map(|o| RestingChat {
-            cursor: page.final_cursor,
-            marker: o.marker,
-        })
+    let turn = outcome
+        .filter(|o| o.outcome == ChildOutcomeV1::TurnCompleted)?
+        .marker;
+    let heard_turn = heard_at_stop(state, &run, &parent, &turn).await;
+    Some(RestingChat {
+        cursor: page.final_cursor,
+        resting: RestingTurn { turn, heard_turn },
+    })
 }
 
 impl RestingChat {
@@ -75,15 +84,47 @@ impl RestingChat {
         self,
         state: &ServiceState,
         binding: &AgentInteractionBindingV1,
-    ) -> Option<String> {
+    ) -> Option<RestingTurn> {
         let (page, outcome) = read_chat(state, binding).await.ok()??;
-        (page.final_cursor == self.cursor && outcome?.marker == self.marker).then_some(self.marker)
+        (page.final_cursor == self.cursor && outcome?.marker == self.resting.turn)
+            .then_some(self.resting)
     }
 }
 
-/// Check the durable recipient records, including when this is the first
-/// poll after restart. A queued Chat notice can still be dropped, and a
-/// result left for another computer may never reach the parent.
+/// Read the existing recipient records at the stop boundary. A queued
+/// result may be dropped, or only reach the parent after the stop.
+async fn heard_at_stop(
+    state: &ServiceState,
+    run: &OperationIdV1,
+    parent: &LinkedParent,
+    turn: &str,
+) -> Option<String> {
+    match parent {
+        LinkedParent::Here(parent) => {
+            let message = interaction_id(run, parent, turn);
+            if state
+                .store
+                .orchestration_message_read(&message)
+                .await
+                .ok()?
+            {
+                Some(turn.to_owned())
+            } else {
+                state.store.child_result_notice(run).await.ok()??.heard_turn
+            }
+        }
+        LinkedParent::Client(parent) => {
+            let entry = client_entry_id(run, parent, turn);
+            let status = state
+                .store
+                .client_outbox_status(&entry, now_ms().ok()?)
+                .await
+                .ok()??;
+            (status.state == ClientOutboxStateV1::Delivered).then(|| turn.to_owned())
+        }
+    }
+}
+
 pub(super) async fn already_reported(
     state: &ServiceState,
     run: &OperationIdV1,
@@ -97,47 +138,26 @@ pub(super) async fn already_reported(
         .resting_turn_at_close(close)
         .await
         .map_err(unavailable)?;
-    let Some(turn) = resting.as_deref() else {
-        return Ok(false);
-    };
-    let heard = match parent {
-        LinkedParent::Here(parent) => {
-            let message = interaction_id(run, parent, turn);
-            if state
-                .store
-                .orchestration_message_read(&message)
-                .await
-                .map_err(unavailable)?
-            {
-                Some(turn.to_owned())
-            } else {
-                state
-                    .store
-                    .child_result_notice(run)
-                    .await
-                    .map_err(unavailable)?
-                    .and_then(|part| part.heard_turn)
-            }
-        }
-        LinkedParent::Client(parent) => {
-            let entry = client_entry_id(run, parent, turn);
-            let now = now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?;
-            state
-                .store
-                .client_outbox_status(&entry, now)
-                .await
-                .map_err(unavailable)?
-                .filter(|status| status.state == ClientOutboxStateV1::Delivered)
-                .map(|_| turn.to_owned())
-        }
-    };
-    Ok(quiet_stop(interface, resting.as_deref(), heard.as_deref()))
+    let quiet = quiet_stop(interface, resting.as_ref());
+    if quiet && let LinkedParent::Client(parent) = parent {
+        let now = now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?;
+        state
+            .store
+            .client_outbox_withdraw_child_result(parent, run, now)
+            .await
+            .map_err(unavailable)?;
+    }
+    Ok(quiet)
 }
 
 /// A terminal's turn count increases only within its own epoch. Chat row
 /// IDs are opaque, so a closed conversation proves only an exact match.
-fn quiet_stop(interface: AgentInterface, resting: Option<&str>, heard: Option<&str>) -> bool {
-    let (Some(resting), Some(heard)) = (resting, heard) else {
+fn quiet_stop(interface: AgentInterface, evidence: Option<&RestingTurn>) -> bool {
+    let Some(RestingTurn {
+        turn: resting,
+        heard_turn: Some(heard),
+    }) = evidence
+    else {
         return false;
     };
     if resting == heard {
@@ -158,16 +178,29 @@ mod tests {
 
     #[test]
     fn quiet_only_after_the_parent_heard_at_least_the_resting_turn_in_its_epoch() {
-        let quiet = |resting, heard| quiet_stop(AgentInterface::Terminal, resting, heard);
-        let turn = Some("turn_completed:epoch:9");
-        let later = Some("turn_completed:epoch:10");
-        assert!(quiet(turn, turn));
-        assert!(quiet(turn, later));
-        assert!(!quiet(later, turn));
+        let quiet = |turn: &str, heard: Option<&str>| {
+            quiet_stop(
+                AgentInterface::Terminal,
+                Some(&RestingTurn {
+                    turn: turn.into(),
+                    heard_turn: heard.map(str::to_owned),
+                }),
+            )
+        };
+        let turn = "turn_completed:epoch:9";
+        let later = "turn_completed:epoch:10";
+        assert!(quiet(turn, Some(turn)));
+        assert!(quiet(turn, Some(later)));
+        assert!(!quiet(later, Some(turn)));
         assert!(!quiet(turn, Some("turn_completed:other:10")));
-        assert!(!quiet(None, turn));
         assert!(!quiet(turn, None));
-        assert!(!quiet(None, None));
-        assert!(!quiet_stop(AgentInterface::Chat, turn, later));
+        assert!(!quiet_stop(AgentInterface::Terminal, None));
+        assert!(!quiet_stop(
+            AgentInterface::Chat,
+            Some(&RestingTurn {
+                turn: turn.into(),
+                heard_turn: Some(later.into())
+            })
+        ));
     }
 }

@@ -96,6 +96,39 @@ async fn stopping_a_resting_child_keeps_the_stop_without_waking_its_parent_again
 }
 
 #[tokio::test]
+async fn an_already_exited_chat_child_can_leave_its_completed_turn_unchanged() {
+    let (_root, mut state, _, _) = fixture(vec![LaunchOutcome::Succeed]).await;
+    let busy = BusyCoordinator::start(&state).await;
+    let agent = &busy.authority.binding.agent_id;
+    let chat = finish_chat_turn(&mut state, agent).await;
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    assert_eq!(busy.provider.steered().len(), 1);
+
+    let mut runtimes = structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
+    runtimes
+        .register(
+            chat.binding.provider_id,
+            Arc::new(CountingStructuredRuntime {
+                supports_new_sessions: false,
+                attach_count: Arc::new(AtomicUsize::new(0)),
+                attach_error: None,
+            }),
+        )
+        .unwrap();
+    state.structured_runtimes = Arc::new(runtimes);
+    stop(&state, agent).await;
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    let steers = busy.provider.steered();
+    assert_eq!(steers.len(), 2);
+    assert!(steers[1].contains("was stopped"));
+}
+
+#[tokio::test]
 async fn a_stop_before_the_first_poll_reaches_the_parent_once() {
     let (_root, mut state, _, _) = fixture(vec![LaunchOutcome::Succeed]).await;
     let busy = BusyCoordinator::start(&state).await;
@@ -126,7 +159,16 @@ async fn a_stop_before_the_first_poll_reaches_the_parent_once() {
 async fn after_restart_only_a_turn_delivered_to_the_other_computer_quiets_the_stop() {
     use super::super::client_outbox_tests::{COMPUTER, outbox_request, read_body_accepting};
     let read = || read_body_accepting(0, &["child_result"]);
-    for delivered in [false, true] {
+    #[derive(PartialEq)]
+    enum Delivery {
+        Queued,
+        BeforeStop,
+        AfterStop,
+        ReceiptExpired,
+        PromptClosed,
+    }
+    use Delivery::*;
+    for delivery in [Queued, BeforeStop, AfterStop, ReceiptExpired, PromptClosed] {
         let (root, mut state, _, _) = fixture(vec![LaunchOutcome::Succeed]).await;
         let (child, _repository) = spawn_child_linked_to(
             &state,
@@ -137,7 +179,7 @@ async fn after_restart_only_a_turn_delivered_to_the_other_computer_quiets_the_st
             .await
             .unwrap();
         let agent = &child.plan.agent_id;
-        finish_chat_turn(&mut state, agent).await;
+        let mut chat = finish_chat_turn(&mut state, agent).await;
         child_result_delivery::tick(&state, &mut ChildResultDeliveries::new(&state))
             .await
             .unwrap();
@@ -146,7 +188,10 @@ async fn after_restart_only_a_turn_delivered_to_the_other_computer_quiets_the_st
             .unwrap();
         let turn = &page["entries"][0];
         assert_eq!(turn["content"]["outcome"], "turn_completed");
-        if delivered {
+        if delivery == AfterStop {
+            stop(&state, agent).await;
+        }
+        if delivery != Queued {
             outbox_request(
                 &state,
                 "client_outbox.settle",
@@ -158,7 +203,43 @@ async fn after_restart_only_a_turn_delivered_to_the_other_computer_quiets_the_st
             .await
             .unwrap();
         }
-        stop(&state, agent).await;
+        if delivery == PromptClosed {
+            let mut poll = ChildResultDeliveries::new(&state);
+            chat.commit(
+                &state,
+                vec![chat.ask("later", AgentPendingRequestKindV1::Question)],
+            )
+            .await;
+            child_result_delivery::tick(&state, &mut poll)
+                .await
+                .unwrap();
+            let waiting = outbox_request(&state, "client_outbox.read", read())
+                .await
+                .unwrap();
+            assert_eq!(
+                waiting["entries"][0]["content"]["outcome"],
+                "input_required"
+            );
+            chat.commit(&state, vec![chat.answer("later")]).await;
+        }
+        if delivery != AfterStop {
+            stop(&state, agent).await;
+        }
+        if delivery == ReceiptExpired {
+            let later = now_ms().unwrap() + 2 * dure_app::CLIENT_OUTBOX_ENTRY_TTL_MS_V1;
+            assert!(
+                state
+                    .store
+                    .client_outbox_status(turn["entryId"].as_str().unwrap(), later)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            // Re-link before the first poll, so a spurious wake would be delivered.
+            outbox_request(&state, "client_outbox.read", read())
+                .await
+                .unwrap();
+        }
         state.store.close().await;
         let (restarted, _) =
             reopen_fixture_service_state(&state, &root.path().join("domain.sqlite")).await;
@@ -169,7 +250,7 @@ async fn after_restart_only_a_turn_delivered_to_the_other_computer_quiets_the_st
             .await
             .unwrap();
         let entries = after["entries"].as_array().unwrap();
-        if delivered {
+        if matches!(delivery, BeforeStop | ReceiptExpired | PromptClosed) {
             assert!(entries.is_empty());
         } else {
             assert_eq!(entries.len(), 1);
@@ -192,7 +273,7 @@ async fn stop_terminal(
     state: &mut ServiceState,
     authority: &AgentCheckpointBindingAuthorityV1,
     boundary: Boundary,
-) -> Option<String> {
+) -> Option<dure_app_sqlite::RestingTurn> {
     let agent = &authority.binding.agent_id;
     let intent = agent_runtime_close_apply::prepare_close_intent(
         state,

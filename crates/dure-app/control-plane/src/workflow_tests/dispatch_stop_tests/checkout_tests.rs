@@ -276,7 +276,10 @@ impl structured_provider_runtime::StructuredProviderRuntime for CheckoutObservin
     fn stop_current<'a>(
         &'a self,
         binding: &'a AgentInteractionBindingV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, ()> {
+    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<
+        'a,
+        hmux_client::ManagedStopOutcome,
+    > {
         assert_eq!(
             apply_git_checkout_use(&self.newcomer).unwrap_err().code,
             "checkout_use_phase_conflict",

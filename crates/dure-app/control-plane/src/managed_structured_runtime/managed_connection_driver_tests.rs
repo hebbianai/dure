@@ -307,7 +307,10 @@ async fn stop_after_advance_response_loss_claims_and_stops_the_exact_successor_w
         &ManagedStopBrokerResponse::Completed(Box::new(stop_receipt.clone())),
     );
 
-    assert!(manager.stop_binding(&binding, false).await.unwrap());
+    assert_eq!(
+        manager.stop_binding(&binding, false).await.unwrap(),
+        hmux_client::ManagedStopOutcome::Stopped
+    );
 
     assert_eq!(
         fs::read_to_string(runtime.with_extension("calls")).unwrap(),

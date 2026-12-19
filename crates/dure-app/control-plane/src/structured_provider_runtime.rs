@@ -321,10 +321,12 @@ pub(crate) trait StructuredProviderRuntime: Send + Sync {
         transition: &'a AgentRuntimeTransitionRecordV1,
     ) -> StructuredProviderRuntimeFuture<'a, AgentRuntimeReplacementAuthorityV1>;
 
+    /// Retire this exact binding. Only a confirmed stop can attest to the
+    /// conversation's state at close. An absent runtime has already exited.
     fn stop_current<'a>(
         &'a self,
         binding: &'a AgentInteractionBindingV1,
-    ) -> StructuredProviderRuntimeFuture<'a, ()>;
+    ) -> StructuredProviderRuntimeFuture<'a, hmux_client::ManagedStopOutcome>;
 }
 
 /// Bindings read per page, and in all, for Sessions no live Chat runtime
@@ -699,7 +701,7 @@ impl StructuredProviderRuntime for ClaudeStructuredRuntimeManager<SqliteDomainSt
     fn stop_current<'a>(
         &'a self,
         binding: &'a AgentInteractionBindingV1,
-    ) -> StructuredProviderRuntimeFuture<'a, ()> {
+    ) -> StructuredProviderRuntimeFuture<'a, hmux_client::ManagedStopOutcome> {
         Box::pin(async move {
             ClaudeStructuredRuntimeManager::stop_terminal(self, binding)
                 .await
@@ -801,8 +803,8 @@ mod tests {
         fn stop_current<'a>(
             &'a self,
             _binding: &'a AgentInteractionBindingV1,
-        ) -> StructuredProviderRuntimeFuture<'a, ()> {
-            Box::pin(async { Ok(()) })
+        ) -> StructuredProviderRuntimeFuture<'a, hmux_client::ManagedStopOutcome> {
+            Box::pin(async { Ok(hmux_client::ManagedStopOutcome::Stopped) })
         }
     }
 

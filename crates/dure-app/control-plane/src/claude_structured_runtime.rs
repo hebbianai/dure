@@ -871,11 +871,12 @@ where
         cwd: &Path,
         runtime_directory: &Path,
         journal: &mut ClaudeRuntimeLaunchJournalV1,
-    ) -> Result<(), ClaudeStructuredRuntimeErrorV1> {
+    ) -> Result<ManagedStopOutcome, ClaudeStructuredRuntimeErrorV1> {
+        let mut outcome = ManagedStopOutcome::AlreadyExited;
         match journal.state() {
             ClaudeRuntimeLaunchStateV1::StopCleanupPending => {
                 if let Some(descriptor) = journal.descriptor().cloned() {
-                    stop_exact_or_confirm_absent(
+                    outcome = stop_exact_or_confirm_absent(
                         &self.configuration,
                         cwd,
                         &descriptor,
@@ -901,7 +902,8 @@ where
             journal.consume_provider_predecessor();
         }
         journal.stopped();
-        write_journal(runtime_directory, journal)
+        write_journal(runtime_directory, journal)?;
+        Ok(outcome)
     }
 
     async fn begin_prepared_stop_cleanup(
@@ -2433,25 +2435,22 @@ where
             None,
         )
         .await
+        .map(|outcome| outcome.is_some())
     }
 
     pub(crate) async fn stop_terminal(
         &self,
         binding: &AgentInteractionBindingV1,
-    ) -> Result<(), ClaudeStructuredRuntimeErrorV1> {
-        let stopped = self
-            .stop_runtime(
-                &binding.interaction_session_id,
-                &binding.runtime.runtime_generation,
-                Some(binding),
-                false,
-                None,
-            )
-            .await?;
-        if !stopped {
-            return Err(ClaudeStructuredRuntimeErrorV1::StopFailed);
-        }
-        Ok(())
+    ) -> Result<ManagedStopOutcome, ClaudeStructuredRuntimeErrorV1> {
+        self.stop_runtime(
+            &binding.interaction_session_id,
+            &binding.runtime.runtime_generation,
+            Some(binding),
+            false,
+            None,
+        )
+        .await?
+        .ok_or(ClaudeStructuredRuntimeErrorV1::StopFailed)
     }
 
     async fn stop_runtime(
@@ -2461,7 +2460,7 @@ where
         expected_binding: Option<&AgentInteractionBindingV1>,
         require_idle: bool,
         allowed_target: Option<ClaudeDch1QueryIdentity>,
-    ) -> Result<bool, ClaudeStructuredRuntimeErrorV1> {
+    ) -> Result<Option<ManagedStopOutcome>, ClaudeStructuredRuntimeErrorV1> {
         if !safe_token(runtime_generation) {
             return Err(ClaudeStructuredRuntimeErrorV1::RequestInvalid);
         }
@@ -2469,7 +2468,7 @@ where
             .runtime_context_for_stop(interaction_session_id)
             .await?
         else {
-            return Ok(false);
+            return Ok(None);
         };
         if context.binding.runtime.runtime_generation != runtime_generation
             || expected_binding
@@ -2503,7 +2502,7 @@ where
             }
             drop(active);
             self.remove_idle_slot(interaction_session_id, &slot).await;
-            return Ok(false);
+            return Ok(None);
         };
         if matches!(
             prepared.journal.state(),
@@ -2521,16 +2520,17 @@ where
         }
         self.begin_prepared_stop_cleanup(&context.workspace_id, &mut prepared)
             .await?;
-        self.complete_stop_cleanup(
-            &context.cwd,
-            &prepared.files.runtime_directory,
-            &mut prepared.journal,
-        )
-        .await?;
+        let outcome = self
+            .complete_stop_cleanup(
+                &context.cwd,
+                &prepared.files.runtime_directory,
+                &mut prepared.journal,
+            )
+            .await?;
         active.take();
         drop(active);
         self.remove_idle_slot(interaction_session_id, &slot).await;
-        Ok(true)
+        Ok(Some(outcome))
     }
 
     async fn remove_idle_slot(
@@ -3233,7 +3233,7 @@ async fn stop_exact(
     _recorded_cwd: &Path,
     descriptor: &SessionDescriptor,
     idempotency_prefix: &str,
-) -> Result<(), ClaudeStructuredRuntimeErrorV1> {
+) -> Result<ManagedStopOutcome, ClaudeStructuredRuntimeErrorV1> {
     let idempotency_key = format!("{idempotency_prefix}-{}", exact_stop_identity(descriptor));
     let channel_epoch = descriptor
         .channel_epoch
@@ -3277,16 +3277,10 @@ async fn stop_exact(
             Err(_) => return Err(ClaudeStructuredRuntimeErrorV1::StopFailed),
         }
     };
-    if !matches!(
-        receipt.outcome(),
-        ManagedStopOutcome::Stopped | ManagedStopOutcome::AlreadyExited
-    ) {
-        return Err(ClaudeStructuredRuntimeErrorV1::StopFailed);
-    }
     let deadline = Instant::now() + EXACT_STOP_RECONCILE_TIMEOUT;
     loop {
         if relay_generation_is_absent(descriptor)? {
-            return Ok(());
+            return Ok(receipt.outcome());
         }
         if Instant::now() >= deadline {
             return Err(ClaudeStructuredRuntimeErrorV1::StopFailed);
@@ -3300,10 +3294,10 @@ async fn stop_exact_or_confirm_absent(
     cwd: &Path,
     descriptor: &SessionDescriptor,
     idempotency_prefix: &str,
-) -> Result<(), ClaudeStructuredRuntimeErrorV1> {
+) -> Result<ManagedStopOutcome, ClaudeStructuredRuntimeErrorV1> {
     match stop_exact(configuration, cwd, descriptor, idempotency_prefix).await {
-        Ok(()) => Ok(()),
-        Err(_) if relay_generation_is_absent(descriptor)? => Ok(()),
+        Ok(outcome) => Ok(outcome),
+        Err(_) if relay_generation_is_absent(descriptor)? => Ok(ManagedStopOutcome::AlreadyExited),
         Err(error) => Err(error),
     }
 }

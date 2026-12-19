@@ -350,7 +350,7 @@ pub(crate) async fn stop_current(
     source: &AgentRuntimeSelectionV1,
     authority: &AgentCheckpointBindingAuthorityV1,
     operation_id: &OperationIdV1,
-) -> Result<Option<String>, SourceStopFailure> {
+) -> Result<Option<dure_app_sqlite::RestingTurn>, SourceStopFailure> {
     let current_authority = state
         .store
         .agent_checkpoint_binding_authority(&source.agent_id)
@@ -487,15 +487,6 @@ async fn stop_managed_request(
             }
         }
     };
-    if !matches!(
-        receipt.outcome(),
-        ManagedStopOutcome::Stopped | ManagedStopOutcome::AlreadyExited
-    ) {
-        return Err(ExactStopFailure::Failed(stop_failed_detail(&format!(
-            "Hmux reported {:?} instead of a stop",
-            receipt.outcome()
-        ))));
-    }
     Ok(receipt.outcome())
 }
 

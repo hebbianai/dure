@@ -1387,44 +1387,27 @@ fn continue_reserved_managed_stop(
     let target_lifetime = found.manifest.common().lifetime.clone();
     let target_generation = found.manifest.generation();
     let catalog = LocalSessionCatalog::new(discovery_root);
-    let (requested_outcome, stop_error) = match &found.manifest {
+    let (outcome, stop_error) = match &found.manifest {
         DiscoveryManifest::Ready(ready) => {
             let session = LocalSession::from_manifest(found.manifest.clone())
                 .map_err(managed_stop_outcome_unknown)?;
-            let stop_error = match session.managed_attach_authorization_proof() {
-                Ok(proof) => match request.expected_conversation() {
-                    Some(expected_conversation) => session
-                        .stop_managed_fenced_with_proof(
-                            &catalog,
-                            proof,
-                            Duration::from_secs(5),
-                            expected_conversation,
-                            request.expected_quiescence(),
-                        )
-                        .err(),
-                    None => match request.expected_quiescence() {
-                        Some(expected) => session
-                            .stop_managed_quiescent_with_proof(
-                                &catalog,
-                                proof,
-                                Duration::from_secs(5),
-                                expected,
-                            )
-                            .err(),
-                        None => session
-                            .stop_managed_with_proof(&catalog, proof, Duration::from_secs(5))
-                            .err(),
-                    },
-                },
-                Err(error) => Some(error),
+            let stop = session
+                .managed_attach_authorization_proof()
+                .and_then(|proof| {
+                    session.stop_managed_request_with_proof(
+                        &catalog,
+                        proof,
+                        Duration::from_secs(5),
+                        request,
+                    )
+                });
+            let (outcome, stop_error) = match stop {
+                Ok(outcome) => (outcome, None),
+                Err(error) => (ManagedStopOutcome::AlreadyExited, Some(error)),
             };
-            if let Some(error) = stop_error
-                .as_ref()
-                .filter(|_| {
-                    request.expected_quiescence().is_some()
-                        || request.expected_conversation().is_some()
-                })
-            {
+            if let Some(error) = stop_error.as_ref().filter(|_| {
+                request.expected_quiescence().is_some() || request.expected_conversation().is_some()
+            }) {
                 if error.is_definitive_managed_stop_refusal() {
                     return Err(refuse_managed_stop_intent(&mut intent, request, error));
                 }
@@ -1439,7 +1422,7 @@ fn continue_reserved_managed_stop(
                     return Err(managed_stop_outcome_unknown(error));
                 }
             }
-            (ManagedStopOutcome::Stopped, stop_error)
+            (outcome, stop_error)
         }
         DiscoveryManifest::Exited(_) => (ManagedStopOutcome::AlreadyExited, None),
         DiscoveryManifest::Starting(_) => {
@@ -1476,7 +1459,7 @@ fn continue_reserved_managed_stop(
                 .map_err(managed_stop_outcome_unknown)?;
         }
     }
-    if requested_outcome == ManagedStopOutcome::Stopped {
+    if matches!(found.manifest, DiscoveryManifest::Ready(_)) {
         inject_managed_stop_fault("after_provider_stop");
     }
     let descriptor = catalog.find(&SessionSelector::new(
@@ -1519,14 +1502,6 @@ fn continue_reserved_managed_stop(
             "managed provider process-session cleanup is incomplete",
         ));
     }
-    let outcome = if stop_error.is_some() {
-        // The provider may cross Ready -> Exited between discovery and the
-        // stop frame. Exact generation equality above makes that race an
-        // idempotent already-exited success, never a different lifetime.
-        ManagedStopOutcome::AlreadyExited
-    } else {
-        requested_outcome
-    };
     let receipt = ManagedStopReceipt::from_request(request, outcome, exit_reason)
         .map_err(managed_stop_outcome_unknown)?;
     intent
