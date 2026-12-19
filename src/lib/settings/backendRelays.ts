@@ -77,9 +77,15 @@ export function messagesOnFor(
 	};
 }
 
-/** The relays from and to `profileId`'s backend: from it first, then to it,
- * each by the other backend's profile. None where this computer's backend
- * passes no relays. */
+/** `profileId` and every other profile of its backend. */
+const profilesOf = (profileId: string, consents: ClientLinkConsentsV1) => [
+	profileId,
+	...messagesOnFor(profileId, consents).others,
+];
+
+/** The relays from and to `profileId`'s backend, whichever of its profiles
+ * they were given for: from it first, then to it, each by the other backend's
+ * profile. None where this computer's backend passes no relays. */
 export function relayLinesOf(
 	profileId: string,
 	consents: ClientLinkConsentsV1,
@@ -100,17 +106,18 @@ export function relayLinesOf(
 		};
 	};
 	const relays = consents.relays ?? [];
+	const own = profilesOf(profileId, consents);
 	const byOther =
 		(other: (relay: ClientLinkRelayViewV1) => string) =>
 		(left: ClientLinkRelayViewV1, right: ClientLinkRelayViewV1) =>
 			other(left).localeCompare(other(right));
 	return [
 		...relays
-			.filter((relay) => relay.from === profileId)
+			.filter((relay) => own.includes(relay.from))
 			.sort(byOther((relay) => relay.to))
 			.map((relay) => line(relay, "from")),
 		...relays
-			.filter((relay) => relay.to === profileId)
+			.filter((relay) => own.includes(relay.to))
 			.sort(byOther((relay) => relay.from))
 			.map((relay) => line(relay, "to")),
 	];
@@ -126,16 +133,20 @@ export function relayTargetsOf(
 	backends: readonly RelayBackend[],
 ): readonly BackendRelayTarget[] {
 	const relays = consents.relays;
-	if (!relays || !messagesOn(consents, profileId)) return [];
+	if (!relays || messagesOnFor(profileId, consents).through.length === 0)
+		return [];
+	const own = profilesOf(profileId, consents);
 	return backends
-		.filter(
-			(backend) =>
-				backend.profileId !== profileId &&
+		.filter((backend) => {
+			const there = profilesOf(backend.profileId, consents);
+			return (
+				!own.includes(backend.profileId) &&
 				messagesOn(consents, backend.profileId) &&
 				!relays.some(
-					(relay) => relay.from === profileId && relay.to === backend.profileId,
-				),
-		)
+					(relay) => own.includes(relay.from) && there.includes(relay.to),
+				)
+			);
+		})
 		.flatMap((backend) =>
 			backend.remote
 				? [{ profileId: backend.profileId, host: backend.remote.host }]
