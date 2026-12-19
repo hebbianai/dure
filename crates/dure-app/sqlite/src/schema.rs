@@ -2166,6 +2166,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     CREATE_PROVIDER_LAUNCH_DEFAULTS_PUT_RECEIPTS,
     CREATE_PROVIDER_CREDENTIAL_PROFILES,
     CREATE_PROVIDER_CREDENTIAL_PROFILE_ALIASES,
+    crate::provider_account_names::CREATE_NAMES,
     crate::workflow_graph::execution_schema::RUNS,
     CREATE_WORKFLOW_TASKS,
     crate::workflow_graph::execution_schema::DISPATCHES,
@@ -3719,6 +3720,21 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     84,
                     &[crate::agent_mutes::CREATE_MUTES],
                     "migrate_v83_to_v84",
+                )
+                .await?;
+            }
+            84 => {
+                // What people call each registered login, which the app, the
+                // CLI and the phone read here (#2659). An older host cannot
+                // read the store.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    84,
+                    85,
+                    &[crate::provider_account_names::CREATE_NAMES],
+                    "migrate_v84_to_v85",
                 )
                 .await?;
             }

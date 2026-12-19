@@ -42,6 +42,7 @@ import { useRecentUsage } from "@/components/usage/useRecentUsage";
 import { accountsWithoutAgentRuns } from "@/lib/agents/accountAgentRuns";
 import { appAccountReadings } from "@/lib/agents/agentAccountChoices";
 import { preflightAccountProfileCreation } from "@/lib/agents/accountProfilePreflight";
+import { accountNameRefusal, accountNameTaken, renameAccount } from "@/lib/agents/accountRename";
 import { useAvailableProviders } from "@/lib/agents/agentInstalls";
 import { useBackendLoginRegistries } from "@/lib/agents/backendLoginRegistry";
 import type { CredentialProfileRecovery } from "@/lib/agents/credentialSwitchRecovery";
@@ -435,7 +436,6 @@ export function AccountsPage({
 		accounts,
 		activeAccounts,
 		addAccount,
-		renameAccount,
 		removeAccount,
 		setActiveAccount,
 	} = useAccountsPageState();
@@ -548,10 +548,22 @@ export function AccountsPage({
 		onSignIn: () => signIn(provider, name, account),
 	});
 
+	// This computer's backend keeps the name (#2659); a refusal says why.
 	const commitRename = () => {
+		const account = accounts.find((entry) => entry.id === renaming);
 		const name = renameDraft.trim();
-		if (renaming && name) renameAccount(renaming, name);
 		setRenaming(null);
+		if (!account || !name) return;
+		const { provider } = account;
+		void renameAccount(account.id, name).then((outcome) =>
+			setError((current) =>
+				outcome !== "renamed"
+					? { provider, message: accountNameRefusal(provider, name, outcome) }
+					: current?.provider === provider
+						? null
+						: current,
+			),
+		);
 	};
 
 	const add = async (provider: Provider) => {
@@ -559,6 +571,11 @@ export function AccountsPage({
 		// create_account_dir는 같은 이름에 같은 디렉터리를 되돌려 준다 — 왕복 중에
 		// 한 번 더 누르면 같은 자격 증명을 가리키는 계정이 둘 생긴다.
 		if (!name || submitting) return;
+		// Two accounts of one provider never share a name (#2659).
+		if (accountNameTaken(provider, name)) {
+			setError({ provider, message: accountNameRefusal(provider, name, "taken") });
+			return;
+		}
 		setSubmitting(true);
 		setError(null);
 		try {
