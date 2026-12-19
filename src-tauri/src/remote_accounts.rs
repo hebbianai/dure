@@ -1329,7 +1329,8 @@ mod tests {
                 "settings.json",
                 "{\n  \"theme\": \"dark\"\n}\n".into(),
                 "{\n  \"theme\": \"light\"\n}\n".into(),
-                "{\n  \"theme\": \"dark\",\n  \"enabledPlugins\": {\n    \"a@b\": true\n  }\n}".into(),
+                "{\n  \"theme\": \"dark\",\n  \"enabledPlugins\": {\n    \"a@b\": true\n  }\n}"
+                    .into(),
             ),
             (
                 "claude",
@@ -1349,7 +1350,10 @@ mod tests {
             std::fs::write(&canonical, &next).unwrap();
             launched(&home, provider);
             assert_eq!(std::fs::read_to_string(&path).unwrap(), next);
-            assert!(kept(&home, provider, name).is_empty(), "{name}: nothing of a person's");
+            assert!(
+                kept(&home, provider, name).is_empty(),
+                "{name}: nothing of a person's"
+            );
 
             std::fs::write(&path, &own).unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
@@ -1437,9 +1441,8 @@ mod tests {
         let skill = |path: &str, on: bool| {
             format!("[[skills.config]]\npath = \"{path}\"\nenabled = {on}\n")
         };
-        let hook = |matcher: &str, commands: &[&str]| {
-            json!({"matcher": matcher, "hooks": commands})
-        };
+        let hook =
+            |matcher: &str, commands: &[&str]| json!({"matcher": matcher, "hooks": commands});
         let hooks = |entries: [serde_json::Value; 2]| {
             serde_json::to_string_pretty(&json!({"hooks": {"PreToolUse": entries}})).unwrap()
         };
@@ -1508,12 +1511,23 @@ mod tests {
         assert_eq!(copies_of("claude", "settings.json", home_has, own), 1);
         let own = "{\"env\":{\"A\":\"1\",\"B\":\"\\\"}, \\\\\"}}";
         assert_eq!(copies_of("claude", "settings.json", home_has, own), 1);
-        assert_eq!(copies_of("claude", "CLAUDE.md", "One.\nTwo.\n", "One.\n"), 1);
+        assert_eq!(
+            copies_of("claude", "CLAUDE.md", "One.\nTwo.\n", "One.\n"),
+            1
+        );
 
         // Another layout is no other setting.
         let own = "{\"env\":{\"A\":\"1\"}}";
         assert_eq!(copies_of("claude", "settings.json", home_has, own), 0);
-        assert_eq!(copies_of("codex", "config.toml", "a = 1\nb = 2\n", "a = 1\r\n\r\n  b = 2"), 0);
+        assert_eq!(
+            copies_of(
+                "codex",
+                "config.toml",
+                "a = 1\nb = 2\n",
+                "a = 1\r\n\r\n  b = 2"
+            ),
+            0
+        );
     }
 
     /// Whatever cannot be written, an account starts only when its files say
@@ -1530,7 +1544,12 @@ mod tests {
                 ("looser", limited, open.to_string(), false),
                 ("without the limit", limited, String::new(), false),
                 ("a server", limited, format!("{limited}{SERVER}"), false),
-                ("trust the home refuses", refused, trusted.to_string(), false),
+                (
+                    "trust the home refuses",
+                    refused,
+                    trusted.to_string(),
+                    false,
+                ),
             ] {
                 let (temp, home) = fixture("codex");
                 let folder = home.join(".dure/accounts/codex-work");
@@ -1540,15 +1559,33 @@ mod tests {
                 std::fs::write(&path, &own).unwrap();
                 let commands = temp.path().join("commands");
                 std::fs::create_dir(&commands).unwrap();
-                put_command(&commands, command, "echo 'No space left on device' >&2; exit 1");
+                put_command(
+                    &commands,
+                    command,
+                    "echo 'No space left on device' >&2; exit 1",
+                );
                 let output = launch(&home, "codex", Some(&commands));
                 let errors = String::from_utf8_lossy(&output.stderr);
-                assert_eq!(output.status.success(), starts, "{command} {what}: {errors}");
+                assert_eq!(
+                    output.status.success(),
+                    starts,
+                    "{command} {what}: {errors}"
+                );
                 if !starts {
-                    assert!(errors.contains("remote_credential_overlay_io: "), "{errors}");
-                    assert!(errors.contains("differs from the provider's own"), "{errors}");
+                    assert!(
+                        errors.contains("remote_credential_overlay_io: "),
+                        "{errors}"
+                    );
+                    assert!(
+                        errors.contains("differs from the provider's own"),
+                        "{errors}"
+                    );
                 }
-                assert_eq!(std::fs::read_to_string(&path).unwrap(), own, "{command} {what}");
+                assert_eq!(
+                    std::fs::read_to_string(&path).unwrap(),
+                    own,
+                    "{command} {what}"
+                );
                 let left: Vec<_> = std::fs::read_dir(&folder)
                     .unwrap()
                     .map(|entry| entry.unwrap().file_name().into_string().unwrap())
@@ -1591,7 +1628,15 @@ mod tests {
             let own = format!("model = \"a\"\n{SERVER}");
             std::fs::write(&path, &own).unwrap();
             std::fs::write(&canonical, "model = \"b\"\n").unwrap();
-            let output = run(&home, "prepare", "codex", directory, false, "", Some(fail_after));
+            let output = run(
+                &home,
+                "prepare",
+                "codex",
+                directory,
+                false,
+                "",
+                Some(fail_after),
+            );
             if output.status.success() {
                 assert!(fail_after > 3, "the record and both files are published");
                 break;
@@ -1600,7 +1645,11 @@ mod tests {
             launched(&home, "codex");
             let copies = kept(&home, "codex", "config.toml");
             assert_eq!(copies.len(), 1, "{fail_after}");
-            assert_eq!(std::fs::read_to_string(&copies[0]).unwrap(), own, "{fail_after}");
+            assert_eq!(
+                std::fs::read_to_string(&copies[0]).unwrap(),
+                own,
+                "{fail_after}"
+            );
         }
     }
 
@@ -1639,11 +1688,17 @@ mod tests {
         );
         put_command(&commands, "comm", &script);
         let output = launch(&home, "codex", Some(&commands));
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         assert!(!saved.exists());
         let copies = kept(&home, "codex", "config.toml");
         assert_eq!(copies.len(), 1);
-        assert!(std::fs::read_to_string(&copies[0]).unwrap().ends_with(SERVER));
+        assert!(std::fs::read_to_string(&copies[0])
+            .unwrap()
+            .ends_with(SERVER));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "model = \"a\"\n");
     }
 
@@ -1661,8 +1716,14 @@ mod tests {
         launched(&home, "codex");
         let copies = kept(&home, "codex", "config.toml");
         assert_eq!(copies.len(), 5);
-        assert!(copies[4].ends_with("config.toml.kept-2100-01-01T000000Z"), "{copies:?}");
-        assert_eq!(std::fs::read_to_string(&copies[4]).unwrap(), "model = \"newest\"\n");
+        assert!(
+            copies[4].ends_with("config.toml.kept-2100-01-01T000000Z"),
+            "{copies:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&copies[4]).unwrap(),
+            "model = \"newest\"\n"
+        );
     }
 
     /// Then Dure can't know what the home had, so it keeps more, not less.
@@ -1681,7 +1742,10 @@ mod tests {
         let command = overlay_command("prepare", "claude", directory, false, "", None).unwrap();
         let launch = || {
             let mut shell = Command::new("/bin/sh");
-            shell.args(["-c", &command]).env("HOME", &home).env("PATH", &commands);
+            shell
+                .args(["-c", &command])
+                .env("HOME", &home)
+                .env("PATH", &commands);
             let output = shell.output().unwrap();
             let errors = String::from_utf8_lossy(&output.stderr);
             assert!(output.status.success() && errors.is_empty(), "{errors}");
