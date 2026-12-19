@@ -242,12 +242,10 @@ export function useStructuredTerminalLinkActivation(
 				case "file": {
 					const desktop = desktopIdRef.current;
 					if (!desktop) return;
-					openFileViewer(
-						desktop,
-						destination.reveal
-							? { ...destination.target, reveal: destination.reveal }
-							: destination.target,
-					);
+					openFileViewer(desktop, {
+						...destination.target,
+						reveal: destination.reveal,
+					});
 					return;
 				}
 			}

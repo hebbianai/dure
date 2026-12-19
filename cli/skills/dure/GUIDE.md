@@ -1162,6 +1162,20 @@ successful loading. The path rules match `pane open file`: local to the
 connected app host, no URLs, `--host` or `--backend`. An older app without
 `file_window.present_v1` is refused before mutation.
 
+Both forms need a Dure app on your own computer. An agent on a server usually
+has none, and the command answers `client_unavailable`. Link the file in your
+answer instead, with its absolute path as the text as well:
+
+```md
+[/srv/out/report.csv](/srv/out/report.csv)
+```
+
+In a Space, the person clicks the link in Chat, or the path in a terminal with
+Cmd (Ctrl on Windows and Linux), and the file opens in the app's file viewer,
+read from your computer. The text keeps the path readable where a link can't
+open, such as on the phone. Add `:12` or `#L12` to open a line, and put a path
+with spaces in angle brackets: `[/srv/a b.csv](</srv/a b.csv>)`.
+
 Mobile simulator workflows use the same pane UI and native device owner:
 
 ```sh

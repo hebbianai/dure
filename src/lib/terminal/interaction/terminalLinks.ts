@@ -8,7 +8,12 @@ import type {
 	TerminalTables,
 } from "@/contracts/terminalStateProtocol";
 import { isMachineLocalUrl } from "@/lib/browser/browserAddress";
-import type { FileTarget } from "@/lib/files/fileTarget";
+import {
+	type FileLocationContext,
+	isRootedPath,
+	type LocatedFile,
+	locatedFile,
+} from "@/lib/files/fileLocation";
 import type { TerminalCellSpan } from "@/lib/terminal/geometry/terminalCellSpan";
 import type { DesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 
@@ -49,23 +54,7 @@ export type TerminalLinkDestination =
 			readonly hostId: string;
 	  }
 	| { readonly kind: "external_path"; readonly path: string }
-	| {
-			readonly kind: "file";
-			readonly target: FileTarget;
-			readonly reveal?: { readonly line: number; readonly column?: number };
-	  };
-
-export interface TerminalLinkContext {
-	/** The backend the pane's session runs on. */
-	readonly backend:
-		| { readonly source: "local" }
-		| { readonly source: "ssh"; readonly hostId: string };
-	/** The session's working folder, against which relative paths resolve. */
-	readonly workingDirectory?: string;
-	/** The local home folder, for `~/` in a local pane. An SSH Host's shell
-	 * expands a leading `~/` itself, so remote paths keep it. */
-	readonly homeDirectory?: string;
-}
+	| ({ readonly kind: "file" } & LocatedFile);
 
 const URL_PATTERN = /https?:\/\/[^\s"'`<>]+/gi;
 /** Characters that end a path token: whitespace, quotes, angle brackets,
@@ -78,11 +67,11 @@ const CLOSERS: Readonly<Record<string, string>> = {
 	"}": "{",
 };
 const LEADING_OPENERS = "([{";
+const MARKDOWN_LINK_SEAM = "](";
 /** `path:line[:col]` or the `path(line[,col])` form TypeScript prints. The
  * suffix must end the token or precede another `:` (grep's `path:12:text`). */
 const LOCATION_SUFFIX =
 	/^(.+?)(?::(\d+)(?::(\d+))?|\((\d+)(?:,\s?(\d+))?\))(?=$|:)/;
-const WINDOWS_ROOT = /^(?:[A-Za-z]:[\\/]|\\\\)/;
 const FILE_EXTENSION = /\.[A-Za-z0-9_-]*[A-Za-z][A-Za-z0-9_-]*$/;
 const EMAIL = /^[^/\\@]+@[^/\\@]+\.[A-Za-z]+$/;
 const SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//;
@@ -182,34 +171,11 @@ export function isTerminalLinkGesture(
 	return event.button === 0 && isTerminalLinkModifier(event, platform);
 }
 
-/** The absolute path a link names on the pane's backend, or null when a
- * relative path has no working folder to resolve against. */
-export function resolveTerminalLinkPath(
-	path: string,
-	context: Pick<
-		TerminalLinkContext,
-		"backend" | "workingDirectory" | "homeDirectory"
-	>,
-): string | null {
-	if (path.startsWith("~/")) {
-		if (context.backend.source === "ssh") return path;
-		return context.homeDirectory
-			? joinPath(context.homeDirectory, path.slice(2))
-			: null;
-	}
-	if (path.startsWith("/") || WINDOWS_ROOT.test(path)) {
-		return normalizePath(path);
-	}
-	return context.workingDirectory
-		? joinPath(context.workingDirectory, path)
-		: null;
-}
-
 /** Routes one activated link. Shift sends it to the operating system where
  * the operating system can open it: URLs and local files. */
 export function terminalLinkDestination(
 	link: TerminalTextLink,
-	context: TerminalLinkContext,
+	context: FileLocationContext,
 	options: { readonly external: boolean },
 ): TerminalLinkDestination | null {
 	if (link.kind === "url") {
@@ -225,25 +191,11 @@ export function terminalLinkDestination(
 				}
 			: { kind: "external_url", url: link.url };
 	}
-	const path = resolveTerminalLinkPath(link.path, context);
-	if (!path) return null;
-	if (options.external && context.backend.source === "local") {
-		return { kind: "external_path", path };
-	}
-	const target: FileTarget =
-		context.backend.source === "ssh"
-			? { path, source: "ssh", hostId: context.backend.hostId }
-			: { path, source: "local" };
-	return link.line === undefined
-		? { kind: "file", target }
-		: {
-				kind: "file",
-				target,
-				reveal:
-					link.column === undefined
-						? { line: link.line }
-						: { line: link.line, column: link.column },
-			};
+	const file = locatedFile(link, context);
+	if (!file) return null;
+	return options.external && context.backend.source === "local"
+		? { kind: "external_path", path: file.target.path }
+		: { kind: "file", ...file };
 }
 
 /** One painted grapheme of a logical line: where its text starts in the line
@@ -287,6 +239,15 @@ function pathLinkAt(text: string, index: number): TerminalTextLink | null {
 		tokenEnd += 1;
 	}
 	let token = text.slice(tokenStart, tokenEnd);
+	// `[text](path)` printed as it was written names two paths.
+	const seam = token.indexOf(MARKDOWN_LINK_SEAM);
+	if (seam >= 0 && index < tokenStart + seam) {
+		token = token.slice(0, seam);
+	} else if (seam >= 0) {
+		const destination = seam + MARKDOWN_LINK_SEAM.length;
+		token = token.slice(destination);
+		tokenStart += destination;
+	}
 	while (token && LEADING_OPENERS.includes(token[0] ?? "")) {
 		token = token.slice(1);
 		tokenStart += 1;
@@ -324,11 +285,10 @@ function looksLikePath(path: string, hasLine: boolean): boolean {
 	if (hasLine) return segments.length > 1;
 	return (
 		segments.length > 1 &&
-		(path.startsWith("/") ||
+		(isRootedPath(path) ||
 			path.startsWith("./") ||
 			path.startsWith("../") ||
-			path.startsWith("~/") ||
-			WINDOWS_ROOT.test(path))
+			path.startsWith("~/"))
 	);
 }
 
@@ -368,28 +328,4 @@ function isHttpUrl(value: string): boolean {
 	} catch {
 		return false;
 	}
-}
-
-function joinPath(base: string, relative: string): string {
-	const separator = WINDOWS_ROOT.test(base) ? "\\" : "/";
-	return normalizePath(`${base}${separator}${relative}`);
-}
-
-/** Resolves `.` and `..` so one file keeps one document identity. */
-function normalizePath(path: string): string {
-	const windows = WINDOWS_ROOT.test(path);
-	const separator = windows ? "\\" : "/";
-	const parts = path.split(windows ? /[\\/]+/ : /\/+/);
-	const root = windows
-		? path.startsWith("\\\\")
-			? "\\\\"
-			: `${parts.shift() ?? ""}\\`
-		: "/";
-	const resolved: string[] = [];
-	for (const part of parts) {
-		if (!part || part === ".") continue;
-		if (part === "..") resolved.pop();
-		else resolved.push(part);
-	}
-	return root + resolved.join(separator);
 }

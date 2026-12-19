@@ -6,6 +6,7 @@ import { AgentConversationHistoryControl } from "@/components/agents/AgentConver
 import { AgentCredentialSwitcher } from "@/components/agents/AgentCredentialSwitcher";
 import { AgentProjectMove } from "@/components/agents/AgentProjectMove";
 import { AgentRuntimeProfileSwitch } from "@/components/agents/AgentRuntimeProfileSwitch";
+import { ChatFileLinks } from "@/components/agents/chat/ChatFileLinks";
 import type { ChatTurnFailureRecovery } from "@/components/agents/chat/ChatTurnFailureActions";
 import type { ChatRuntimeRepairView } from "@/components/agents/chat/ChatRuntimeRepairNotice";
 import { StructuredAgentChatSurface } from "@/components/agents/chat/StructuredAgentChatSurface";
@@ -89,7 +90,9 @@ export function StructuredAgentView(props: {
 }) {
 	return (
 		<AgentToolbarSurfaceProvider value={props.runtime.surface}>
-			<StructuredAgentViewContent {...props} />
+			<ChatFileLinks agent={props.agent}>
+				<StructuredAgentViewContent {...props} />
+			</ChatFileLinks>
 		</AgentToolbarSurfaceProvider>
 	);
 }

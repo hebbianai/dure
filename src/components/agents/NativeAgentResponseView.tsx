@@ -1,4 +1,5 @@
 import { type ReactNode, useEffect, useRef } from "react";
+import { ChatFileLinks } from "@/components/agents/chat/ChatFileLinks";
 import { ChatMarkdown } from "@/components/agents/chat/ChatMarkdown";
 import { NativeAgentChatView } from "@/components/agents/NativeAgentChatView";
 import { useNativeAgentResponseState } from "@/components/agents/useAgentDisplayState";
@@ -133,19 +134,21 @@ export function NativeAgentResponseView({
 					{children}
 				</div>
 				{conversation && (
-					<NativeAgentChatView
-						agent={agent}
-						record={conversation}
-						state={state}
-						chat={chat}
-						shown={shown}
-						paneId={paneId}
-						onContinueInTerminal={() => {
-							void setView("terminal").catch((error) =>
-								console.warn("[native-view] could not show the terminal", error),
-							);
-						}}
-					/>
+					<ChatFileLinks agent={agent}>
+						<NativeAgentChatView
+							agent={agent}
+							record={conversation}
+							state={state}
+							chat={chat}
+							shown={shown}
+							paneId={paneId}
+							onContinueInTerminal={() => {
+								void setView("terminal").catch((error) =>
+									console.warn("[native-view] could not show the terminal", error),
+								);
+							}}
+						/>
+					</ChatFileLinks>
 				)}
 				{responseCovered && (
 					<section
@@ -166,7 +169,9 @@ export function NativeAgentResponseView({
 									{t("common.loading")}
 								</p>
 							) : (
-								<ChatMarkdown markdown={response ?? ""} />
+								<ChatFileLinks agent={agent}>
+									<ChatMarkdown markdown={response ?? ""} />
+								</ChatFileLinks>
 							)}
 						</div>
 						<Button

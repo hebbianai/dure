@@ -1,4 +1,5 @@
 import { type CSSProperties, useLayoutEffect, useRef, useState } from "react";
+import { useChatFileLinks } from "@/components/agents/chat/ChatFileLinks";
 import { SafeMarkdown } from "@/components/common/SafeMarkdown";
 import { useWorkspaceRuntimeActive } from "@/components/workspace/WorkspaceRuntimeContext";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
@@ -27,6 +28,7 @@ export function ChatMarkdown({
 	streaming?: boolean;
 }) {
 	const active = useWorkspaceRuntimeActive();
+	const fileLinks = useChatFileLinks();
 	const [presentation, setPresentation] = useState(() => ({
 		active,
 		markdown: active ? markdown : null,
@@ -74,6 +76,7 @@ export function ChatMarkdown({
 			className="prose-flush"
 			style={chatMarkdownStyle}
 			onOpenExternal={openChatExternal}
+			fileLinks={fileLinks}
 		/>
 	);
 }
