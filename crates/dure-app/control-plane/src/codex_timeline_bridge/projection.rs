@@ -159,9 +159,12 @@ pub(super) struct CodexTimelineProjection {
     /// large for it.
     edits: BTreeMap<(String, String), Vec<EditedFile>>,
     pub(super) turn_by_client_message: BTreeMap<String, AgentTurnIdV1>,
-    /// The timeline's turns by the provider turn their lifecycle rows name,
-    /// first named first: whose turn a provider history means when it doesn't
-    /// say (#2583).
+    /// The timeline's turns by the provider turn their lifecycle rows name:
+    /// whose turn a provider history means when it doesn't say (#2583). The
+    /// first turn named wins, and a Dure turn wins over one under Codex's own
+    /// ids, such as the extra row an earlier version wrote for the same
+    /// provider turn at a reattach. That extra row was closed with the turn
+    /// when the runtime that cut it was replaced.
     turn_by_provider_turn: BTreeMap<String, (AgentClientMessageIdV1, AgentTurnIdV1)>,
     turn_lifecycle: BTreeMap<String, AgentTimelineLifecycleStateV1>,
     /// The provider turn that the newest turn lifecycle row names: the turn
@@ -356,9 +359,13 @@ impl CodexTimelineProjection {
             if let (Some(provider_turn), Some(client_message_id)) =
                 (&row.item.provider_message_id, &row.item.client_message_id)
             {
-                self.turn_by_provider_turn
+                let named = self
+                    .turn_by_provider_turn
                     .entry(provider_turn.as_str().into())
                     .or_insert_with(|| (client_message_id.clone(), turn_id.clone()));
+                if is_codex_turn(&named.1) && !is_codex_turn(turn_id) {
+                    *named = (client_message_id.clone(), turn_id.clone());
+                }
             }
             // A turn's lifecycle row names its provider turn, not a message.
             self.observe_turn_lifecycle(
@@ -533,6 +540,11 @@ pub(super) fn turn_client_message_id(
         &digest(&json!(provider_turn_id))[..24]
     ))
     .map_err(|_| AgentProviderCommandErrorV1::new("event_invalid", "invalid client message id"))
+}
+
+/// Whether a turn has Codex's own ids ([`codex_turn_id`]), not Dure's.
+fn is_codex_turn(turn_id: &AgentTurnIdV1) -> bool {
+    turn_id.as_str().starts_with("codex-turn-")
 }
 
 pub(super) fn codex_turn_id(

@@ -2194,6 +2194,57 @@ mod tests {
         assert!(resumed.adopt_conversation_title("A different title"));
     }
 
+    /// A timeline can hold two rows for one provider turn: the Chat's own,
+    /// and the extra row under Codex's ids that a reattach of an earlier
+    /// version wrote (#2583). A running turn Codex reports without a clientId
+    /// resolves to the Chat's turn in either order, and one no row names
+    /// keeps Codex's own ids, as before.
+    #[test]
+    fn a_turn_without_a_client_id_resolves_to_the_chat_turn_its_rows_name() {
+        let row = |sequence, turn: &str, client: &str, provider: &str| AgentTimelineRowV1 {
+            cursor: AgentTimelineCursorV1 {
+                epoch: AgentTimelineEpochV1::new("epoch-1").unwrap(),
+                sequence,
+            },
+            item: AgentTimelineItemDraftV1 {
+                item_id: dure_app::AgentTimelineItemIdV1::new(format!("started-{sequence}")).unwrap(),
+                turn_id: Some(AgentTurnIdV1::new(turn).unwrap()),
+                client_message_id: Some(AgentClientMessageIdV1::new(client).unwrap()),
+                provider_message_id: Some(AgentProviderMessageIdV1::new(provider).unwrap()),
+                body: AgentTimelineItemBodyV1::Lifecycle {
+                    state: AgentTimelineLifecycleStateV1::TurnStarted,
+                    detail: None,
+                },
+                created_at_ms: 1,
+            },
+        };
+        let chat = row(5, "chat-turn-1", "chat-message-1", "provider-turn-1");
+        let extra = row(
+            6,
+            "codex-turn-0123456789abcdef01234567",
+            "codex-message-01",
+            "provider-turn-1",
+        );
+        let running = json!({ "id": "provider-turn-1", "status": "inProgress",
+            "items": [{ "type": "userMessage", "id": "user-1", "content": [{ "text": "Prompt 1" }] }] });
+        for order in [[&chat, &extra], [&extra, &chat]] {
+            let mut projection = CodexTimelineProjection::default();
+            for row in order {
+                projection.absorb_row(row);
+            }
+            let (client, turn) = projection.history_turn_identity(&running).unwrap();
+            assert_eq!(
+                (client.as_str(), turn.as_str()),
+                ("chat-message-1", "chat-turn-1")
+            );
+        }
+        let unnamed = json!({ "id": "provider-turn-2", "status": "inProgress", "items": [] });
+        let (_, turn) = CodexTimelineProjection::default()
+            .history_turn_identity(&unnamed)
+            .unwrap();
+        assert!(turn.as_str().starts_with("codex-turn-"));
+    }
+
     #[test]
     fn demultiplexes_root_and_child_thread_notifications() {
         let active = ActiveTurn {
