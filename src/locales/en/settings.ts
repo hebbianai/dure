@@ -314,7 +314,7 @@ export const settingsEnglishTranslations = {
 	"settings.mobile.devices.revoking": "Removing…",
 	"settings.mobile.devices.revokeFailed": "Couldn’t remove this device from some servers.",
 	"settings.mobile.devices.recordKept": "The device stays registered so you can fix access and try again.",
-	"settings.mobile.devices.forget": "Forget the record",
+	"settings.mobile.devices.forget": "Remove anyway…",
 	"settings.mobile.devices.forgetTitle": "Remove this device even though a server may still let it in?",
 	"settings.mobile.devices.forgetDescription": "This removes the device from this computer. A server that couldn’t be reached may still let it in, and Dure won’t try to remove it there again.",
 	"settings.mobile.devices.forgetConfirm": "Remove anyway",

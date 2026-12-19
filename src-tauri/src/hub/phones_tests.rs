@@ -753,12 +753,18 @@ fn build_box(holds: bool, held_as: Option<&str>) -> AskedServer {
 
 /// What is left of `phone-1` at `there`, asked as `server`.
 async fn left_at(there: &ScriptedBackend, server: AskedServer) -> Vec<PairingRevokeFailure> {
+    left_within(Some(there), server, SERVERS_LEFT_WITHIN).await
+}
+
+/// The same at a server that never answers where `there` is none.
+async fn left_within(
+    there: Option<&ScriptedBackend>,
+    server: AskedServer,
+    within: Duration,
+) -> Vec<PairingRevokeFailure> {
     let here = ScriptedBackend::default();
-    let hubs = WithHost {
-        here: &here,
-        there: Some(there),
-    };
-    leave_servers(&hubs, Some(&this_computer()), "phone-1", &[server]).await
+    let hubs = WithHost { here: &here, there };
+    leave_servers(&hubs, Some(&this_computer()), "phone-1", &[server], within).await
 }
 
 fn removed_at(there: &ScriptedBackend) -> Vec<Value> {
@@ -810,7 +816,11 @@ async fn a_server_that_can_t_be_asked_counts_where_it_holds_the_phone() {
         let away = ScriptedBackend::default().then("phone_hub.status", Err(failed));
         let left = left_at(&away, build_box(holds, None)).await;
         assert_eq!(left.len(), named, "{left:?}");
+        // So does one that is reached and never answers.
+        let left = left_within(None, build_box(holds, None), Duration::from_millis(1)).await;
+        assert_eq!(left.len(), named, "{left:?}");
     }
+    assert_eq!(SERVERS_LEFT_WITHIN, Duration::from_secs(20));
 }
 
 /// A copied home lets its phones in once it is turned on, so the phone goes from
@@ -874,7 +884,8 @@ async fn servers_are_asked_together() {
         there: None,
     };
     let servers = [build_box(true, None)];
-    assert_eq!(leave_servers(&hubs, None, "phone-1", &servers).await, []);
+    let left = leave_servers(&hubs, None, "phone-1", &servers, SERVERS_LEFT_WITHIN).await;
+    assert_eq!(left, []);
 }
 
 /// A server that may still let the phone in keeps it listed here, named beside

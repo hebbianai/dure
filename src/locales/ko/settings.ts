@@ -311,7 +311,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.devices.revoking": "해제하는 중…",
 	"settings.mobile.devices.revokeFailed": "일부 서버에서 이 기기의 등록을 해제하지 못했습니다.",
 	"settings.mobile.devices.recordKept": "접근 문제를 고친 뒤 다시 시도할 수 있도록 기기 기록을 유지했습니다.",
-	"settings.mobile.devices.forget": "기록만 지우기",
+	"settings.mobile.devices.forget": "그래도 등록 해제…",
 	"settings.mobile.devices.forgetTitle": "서버가 이 기기를 계속 받아들일 수 있는데도 등록을 해제할까요?",
 	"settings.mobile.devices.forgetDescription": "이 컴퓨터에서 이 기기의 등록을 해제합니다. 연결하지 못한 서버는 이 기기를 계속 받아들일 수 있고, Dure는 그 서버에서 다시 해제를 시도하지 않습니다.",
 	"settings.mobile.devices.forgetConfirm": "그래도 등록 해제",

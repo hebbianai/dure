@@ -311,7 +311,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.devices.revoking": "Quitando…",
 	"settings.mobile.devices.revokeFailed": "No se pudo quitar este dispositivo de algunos servidores.",
 	"settings.mobile.devices.recordKept": "El dispositivo sigue registrado para que puedas corregir el acceso e intentarlo de nuevo.",
-	"settings.mobile.devices.forget": "Olvidar el registro",
+	"settings.mobile.devices.forget": "Quitar de todos modos…",
 	"settings.mobile.devices.forgetTitle": "¿Quitar este dispositivo aunque algún servidor aún pueda aceptarlo?",
 	"settings.mobile.devices.forgetDescription": "El dispositivo se quitará de este ordenador. Un servidor al que no se pudo acceder puede seguir aceptándolo, y Dure no volverá a intentar quitarlo de allí.",
 	"settings.mobile.devices.forgetConfirm": "Quitar de todos modos",

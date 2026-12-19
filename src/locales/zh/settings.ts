@@ -311,7 +311,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.devices.revoking": "正在解除…",
 	"settings.mobile.devices.revokeFailed": "无法在部分服务器上解除此设备的登记。",
 	"settings.mobile.devices.recordKept": "设备仍保留登记，以便你修复访问问题后重试。",
-	"settings.mobile.devices.forget": "仅删除记录",
+	"settings.mobile.devices.forget": "仍然解除登记…",
 	"settings.mobile.devices.forgetTitle": "仍有服务器可能接受此设备，还是要解除登记吗？",
 	"settings.mobile.devices.forgetDescription": "这会在这台电脑上解除此设备的登记。无法连接的服务器可能仍会接受它，Dure 不会再尝试在那里解除。",
 	"settings.mobile.devices.forgetConfirm": "仍然解除登记",

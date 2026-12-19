@@ -286,7 +286,7 @@ describe("설정 → 모바일", () => {
 		expect(await screen.findByText(/build box/)).toBeTruthy();
 		expect(hubDeviceRevoke).toHaveBeenCalledWith("phone-1", false, []);
 		expect(screen.getByText(/Operation not permitted/)).toBeTruthy();
-		fireEvent.click(screen.getByRole("button", { name: "기록만 지우기" }));
+		fireEvent.click(screen.getByRole("button", { name: t("settings.mobile.devices.forget") }));
 		expect(
 			await screen.findByText(t("settings.mobile.devices.forgetTitle")),
 		).toBeTruthy();

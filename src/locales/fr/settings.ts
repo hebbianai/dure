@@ -311,7 +311,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.devices.revoking": "Retrait…",
 	"settings.mobile.devices.revokeFailed": "Impossible de retirer cet appareil de certains serveurs.",
 	"settings.mobile.devices.recordKept": "L’appareil reste enregistré pour vous permettre de corriger l’accès et de réessayer.",
-	"settings.mobile.devices.forget": "Oublier l’enregistrement",
+	"settings.mobile.devices.forget": "Retirer quand même…",
 	"settings.mobile.devices.forgetTitle": "Retirer cet appareil alors qu’un serveur peut encore l’accepter ?",
 	"settings.mobile.devices.forgetDescription": "L’appareil sera retiré de cet ordinateur. Un serveur injoignable peut encore l’accepter, et Dure n’essaiera plus de l’en retirer.",
 	"settings.mobile.devices.forgetConfirm": "Retirer quand même",

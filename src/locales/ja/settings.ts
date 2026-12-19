@@ -311,7 +311,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.devices.revoking": "解除中…",
 	"settings.mobile.devices.revokeFailed": "一部のサーバーでこの端末の登録を解除できませんでした。",
 	"settings.mobile.devices.recordKept": "接続を直して再試行できるよう、端末の登録は残しています。",
-	"settings.mobile.devices.forget": "記録だけ削除",
+	"settings.mobile.devices.forget": "それでも登録解除…",
 	"settings.mobile.devices.forgetTitle": "サーバーがこの端末を引き続き受け入れる可能性がありますが、それでも登録を解除しますか？",
 	"settings.mobile.devices.forgetDescription": "このコンピューターで端末の登録を解除します。接続できなかったサーバーはこの端末を引き続き受け入れる可能性があり、Dure がそのサーバーで解除を再び試みることはありません。",
 	"settings.mobile.devices.forgetConfirm": "それでも登録解除",

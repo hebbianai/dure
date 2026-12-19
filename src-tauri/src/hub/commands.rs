@@ -462,7 +462,8 @@ pub async fn hub_device_revoke(
     } else {
         let computer = super::host_commands::own_certificate(&app).await?;
         let hubs = phones::AppHubs(&app);
-        phones::leave_servers(&hubs, computer.as_deref(), &device_id, &servers).await
+        let within = phones::SERVERS_LEFT_WITHIN;
+        phones::leave_servers(&hubs, computer.as_deref(), &device_id, &servers, within).await
     };
     host::task(&app)?
         .inside(move |route| async move {

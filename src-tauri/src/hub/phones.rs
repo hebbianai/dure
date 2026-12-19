@@ -39,6 +39,10 @@ const RELAY_STATUS_POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// How long a Host has to say whether a phone has an alert from it. Past it
 /// this computer sends its own: a duplicate is better than a missed approval.
 const HOST_TOLD_WITHIN: Duration = Duration::from_secs(2);
+/// How long a removal waits for the servers it asks, all at once. One that is off
+/// fails sooner and says why. A request to a server's backend may take minutes,
+/// so one that is reached and hangs would hold the removal up that long.
+pub(super) const SERVERS_LEFT_WITHIN: Duration = Duration::from_secs(20);
 
 pub(super) const NO_ADDRESS: &str =
     "Could not find a network address the phone can use to reach this computer";
@@ -346,13 +350,14 @@ pub struct AskedServer {
 /// in. A server removes only what it has on record as this phone of this
 /// computer: the phone's own word never costs another one its pairing.
 ///
-/// They are asked together and need no route: one that is off holds up the
-/// person who waits for it, and no other phone.
+/// They are asked together, each has `within` to answer, and they need no route:
+/// one that is off holds up the person who waits for it, and no other phone.
 pub(super) async fn leave_servers(
     hubs: &impl Hubs,
     computer: Option<&str>,
     device_id: &str,
     servers: &[AskedServer],
+    within: Duration,
 ) -> Vec<PairingRevokeFailure> {
     // A computer without one never drew a server's code.
     let Some(computer) = computer else {
@@ -365,8 +370,11 @@ pub(super) async fn leave_servers(
     let phone = &phone;
     let asks = servers.iter().map(|server| async move {
         let host = hubs.host(&server.profile_id);
-        let answer = host.forget(phone, server.held_as.as_deref()).await;
-        let failure = answer.err()?.to_string();
+        let asked = host.forget(phone, server.held_as.as_deref());
+        let failure = match tokio::time::timeout(within, asked).await {
+            Ok(answer) => answer.err()?.to_string(),
+            Err(_) => format!("No answer within {} seconds", within.as_secs()),
+        };
         if !server.holds {
             eprintln!("[hub] Could not ask a server about a removed phone: {failure}");
             return None;
