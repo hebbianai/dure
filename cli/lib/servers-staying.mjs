@@ -3,6 +3,8 @@ import { onThisComputer } from "./recovery-accounts.mjs";
 const LIST_OPERATION = "provider_credential_profile.servers.list";
 const CAPABILITY = "provider_credential_profile.servers.v1";
 const SHOWN = 20;
+/** The switch waits no longer than this for a line it can do without. */
+const DEADLINE_MS = 2500;
 
 /** The names of the MCP servers a person added in the account a switch leaves
  * and the next one lacks (#2557). `to` is absent for the default account. Only
@@ -18,7 +20,7 @@ export async function serversStaying({ providerId, from, to, backend, requestBac
     const { result } = await requestBackend(profile, {
       operation: LIST_OPERATION, requiredCapabilities: [CAPABILITY],
       body: { schemaVersion: 1, providerId, fromCredentialId: from, ...(to ? { toCredentialId: to } : {}) },
-    }, backend.transportOptions);
+    }, { ...backend.transportOptions, deadlineMs: DEADLINE_MS });
     const names = result?.servers?.map((server) => server?.name);
     return names?.length && names.every((name) => typeof name === "string") ? names : undefined;
   } catch {

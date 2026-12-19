@@ -6,7 +6,7 @@ const ROOT = new URL("..", import.meta.url);
 /** The calls about an account's own servers (#2557). A copied server takes its
  * token along, so only the app on the computer whose accounts these are sends
  * them: no phone, no linked backend, no relay, and no CLI command. */
-const CALL = /provider_credential_profile\.servers\.(copy|list|v1)/g;
+const CALL = /credential_profile\.servers\b\.?([\w{}$]*)/g;
 
 describe("who sends the calls about an account's servers", () => {
   it("is the CLI, for the names alone, until the app has its screen", () => {
@@ -24,7 +24,7 @@ describe("who sends the calls about an account's servers", () => {
       "cli/lib/control-plane-build-identity.json": "v1",
       "cli/lib/servers-staying.mjs": "list v1",
       [`${backend}provider_credential_profile_servers.rs`]: "copy list",
-      [`${backend}workflow_tests/account_server_tests.rs`]: "v1",
+      [`${backend}workflow_tests/account_server_tests.rs`]: "v1 {call}",
     });
   });
 });

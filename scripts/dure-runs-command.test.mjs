@@ -698,8 +698,10 @@ describe("Run account switching", () => {
         : { kind: "provider_default" };
       const answer = f.requestBackend.getMockImplementation();
       const asked = [];
-      f.requestBackend.mockImplementation(async (profile, request) => {
+      f.requestBackend.mockImplementation(async (profile, request, options) => {
         if (!request.operation.includes(".servers.")) return answer(profile, request);
+        // A backend that doesn't answer must not hold the switch up.
+        expect(options.deadlineMs).toBeLessThanOrEqual(2500);
         asked.push(request);
         if (servers === "fails") throw new Error("unreachable");
         return { result: { schemaVersion: 1, servers: servers.map((name) => ({ name })) } };

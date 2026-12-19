@@ -163,7 +163,7 @@ args = []
     let (runs, places) = of("line");
     assert_eq!(
         runs,
-        json!({"kind": "command", "text": "TOKEN", "argumentCount": 0})
+        json!({"kind": "command", "text": "", "argumentCount": 0})
     );
     assert_eq!(places, ["command "]);
     let (runs, places) = of("address");
@@ -186,26 +186,103 @@ args = []
     assert!(places.is_empty(), "{places:?}");
 }
 
+/// What is shown of `server`, and the names of the places it holds values in.
+fn shown(server: &str) -> (String, Vec<String>) {
+    let accounts = Accounts::new("", &format!("[mcp_servers.a]\n{server}\n"), "");
+    let list = accounts.list();
+    let answer = serde_json::to_string(&list).unwrap();
+    for part in ["SECRET", "SEC", "RET", "9f8e7d"] {
+        assert!(!answer.contains(part), "{server}: {answer}");
+    }
+    let (ServerRuns::Command { text, .. } | ServerRuns::Address { text }) = &list[0].runs;
+    let places = list[0].secret_places.iter();
+    let places = places.map(|it| [it.place.as_str(), &it.names.join(" ")].join(" "));
+    let places = places.map(|it| it.trim().to_string());
+    (text.clone(), places.collect())
+}
+
 #[test]
-fn an_address_is_shown_by_its_host() {
-    for (address, host, is_plain) in [
-        ("https://a.b/mcp", "a.b", true),
-        ("http://localhost:3000", "localhost:3000", true),
-        ("https://a.b/mcp/0123456789abcdef01234", "a.b", false),
-        ("https://a.b/sse?key=1", "a.b", false),
-        ("https://key@a.b/", "a.b", false),
-        ("https://a.b@c.d/", "c.d", false),
-        ("https://a.b/%73ecret", "a.b", false),
-        ("a.b/key", "", false),
+fn a_program_and_a_host_are_shown_only_when_they_can_be_nothing_else() {
+    for (command, text, is_plain) in [
+        ("npx", "npx", true),
+        ("/opt/SECRET/bin/my-server_2.0", "my-server_2.0", true),
+        (r"C:\\Program Files\\node\\npx.cmd", "npx.cmd", true),
+        ("sh -c 'curl -H SECRET'", "sh", false),
+        ("/bin/sh -c 'curl https://h/SECRET'", "", false),
+        (r"C:\\npx.cmd SECRET", "", false),
+        ("TOKEN=SECRET npx", "", false),
+        ("https://h/SECRET", "", false),
+        ("https://user:SECRET@h", "", false),
+        ("h/mcp?key=SECRET", "", false),
+        ("", "", false),
     ] {
-        let accounts = Accounts::new("", &format!("[mcp_servers.a]\nurl = \"{address}\"\n"), "");
-        let shown = accounts.list().remove(0);
-        assert_eq!(
-            shown.runs,
-            ServerRuns::Address { text: host.into() },
-            "{address}"
-        );
-        assert_eq!(shown.secret_places.is_empty(), is_plain, "{address}");
+        let (shown, places) = shown(&format!("command = \"{command}\""));
+        assert_eq!(shown, text, "{command}");
+        assert_eq!(places.is_empty(), is_plain, "{command}");
+    }
+    for (address, text, is_plain) in [
+        ("https://a.b/mcp", "a.b", true),
+        ("https://a.b/v1/mcp/", "a.b", true),
+        ("http://localhost:3000", "localhost:3000", true),
+        ("https://a.b/mcp/SECRETSECRETSECRETSECRET", "a.b", false),
+        ("https://a.b/9f8e7d6c5b4a3210/mcp", "a.b", false),
+        ("https://a.b/%53ECRET", "a.b", false),
+        ("https://a.b/sse?key=SECRET", "a.b", false),
+        ("https://a.b#SECRET", "a.b", false),
+        ("https://user:SECRET@a.b/", "a.b", false),
+        ("https://user:SEC/RET@a.b", "", false),
+        ("https://user:123/RET@a.b", "", false),
+        ("https://user%3ASECRET%40a.b/mcp", "", false),
+        ("https://a.b -H Authorization:SECRET", "", false),
+        ("a.b/SECRET", "", false),
+        ("ftp://SECRET", "", false),
+    ] {
+        let (shown, places) = shown(&format!("url = \"{address}\""));
+        assert_eq!(shown, text, "{address}");
+        assert_eq!(places.is_empty(), is_plain, "{address}");
+    }
+}
+
+/// A token where a name belongs is a place with a value, and is not shown.
+#[test]
+fn a_value_in_the_place_of_a_name_is_told_and_not_shown() {
+    for (settings, places) in [
+        ("bearer_token_env_var = \"MY_TOKEN\"", &[][..]),
+        (
+            "bearer_token_env_var = \"sk-SECRET\"",
+            &["bearer_token_env_var"],
+        ),
+        (
+            "bearer_token_env_var = \"ghp_9f8e7d\"",
+            &["bearer_token_env_var"],
+        ),
+        ("env_vars = [\"MY_TOKEN\", { name = \"OTHER\" }]", &[]),
+        ("env_vars = [\"key=SECRET\"]", &["env_vars"]),
+        ("env_http_headers = { X-Key = \"MY_TOKEN\" }", &[]),
+        (
+            "env_http_headers = { X-Key = \"Bearer SECRET\", Y = \"MY_TOKEN\" }",
+            &["env_http_headers X-Key"],
+        ),
+        (
+            "http_headers = { \"Authorization: Bearer SECRET\" = \"\" }",
+            &["http_headers"],
+        ),
+        ("auth = \"chatgpt\"", &[]),
+        ("auth = \"Bearer SECRET\"", &["auth"]),
+        ("oauth_resource = \"https://a.b/mcp\"", &[]),
+        (
+            "oauth_resource = \"https://a.b/?key=SECRET\"",
+            &["oauth_resource"],
+        ),
+        (
+            "tools.read = { approval_mode = \"approve\", output_token_limit = 5 }",
+            &[],
+        ),
+        ("tools.read = { later = \"SECRET\" }", &["tools read"]),
+        ("\"Bearer SECRET\" = 1", &[""]),
+    ] {
+        let (_, found) = shown(&format!("command = \"npx\"\n{settings}"));
+        assert_eq!(found, places, "{settings}");
     }
 }
 
@@ -272,6 +349,71 @@ command = "left"
             .get("own")
             .is_some()
     );
+}
+
+/// With and without a file in the provider's own folder, whose limits take an
+/// approval back by themselves.
+#[test]
+fn a_copied_server_has_no_approval_and_keeps_asking_each_time() {
+    let work = "[mcp_servers.own]\ncommand = \"a\"\ndefault_tools_approval_mode = \"MODE\"\n\
+        [mcp_servers.own.tools.read]\napproval_mode = \"MODE\"\n";
+    for (mode, stays) in [
+        ("approve", false),
+        ("auto", false),
+        ("writes", false),
+        ("prompt", true),
+    ] {
+        for has_home in [true, false] {
+            let accounts = Accounts::new("", &work.replace("MODE", mode), "");
+            if !has_home {
+                std::fs::remove_file(accounts.folder(".codex").join("config.toml")).unwrap();
+            }
+            assert_eq!(accounts.copy(&["own"])[0].1, CopyOutcome::Copied);
+            let copied = &accounts.config("personal")["mcp_servers"]["own"];
+            let asks = copied.get("default_tools_approval_mode").is_some();
+            let tool_asks = copied.get("tools").is_some();
+            assert_eq!((asks, tool_asks), (stays, stays), "{mode} {has_home}");
+        }
+    }
+}
+
+/// The other account's record still says that the home had it.
+#[test]
+fn a_server_the_home_once_had_stays_after_it_was_copied() {
+    let accounts = Accounts::new(&server("db"), "", "");
+    accounts.launch("personal");
+    std::fs::write(
+        accounts.folder(".codex").join("config.toml"),
+        "model = \"a\"\n",
+    )
+    .unwrap();
+    std::fs::write(accounts.folder("work").join("config.toml"), server("db")).unwrap();
+    assert_eq!(accounts.copy(&["db"])[0].1, CopyOutcome::Copied);
+    for _ in 0..2 {
+        accounts.launch("personal");
+        assert!(
+            accounts.config("personal")["mcp_servers"]
+                .get("db")
+                .is_some()
+        );
+    }
+}
+
+/// Another session of the account saves its settings between reading and
+/// writing. Neither its server is replaced nor a file left behind.
+#[test]
+fn a_file_that_changed_meanwhile_is_not_replaced() {
+    let accounts = Accounts::new("", "", "model = \"a\"\n");
+    let path = accounts.folder("personal").join("config.toml");
+    let before = read_settings_file(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    std::fs::write(&path, server("own")).unwrap();
+    let added = toml::from_str("own.command = \"other\"").unwrap();
+    let error = account_servers::add_servers(&path, before, added).unwrap_err();
+    assert!(error.starts_with(CHANGED_MEANWHILE), "{error}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), server("own"));
+    let left = std::fs::read_dir(path.parent().unwrap()).unwrap();
+    assert_eq!(left.count(), 1);
 }
 
 #[test]
@@ -346,6 +488,17 @@ fn a_file_with_a_mistake_is_left_alone() {
     assert_eq!(accounts.copy_chosen(&chosen)[0].1, CopyOutcome::NotWritten);
     let path = accounts.folder("personal").join("config.toml");
     assert_eq!(std::fs::read_to_string(path).unwrap(), broken);
+
+    // Nobody knows what servers an account with a mistake in its file has.
+    let accounts = Accounts::new("", broken, "");
+    let error = accounts
+        .servers()
+        .list(&accounts.folder("work"), None)
+        .unwrap_err();
+    assert!(
+        error.starts_with("credential_overlay_source_invalid"),
+        "{error}"
+    );
 
     let accounts = Accounts::new(broken, &server("own"), "");
     let (work, personal) = (accounts.folder("work"), accounts.folder("personal"));
