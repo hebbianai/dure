@@ -143,6 +143,18 @@ describe("files an agent links in Chat", () => {
 		expect(screen.getByText("report")).toBeTruthy();
 	});
 
+	it("links a file on a network share only for an agent that works on it", () => {
+		const report = "[report](</%5Cserver/share/report.csv>)";
+		const view = render(
+			transcript(agentIn("here", "C:\\repo"), report, "space-1"),
+		);
+		expect(screen.queryByRole("button")).toBeNull();
+		view.rerender(
+			transcript(agentIn("here", "\\\\server\\share\\repo"), report, "space-1"),
+		);
+		expect(screen.getByRole("button", { name: "report" })).toBeTruthy();
+	});
+
 	it("opens no file another agent's words link: it may be on another computer", () => {
 		render(
 			<WorkspaceRuntimeProvider

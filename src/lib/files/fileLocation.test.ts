@@ -141,43 +141,100 @@ describe("files a Markdown link names", () => {
 		"example.com:8080",
 		"example.com/docs/a.html",
 		"www.example.com",
-		// Not on the computer the agent runs on.
-		"//server/share/a.csv",
-		"\\\\server\\share\\a.csv",
-		"/\\server/share/a.csv",
 		"file://server/share/a.csv",
-		"file:////server/share/a.csv",
 		"/data/a%00.csv",
 		"/data/a%0A.csv",
 	])("names no file in %j", (href) => {
 		expect(fileLocationFromHref(href)).toBeNull();
 	});
+});
 
-	it("leaves the computer the agent runs on in no spelling", () => {
-		const share = "\\server\\share\\a.csv";
-		const hrefs = [
-			`/./${share}`,
-			`/a/../${share}`,
-			`../../../${share}`,
-			`~/${share}`,
-			`file:///./${share}`,
-			`./${share}`,
-			share,
-			"/a/..//server/share/a.csv",
-		].flatMap((href) => [href, encodeURI(href), href.replace(/[.]/g, "%2E")]);
-		const opened = hrefs.flatMap((href) =>
-			["/", "/repo", "C:\\repo", "~/repo"].flatMap((workingDirectory) => {
-				const location = fileLocationFromHref(href);
-				const file =
-					location &&
-					locatedFile(location, {
-						backend: { source: "local" },
-						homeDirectory: "/",
-						workingDirectory,
-					});
-				return file ? [file.target.path] : [];
-			}),
-		);
-		expect(opened.filter((path) => /^[\\/]{2}/.test(path))).toEqual([]);
+describe("files on a network share", () => {
+	const open = (path: string, workingDirectory?: string) =>
+		locatedFile(
+			{ path },
+			{ backend: { source: "local" }, homeDirectory: "/", workingDirectory },
+		)?.target.path;
+	const openHref = (href: string, workingDirectory?: string) => {
+		const location = fileLocationFromHref(href);
+		return location ? open(location.path, workingDirectory) : undefined;
+	};
+
+	it.each([
+		"\\\\server\\share\\a.csv",
+		"//server/share/a.csv",
+		"/\\server/share/a.csv",
+		"\\\\?\\UNC\\server\\share\\a.csv",
+		"\\\\.\\UNC\\server\\share\\a.csv",
+		"/??/UNC/server/share/a.csv",
+	])("opens %s from a folder on that share alone", (written) => {
+		for (const folder of [
+			undefined,
+			"/",
+			"/repo",
+			"C:\\repo",
+			"\\\\?\\C:\\repo",
+			"\\\\server\\other\\repo",
+			"\\\\other\\share\\repo",
+			"\\\\?\\UNC\\server\\other\\repo",
+		]) {
+			expect(open(written, folder)).toBeUndefined();
+			expect(openHref(encodeURI(written), folder)).toBeUndefined();
+			expect(openHref(encodeURIComponent(written), folder)).toBeUndefined();
+			expect(openHref(`file://${written}`, folder)).toBeUndefined();
+		}
+	});
+
+	it("asks for the share once `.` and `..` are resolved", () => {
+		for (const written of [
+			"/./\\server\\share\\a.csv",
+			"/a/../\\server\\share\\a.csv",
+			"../../../\\server\\share\\a.csv",
+			"%2E%2E/%2E%2E/%5Cserver/share/a.csv",
+		]) {
+			expect(openHref(written, "/repo")).toBeUndefined();
+		}
+	});
+
+	it("opens a file on the share the working folder is on", () => {
+		for (const folder of [
+			"\\\\server\\share\\repo",
+			"\\\\?\\UNC\\Server\\share\\repo",
+			// Git's spelling.
+			"//server/share/repo",
+		]) {
+			for (const written of [
+				"\\\\server\\share\\a.csv",
+				"//server/share/a.csv",
+			]) {
+				expect(open(written, folder)).toBe("\\\\server\\share\\a.csv");
+			}
+			expect(open("../a.csv", folder)).toMatch(/server\\share\\a\.csv$/i);
+		}
+	});
+
+	it("takes no other name for the same server", () => {
+		// The Kelvin sign's lower case is `k`.
+		expect(
+			open("\\\\\u212Aiosk\\share\\a.csv", "\\\\kiosk\\share\\repo"),
+		).toBeUndefined();
+		expect(open("\\\\?\\UNC\\?\\C:\\a.csv", "\\\\?\\C:\\repo")).toBeUndefined();
+		expect(
+			open("\\\\?\\GLOBALROOT\\b\\a.csv", "\\\\?\\GLOBALROOT\\a\\repo"),
+		).toBeUndefined();
+	});
+
+	it("opens a file on a drive in Windows' long form", () => {
+		for (const folder of ["C:\\repo", "\\\\?\\C:\\repo"]) {
+			expect(open("\\\\?\\C:\\repo\\src\\main.rs", folder)).toBe(
+				"\\\\?\\C:\\repo\\src\\main.rs",
+			);
+		}
+		expect(open("../../../a.ts", "\\\\?\\C:\\repo")).toBe("\\\\?\\C:\\a.ts");
+	});
+
+	it("resolves a relative path from the root folder", () => {
+		expect(open("etc/hosts.txt", "/")).toBe("/etc/hosts.txt");
+		expect(open("a.txt", "C:\\")).toBe("C:\\a.txt");
 	});
 });
