@@ -1056,7 +1056,7 @@ export function startApp(root: HTMLElement): () => void {
 
   /** 방금 받은 세션 목록을 "세션" 화면이 쓸 수 있게 둔다. */
   function rememberSessions(hub: HubRow, probe: HubProbe): Record<string, HubSessions> {
-    return { ...state.hubSessions, [hub.id]: hubListing(hub, probe, state.hubSessions[hub.id]) };
+    return { ...state.hubSessions, [hub.id]: hubListing(hub, probe) };
   }
 
   const homeVisible = () => (state.screen.kind === "home" || state.screen.kind === "sessions" ||

@@ -2910,6 +2910,30 @@ describe("terminal editing chords and external file drop", () => {
 		).toBe("'/tmp/dure-drop/it'\\''s a note.txt' ");
 	});
 
+	it("types nothing and says why when a dropped file cannot follow the terminal's SSH", async () => {
+		mocks.saveTempFiles.mockResolvedValue(["C:\\Temp\\dure\\shot.png"]);
+		mocks.routeSessionFiles.mockRejectedValue(
+			"session_file_ssh_transfer_unsupported",
+		);
+		const { view } = await bootTerminalWithFrame();
+		mocks.send.mockClear();
+		const dataTransfer = {
+			types: ["Files"],
+			files: [new File(["png"], "shot.png", { type: "image/png" })],
+		};
+		await act(async () => {
+			fireEvent.drop(view.getByTestId("structured-host"), { dataTransfer });
+		});
+
+		await waitFor(() =>
+			expect(mocks.showErrorToast).toHaveBeenCalledWith(
+				t("files.transfer.sshTransferUnsupported"),
+			),
+		);
+		expect(view.queryByRole("alert")).toBeNull();
+		expect(sentInputIntents("paste")).toHaveLength(0);
+	});
+
 	it("uploads a remote pane's drop to the host and pastes the remote paths", async () => {
 		mocks.uploadSshFilesToTemp.mockResolvedValue([
 			"/tmp/dure-drop.aB123z/note.txt",

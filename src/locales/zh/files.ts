@@ -13,4 +13,6 @@ export const files: Record<string, string> = {
 		"电脑过于繁忙，无法确认此终端中正在运行的程序，因此未粘贴。请重新粘贴文件。",
 	"files.transfer.sshRouteUnsupported":
 		"此 SSH 命令的选项无法安全地用于文件粘贴。请通过 Dure 的 SSH 连接打开目标服务器。",
+	"files.transfer.sshTransferUnsupported":
+		"无法将文件发送到服务器：Windows 版 Dure 目前还不支持在运行 SSH 的终端中发送文件。请用 scp 等其他方式复制到服务器。",
 };

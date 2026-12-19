@@ -8,11 +8,6 @@ import type { TeamFlowsActions, TeamFlowsSnapshot } from "@/lib/team/flows/flows
 import { t } from "@/lib/i18n";
 import { useStore } from "@/store";
 
-vi.mock("@/lib/workspace/desktop/desktopPlatform", () => ({
-  isMacPlatform: () => false,
-  detectDesktopPlatform: () => "linux",
-}));
-
 vi.mock("@/components/settings/AccountsPage", () => ({
   AccountsPage: () => <div>Accounts</div>,
 }));

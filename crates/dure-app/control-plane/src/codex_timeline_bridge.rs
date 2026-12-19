@@ -114,6 +114,7 @@ pub(crate) struct CodexTimelineBridge<S> {
     accepting_turns: AtomicBool,
     pending_routes: Mutex<BTreeMap<String, PendingRoute>>,
     timeline_projection: Mutex<CodexTimelineProjection>,
+    replay_cover: Mutex<ReplayCover>,
 }
 
 impl<S> CodexTimelineBridge<S>
@@ -149,13 +150,15 @@ where
             accepting_turns: AtomicBool::new(true),
             pending_routes: Mutex::new(BTreeMap::new()),
             timeline_projection: Mutex::new(CodexTimelineProjection::default()),
+            replay_cover: Mutex::new(ReplayCover::default()),
         };
         bridge.reconcile_empty_pending_snapshot().await?;
         Ok(bridge)
     }
 
     /// Handles what arrived while the attach waited, in order, then the
-    /// rest as it arrives.
+    /// rest as it arrives. What arrived before the history snapshot's reply
+    /// is handled without the deltas the replay already holds (#2467).
     pub(crate) fn spawn(
         self: &Arc<Self>,
         handed: HandedOverIncoming,
@@ -166,15 +169,24 @@ where
             mut incoming,
         } = handed;
         tokio::spawn(async move {
-            let mut early = early.into_iter();
-            loop {
-                let event = match early.next() {
-                    Some(event) => event,
-                    None => match incoming.recv().await {
-                        Some(event) => event,
-                        None => break,
-                    },
-                };
+            let mut queued = std::collections::VecDeque::from(early);
+            // Every message up to the snapshot's reply arrived before it, so
+            // they are all here, early or in the channel, numbered from 1.
+            let incoming_before = bridge.replay_cover.lock().await.incoming_before();
+            let mut arrived = Vec::new();
+            while arrived
+                .last()
+                .map_or(0, |event: &JsonRpcSocketIncomingV1| event.sequence)
+                < incoming_before
+            {
+                match next_event(&mut queued, &mut incoming).await {
+                    Some(event) => arrived.push(event),
+                    None => break,
+                }
+            }
+            let arrived = bridge.replay_cover.lock().await.without_repeats(arrived);
+            let mut queued = arrived.into_iter().chain(queued).collect();
+            while let Some(event) = next_event(&mut queued, &mut incoming).await {
                 if bridge.handle_incoming(event).await.is_err() {
                     break;
                 }
@@ -583,6 +595,17 @@ fn now_ms() -> Result<i64, AgentProviderCommandErrorV1> {
         .map_err(|_| AgentProviderCommandErrorV1::new("clock_invalid", "clock overflow"))
 }
 
+/// The next message: from `queued` first, then as it arrives.
+async fn next_event(
+    queued: &mut std::collections::VecDeque<JsonRpcSocketIncomingV1>,
+    incoming: &mut crate::json_rpc_socket_client::JsonRpcSocketIncoming,
+) -> Option<JsonRpcSocketIncomingV1> {
+    match queued.pop_front() {
+        Some(event) => Some(event),
+        None => incoming.recv().await,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -770,18 +793,21 @@ mod tests {
             })
         }));
         bridge
-            .reconcile_history(json!({
-                "thread": {
-                    "id": "thread-history",
-                    "turns": [{
-                        "id": "provider-turn-history",
-                        "status": "completed",
-                        "startedAt": 1,
-                        "completedAt": 2,
-                        "items": items,
-                    }],
-                },
-            }))
+            .reconcile_history(
+                json!({
+                    "thread": {
+                        "id": "thread-history",
+                        "turns": [{
+                            "id": "provider-turn-history",
+                            "status": "completed",
+                            "startedAt": 1,
+                            "completedAt": 2,
+                            "items": items,
+                        }],
+                    },
+                }),
+                0,
+            )
             .await
             .unwrap();
         bridge.record_session_ready().await.unwrap();
@@ -970,7 +996,7 @@ mod tests {
         // whole.
         let newest_page = encoded_len(&history_turn(5)) + encoded_len(&history_turn(4));
         let window = bridge
-            .reconcile_history_within(paged_resume(), newest_page + 1)
+            .reconcile_history_within(paged_resume(), 0, newest_page + 1)
             .await
             .unwrap();
 
@@ -1059,7 +1085,7 @@ mod tests {
 
         let newest_page = encoded_len(&history_turn(5)) + encoded_len(&history_turn(4));
         bridge
-            .reconcile_history_within(paged_resume(), newest_page + 1)
+            .reconcile_history_within(paged_resume(), 0, newest_page + 1)
             .await
             .unwrap();
 
@@ -1117,7 +1143,7 @@ mod tests {
 
         let newest_page = encoded_len(&history_turn(5)) + encoded_len(&history_turn(4));
         bridge
-            .reconcile_history_within(paged_resume(), newest_page + 1)
+            .reconcile_history_within(paged_resume(), 0, newest_page + 1)
             .await
             .unwrap();
 
@@ -1137,7 +1163,7 @@ mod tests {
         let (server, mut requests) = paged_thread_server(&socket_path, THREAD_PAGES);
         let (bridge, incoming) = paged_bridge(&socket_path, &binding, &service, None).await;
 
-        bridge.reconcile_history(paged_resume()).await.unwrap();
+        bridge.reconcile_history(paged_resume(), 0).await.unwrap();
 
         assert_eq!(
             prompts_and_boundaries(&service, &binding).await,
@@ -1159,10 +1185,13 @@ mod tests {
         let (bridge, incoming) = paged_bridge(&socket_path, &binding, &service, None).await;
 
         let window = bridge
-            .reconcile_history(json!({
-                "thread": { "id": "thread-history", "turns": [] },
-                "turnsBackwardsCursor": null,
-            }))
+            .reconcile_history(
+                json!({
+                    "thread": { "id": "thread-history", "turns": [] },
+                    "turnsBackwardsCursor": null,
+                }),
+                0,
+            )
             .await
             .unwrap();
 
@@ -1186,16 +1215,19 @@ mod tests {
         // An earlier attach seeded the thread's first three turns from a
         // server that answered the whole thread.
         bridge
-            .reconcile_history(json!({
-                "thread": {
-                    "id": "thread-history",
-                    "turns": [history_turn(1), history_turn(2), history_turn(3)],
-                },
-            }))
+            .reconcile_history(
+                json!({
+                    "thread": {
+                        "id": "thread-history",
+                        "turns": [history_turn(1), history_turn(2), history_turn(3)],
+                    },
+                }),
+                0,
+            )
             .await
             .unwrap();
 
-        bridge.reconcile_history(paged_resume()).await.unwrap();
+        bridge.reconcile_history(paged_resume(), 0).await.unwrap();
 
         // The turns since then follow once, with no boundary between.
         assert_eq!(
@@ -1241,7 +1273,7 @@ mod tests {
         let (server, _requests) = paged_thread_server(&socket_path, THREAD_PAGES);
         let (bridge, incoming) = paged_bridge(&socket_path, &binding, &service, None).await;
 
-        bridge.reconcile_history(paged_resume()).await.unwrap();
+        bridge.reconcile_history(paged_resume(), 0).await.unwrap();
 
         assert!(history_complete(&service, &binding).await);
         drop(bridge);
@@ -1258,16 +1290,19 @@ mod tests {
         let (server, _requests) = paged_thread_server(&socket_path, THREAD_PAGES);
         let (bridge, incoming) = paged_bridge(&socket_path, &binding, &service, None).await;
         bridge
-            .reconcile_history(json!({
-                "thread": { "id": "thread-history", "turns": [history_turn(1)] },
-            }))
+            .reconcile_history(
+                json!({
+                    "thread": { "id": "thread-history", "turns": [history_turn(1)] },
+                }),
+                0,
+            )
             .await
             .unwrap();
         assert!(history_complete(&service, &binding).await);
 
         let newest_page = encoded_len(&history_turn(5)) + encoded_len(&history_turn(4));
         bridge
-            .reconcile_history_within(paged_resume(), newest_page)
+            .reconcile_history_within(paged_resume(), 0, newest_page)
             .await
             .unwrap();
 
@@ -1341,15 +1376,18 @@ mod tests {
         let (bridge, incoming) =
             paged_bridge(&socket_path, &binding, &service, Some(home.clone())).await;
         bridge
-            .reconcile_history(json!({
-                "thread": { "id": "thread-history", "turns": [history_turn(1)] },
-            }))
+            .reconcile_history(
+                json!({
+                    "thread": { "id": "thread-history", "turns": [history_turn(1)] },
+                }),
+                0,
+            )
             .await
             .unwrap();
 
         let newest_page = encoded_len(&history_turn(5)) + encoded_len(&history_turn(4));
         bridge
-            .reconcile_history_within(paged_resume(), newest_page)
+            .reconcile_history_within(paged_resume(), 0, newest_page)
             .await
             .unwrap();
 
@@ -1415,6 +1453,7 @@ mod tests {
         ] {
             bridge
                 .handle_incoming(JsonRpcSocketIncomingV1 {
+                    sequence: 1,
                     method: method.into(),
                     id: None,
                     params: json!({ "threadId": "thread-history", "turn": turn }),
@@ -1435,7 +1474,7 @@ mod tests {
         // turns.
         let newest_page = encoded_len(&history_turn(5)) + encoded_len(&history_turn(4));
         bridge
-            .reconcile_history_within(paged_resume(), newest_page)
+            .reconcile_history_within(paged_resume(), 0, newest_page)
             .await
             .unwrap();
 
@@ -1470,6 +1509,7 @@ mod tests {
         let (server, _requests) = paged_thread_server(&socket_path, THREAD_PAGES);
         let (bridge, incoming) = paged_bridge(&socket_path, &binding, &service, None).await;
         let notify = |method: &'static str, params: Value| JsonRpcSocketIncomingV1 {
+            sequence: 1,
             method: method.into(),
             id: None,
             params,
@@ -1584,6 +1624,7 @@ mod tests {
         ] {
             bridge
                 .handle_incoming(JsonRpcSocketIncomingV1 {
+                    sequence: 1,
                     method: method.into(),
                     id: None,
                     params,
@@ -1645,6 +1686,7 @@ mod tests {
         params["threadId"] = json!("thread-history");
         params["turnId"] = json!("provider-turn-1");
         JsonRpcSocketIncomingV1 {
+            sequence: 1,
             method: method.into(),
             id: None,
             params,
@@ -1657,7 +1699,10 @@ mod tests {
     async fn store_diverged_answer(bridge: &CodexTimelineBridge<crate::SqliteDomainStore>) {
         let running = answering_turn("inProgress", None);
         bridge
-            .reconcile_history(json!({ "thread": { "id": "thread-history", "turns": [running] } }))
+            .reconcile_history(
+                json!({ "thread": { "id": "thread-history", "turns": [running] } }),
+                0,
+            )
             .await
             .unwrap();
         bridge.hydrate_active_turn(Some(&running)).await.unwrap();
@@ -1746,9 +1791,12 @@ mod tests {
         let (socket_path, running_server) = attach("running.sock");
         let (running, incoming) = paged_bridge(&socket_path, &binding, &service, None).await;
         running
-            .reconcile_history(json!({ "thread": { "id": "thread-history", "turns": [
-                answering_turn("inProgress", Some("Answer 1")),
-            ]}}))
+            .reconcile_history(
+                json!({ "thread": { "id": "thread-history", "turns": [
+                    answering_turn("inProgress", Some("Answer 1")),
+                ]}}),
+                0,
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -1760,9 +1808,12 @@ mod tests {
         let (socket_path, finished_server) = attach("finished.sock");
         let (finished, incoming) = paged_bridge(&socket_path, &binding, &service, None).await;
         finished
-            .reconcile_history(json!({ "thread": { "id": "thread-history", "turns": [
-                answering_turn("completed", Some("Answer 1")),
-            ]}}))
+            .reconcile_history(
+                json!({ "thread": { "id": "thread-history", "turns": [
+                    answering_turn("completed", Some("Answer 1")),
+                ]}}),
+                0,
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -1787,9 +1838,12 @@ mod tests {
         let (server, _requests) = paged_thread_server(&socket_path, THREAD_PAGES);
         let (bridge, incoming) = paged_bridge(&socket_path, &binding, &service, Some(home)).await;
         bridge
-            .reconcile_history(json!({
-                "thread": { "id": "thread-history", "turns": [history_turn(1)] },
-            }))
+            .reconcile_history(
+                json!({
+                    "thread": { "id": "thread-history", "turns": [history_turn(1)] },
+                }),
+                0,
+            )
             .await
             .unwrap();
         // A later Chat turn, stored before its rows named the provider turn.
@@ -1818,7 +1872,7 @@ mod tests {
 
         let newest_page = encoded_len(&history_turn(5)) + encoded_len(&history_turn(4));
         bridge
-            .reconcile_history_within(paged_resume(), newest_page)
+            .reconcile_history_within(paged_resume(), 0, newest_page)
             .await
             .unwrap();
 
@@ -2063,6 +2117,77 @@ mod tests {
                 final_text: "hex".into(),
                 diverges: true,
             }
+        );
+    }
+
+    #[test]
+    fn a_replay_cover_leaves_out_the_kept_deltas_the_replayed_text_ends_with() {
+        let event =
+            |sequence: u64, method: &str, item: &str, delta: &str| JsonRpcSocketIncomingV1 {
+                sequence,
+                method: method.into(),
+                id: None,
+                params: json!({ "itemId": item, "delta": delta }),
+            };
+        let stream = |item: &str| {
+            timeline_stream_id(item, "item/agentMessage/delta")
+                .unwrap()
+                .as_str()
+                .to_owned()
+        };
+        let kept = |events: Vec<JsonRpcSocketIncomingV1>, cover: &ReplayCover| {
+            cover
+                .without_repeats(events)
+                .into_iter()
+                .map(|event| event.sequence)
+                .collect::<Vec<_>>()
+        };
+        let mut cover = ReplayCover::new(6);
+        // "Answer" was stored, " 1" was lost, " 2" and " 3" were kept, and
+        // " 4" came after Codex took its snapshot.
+        cover.replayed(stream("answer"), " 1 2 3".into());
+        let approval = JsonRpcSocketIncomingV1 {
+            sequence: 3,
+            method: "item/commandExecution/requestApproval".into(),
+            id: Some(json!(7)),
+            params: json!({}),
+        };
+        assert_eq!(
+            kept(
+                vec![
+                    event(1, "item/agentMessage/delta", "answer", " 2"),
+                    event(2, "item/agentMessage/delta", "other", " 2"),
+                    approval,
+                    event(4, "item/agentMessage/delta", "answer", " 3"),
+                    event(5, "item/agentMessage/delta", "answer", " 4"),
+                    event(6, "item/reasoning/textDelta", "answer", " 3"),
+                ],
+                &cover,
+            ),
+            [2, 3, 5, 6],
+            "other streams, requests and text past the snapshot are kept"
+        );
+        // A run that diverges from the start keeps every delta.
+        assert_eq!(
+            kept(
+                vec![event(1, "item/agentMessage/delta", "answer", "Else")],
+                &cover
+            ),
+            [1]
+        );
+        // Only what the replay appended can hold a kept delta: of "go go go"
+        // the stored "go go" can't, so the second " go" is new.
+        let mut cover = ReplayCover::new(2);
+        cover.replayed(stream("answer"), " go".into());
+        assert_eq!(
+            kept(
+                vec![
+                    event(1, "item/agentMessage/delta", "answer", " go"),
+                    event(2, "item/agentMessage/delta", "answer", " go"),
+                ],
+                &cover
+            ),
+            [2]
         );
     }
 

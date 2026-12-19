@@ -13,4 +13,6 @@ export const files: Record<string, string> = {
 		"El equipo estaba demasiado ocupado para comprobar el programa que se ejecuta en este terminal, así que no se pegó nada. Vuelve a pegar el archivo.",
 	"files.transfer.sshRouteUnsupported":
 		"Las opciones de este comando SSH no se pueden reutilizar de forma segura para pegar archivos. Abre el destino mediante la conexión SSH de Dure.",
+	"files.transfer.sshTransferUnsupported":
+		"No se pudo enviar el archivo al servidor: Dure para Windows todavía no puede hacerlo en un terminal que ejecuta SSH. Cópialo allí de otra forma, por ejemplo con scp.",
 };

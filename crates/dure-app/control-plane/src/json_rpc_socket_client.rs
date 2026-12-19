@@ -47,14 +47,28 @@ pub(crate) struct JsonRpcSocketIncomingV1 {
     pub method: String,
     pub id: Option<Value>,
     pub params: Value,
+    /// Its place among the notifications and server requests the connection
+    /// delivered, from 1. An [`OrderedReply`] says which of them came first.
+    pub sequence: u64,
 }
+
+/// A reply, and how many notifications and server requests the connection
+/// had delivered before it: those whose `sequence` is at most
+/// `incoming_before` came first.
+#[derive(Clone, Debug)]
+pub(crate) struct OrderedReply {
+    pub result: Value,
+    pub incoming_before: u64,
+}
+
+type PendingReply = oneshot::Sender<(Result<Value, JsonRpcSocketClientError>, u64)>;
 
 enum ClientCommand {
     Request {
         id: u64,
         method: String,
         params: Value,
-        reply: oneshot::Sender<Result<Value, JsonRpcSocketClientError>>,
+        reply: PendingReply,
     },
     Notification {
         method: String,
@@ -250,6 +264,18 @@ impl JsonRpcSocketClient {
     ) -> Result<Value, JsonRpcSocketClientError> {
         self.request_with_timeout(method, params, REQUEST_TIMEOUT)
             .await
+            .map(|reply| reply.result)
+    }
+
+    /// [`Self::request`], saying which incoming messages arrived before the
+    /// reply.
+    pub(crate) async fn request_ordered(
+        &self,
+        method: impl Into<String>,
+        params: Value,
+    ) -> Result<OrderedReply, JsonRpcSocketClientError> {
+        self.request_with_timeout(method, params, REQUEST_TIMEOUT)
+            .await
     }
 
     async fn request_with_timeout(
@@ -257,7 +283,7 @@ impl JsonRpcSocketClient {
         method: impl Into<String>,
         params: Value,
         deadline: Duration,
-    ) -> Result<Value, JsonRpcSocketClientError> {
+    ) -> Result<OrderedReply, JsonRpcSocketClientError> {
         let id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
         let (reply, response) = oneshot::channel();
         let mut guard = ConnectionGuard::new(&self.close, &self.connected);
@@ -273,9 +299,13 @@ impl JsonRpcSocketClient {
                 .map_err(|_| {
                     JsonRpcSocketClientError::new("connection_closed", "app-server disconnected")
                 })?;
-            response.await.map_err(|_| {
+            let (result, incoming_before) = response.await.map_err(|_| {
                 JsonRpcSocketClientError::new("connection_closed", "app-server disconnected")
-            })?
+            })?;
+            result.map(|result| OrderedReply {
+                result,
+                incoming_before,
+            })
         };
         match timeout(deadline, operation).await {
             Ok(result) => {
@@ -384,10 +414,8 @@ async fn run_connection(
     connected: Arc<AtomicBool>,
     mut close: watch::Receiver<bool>,
 ) {
-    let pending = Arc::new(Mutex::new(BTreeMap::<
-        u64,
-        oneshot::Sender<Result<Value, JsonRpcSocketClientError>>,
-    >::new()));
+    let pending = Arc::new(Mutex::new(BTreeMap::<u64, PendingReply>::new()));
+    let mut delivered = 0_u64;
     'connection: loop {
         tokio::select! {
             biased;
@@ -475,8 +503,7 @@ async fn run_connection(
                     && (value.get("result").is_some() || value.get("error").is_some())
                 {
                     if let Some(reply) = pending.lock().await.remove(&id) {
-                        let result = rpc_result(&value);
-                        let _ = reply.send(result);
+                        let _ = reply.send((rpc_result(&value), delivered));
                     }
                     continue;
                 }
@@ -485,20 +512,22 @@ async fn run_connection(
                     method: method.to_owned(),
                     id: value.get("id").cloned(),
                     params: value.get("params").cloned().unwrap_or_else(|| json!({})),
+                    sequence: delivered + 1,
                 };
-                let delivered = tokio::select! {
+                let delivered_now = tokio::select! {
                     biased;
                     _ = close.changed() => break 'connection,
-                    delivered = incoming.send(event) => delivered,
+                    sent = incoming.send(event) => sent,
                 };
-                if delivered.is_err() { break; }
+                if delivered_now.is_err() { break; }
+                delivered += 1;
             }
         }
     }
     connected.store(false, Ordering::SeqCst);
     let error = JsonRpcSocketClientError::new("connection_closed", "app-server disconnected");
     for (_, reply) in std::mem::take(&mut *pending.lock().await) {
-        let _ = reply.send(Err(error.clone()));
+        let _ = reply.send((Err(error.clone()), delivered));
     }
 }
 
@@ -575,6 +604,57 @@ mod tests {
         assert_eq!(request.method, "item/commandExecution/requestApproval");
         fixture.await.expect("fixture task");
         assert!(incoming.recv().await.is_none());
+    }
+
+    /// A reply says how many incoming messages arrived before it, in the
+    /// order each incoming message carries.
+    #[tokio::test]
+    async fn a_reply_names_the_incoming_messages_that_arrived_before_it() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let socket_path = root.path().join("app.sock");
+        let listener = UnixListener::bind(&socket_path).expect("bind fixture");
+        let fixture = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("accept");
+            let mut socket = accept_async(stream).await.expect("websocket");
+            let request = socket.next().await.expect("request").expect("frame");
+            let request: Value =
+                serde_json::from_str(request.to_text().expect("text")).expect("request json");
+            for message in [
+                json!({ "method": "item/agentMessage/delta", "params": { "delta": "before" } }),
+                json!({ "id": request["id"], "result": { "ok": true } }),
+                json!({ "method": "item/agentMessage/delta", "params": { "delta": "after" } }),
+            ] {
+                socket
+                    .send(Message::Text(message.to_string().into()))
+                    .await
+                    .expect("send");
+            }
+        });
+
+        let (client, mut incoming) = JsonRpcSocketClient::connect(&socket_path)
+            .await
+            .expect("connect");
+        let reply = client
+            .request_ordered("fixture/read", json!({}))
+            .await
+            .expect("reply");
+        assert_eq!(
+            (reply.result, reply.incoming_before),
+            (json!({ "ok": true }), 1)
+        );
+        let before = incoming.recv().await.expect("before");
+        let after = incoming.recv().await.expect("after");
+        assert_eq!(
+            [
+                (before.sequence, before.params),
+                (after.sequence, after.params)
+            ],
+            [
+                (1, json!({ "delta": "before" })),
+                (2, json!({ "delta": "after" }))
+            ]
+        );
+        fixture.await.expect("fixture task");
     }
 
     /// A fixture that answers one request after `before` notifications with
