@@ -73,13 +73,10 @@ impl Profile {
             ),
         ]));
         let mut document = self.document();
-        document.insert(
-            "hooks".into(),
-            toml::Value::Table(toml::Table::from_iter([(
-                "state".into(),
-                decisions.clone(),
-            )])),
-        );
+        let hooks = document.entry("hooks");
+        let hooks = hooks.or_insert_with(|| toml::Value::Table(toml::Table::new()));
+        let hooks = hooks.as_table_mut().unwrap();
+        hooks.insert("state".into(), decisions.clone());
         std::fs::write(self.config(), toml::to_string(&document).unwrap()).unwrap();
         decisions
     }
@@ -88,6 +85,9 @@ impl Profile {
 #[test]
 fn preparation_preserves_account_hook_decisions_without_trusting_new_definitions() {
     let profile = Profile::new();
+    let reviewed = "[[hooks.Stop]]\nmatcher = '*'\n[[hooks.Stop.hooks]]\n\
+        type = 'command'\ncommand = 'echo reviewed-hook'\n";
+    std::fs::write(profile.canonical.join("config.toml"), reviewed).unwrap();
     profile.prepare();
     let decisions = profile.save_decisions();
     let updated = "model = 'updated'\nnotify = ['/fixture/user-notify']\n\

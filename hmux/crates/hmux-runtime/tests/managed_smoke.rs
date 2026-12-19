@@ -18,6 +18,9 @@ mod conversation_announcement;
 #[path = "managed_smoke/provider_exit_diagnostic.rs"]
 mod provider_exit_diagnostic;
 
+#[path = "managed_smoke/resumed_review.rs"]
+mod resumed_review;
+
 #[cfg(feature = "terminal-state-stream")]
 #[path = "managed_smoke/background_work.rs"]
 mod background_work;
@@ -49,6 +52,10 @@ mod brief_submit;
 #[cfg(feature = "terminal-state-stream")]
 #[path = "managed_smoke/held_fresh_prompt.rs"]
 mod held_fresh_prompt;
+
+#[cfg(feature = "terminal-state-stream")]
+#[path = "managed_smoke/person_enter.rs"]
+mod person_enter;
 
 #[cfg(feature = "terminal-state-stream")]
 #[path = "managed_smoke/provider_limit.rs"]

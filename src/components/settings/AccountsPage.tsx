@@ -21,6 +21,7 @@ import { ProviderGlyph } from "@/components/agents/ProviderLogo";
 import { AccountNameEditor } from "@/components/settings/AccountNameEditor";
 import { PageTitle } from "@/components/settings/PageTitle";
 import { SettingsSection } from "@/components/settings/SettingsSection";
+import { AccountServersRow } from "@/components/settings/AccountServersRow";
 import { useAccountsPageState } from "@/components/settings/useAccountsPageState";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -850,6 +851,10 @@ export function AccountsPage({
 													}
 												/>
 												)}
+												<AccountServersRow
+													account={a}
+													others={pool.filter((other) => other.id !== a.id)}
+												/>
 											</Fragment>
 										))}
 									</Card>

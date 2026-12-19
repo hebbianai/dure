@@ -134,6 +134,7 @@ fn an_end_says_each_stage_and_how_it_went() {
             r#""outcome":"refused","reason":"starting""#,
             Some(End::BackendStarting),
         ),
+        (r#""outcome":"refused","reason":"ending""#, None),
         // It was told to stop before it was refused.
         (
             r#""outcome":"refused","reason":"unverified","signal":"SIGTERM""#,
@@ -305,6 +306,38 @@ fn an_end_stays_shown_until_a_later_activation_says_how_the_new_backend_does() {
     // And something in the way again is shown as that.
     tracked.found(Some(hung()), Some(6));
     assert_eq!(tracked.shown, shown(Some(hung()), None));
+}
+
+/// A terminal ends it: that is shown while it does, and the app goes on once
+/// it is gone.
+#[tokio::test]
+async fn an_end_from_a_terminal_is_shown_and_followed() {
+    let elsewhere = OlderBackend {
+        being_ended: true,
+        ..hung()
+    };
+    let previous = PreviousBackend::default();
+    previous.look(None, move || Ok(Some(elsewhere))).await;
+    let told = ToldPreviousBackend::from(&previous.shown());
+    assert!(told.under_way && told.shown.end.is_none());
+    previous
+        .end(|_: &dyn Fn(End)| panic!("a second end ran"))
+        .await;
+
+    let retried = previous.clone();
+    let woken = tokio::spawn(async move { retried.retried_for_test().await });
+    previous.look(None, || Ok(None)).await;
+    assert_eq!(previous.shown().end, Some(End::Starting));
+    tokio::time::timeout(Duration::from_secs(3), woken)
+        .await
+        .expect("the activation waited out its pause")
+        .unwrap();
+
+    // It gave up: the person may end it here again.
+    let previous = PreviousBackend::default();
+    previous.look(None, || Ok(Some(hung()))).await;
+    assert_eq!(previous.shown(), shown(Some(hung()), None));
+    assert!(!ToldPreviousBackend::from(&previous.shown()).under_way);
 }
 
 #[test]

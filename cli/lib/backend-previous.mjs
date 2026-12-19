@@ -41,14 +41,18 @@ const STAGES = Object.freeze({
   ending: "Ending it…",
 });
 
+/** Once the new backend is in its place, it stops the older one itself. */
+const ASKED_BY_THE_NEW_ONE = "The new one keeps asking it to stop, and takes over by itself once it has.";
+/** The way out of every wait that nothing else here ends. */
+const RESTART = "If it stays, restarting this computer ends it.";
+const ENDING = "The app or another terminal is already ending it, or is asking it once more. Nothing was ended here.";
 const REFUSALS = Object.freeze({
   none: () => "No older backend is in the way. Nothing was ended.",
-  // Both keep the start lock: which one it was can't be told.
-  starting: ({ dure }) => "A backend is starting on this computer, or the older one is being ended already. " +
-    `This ended nothing. \`${dure} backend previous\` says what is there now.`,
+  starting: () => "A backend is starting on this computer. Nothing was ended; try again shortly.",
+  ending: () => ENDING,
   unreachable: () => "The older backend still listens, but this shell can't reach its socket to ask whether it hung. " +
-    "Nothing was ended; try from another terminal.",
-  answers: ({ usualWay }) => `The older backend answers. ${usualWay}`,
+    `Nothing was ended; try from another terminal. ${RESTART}`,
+  answers: (cli, switched) => `The older backend answers. ${switched ? ASKED_BY_THE_NEW_ONE : cli.usualWay} ${RESTART}`,
   unverified: ({ dure }) =>
     `Dure can't confirm it's the same process any more. \`${dure} backend previous\` says which check failed.`,
   changed: ({ dure }) => `Another process is there now than the one named. \`${dure} backend previous\` shows it.`,
@@ -132,12 +136,13 @@ function formatPreviousBackend(previous, cli) {
     ...(previous.executable ? [`  program: ${atHome(previous.executable)}`] : []),
   ];
   if (previous.state === "answers") {
-    return [...facts, `It answers. ${cli.usualWay}`].join("\n");
+    return [...facts, `It answers. ${previous.switched ? ASKED_BY_THE_NEW_ONE : cli.usualWay} ${RESTART}`].join("\n");
   }
   if (previous.state === "unreachable") {
     return [...facts, "It still listens, but this shell can't reach its socket, so Dure can't tell whether it hung.",
-      "Run this from another terminal, outside any sandbox."].join("\n");
+      `Run this from another terminal, outside any sandbox. ${RESTART}`].join("\n");
   }
+  if (previous.beingEnded) return [...facts, ENDING].join("\n");
   if (previous.state === "hung") {
     return [
       ...facts,
@@ -154,19 +159,20 @@ function formatPreviousBackend(previous, cli) {
       failed.map(({ check }) => FAILED_CHECKS[check] ?? check).join("; ") || "it changed while it was read"}.`,
     ...failed.flatMap(({ check, recorded, found }) =>
       recorded || found ? [`  ${check}: recorded ${recorded ?? "nothing"}, found ${found ?? "nothing"}`] : []),
-    "So it won't end it. If it stays, restarting this computer ends it.",
+    `So it won't end it. ${RESTART}`,
   ].join("\n");
 }
 
-export function formatEndPrevious({ outcome, release, signal, reason }, cli = INSTALLED) {
+export function formatEndPrevious({ outcome, release, signal, reason, switched }, cli = INSTALLED) {
   switch (outcome) {
     case "ended":
-      return `Ended the older backend${release ? ` (Dure ${release})` : ""} with ${signal}. ${cli.afterEnd}`;
+      return `Ended the older backend${release ? ` (Dure ${release})` : ""} with ${signal}. ${
+        switched ? "The new one takes over by itself." : cli.afterEnd}`;
     case "stillRunning":
       return "Dure told it to stop, but it still holds its lock, so the current backend can't take over yet. " +
-        "If it stays, restarting this computer ends it.";
+        RESTART;
     default:
-      return `${REFUSALS[reason]?.(cli) ?? "Nothing was ended."}${signal ? ` It was sent ${signal} before that.` : ""}`;
+      return `${REFUSALS[reason]?.(cli, switched) ?? "Nothing was ended."}${signal ? ` It was sent ${signal} before that.` : ""}`;
   }
 }
 

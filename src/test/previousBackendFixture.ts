@@ -29,10 +29,12 @@ export function previousBackendFixture(
 				"/Users/someone/.dure/versions/0.2.140/bin/dure-control-plane",
 			checks: [{ check: "lock", ok: true, recorded: null, found: null }],
 			process: "macos-proc-unique-v3:42:1765670400:12",
+			beingEnded: false,
 			...backend,
 		},
 		end,
-		underWay: UNDER_WAY.includes(end),
+		underWay:
+			UNDER_WAY.includes(end) || (end === null && backend?.beingEnded === true),
 		startingCurrent,
 	};
 }

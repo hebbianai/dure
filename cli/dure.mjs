@@ -94,6 +94,7 @@ import { PROVIDER_DEFAULTS_COMMANDS } from "./lib/provider-defaults-commands-hel
 import { SESSIONS_COMMANDS, sessionsCommandHelp } from "./lib/sessions-commands-help.mjs";
 import { SKILLS_COMMANDS } from "./lib/skills-commands-help.mjs";
 import { SPACES_COMMANDS } from "./lib/spaces-commands-help.mjs";
+import { BACKEND_MODULE_HELP } from "./lib/backend-module-commands.mjs";
 import { loopbackFetch } from "./lib/loopback-fetch.mjs";
 import { runPerformanceCommand } from "./lib/performance-report.mjs";
 import { bindBundledDureRuntime } from "./lib/dure-cli-bundled-runtime.mjs";
@@ -507,7 +508,7 @@ async function cmdBackend(opts) {
   if (subcommand === "reconcile" || subcommand === "activate") {
     const { backendReconcileRequest, runBackendReconcileFromCli } = await import("./lib/backend-reconcile.mjs");
     const { selectBackendProfileForRequest } = await import("./lib/local-backend.mjs");
-    const { explicitId, activation } = backendReconcileRequest(subcommand, opts, () => fail(usage));
+    const { explicitId, ...asked } = backendReconcileRequest(subcommand, opts, () => fail(usage));
     process.exitCode = await runBackendReconcileFromCli({
       explicitId,
       json: Boolean(opts.json),
@@ -516,7 +517,7 @@ async function cmdBackend(opts) {
           cliScriptPath: CLI_SCRIPT_PATH,
           environment: process.env,
           explicitId,
-          activation,
+          ...asked,
         }),
     });
     return;
@@ -918,7 +919,7 @@ async function sendExactSession(sessionId, text, opts) {
   try {
     binding = await resolveLocalManagedInputBinding({
       hmuxCommand: hmuxCommand(), sessionId, workspaceId: opts.workspace,
-      channel: APP_CHANNEL,
+      channel: APP_CHANNEL, notAgent: opts.notAgent,
       ...(opts.deadlineMs === undefined ? {} : { deadlineMs: Number(opts.deadlineMs) }),
     });
   } catch (error) { throw sendTargetUnavailable(error.message); }
@@ -3633,15 +3634,7 @@ ${formatGroupRows(SESSIONS_COMMANDS)}
                                       Install, inspect, update or remove the shared orchestration client
                                       Identifies the current agent automatically; use --agent <name> outside a pane
   dure whoami [--json]              Print this agent's latest display name/identity
-  dure claim [HOLDER] [--issue N] [--branch NAME] [--paths PATTERN...] [--check] [--json]
-                                      Declare advisory work and report overlapping claims (Beta)
-                                      --release drops a claim; see dure claim --help
-  dure claims [--repo PATH | --all] [--json]
-                                      List who claimed which issue, branch and paths
-  dure storage [--project ID] [--all] [--json]
-                                      Free space and build output per project and worktree (Beta)
-  dure storage reclaim [--project ID] [--yes] [--json]
-                                      List finished worktrees Dure created; --yes removes them, keeping branches
+${BACKEND_MODULE_HELP}
   dure resume --all [--dry-run] [--include-exited] [--backend ID] [--json]
                                       Restore every agent whose Host is gone, each into its own conversation
   dure hmux attach --name <name> [--space-id <id>]
@@ -4165,7 +4158,7 @@ async function main() {
       sendTracked: async (agent, text, opts, backend) => {
         const { sendTrackedMessage } = await import("./lib/tracked-message.mjs");
         const binding = typeof agent === "string" ? null : agent.runtimeBinding;
-        return sendTrackedMessage({ sessionId: typeof agent === "string" ? agent : binding?.sessionId, workspaceId: opts.workspace ?? binding?.workspaceId }, text, { backend, hmuxCommand: hmuxCommand(), title: opts.messageTitle, sender: opts.messageSender });
+        return sendTrackedMessage({ sessionId: typeof agent === "string" ? agent : binding?.sessionId, workspaceId: opts.workspace ?? binding?.workspaceId }, text, { backend, hmuxCommand: hmuxCommand(), title: opts.messageTitle, sender: opts.messageSender, notAgent: opts.notAgent });
       },
       sendDelivery: async (agent, backend) => (await import("./lib/send-delivery.mjs"))
         .sendTargetDelivery({ target: agent, backend }),

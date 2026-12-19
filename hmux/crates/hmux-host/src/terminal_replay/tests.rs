@@ -18,6 +18,7 @@ mod input_while_working;
 mod interrupt_request;
 mod line_reading;
 mod line_steps;
+mod person_enter;
 mod shown_prompt;
 mod startup_gate;
 mod turn_failure;
@@ -2718,5 +2719,6 @@ fn unseeded_session_does_not_invent_default_colors() {
 }
 
 mod agent_progress;
+mod open_review;
 mod program_status;
 mod terminal_dialog;

@@ -4,9 +4,10 @@
 use std::sync::{Arc, Mutex};
 
 use dure_team::conversation::Visibility;
-use dure_team::host::feature::EVERY;
+use dure_team::host::feature::{EVERY, PERSONAL_FEATURES};
 use dure_team::host::{
-    Answer, Caller, Change, Command, HostFacts, Query, Refusal, Reply, Route, Served, freeze,
+    Answer, Caller, Change, Command, Host, HostFacts, IdSource, Query, Refusal, Reply, Route,
+    Served, found_personal, freeze,
 };
 use dure_team::id::KeystoreClass;
 use dure_team::id::{
@@ -424,6 +425,8 @@ pub(super) struct Both {
     runner: Runner,
     ids: Ids,
     alerted: usize,
+    /// What the host offers.
+    features: &'static [&'static str],
 }
 
 impl Both {
@@ -463,7 +466,54 @@ impl Both {
             runner,
             ids,
             alerted: 0,
+            features: EVERY,
         }
+    }
+
+    /// A personal workspace (#2651) in both, founded as its backend founds
+    /// it, under Harbor's id. Says who its person is.
+    pub(super) async fn personal() -> (Self, PrincipalId) {
+        let directory = tempfile::tempdir().expect("a directory");
+        let runner = Runner::default();
+        let ports = Ports {
+            features: PERSONAL_FEATURES,
+            ..runner.ports()
+        };
+        let founding = |host: &Host<'_>, ids: &mut dyn IdSource| match found_personal(
+            host, ids, NOW, "Personal",
+        ) {
+            Ok(founded) => Served {
+                changes: founded.changes.clone(),
+                answer: Ok(founded),
+                effects: Vec::new(),
+            },
+            Err(refusal) => Served {
+                answer: Err(refusal),
+                changes: Vec::new(),
+                effects: Vec::new(),
+            },
+        };
+        let made = TeamStore::found(directory.path(), org(HARBOR), ports, founding);
+        let (store, founded) = made.await.expect("stored").expect("founded");
+        in_a_hurry(&store).await;
+        runner.told();
+        let ids = Ids::default();
+        store.with(count_with(&ids)).await;
+        let mut memory = MemoryHost::empty(org(HARBOR))
+            .with_keys(Arc::new(TestKeys::default()))
+            .with_features(PERSONAL_FEATURES);
+        memory.apply(founded.changes);
+        let both = Self {
+            policy: Policy::v1(),
+            memory,
+            store,
+            directory,
+            runner,
+            ids,
+            alerted: 0,
+            features: PERSONAL_FEATURES,
+        };
+        (both, founded.person)
     }
 
     /// Stores changes no command makes, in both.
@@ -556,7 +606,10 @@ impl Both {
     /// Closes the file and opens it again.
     pub(super) async fn reopen(&mut self) {
         self.store.clone().close().await.expect("closed");
-        let ports = self.runner.ports();
+        let ports = Ports {
+            features: self.features,
+            ..self.runner.ports()
+        };
         self.store = TeamStore::open(self.directory.path(), org(HARBOR), ports)
             .await
             .expect("opened again");

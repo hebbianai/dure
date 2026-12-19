@@ -1,4 +1,4 @@
-use super::line_reading::PromptFrame;
+use super::line_reading::{LineAnchor, PromptFrame};
 use super::terminal_dialog::SignInConfirmation;
 use super::{
     DEFAULT_WORKING_TTL_MS, DraftText, ReportArrival, TerminalReplay, TerminalReplayError,
@@ -148,6 +148,13 @@ impl AgentStateReportObservation {
         } else {
             self.activity
         }
+    }
+
+    /// The report only names the turn that the conversation this session
+    /// resumed had ended with (`program_status::open_review`): no turn ended
+    /// here.
+    pub(super) fn names_resumed_turn(&self) -> bool {
+        self.turn_completion_id.is_some() && !self.turn_completed
     }
 
     /// The report ends the foreground's turn, whether or not background work
@@ -611,6 +618,7 @@ impl TerminalReplay {
         } else {
             self.input_before_provider_report = true;
         }
+        self.program_status.key_reached_program();
     }
 
     /// A fresh brief's one attempt is used up, whatever the provider has
@@ -646,9 +654,10 @@ impl TerminalReplay {
         edit: ControllerDraftEdit,
         read: ProgramStatusRead,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
+        self.program_status.key_reached_program();
         match self.key_the_dialog_takes(&edit, read) {
             Some(DialogKey::MayAnswer) => {
-                self.line_view.submitted_nothing(None);
+                self.line_view.submitted_nothing();
                 return self.fold_controller_submit(SubmittedInput::DialogAnswer, None, None, read);
             }
             Some(DialogKey::Chooses) => return Ok(None),
@@ -745,6 +754,13 @@ impl TerminalReplay {
     #[must_use]
     pub fn has_pending_controller_input(&self) -> bool {
         self.pending_controller_input != PendingControllerInput::None
+    }
+
+    /// Whether input of the person's keeps an agent prompt from going in: it
+    /// is still pending, or what their last Enter opened may stand where the
+    /// prompt was (`person_enter`).
+    pub(super) fn person_input_holds_prompt(&self) -> bool {
+        self.has_pending_controller_input() || self.person_enter_holds_keys()
     }
 
     /// Whether draft-capable input reached the PTY after its last submit
@@ -846,13 +862,16 @@ impl TerminalReplay {
     /// keys still go to it (`has_open_provider_prompt`), a dialog holds them
     /// (`terminal_dialog_open`), a first-run question the provider shows
     /// before it says anything may be on screen (`first_run_prompt_may_show`),
-    /// or the brief they started the agent with is still on its way
-    /// (`fresh_prompt_on_its_way`). A write over their draft still waits for
-    /// this: an Enter would answer for them or go before their brief.
+    /// what their last Enter opened may stand where the prompt was
+    /// (`person_enter_holds_keys`), or the brief they started the agent with is
+    /// still on its way (`fresh_prompt_on_its_way`). A write over their draft
+    /// still waits for this: an Enter would answer for them or go before their
+    /// brief.
     pub(super) fn keys_held_for_person_at(&self, now: Instant) -> bool {
         self.has_open_provider_prompt()
             || self.terminal_dialog_open()
             || self.first_run_prompt_may_show()
+            || self.person_enter_holds_keys()
             || self.fresh_prompt_on_its_way(now)
     }
 
@@ -1176,18 +1195,19 @@ impl TerminalReplay {
         self.fold_controller_submit(submitted, pressed_at, Some(write), read)
     }
 
-    /// Folds input that answered a dialog or submitted the line, an Enter
-    /// among it having been `pressed_at` a prompt the Host could tell, and
-    /// the `write` that carried it, if a submit did.
+    /// Folds input that answered a dialog or submitted the line, which
+    /// started at `pressed_at` if the Host could tell, and the `write` that
+    /// carried it, if a submit did.
     fn fold_controller_submit(
         &mut self,
         submitted: SubmittedInput,
-        pressed_at: Option<PromptFrame>,
+        pressed_at: Option<LineAnchor>,
         write: Option<SubmitWrite>,
         read: ProgramStatusRead,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         let now = Instant::now();
         self.person_answered_dialog(now);
+        self.program_status.forget_turn();
         let provider_reports_turns = self.pending_turn_completion.is_some()
             || self.agent_runtime_state.as_ref().is_some_and(|state| {
                 matches!(
@@ -1215,12 +1235,14 @@ impl TerminalReplay {
         // published below with anything else the submit changed.
         self.held_agent_prompts.release();
         self.interrupt_requested = false;
+        self.note_person_enter(pressed_at.as_ref(), write, provider_reports_turns);
         if provider_reports_turns {
             self.remember_submit_over_turn(submitted);
             if submitted == SubmittedInput::Prompt {
                 self.note_prompt_queued();
             }
-            self.note_program_at_submit(pressed_at, write, now);
+            let prompt = pressed_at.as_ref().and_then(PromptFrame::around);
+            self.note_program_at_submit(prompt, write, now);
             self.pending_controller_input = self.pending_controller_input.submitted(submitted);
             // Publishes the prompts it released or the dialog wait it ended.
             return self.republish_presentation(now);
@@ -1333,6 +1355,7 @@ impl TerminalReplay {
                 } else {
                     self.change_controller_draft(ControllerDraft::Empty);
                     self.pending_controller_input = PendingControllerInput::None;
+                    self.person_enter = None;
                 }
             }
         }
@@ -1344,5 +1367,6 @@ impl TerminalReplay {
             }
         }
         self.acknowledge_controller_submit(InputAcknowledgement::ProviderReport);
+        self.person_enter_hears_provider();
     }
 }

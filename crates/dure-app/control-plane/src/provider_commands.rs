@@ -88,6 +88,22 @@ pub(super) async fn dispatch(
                 .map_err(provider_credential_launch_error)?;
             Ok(json!({ "schemaVersion": 1, "removed": removed }))
         }
+        provider_credential_profile::servers::LIST_OPERATION => {
+            let body = serde_json::from_value(request.body.clone()).map_err(|_| {
+                BackendDispatchError::from("provider_credential_profile_request_invalid")
+            })?;
+            let servers = state.credential_profiles.account_servers(body).await;
+            let servers = servers.map_err(provider_credential_launch_error)?;
+            Ok(json!({ "schemaVersion": 1, "servers": servers }))
+        }
+        provider_credential_profile::servers::COPY_OPERATION => {
+            let body = serde_json::from_value(request.body.clone()).map_err(|_| {
+                BackendDispatchError::from("provider_credential_profile_request_invalid")
+            })?;
+            let servers = state.credential_profiles.copy_account_servers(body).await;
+            let servers = servers.map_err(provider_credential_launch_error)?;
+            Ok(json!({ "schemaVersion": 1, "servers": servers }))
+        }
         provider_sign_in::START_OPERATION
         | provider_sign_in::READ_OPERATION
         | provider_sign_in::ANSWER_OPERATION

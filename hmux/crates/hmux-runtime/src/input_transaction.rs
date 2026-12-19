@@ -339,10 +339,11 @@ impl InputAdmission {
     /// serialized PTY writer: a draft-guarded write finds a person's
     /// unsubmitted draft (unless it goes over the draft), or an open question,
     /// approval prompt or dialog that its text would answer, a first-run
-    /// question or a brief on its way, an attention response finds its attention
-    /// answered or replaced, or a draft resolution finds a different draft,
-    /// one the Host can no longer count or read, or keys a dialog would
-    /// take; an admitted draft resolution acts on the text the person saw
+    /// question, an Enter of theirs that may have opened something or a brief on
+    /// its way, an attention response finds its attention answered or replaced,
+    /// or a draft resolution finds a different draft, one the Host can no
+    /// longer count or read, or keys a dialog would take; an admitted draft
+    /// resolution acts on the text the person saw
     /// (`SessionHost::admit_draft_resolution`). Agent prompts recheck their
     /// own authority.
     /// An open prompt refuses with the draft's reason: either way the

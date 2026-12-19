@@ -23,6 +23,7 @@ pub(super) enum Shape {
     SomeShare,
     /// A list of texts that say something.
     Texts,
+    List(&'static Shape),
     OneOf(&'static [&'static str]),
     Either(&'static [Shape]),
     /// A table whose names somebody chose.
@@ -45,6 +46,9 @@ impl Shape {
             Self::Texts => value
                 .as_array()
                 .is_some_and(|list| list.iter().all(|it| Self::FilledText.fits(it))),
+            Self::List(shape) => value
+                .as_array()
+                .is_some_and(|list| list.iter().all(|it| shape.fits(it))),
             Self::OneOf(known) => value.as_str().is_some_and(|it| known.contains(&it)),
             Self::Either(shapes) => shapes.iter().any(|shape| shape.fits(value)),
             Self::Table(shape) => value

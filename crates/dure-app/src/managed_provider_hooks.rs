@@ -110,10 +110,21 @@ struct ExtensionLaunch {
     /// them with its own, so a launch selects exactly one version: an earlier
     /// version an older channel still installs beside this one stays inert.
     retired_variables: &'static [&'static str],
+    /// What the hook does beside the provider as it starts, for a provider
+    /// with such a step.
+    beside: Option<LaunchStep>,
+}
+
+/// What the hook of a provider does as a launch starts (`--launched`): it opens
+/// the Session's inbox, and reports how the conversation a launch resumes had
+/// ended. Neither has a hook of the provider's own.
+struct LaunchStep {
     /// The variable that carries the provider's orchestration integration,
     /// which each launch delivers: the channel's `dure integration launch`
     /// prints it. A launch without it still starts, with no inbox.
-    orchestration: Option<&'static str>,
+    orchestration: &'static str,
+    /// The argument before the conversation a launch resumes.
+    resume_flag: &'static str,
 }
 
 const GEMINI: ExtensionLaunch = ExtensionLaunch {
@@ -130,7 +141,7 @@ const GEMINI: ExtensionLaunch = ExtensionLaunch {
     launcher: "managed-gemini-launch.sh",
     variable: "DURE_GEMINI_HOOK_PATH",
     retired_variables: &[],
-    orchestration: None,
+    beside: None,
 };
 
 const QWEN: ExtensionLaunch = ExtensionLaunch {
@@ -147,7 +158,7 @@ const QWEN: ExtensionLaunch = ExtensionLaunch {
     launcher: "managed-qwen-launch.sh",
     variable: "DURE_QWEN_HOOK_PATH",
     retired_variables: &[],
-    orchestration: None,
+    beside: None,
 };
 
 const ANTIGRAVITY: ExtensionLaunch = ExtensionLaunch {
@@ -168,7 +179,10 @@ const ANTIGRAVITY: ExtensionLaunch = ExtensionLaunch {
     launcher: "managed-antigravity-launch.sh",
     variable: "DURE_ANTIGRAVITY_HOOK_V2_PATH",
     retired_variables: &["DURE_ANTIGRAVITY_HOOK_PATH"],
-    orchestration: Some("DURE_ANTIGRAVITY_ORCHESTRATION"),
+    beside: Some(LaunchStep {
+        orchestration: "DURE_ANTIGRAVITY_ORCHESTRATION",
+        resume_flag: "--conversation",
+    }),
 };
 
 const EXTENSION_LAUNCHES: [&ExtensionLaunch; 3] = [&GEMINI, &QWEN, &ANTIGRAVITY];
@@ -247,7 +261,7 @@ pub fn managed_hook_integration_v1(
             // itself, never ones it inherited.
             let unset = std::iter::once(launch.variable)
                 .chain(launch.retired_variables.iter().copied())
-                .chain(launch.orchestration)
+                .chain(launch.beside.as_ref().map(|step| step.orchestration))
                 .collect::<Vec<_>>()
                 .join(" ");
             // A provider that needs its integration stops when the extension
@@ -255,7 +269,7 @@ pub fn managed_hook_integration_v1(
             // starts without it, and the installer's refusal stays on screen.
             let script = match (
                 managed_hook_integration_required_v1(provider),
-                launch.orchestration,
+                &launch.beside,
             ) {
                 (true, _) => format!(
                     "#!/bin/sh\nset -eu\n{account}unset {unset}\nhook=$(node {install})\nexport {variable}=\"$hook\"\nexec \"$@\"\n",
@@ -269,16 +283,38 @@ pub fn managed_hook_integration_v1(
                 // in, so a Session never opens an inbox whose tools agy lacks.
                 // An older channel's CLI that lacks `integration launch`
                 // fails quietly: its usage text never reaches the terminal.
-                // The hook opens the inbox as the provider starts, since a
-                // resumed conversation fires no session-start hook. It runs
-                // apart from the provider, retrying for a few minutes at
-                // most: a restart's Session is bound to its agent only after
-                // this launch has begun. It reads nothing typed for the provider,
-                // and the lifecycle's output, which carries the Session's
-                // capabilities, never reaches the terminal.
-                (false, Some(orchestration)) => format!(
-                    "#!/bin/sh\nset -u\n{account}unset {unset}\nstatus=0\nhook=$(node {install}) || status=$?\nif [ \"$status\" -eq 0 ] || [ \"$status\" -eq {HOOKS_ONLY_EXIT} ]; then\n  export {variable}=\"$hook\"\nfi\nif [ \"$status\" -eq 0 ] && command -v dure >/dev/null 2>&1 && orchestration=$(dure integration launch --provider {provider} 2>/dev/null); then\n  export {orchestration}=\"$orchestration\"\n  ( node \"$hook\" --enroll-launch </dev/null >/dev/null 2>&1 & )\nfi\nexec \"$@\"\n",
+                // The hook runs once as the provider starts (`LaunchStep`),
+                // since a resumed conversation fires no session-start hook.
+                // It is told the conversation and the provider's folder, and
+                // never the other arguments, which may hold a whole brief. It
+                // runs apart from the provider, retrying the inbox for a few
+                // minutes at most: a restart's Session is bound to its agent
+                // only after this launch has begun. It reads nothing typed
+                // for the provider, and the lifecycle's output, which carries
+                // the Session's capabilities, never reaches the terminal.
+                (false, Some(step)) => format!(
+                    "#!/bin/sh\n\
+                     set -u\n\
+                     {account}unset {unset}\n\
+                     status=0\n\
+                     hook=$(node {install}) || status=$?\n\
+                     if [ \"$status\" -eq 0 ] || [ \"$status\" -eq {HOOKS_ONLY_EXIT} ]; then\n\
+                     export {variable}=\"$hook\"\n\
+                     if [ \"$status\" -eq 0 ] && command -v dure >/dev/null 2>&1 && orchestration=$(dure integration launch --provider {provider} 2>/dev/null); then\n\
+                     export {orchestration}=\"$orchestration\"\n\
+                     fi\n\
+                     conversation=\n\
+                     previous=\n\
+                     for argument do\n\
+                     if [ \"$previous\" = {resume_flag} ]; then conversation=$argument; fi\n\
+                     previous=$argument\n\
+                     done\n\
+                     ( node \"$hook\" --launched \"$conversation\" \"${{provider_folder-}}\" </dev/null >/dev/null 2>&1 & )\n\
+                     fi\n\
+                     exec \"$@\"\n",
                     variable = launch.variable,
+                    orchestration = step.orchestration,
+                    resume_flag = step.resume_flag,
                 ),
             };
             let mut files = vec![
@@ -520,15 +556,15 @@ mod tests {
         let bin = directory.path().join("bin");
         std::fs::create_dir(&bin).unwrap();
         let node = bin.join("node");
-        // Every installer stub also stands in for the hook opening the
-        // inbox: it records what it was given, including any input it could
-        // read, prints what must never reach the terminal, and fails, which
-        // must not stop agy.
-        let opened = directory.path().join("opened");
+        // Every installer stub also stands in for the hook beside agy, which
+        // opens the inbox: it records what it was given, including any input
+        // it could read, prints what must never reach the terminal, and
+        // fails, which must not stop agy.
+        let beside = directory.path().join("beside");
         let installer = |status: u8| {
             format!(
-                "#!/bin/sh\nif [ \"${{2:-}}\" = --enroll-launch ]; then\n  if IFS= read -r typed; then input=\"$typed\"; else input=none; fi\n  printf '%s %s %s %s\\n' \"$1\" \"$2\" \"${{DURE_ANTIGRAVITY_ORCHESTRATION:-none}}\" \"$input\" >> {log}\n  printf capabilities\n  exit 1\nfi\nprintf '/channel/hook.mjs'\nexit {status}\n",
-                log = quote(&opened.to_string_lossy()),
+                "#!/bin/sh\nif [ \"${{2:-}}\" = --launched ]; then\n  if IFS= read -r typed; then input=\"$typed\"; else input=none; fi\n  printf '%s %s %s %s\\n' \"$1\" \"$2\" \"${{DURE_ANTIGRAVITY_ORCHESTRATION:-none}}\" \"$input\" >> {log}\n  printf capabilities\n  exit 1\nfi\nprintf '/channel/hook.mjs'\nexit {status}\n",
+                log = quote(&beside.to_string_lossy()),
             )
         };
         std::fs::write(&node, installer(0)).unwrap();
@@ -570,20 +606,23 @@ mod tests {
         };
         let run = |path: &Path| String::from_utf8(launch(path).stdout).unwrap();
         let stderr = |path: &Path| String::from_utf8(launch(path).stderr).unwrap();
-        // The opening runs beside agy, so it may finish after agy printed.
-        let openings = || {
+        // The hook runs beside agy, so it may finish after agy printed. Each
+        // line is what one launch gave it: its inbox, if any, and its input.
+        let given = |launches: usize| {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
             loop {
-                let lines = std::fs::read_to_string(&opened).unwrap_or_default();
-                if !lines.is_empty() || std::time::Instant::now() > deadline {
+                let lines = std::fs::read_to_string(&beside).unwrap_or_default();
+                if lines.lines().count() >= launches || std::time::Instant::now() > deadline {
+                    let _ = std::fs::remove_file(&beside);
                     return lines;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
         };
-        let none_opened = || {
+        let no_inbox = "/channel/hook.mjs --launched none none\n";
+        let nothing_ran = || {
             std::thread::sleep(std::time::Duration::from_millis(300));
-            !opened.exists()
+            !beside.exists()
         };
         let output = launch(&bin);
         assert_eq!(
@@ -592,19 +631,21 @@ mod tests {
         );
         assert_eq!(String::from_utf8(output.stderr).unwrap(), "");
         assert_eq!(
-            openings(),
-            "/channel/hook.mjs --enroll-launch {\"schemaVersion\":1} none\n"
+            given(1),
+            "/channel/hook.mjs --launched {\"schemaVersion\":1} none\n"
         );
-        std::fs::remove_file(&opened).unwrap();
         // A CLI that cannot say leaves the launch without an inbox, and
         // without its usage text on the agent's terminal.
         std::fs::write(&dure, "#!/bin/sh\necho 'Usage: dure ...' >&2\nexit 1\n").unwrap();
         assert_eq!(run(&bin), "/channel/hook.mjs|none|none|");
         assert_eq!(stderr(&bin), "");
+        assert_eq!(given(2), no_inbox.repeat(2));
         std::fs::remove_file(&dure).unwrap();
         assert_eq!(run(&bin), "/channel/hook.mjs|none|none|");
+        assert_eq!(given(1), no_inbox);
         // Without the plugin agy still starts, with neither.
         assert_eq!(run(directory.path()), "none|none|none|");
+        assert!(nothing_ran());
         // Hooks without the inbox's server: the reporter, and no inbox. The
         // CLI is not even asked.
         std::fs::write(&dure, "#!/bin/sh\nprintf asked >&2\nprintf '{}'\n").unwrap();
@@ -612,10 +653,77 @@ mod tests {
         std::fs::write(&node, installer(80)).unwrap();
         assert_eq!(run(&bin), "/channel/hook.mjs|none|none|");
         assert_eq!(stderr(&bin), "");
+        assert_eq!(given(2), no_inbox.repeat(2));
         // Any other failure leaves the hooks out too.
         std::fs::write(&node, installer(1)).unwrap();
         assert_eq!(run(&bin), "none|none|none|");
-        assert!(none_opened());
+        assert!(nothing_ran());
+    }
+
+    /// The hook beside agy reads how a resumed conversation had ended, so it
+    /// is told which one and where agy keeps it, and nothing else of the
+    /// command line, which may hold a whole brief.
+    #[test]
+    fn an_antigravity_launch_tells_its_hook_the_conversation_it_resumes() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = crate::provider_account_invocation::ScratchDir::new();
+        let launcher = rendered("antigravity").files.pop().unwrap();
+        let script = directory.path().join(launcher.name);
+        std::fs::write(&script, &launcher.contents).unwrap();
+        let told = directory.path().join("told");
+        let node = directory.path().join("node");
+        std::fs::write(
+            &node,
+            format!(
+                "#!/bin/sh\nif [ \"${{2:-}}\" = --launched ]; then\n  shift 2\n  printf '%s|' \"$#\" \"$@\" > {told}.part\n  mv {told}.part {told}\nelse\n  printf /channel/hook.mjs\nfi\n",
+                told = quote(&told.to_string_lossy()),
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o700)).unwrap();
+        for (arguments, account, expected) in [
+            (vec!["--model", "m"], None, "2|||"),
+            (
+                vec![
+                    "--settings",
+                    "{}",
+                    "--conversation",
+                    "c-1",
+                    "--prompt-interactive",
+                    "a brief",
+                ],
+                None,
+                "2|c-1||",
+            ),
+            (
+                vec!["--conversation", "c-1"],
+                Some("/a b/antigravity-work"),
+                "2|c-1|/a b/antigravity-work/.gemini|",
+            ),
+        ] {
+            let mut command = std::process::Command::new("/bin/sh");
+            command
+                .arg(&script)
+                .arg("/bin/echo")
+                .args(&arguments)
+                .env_clear()
+                .env(
+                    "PATH",
+                    format!("{}:/bin:/usr/bin", directory.path().display()),
+                )
+                .env("provider_folder", "/inherited");
+            if let Some(account) = account {
+                command.env("DURE_ANTIGRAVITY_CONFIG_DIR", account);
+            }
+            let shown = String::from_utf8(command.output().unwrap().stdout).unwrap();
+            assert!(shown.trim_end().ends_with(&arguments.join(" ")), "{shown}");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !told.exists() && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            assert_eq!(std::fs::read_to_string(&told).unwrap(), expected);
+            std::fs::remove_file(&told).unwrap();
+        }
     }
 
     #[test]

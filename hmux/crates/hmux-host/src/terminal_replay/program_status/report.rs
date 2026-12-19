@@ -9,13 +9,12 @@
 //! unusable `app` is treated as absent.
 use crate::local_protocol::{
     PROGRAM_STATUS_APP_MAX_BYTES, PROGRAM_STATUS_MESSAGE_MAX_BYTES, ProgramStatusBlockedKind,
-    ProgramStatusState, is_program_status_app, is_program_status_control_char,
-    is_program_status_format_char,
+    ProgramStatusProjection, ProgramStatusState, is_program_status_app,
+    is_program_status_control_char, is_program_status_format_char,
 };
 use base64::Engine as _;
 use base64::alphabet;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
-use std::fmt;
 
 const MAX_KEY_BYTES: usize = 16;
 const MAX_MESSAGE_ENCODED_BYTES: usize = 2732;
@@ -57,37 +56,16 @@ impl RecordId {
     }
 }
 
-/// What a record keeps of its report. `title` and `progress` are validated
-/// by the protocol's rules but not kept until a client surface presents them,
-/// so a change to either alone is not a record change.
-#[derive(Clone, Eq, PartialEq)]
-pub(super) struct ReportedRecord {
-    pub state: ProgramStatusState,
-    pub blocked_kind: Option<ProgramStatusBlockedKind>,
-    pub app: Option<String>,
-    pub message: Option<String>,
-}
-
-// The message is program-chosen text; logs carry its size only.
-impl fmt::Debug for ReportedRecord {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("ReportedRecord")
-            .field("state", &self.state)
-            .field("blocked_kind", &self.blocked_kind)
-            .field("app", &self.app)
-            .field("message_len", &self.message.as_ref().map(String::len))
-            .finish()
-    }
-}
-
 #[derive(Debug, Eq, PartialEq)]
 pub(super) enum ProgramStatusCommand {
     /// `?`: the program asks whether the terminal speaks the protocol.
     Query,
+    /// `title` and `progress` are validated by the protocol's rules but not
+    /// kept until a client surface presents them, so a change to either alone
+    /// is not a record change.
     Report {
         id: RecordId,
-        record: ReportedRecord,
+        record: ProgramStatusProjection,
     },
     /// `state=clear`: remove the record and its descendants; the root
     /// address removes every record.
@@ -149,7 +127,7 @@ pub(super) fn parse(body: &[u8]) -> Option<ProgramStatusCommand> {
     };
     Some(ProgramStatusCommand::Report {
         id,
-        record: ReportedRecord {
+        record: ProgramStatusProjection {
             state,
             blocked_kind,
             app,
@@ -224,15 +202,15 @@ mod tests {
         BASE64.encode(text)
     }
 
-    fn report(body: &str) -> Option<(RecordId, ReportedRecord)> {
+    fn report(body: &str) -> Option<(RecordId, ProgramStatusProjection)> {
         match parse(body.as_bytes()) {
             Some(ProgramStatusCommand::Report { id, record }) => Some((id, record)),
             _ => None,
         }
     }
 
-    fn root(state: ProgramStatusState) -> ReportedRecord {
-        ReportedRecord {
+    fn root(state: ProgramStatusState) -> ProgramStatusProjection {
+        ProgramStatusProjection {
             state,
             blocked_kind: None,
             app: None,
@@ -258,7 +236,7 @@ mod tests {
         assert_eq!(id, RecordId(vec!["task".into(), "a1".into()]));
         assert_eq!(
             record,
-            ReportedRecord {
+            ProgramStatusProjection {
                 state: ProgramStatusState::Blocked,
                 blocked_kind: Some(ProgramStatusBlockedKind::Permission),
                 app: Some("claude-code".into()),
@@ -275,7 +253,7 @@ mod tests {
         assert_eq!(id, RecordId::root());
         assert_eq!(
             record,
-            ReportedRecord {
+            ProgramStatusProjection {
                 app: Some("pi".into()),
                 ..root(ProgramStatusState::Working)
             }

@@ -7,6 +7,7 @@ import {
   readdirSync,
   readFileSync,
   readlinkSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -620,6 +621,30 @@ describe("the host scripts under a real shell", () => {
     expect(readFileSync(join(installRoot, "launcher", "dure.mjs"), "utf8")).toBe("#!/bin/sh\necho old launcher\n");
     expect(existsSync(join(home, ".local", "bin", "hebbian-ade"))).toBe(false);
     expect(readdirSync(join(home, ".cache"))).toEqual([LOCK]);
+  });
+
+  it("keeps the new commands once the backend there is the new one", () => {
+    const root = scratch("dure-backend-install-sh-");
+    const home = hostHome(root);
+    const installRoot = homeWithOldInstall(home);
+    writeFileSync(join(home, "activate-fails"), '{"error":{"code":"recovering"}}');
+    expect(hostShell(home, HOST_INSTALL_SCRIPT, packageData(root)).status).not.toBe(0);
+    mkdirSync(join(home, ".dure", "backend"), { recursive: true });
+    const switched = (build) => writeFileSync(join(home, ".dure", "backend", "control-plane.json"), JSON.stringify({
+      controlPlaneIdentity: { executablePath: join(realpathSync(installRoot), "versions", build, "bin", "dure-control-plane") },
+    }));
+
+    switched("new");
+    expect(hostShell(home, undefined, HOST_ROLLBACK_SCRIPT).stdout.toString()).toBe("kept\n");
+    expect(readlinkSync(join(installRoot, "current"))).toBe("versions/new");
+    expect(readdirSync(join(home, ".cache"))).toEqual([LOCK]);
+
+    // The old backend is still the one there.
+    const again = join(root, "again");
+    mkdirSync(again);
+    expect(hostShell(home, HOST_INSTALL_SCRIPT, packageData(again)).status).not.toBe(0);
+    switched("old");
+    expect(hostShell(home, undefined, HOST_ROLLBACK_SCRIPT).stdout.toString()).toBe("restored\n");
   });
 
   it("names the installed build's own command after its activation waited for an older backend", () => {

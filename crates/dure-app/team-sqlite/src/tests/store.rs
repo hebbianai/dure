@@ -5,7 +5,7 @@ use dure_team::file::Received;
 use dure_team::host::{
     Answer, Change, Command, Disk, Happened, Query, Refusal, Reply, Served, serve_command,
 };
-use dure_team::id::{AgentRef, ClientId, HomeId, KeystoreClass, LimitKind, OrgId, ResourceId};
+use dure_team::id::{ClientId, HomeId, KeystoreClass, LimitKind, OrgId, ResourceId};
 use dure_team::notify::NotificationPref;
 use dure_team::policy::{Attested, DenyReason};
 use dure_team::resource::{ResourceRef, Scope};
@@ -191,10 +191,6 @@ async fn a_request_for_what_is_not_kept_fails_and_stores_nothing() {
     // Managing the organization needs her there, and she is.
     at_home.context.attested = Attested::Present;
     let commands = [
-        Command::RegisterAgent {
-            agent: AgentRef::new("lead").expect("an agent"),
-            managers: Vec::new(),
-        },
         Command::Upload {
             conversation: general.clone(),
             name: "plan.png".to_string(),

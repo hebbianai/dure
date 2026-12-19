@@ -1,6 +1,8 @@
 //! Where the organizations this backend hosts are kept:
 //! `<DURE_HOME>/team/hosted/<org-id>/`, one owner-only directory each,
-//! holding the store's file.
+//! holding the store's file. Its person's personal workspace (#2651) is kept
+//! the same way in a place of its own, `<DURE_HOME>/team/personal/`, so that
+//! nothing that serves the hosted ones ever finds it.
 //!
 //! The desktop app keeps what it holds as a member beside them, in
 //! `team/organizations/` (#1422). Each owner lists only its own directory.
@@ -67,13 +69,16 @@ pub(crate) struct Signer {
     pub(crate) principal: Option<PrincipalId>,
 }
 
-/// The path below `DURE_HOME`, one directory at a time.
-const DIRECTORIES: [&str; 2] = ["team", "hosted"];
+/// The paths below `DURE_HOME`, one directory at a time: of the
+/// organizations hosted for their members, and of the personal workspace.
+const HOSTED: [&str; 2] = ["team", "hosted"];
+const PERSONAL: [&str; 2] = ["team", "personal"];
 
-/// The organizations kept in one `DURE_HOME`.
+/// The organizations kept in one place of one `DURE_HOME`.
 #[derive(Clone, Debug)]
 pub(crate) struct TeamHome {
     dure_home: PathBuf,
+    place: [&'static str; 2],
 }
 
 /// Why an organization's directory cannot be opened.
@@ -109,6 +114,15 @@ impl TeamHome {
     pub(crate) fn in_dure_home(dure_home: &Path) -> Self {
         Self {
             dure_home: dure_home.to_path_buf(),
+            place: HOSTED,
+        }
+    }
+
+    /// Where the personal workspace of this home's person is kept.
+    pub(crate) fn personal_in(dure_home: &Path) -> Self {
+        Self {
+            dure_home: dure_home.to_path_buf(),
+            place: PERSONAL,
         }
     }
 
@@ -122,7 +136,7 @@ impl TeamHome {
     /// none was made yet.
     fn parent(&self) -> Result<Option<PathBuf>, ControlPlaneError> {
         let mut directory = self.dure_home.clone();
-        for name in DIRECTORIES {
+        for name in self.place {
             directory.push(name);
             match owner_only(&directory) {
                 Err(NotKept::Missing) => return Ok(None),
@@ -165,7 +179,8 @@ impl TeamHome {
             // nobody hosts here is told from one that is, so that what a
             // caller made up is never taken for the host's own failure.
             Err(error) => {
-                let unchecked = DIRECTORIES
+                let unchecked = self
+                    .place
                     .iter()
                     .fold(self.dure_home.clone(), |path, name| path.join(name));
                 let there = fs::symlink_metadata(unchecked.join(organization.as_str()));
@@ -206,7 +221,7 @@ impl TeamHome {
             )));
         }
         let mut parent = self.dure_home.clone();
-        for name in DIRECTORIES {
+        for name in self.place {
             parent = ensure_owner_subdirectory(&parent, name)?;
         }
         let directory = parent.join(organization.as_str());
@@ -318,7 +333,7 @@ impl TeamHome {
     /// with a gap.
     pub(crate) fn cursor_key(&self) -> Result<[u8; CURSOR_KEY_BYTES], ControlPlaneError> {
         let mut parent = self.dure_home.clone();
-        for name in DIRECTORIES {
+        for name in self.place {
             parent = ensure_owner_subdirectory(&parent, name)?;
         }
         let path = parent.join(CURSOR_KEY);
@@ -349,7 +364,7 @@ impl TeamHome {
     /// Adds a row to the home audit. Each row is written whole and synced
     /// before the operation answers.
     pub(crate) fn audit(&self, row: &Audited) -> Result<(), ControlPlaneError> {
-        let parent = ensure_owner_subdirectory(&self.dure_home, DIRECTORIES[0])?;
+        let parent = ensure_owner_subdirectory(&self.dure_home, self.place[0])?;
         let mut line = serde_json::to_vec(row)
             .map_err(|error| ControlPlaneError::Message(error.to_string()))?;
         line.push(b'\n');

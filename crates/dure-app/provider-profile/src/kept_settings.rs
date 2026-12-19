@@ -102,6 +102,10 @@ fn strip_codex_config(document: &mut Value) {
             table.remove(setting);
         }
     }
+    // Codex asks again about a hook whose approval went.
+    if let Some(hooks) = document.get_mut("hooks").and_then(Value::as_object_mut) {
+        hooks.remove("state");
+    }
     // A Chat that skips permissions has Codex trust its repository by itself.
     // Any other answer is a person's.
     let projects = document.get_mut("projects").and_then(Value::as_object_mut);
@@ -458,6 +462,34 @@ fn read_record(path: &Path) -> Record {
         .flatten()
         .and_then(|(content, _)| serde_json::from_slice(&content).ok())
         .unwrap_or_default()
+}
+
+/// Forgets that the home had `entries` in a table of its `name`, so that what
+/// the account has there from now on counts as its own.
+pub(super) fn forget<'a>(
+    directory: &Path,
+    name: &str,
+    table: &str,
+    entries: impl Iterator<Item = &'a String>,
+) -> Result<(), String> {
+    let path = directory.join(RECORD_FILE);
+    let mut record = read_record(&path);
+    let table = digest(table.as_bytes());
+    let table = record
+        .settings
+        .get_mut(name)
+        .and_then(|it| it.get_mut(table));
+    let Some(table) = table.and_then(Value::as_object_mut) else {
+        return Ok(());
+    };
+    let before = table.len();
+    for entry in entries {
+        table.remove(&digest(entry.as_bytes()));
+    }
+    if table.len() == before {
+        return Ok(());
+    }
+    save(&path, &record)
 }
 
 fn save(path: &Path, record: &Record) -> Result<(), String> {

@@ -5,6 +5,9 @@
 //! Reviewed state is projected from the canonical provider home while auth
 //! remains private to each profile. See the credential-only switching design.
 
+mod account_servers;
+#[cfg(test)]
+mod account_servers_tests;
 mod antigravity_trust;
 pub mod claude_account_settings;
 pub mod claude_login;
@@ -57,6 +60,7 @@ pub fn workspace_trusted(
         .find(|record| record.provider == provider)
         .map(|record| (record.read)(&root.join(record.path), workspace))
 }
+mod codex_approvals;
 #[cfg(test)]
 mod codex_config_tests;
 mod kept_settings;
@@ -79,11 +83,16 @@ mod app_home {
     pub const LEGACY_DIR_NAME: &str = ".hebbian";
 }
 
+pub use account_servers::{
+    AccountServer, ChosenServer, CopiedServer, CopyOutcome, SecretPlace, ServerAccounts, ServerRuns,
+};
+use codex_approvals::{Rewritten, made_in_the_account};
 use dure_app::provider_credential_environment_policy_v1;
 use fs2::FileExt;
 use hmux_runtime_contract::ProviderStateEnvironment;
 use kept_settings::{SettingsFile, SettingsKeeper};
 use overlay_topology::{SharedEntries, SharedEntry};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, Write};
@@ -144,6 +153,13 @@ pub struct OverlayPolicy {
     /// The spawn-synced files a person's changes are saved in, and not the
     /// provider's caches and markers.
     settings_files: &'static [SettingsFile],
+}
+
+impl OverlayPolicy {
+    /// The names of the files a person's changes are saved in.
+    pub fn settings_file_names(&self) -> Vec<&'static str> {
+        self.settings_files.iter().map(|file| file.name).collect()
+    }
 }
 
 pub struct PreparedProviderProfileLaunch {
@@ -1711,6 +1727,8 @@ fn refresh_spawn_files(
     fault: &mut FaultInjection,
 ) -> Result<(), WriteFailure> {
     let mut transaction = OverlayTransaction::default();
+    // What `hooks.json` has before this launch, and after.
+    let codex_hooks = RefCell::new(None);
     let mut keeper = SettingsKeeper::open(
         policy.settings_files,
         account_directory,
@@ -1741,9 +1759,19 @@ fn refresh_spawn_files(
                 )?;
             } else if is_merged {
                 let paths = [source, own];
-                sync_merged_settings(name, paths, &mut transaction, &mut keeper, fault, |_, _| {
-                    None
-                })?;
+                sync_merged_settings(
+                    name,
+                    paths,
+                    &mut transaction,
+                    &mut keeper,
+                    fault,
+                    |source, current| {
+                        if *name == "hooks.json" {
+                            codex_hooks.replace(Some([current.to_vec(), source.to_vec()]));
+                        }
+                        None
+                    },
+                )?;
                 continue;
             }
             let destination = account_directory.join(name);
@@ -1755,6 +1783,7 @@ fn refresh_spawn_files(
                 home,
                 account_directory,
                 codex_notify_script,
+                codex_hooks.take(),
                 &mut transaction,
                 &mut keeper,
                 fault,
@@ -1823,11 +1852,13 @@ fn codex_trust_rekey_pairs(home: &Path, account_directory: &Path) -> Vec<(String
         .collect()
 }
 
-/// Compose once under the existing profile lock and rollback transaction.
+/// Compose once under the existing profile lock and rollback transaction, after
+/// `hooks.json`, when that had `hooks` before and has them now.
 fn sync_codex_overlay_config(
     home: &Path,
     account_directory: &Path,
     notify_script: Option<&str>,
+    hooks: Option<[Vec<u8>; 2]>,
     transaction: &mut OverlayTransaction,
     keeper: &mut SettingsKeeper,
     fault: &mut FaultInjection,
@@ -1851,7 +1882,21 @@ fn sync_codex_overlay_config(
                 .and_then(|hooks| hooks.get("state"))
                 .and_then(toml::Value::as_table);
             let source = std::str::from_utf8(source).ok()?;
-            composed_codex_overlay_config(source, notify_script, &rekey_pairs, local_state)
+            let hooks = hooks.as_ref();
+            let hooks = hooks.map(|[before, after]| [before.as_slice(), after.as_slice()]);
+            let rewritten: Vec<_> = rekey_pairs
+                .iter()
+                .map(|prefixes| {
+                    if prefixes.1.ends_with("/hooks.json:") {
+                        Rewritten::new::<serde_json::Value>(prefixes, hooks)
+                    } else {
+                        let both = Some([current, source.as_bytes()]);
+                        Rewritten::new::<toml::Value>(prefixes, both)
+                    }
+                })
+                .collect();
+            let local_state = local_state.map(|state| made_in_the_account(state, &rewritten));
+            composed_codex_overlay_config(source, notify_script, &rekey_pairs, local_state.as_ref())
                 .map(String::into_bytes)
         },
     )
@@ -2348,6 +2393,7 @@ fn sync_codex_overlay_config_for_test(
         home,
         account,
         notify,
+        None,
         &mut transaction,
         &mut SettingsKeeper::open(
             kept_settings::CODEX_FILES,

@@ -317,7 +317,7 @@ the tracking issue still shows that item as in progress.
   A chat worker has no Session (no `summary.sessionId`): send to its Agent ID
   instead, `dure send AGENT_ID "…"`.
   Then `dure wait` again. `hmux_input_draft_pending` means a person is typing
-  in that terminal or the worker shows them a question, approval or dialog: retry
+  in that terminal, or it shows them a question, approval, dialog or a list they opened: retry
   later without `--ignore-draft`. If the worker exited,
   `dure runs resume work-123 --confirm-restart --json` brings the conversation
   back; then send the message. Two rounds without a green run: leave the pull

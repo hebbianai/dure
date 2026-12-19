@@ -125,7 +125,8 @@ impl NamedKey {
 
 /// What a person waits on while the guard refuses.
 const WAITING_FOR_USER: &str = "the target terminal is waiting for its user (unsubmitted typed \
-     input, or an open question, approval prompt or other dialog)";
+     input, an open question, approval prompt or other dialog, or what their last Enter may have \
+     opened)";
 
 /// Writes one ordered key batch and reports each key's record. Without
 /// `draft_guard` every key is its own write, as a person types them. With it,
