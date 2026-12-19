@@ -1,3 +1,4 @@
+import { StartDetail } from "@/components/agents/quickDispatch/StartDetail";
 import { useQuickDispatchNoticeContext } from "@/components/agents/quickDispatch/useQuickDispatch";
 import { WholeWords } from "@/components/ui/whole-words";
 import type { QuickDispatchStart } from "@/lib/agents/quickDispatch/quickDispatchNotice";
@@ -12,14 +13,13 @@ export function WorkStarts({ starts }: { starts: readonly QuickDispatchStart[] }
 	const downloads = useStartDownloads();
 	return starts.map((start) => {
 		const { intentId } = start;
+		const download = downloads.get(intentId);
 		const host = hostName(start.host);
-		const says = [
-			host === null ? t("work.list.starting") : t("work.list.startingOn", { host }),
-			startDetail(start, downloads.get(intentId)),
-		].filter((sentence) => sentence !== null);
 		return (
 			<p key={intentId} className="shrink-0 px-3 py-2 text-meta text-muted-foreground">
-				<WholeWords text={says.join(" ")} />
+				<WholeWords text={host === null ? t("work.list.starting") : t("work.list.startingOn", { host })} />
+				{startDetail(start, download) !== null && " "}
+				<StartDetail start={start} download={download} className="contents" />
 			</p>
 		);
 	});

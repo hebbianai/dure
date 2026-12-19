@@ -9,11 +9,12 @@ import {
 	quickDispatchFailures,
 	quickDispatchStarts,
 } from "@/lib/agents/quickDispatch/quickDispatchNotice";
-import { type StartDownload, startDetail, useStartDownloads } from "@/lib/agents/quickDispatch/startWait";
+import { useStartDownloads } from "@/lib/agents/quickDispatch/startWait";
 import { useQuickDispatchIntents } from "@/lib/agents/quickDispatch/useQuickDispatchIntents";
 import { t } from "@/lib/i18n";
 import { useShortcutKeys } from "@/lib/settings/catalogShortcuts";
 
+import { StartDetail } from "./StartDetail";
 import { useQuickDispatchNoticeContext } from "./useQuickDispatch";
 
 /** The words of one start under way, by whether it makes a worktree and
@@ -29,30 +30,9 @@ function startingText({ worktree }: QuickDispatchStart, host: string | null): st
 }
 
 const CARD = "max-w-96";
-const megabytes = (bytes: number) => Math.round(bytes / 1024 ** 2);
 /** Only the close button takes clicks: the line can stand for minutes, and what
  *  is under it stays usable. */
 const CLOSE_ONLY = "[&_button]:pointer-events-auto";
-
-/** What takes a start long, under its line. The numbers move on screen only: a
- *  screen reader hears that a download began, and its end with the start's. */
-function StartDetail({ start, download }: { start: QuickDispatchStart; download?: StartDownload | null }) {
-	const detail = startDetail(start, download);
-	if (detail === null) return null;
-	return (
-		<span className="block text-muted-foreground">
-			<WholeWords text={detail} />
-			{download?.totalBytes !== undefined && (
-				<span aria-hidden className="block tabular-nums">
-					{t("agents.quickDispatch.progress.downloaded", {
-						received: megabytes(download.receivedBytes),
-						total: megabytes(download.totalBytes),
-					})}
-				</span>
-			)}
-		</span>
-	);
-}
 
 /** The line at the top of the content about agents that New agent is starting.
  *  It stands from the request until the agent is there or the start has
@@ -141,7 +121,13 @@ export function QuickDispatchNotices({ dialogOpen }: { dialogOpen: boolean }) {
 										: t("agents.quickDispatch.progress.startingMany", { count: starts.length })
 								}
 							/>
-							{detailed && <StartDetail start={detailed} download={downloads.get(detailed.intentId)} />}
+							{detailed && (
+								<StartDetail
+									start={detailed}
+									download={downloads.get(detailed.intentId)}
+									className="block text-muted-foreground"
+								/>
+							)}
 						</span>
 					</span>
 				</Alert>

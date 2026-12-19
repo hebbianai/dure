@@ -12,6 +12,9 @@ import {
 import { t } from "@/lib/i18n";
 import { useStore } from "@/store";
 
+import { WorkStarts } from "@/components/work/WorkStarts";
+import { useWorkStarts } from "@/components/work/useWorkStarts";
+
 import { QuickDispatchNotices } from "./QuickDispatchNotices";
 
 const mocks = vi.hoisted(() => ({
@@ -136,6 +139,26 @@ describe("QuickDispatchNotices", () => {
 		rerender(<QuickDispatchNotices dialogOpen={false} />);
 		expect(line()).toEqual([t("agents.quickDispatch.progress.startingOn", { host: HOST })]);
 
+	});
+
+	it("loses nothing when it is closed: the list has the numbers too", async () => {
+		const { intentId } = await beginQuickDispatchIntent(request());
+		mocks.downloads.set(intentId, { receivedBytes: 10 * 1024 ** 2, totalBytes: 291 * 1024 ** 2 });
+		const List = () => <WorkStarts starts={useWorkStarts()} />;
+		const { container } = render(
+			<>
+				<QuickDispatchNotices dialogOpen={false} />
+				<List />
+			</>,
+		);
+		fireEvent.click(screen.getByRole("button", { name: t("common.close") }));
+		expect(line()).toEqual([]);
+
+		const numbers = t("agents.quickDispatch.progress.downloaded", { received: 10, total: 291 });
+		expect(container.querySelector("p")?.textContent).toBe(
+			`${t("work.list.starting")} ${t("agents.quickDispatch.progress.downloadingClaude")}${numbers}`,
+		);
+		expect(screen.getByText(numbers).closest("[aria-hidden]")?.className).toContain("tabular-nums");
 	});
 
 	it("says the download of several starts when they wait for the same one", async () => {
