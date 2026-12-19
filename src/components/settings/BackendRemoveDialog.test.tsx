@@ -20,17 +20,27 @@ import type {
 afterEach(cleanup);
 
 const PATH = "/home/dure/.dure";
+const APP_FOLDER = "/home/dure/.local/share/io.hebbian.ade";
 const agents = [
 	{
 		sessionId: "s-login",
 		provider: "claude",
 		cwd: "/home/dure/work/shop",
+		name: "login-there",
 		stateKnown: true,
 	},
 	{
 		sessionId: "s-other",
 		provider: "codex",
 		cwd: "/home/dure/work/api",
+		name: "API review",
+		stateKnown: true,
+	},
+	{
+		sessionId: "s-unnamed",
+		provider: "codex",
+		cwd: "/home/dure/work/docs",
+		name: null,
 		stateKnown: false,
 	},
 ];
@@ -38,16 +48,24 @@ const agents = [
 const read = (
 	stops: Partial<BackendRemovalPlan["stops"]> = {},
 	code?: string,
+	worktrees: BackendRemovalPlan["keeps"]["worktrees"] = {
+		uncommitted: [],
+		unread: [],
+	},
 ): BackendRemovalPlanRead => ({
 	kind: "plan",
 	plan: {
 		refusal: code ? { code, message: "the CLI's own sentence" } : null,
+		app:
+			code === "backend_remove_app_installed"
+				? { dataFolder: APP_FOLDER }
+				: null,
 		stops: { agents: [], schedules: [], phones: [], teams: [], ...stops },
 		removes: {
 			releases: [{ name: "r", bytes: 1024 * 1024 * 5 }],
 			chatRuntime: null,
 		},
-		keeps: { data: { path: PATH } },
+		keeps: { worktrees, data: { path: PATH } },
 	},
 });
 
@@ -103,16 +121,19 @@ describe("the dialog that removes a backend", () => {
 			read({ agents }, "backend_remove_agents_running"),
 		]);
 		const tick = (await screen.findByRole("checkbox", {
-			name: t("settings.backends.remove.stopAgents", { count: 2 }),
+			name: t("settings.backends.remove.stopAgents", { count: 3 }),
 		})) as HTMLInputElement;
 		expect(tick.checked).toBe(false);
 		expect(button(CONFIRM).disabled).toBe(true);
 		const rows = screen.getAllByRole("listitem").map((row) => row.textContent);
+		// This app's name for an agent comes before the one it got there.
 		expect(rows[0]).toContain("Fix the login flow");
+		expect(rows[0]).not.toContain("login-there");
 		expect(rows[0]).toContain("~/work/shop");
-		// Another computer started it: its provider stands for a name.
-		expect(rows[1]).toContain("Codex");
-		expect(rows[1]).toContain(t("settings.backends.remove.agents.maybe"));
+		// Another computer started these: one has a name there, one has none.
+		expect(rows[1]).toContain("API review");
+		expect(rows[2]).toContain("Codex");
+		expect(rows[2]).toContain(t("settings.backends.remove.agents.maybe"));
 		fireEvent.click(button(CONFIRM));
 		expect(remove).not.toHaveBeenCalled();
 		fireEvent.click(tick);
@@ -120,6 +141,41 @@ describe("the dialog that removes a backend", () => {
 		expect(remove).toHaveBeenCalledExactlyOnceWith("build", {
 			stopAgents: true,
 		});
+	});
+
+	const kept = () =>
+		screen.getByText(t("settings.backends.remove.keep.label"))
+			.nextElementSibling as HTMLElement;
+
+	it("names the worktrees with uncommitted work first, and the ones it couldn't check", async () => {
+		open([
+			read({}, undefined, {
+				uncommitted: ["/home/dure/work/shop/.worktrees/cart", "/srv/api"],
+				unread: ["/home/dure/work/docs"],
+			}),
+		]);
+		await waitFor(() => expect(button(CONFIRM).disabled).toBe(false));
+		const [uncommitted, unread, rest] = kept().children;
+		expect(uncommitted.textContent).toBe(
+			`${t("settings.backends.remove.keep.uncommitted")}~/work/shop/.worktrees/cart/srv/api`,
+		);
+		expect(unread.textContent).toBe(
+			`${t("settings.backends.remove.keep.unchecked")}~/work/docs`,
+		);
+		expect(rest.textContent).toBe(
+			t("settings.backends.remove.keep.text", { host: "build-box" }),
+		);
+	});
+
+	it("says when it couldn't look for uncommitted work, and nothing when there is none", async () => {
+		open([read({}, undefined, null)]);
+		await screen.findByText(t("settings.backends.remove.keep.notLooked"));
+		cleanup();
+		open([read()]);
+		await waitFor(() => expect(button(CONFIRM).disabled).toBe(false));
+		expect(kept().textContent).toBe(
+			t("settings.backends.remove.keep.text", { host: "build-box" }),
+		);
 	});
 
 	it("removes nothing on a server it can't reach: Try again looks once more, and Forget is offered", async () => {
@@ -146,8 +202,14 @@ describe("the dialog that removes a backend", () => {
 		["backend_remove_app_installed", "app"],
 	])("refuses on %s with no button that removes", async (code, why) => {
 		open([read({ teams: ["Studio North"] }, code)]);
-		await screen.findByText(
-			t(`settings.backends.remove.refused.${why}`, { team: "Studio North" }),
+		await waitFor(() =>
+			expect(screen.getByRole("dialog").textContent).toContain(
+				// Where the app is in the way, the sentence names its folder.
+				t(`settings.backends.remove.refused.${why}`, {
+					team: "Studio North",
+					folder: APP_FOLDER,
+				}),
+			),
 		);
 		expect(screen.queryByRole("button", { name: t(CONFIRM) })).toBeNull();
 		expect(button("common.close").disabled).toBe(false);

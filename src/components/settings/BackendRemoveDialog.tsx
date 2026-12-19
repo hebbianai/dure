@@ -32,6 +32,10 @@ import {
 import { formatSize } from "@/lib/usage/systemResources";
 import type { Provider } from "@/types";
 
+/** A folder named inside a sentence: whole, and broken where it must be. */
+const FOLDER =
+	"rounded-sm bg-surface-sunken px-1 font-mono text-[0.88em] whitespace-normal wrap-anywhere";
+
 /** Asks before removing the Dure backend `profileId` from the server called
  * `name`: what the person loses and keeps, which agents stop, and what stays
  * there for them to delete. It reads the plan first and changes nothing until
@@ -118,6 +122,8 @@ export function BackendRemoveDialog({
 	if (read !== null && (read.kind === "unread" || refusal !== null)) {
 		const why = refusal ?? "unknown";
 		const updates = why === "update" && onUpdate;
+		const folder =
+			read.kind === "plan" ? (read.plan.app?.dataFolder ?? "") : "";
 		return (
 			<RemoveFrame
 				state="refused"
@@ -126,11 +132,16 @@ export function BackendRemoveDialog({
 				onClose={onClose}
 			>
 				<DialogDescription>
-					{t(`settings.backends.remove.refused.${why}`, {
-						version: version ?? "",
-						team:
-							read.kind === "plan" ? listOf(read.plan.stops.teams ?? []) : "",
-					})}
+					<KeepWhole
+						text={t(`settings.backends.remove.refused.${why}`, {
+							version: version ?? "",
+							team:
+								read.kind === "plan" ? listOf(read.plan.stops.teams ?? []) : "",
+							folder,
+						})}
+						name={folder}
+						className={FOLDER}
+					/>
 				</DialogDescription>
 				<Details
 					text={
@@ -279,6 +290,7 @@ function PlanAndConfirm({
 							)}
 						</Part>
 						<Part label={t("settings.backends.remove.keep.label")}>
+							<WorktreesKept worktrees={plan.keeps.worktrees} kept={kept} />
 							<p>
 								<KeepWhole
 									text={t("settings.backends.remove.keep.text", { host: name })}
@@ -306,7 +318,7 @@ function PlanAndConfirm({
 						<KeepWhole
 							text={t("settings.backends.remove.stays", { path: kept })}
 							name={kept}
-							className="rounded-sm bg-surface-sunken px-1 font-mono text-[0.88em] whitespace-normal wrap-anywhere"
+							className={FOLDER}
 						/>
 					</p>
 				)}
@@ -338,8 +350,9 @@ function PlanAndConfirm({
 											</span>
 											<span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
 												<span className="min-w-0 wrap-anywhere">
-													{/* One another computer started has no name here. */}
+													{/* This app's name for it, then the one it got there. */}
 													{agentName(agent.sessionId) ??
+														agent.name ??
 														(provider
 															? PROVIDERS[provider].label
 															: agent.provider)}
@@ -387,6 +400,46 @@ function PlanAndConfirm({
 				onConfirm={() => onConfirm(agents.length > 0)}
 			/>
 		</>
+	);
+}
+
+/** The worktrees there with uncommitted work, first among what stays: it is
+ * the one thing that exists nowhere else. */
+function WorktreesKept({
+	worktrees,
+	kept,
+}: {
+	worktrees: BackendRemovalPlan["keeps"]["worktrees"];
+	kept: string | undefined;
+}) {
+	if (worktrees === null)
+		return (
+			<p className="text-foreground">
+				{t("settings.backends.remove.keep.notLooked")}
+			</p>
+		);
+	return (["uncommitted", "unread"] as const).map(
+		(which) =>
+			worktrees[which].length > 0 && (
+				<div
+					key={which}
+					className="flex flex-col gap-1 text-foreground"
+					data-worktrees-kept={which}
+				>
+					{t(
+						which === "uncommitted"
+							? "settings.backends.remove.keep.uncommitted"
+							: "settings.backends.remove.keep.unchecked",
+					)}
+					<ul className="flex max-h-24 flex-col gap-0.5 overflow-y-auto font-mono text-xs text-muted-foreground">
+						{worktrees[which].map((folder) => (
+							<li key={folder} className="wrap-anywhere">
+								{folderInHome(folder, kept)}
+							</li>
+						))}
+					</ul>
+				</div>
+			),
 	);
 }
 

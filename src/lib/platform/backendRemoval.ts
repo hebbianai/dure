@@ -8,6 +8,8 @@ interface RemovalAgent {
 	readonly sessionId: string;
 	readonly provider: string;
 	readonly cwd: string | null;
+	/** The name its Run gave it there, when it has one and the server said it. */
+	readonly name: string | null;
 	/** Whether it is known to run; one that may still run counts as running. */
 	readonly stateKnown: boolean;
 }
@@ -15,6 +17,8 @@ interface RemovalAgent {
 /** The parts of the plan's report the app shows. */
 export interface BackendRemovalPlan {
 	readonly refusal: { readonly code: string; readonly message: string } | null;
+	/** Where the Dure app keeps its data in that account, if it is there. */
+	readonly app: { readonly dataFolder: string } | null;
 	readonly stops: {
 		readonly agents: readonly RemovalAgent[] | null;
 		readonly schedules: readonly string[] | null;
@@ -28,7 +32,15 @@ export interface BackendRemovalPlan {
 		}[];
 		readonly chatRuntime: { readonly bytes: number | null } | null;
 	};
-	readonly keeps: { readonly data: { readonly path: string } | null };
+	readonly keeps: {
+		/** By folder; null when the server's worktrees couldn't be looked through. */
+		readonly worktrees: {
+			readonly uncommitted: readonly string[];
+			/** Git couldn't read these, or the time for the look was over. */
+			readonly unread: readonly string[];
+		} | null;
+		readonly data: { readonly path: string } | null;
+	};
 }
 
 /** How reading the plan ended. */
@@ -80,19 +92,19 @@ export function removalFreesBytes({
 	);
 }
 
-/** An agent's folder as a person writes it there, with `~` for the home that
- * holds `keptPath`, the folder that stays. */
+/** A folder there as a person writes it, with `~` for the home that holds
+ * `keptPath`, the folder that stays. */
 export function folderInHome(
-	cwd: string,
+	folder: string,
 	keptPath: string | undefined,
 ): string {
 	const home = keptPath?.replace(/\/[^/]+$/, "");
-	if (!home) return cwd;
-	return cwd === home
+	if (!home) return folder;
+	return folder === home
 		? "~"
-		: cwd.startsWith(`${home}/`)
-			? `~${cwd.slice(home.length)}`
-			: cwd;
+		: folder.startsWith(`${home}/`)
+			? `~${folder.slice(home.length)}`
+			: folder;
 }
 
 /** A removal's steps, in the order they run. */

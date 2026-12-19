@@ -1,29 +1,31 @@
 use super::*;
 
-fn is_recovering_receipt(bytes: &[u8]) -> bool {
-    serde_json::from_slice::<Value>(bytes).is_ok_and(|report| {
-        report
-            == json!({
-                "schemaVersion": 1,
-                "apiVersion": "dure.local-backend/v1",
-                "kind": "dure.local_backend.receipt",
-                "profile": null,
-                "status": "recovering",
-                "retryable": true,
-                "error": {
-                    "code": "recovering",
-                    "message": "the local backend is switching to a verified generation; retry this operation"
-                }
-            })
-    })
-}
+const SWITCHING: &str =
+    "the local backend is switching to a verified generation; retry this operation";
+/// When what it waits for is the process of the backend being replaced (#1995).
+const PREVIOUS_RUNS: &str = "an older Dure backend is still running and doesn't answer, so the \
+     current one can't take over; `dure backend previous` shows it";
 
-pub(super) fn is_recovering_output(output: &Output) -> bool {
+/// Whether the CLI refused with the `recovering` receipt of its command, in
+/// exactly these words.
+fn refused_with(output: &Output, message: &str) -> bool {
     if output.status.code() != Some(2) {
         return false;
     }
+    let error = json!({ "code": "recovering", "message": message });
     if output.stderr.is_empty() {
-        return is_recovering_receipt(&output.stdout);
+        return serde_json::from_slice::<Value>(&output.stdout).is_ok_and(|report| {
+            report
+                == json!({
+                    "schemaVersion": 1,
+                    "apiVersion": "dure.local-backend/v1",
+                    "kind": "dure.local_backend.receipt",
+                    "profile": null,
+                    "status": "recovering",
+                    "retryable": true,
+                    "error": error
+                })
+        });
     }
     output.stdout.is_empty()
         && serde_json::from_slice::<Value>(&output.stderr).is_ok_and(|report| {
@@ -32,12 +34,18 @@ pub(super) fn is_recovering_output(output: &Output) -> bool {
                     "schemaVersion": 1,
                     "apiVersion": "dure.backend-reconcile/v1",
                     "kind": "dure.backend.reconcile_error",
-                    "error": {
-                        "code": "recovering",
-                        "message": "the local backend is switching to a verified generation; retry this operation"
-                    }
+                    "error": error
                 })
         })
+}
+
+pub(super) fn is_recovering_output(output: &Output) -> bool {
+    refused_with(output, SWITCHING)
+}
+
+/// `recovering`, naming the older backend that still runs.
+pub(super) fn waits_for_an_older_backend(output: &Output) -> bool {
+    refused_with(output, PREVIOUS_RUNS)
 }
 
 pub(super) fn output_with_recovery(command: &mut Command) -> Output {

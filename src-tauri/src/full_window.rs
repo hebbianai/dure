@@ -145,6 +145,10 @@ pub(crate) const FULL_WINDOW_COMMANDS: &[&str] = &[
     "hub_pairing_offer",
     "hub_code_withdraw",
     "hub_device_revoke",
+    "hub_host_phones",
+    "hub_host_pairing_offer",
+    "hub_host_code_withdraw",
+    "hub_host_phone_remove",
     "hub_host_act",
     "hub_resume",
     // What the app shows its phones, and its answers to them.

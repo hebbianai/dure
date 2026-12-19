@@ -118,6 +118,7 @@ pub(super) fn look_after(app: &tauri::AppHandle, wait: Duration) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dure_phone_hub::pairing_codes::Whom;
 
     #[test]
     fn a_phone_or_a_code_keeps_the_hub_and_nothing_else_does() {
@@ -133,7 +134,7 @@ mod tests {
 
         let phone = registry.register("My phone".into()).unwrap();
         assert_eq!(Phones::of(&registry, &codes, false), Phones::MayCome);
-        codes.revoke(&registry, &phone.device_id).unwrap();
+        codes.revoke(&registry, Whom::One(&phone.device_id)).unwrap();
         assert_eq!(Phones::of(&registry, &codes, false), Phones::None);
     }
 
@@ -151,7 +152,7 @@ mod tests {
         assert_eq!(seen(), Phones::Unknown, "the phone is not cut off");
 
         std::fs::write(root.path().join("hub-devices.json"), paired).unwrap();
-        codes.revoke(&registry, &phone.device_id).unwrap();
+        codes.revoke(&registry, Whom::One(&phone.device_id)).unwrap();
         assert_eq!(seen(), Phones::None);
         damage();
         assert_eq!(seen(), Phones::None);

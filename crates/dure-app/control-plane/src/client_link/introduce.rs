@@ -86,9 +86,9 @@ pub(super) async fn introduce(
     body: IntroduceBodyV1,
 ) -> Result<Value, BackendDispatchError> {
     WIRE.schema(body.schema_version)?;
-    // A profile of this computer's that reaches a remote backend over SSH,
-    // and the backend it expects there: a profile pointed at another
-    // backend later doesn't carry the introduction.
+    // A profile of this computer's that reaches a remote backend over SSH.
+    // Every backend names itself alike, so the one it expects doesn't tell
+    // servers apart: an introduction goes when its profile is removed.
     let (destination, _) = profile_now(state, &body.profile_id)?;
     let agent_id = agent(state, &body.agent).await?;
     let client = this_client(state)
@@ -151,10 +151,9 @@ pub(super) struct RunsBodyV1 {
 }
 
 /// Which of these child agents a Run this computer recorded started, and the
-/// agent of this computer that started each, on which profile: only while
-/// that profile still expects the backend the Run was recorded on. A client
-/// draws the Run under its parent from this, this computer's own record,
-/// never from what the remote says.
+/// agent of this computer that started each, on which profile, while this
+/// computer has it. A client draws the Run under its parent from this, this
+/// computer's own record, never from what the remote says.
 pub(super) async fn runs(
     state: &ServiceState,
     body: RunsBodyV1,

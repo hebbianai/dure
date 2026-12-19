@@ -1,13 +1,12 @@
 import { Pin, RefreshCw, Server } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
-import { LINGERING_FIX_COMMAND } from "../../../cli/lib/host-lingering.mjs";
+import { CopyableCommand } from "@/components/common/CopyableCommand";
+import { KeepWhole } from "@/components/common/KeepWhole";
 import { BackendLaunchFeatures } from "@/components/settings/BackendLaunchFeatures";
 import {
 	BackendMessages,
 	useClientLinkConsents,
 } from "@/components/settings/BackendMessages";
-import { CopyableCommand } from "@/components/common/CopyableCommand";
-import { KeepWhole } from "@/components/common/KeepWhole";
 import { BackendRelays } from "@/components/settings/BackendRelays";
 import {
 	BackendForgetDialog,
@@ -26,6 +25,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { DureLoader } from "@/components/ui/dure-loader";
 import { currentLang, t } from "@/lib/i18n";
+import type { FailedJumpHost } from "@/lib/ipc/dureBackendJumpHost";
 import {
 	type BackendAction,
 	type BackendActionFailure,
@@ -43,13 +43,13 @@ import {
 } from "@/lib/platform/backendActions";
 import { recheckBackends } from "@/lib/platform/backendCompatibilityStore";
 import type { HostSetup, HostSetupNote } from "@/lib/platform/backendHostRows";
+import type { BackendFailedCheck } from "@/lib/platform/backendReleaseWatch";
 import {
 	type BackendRemoval,
 	type BackendRemovalRun,
 	removalLeft,
 	useBackendRemovalStore,
 } from "@/lib/platform/backendRemoval";
-import type { BackendFailedCheck } from "@/lib/platform/backendReleaseWatch";
 import {
 	type BackendStatus,
 	MINIMUM_BACKEND_RELEASE,
@@ -63,6 +63,7 @@ import { messagesOnThroughOther } from "@/lib/settings/backendRelays";
 import { momentLabel } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
 import type { SshHostConfig } from "@/types";
+import { LINGERING_FIX_COMMAND } from "../../../cli/lib/host-lingering.mjs";
 
 /** Settings → Backends: every SSH backend this app reaches and how it stands
  * against this app (#1751), named after the SSH Host it is the backend of,
@@ -81,12 +82,27 @@ import type { SshHostConfig } from "@/types";
  * forget it here when it can't be reached or is gone (#2245). */
 export function BackendsPage({
 	onClose,
+	shown,
 	removal,
 }: {
 	onClose: () => void;
+	/** The backend profile whose row the person was sent to, if any. */
+	shown?: string;
 	removal?: BackendRemoval;
 }) {
 	const { rows, backends, settled, appVersion } = useBackendsPageState();
+	const listed = rows.some(
+		(row) => row.kind === "backend" && row.backend.profileId === shown,
+	);
+	useEffect(() => {
+		if (shown === undefined || !listed) return;
+		const row = document.querySelector<HTMLElement>(
+			`[data-backend-row="${CSS.escape(shown)}"]`,
+		);
+		row?.scrollIntoView({ block: "center" });
+		// So the keyboard goes on from there.
+		row?.focus({ preventScroll: true });
+	}, [shown, listed]);
 	const { read, reload } = useClientLinkConsents();
 	const [settingUp, setSettingUp] = useState<{
 		readonly host: SshHostConfig;
@@ -200,7 +216,8 @@ export function BackendsPage({
 								}
 								backend={backends.find(
 									({ profileId }) =>
-										row.setup.kind === "offer" && profileId === row.setup.profileId,
+										row.setup.kind === "offer" &&
+										profileId === row.setup.profileId,
 								)}
 							/>
 						),
@@ -211,7 +228,9 @@ export function BackendsPage({
 				<BackendRemoveDialog
 					name={leaving.name}
 					profileId={leaving.backend.profileId}
-					version={"version" in leaving.backend ? leaving.backend.version : null}
+					version={
+						"version" in leaving.backend ? leaving.backend.version : null
+					}
 					removal={removal}
 					agentName={agentName}
 					onUpdate={
@@ -321,7 +340,7 @@ interface RowLine {
 	readonly spins?: true;
 	/** A command `text` names, set whole in the code face. */
 	readonly code?: string;
-	/** A Host `text` names, kept on one line. */
+	/** A Host or jump host `text` names, kept on one line. */
 	readonly host?: string;
 	/** A command to run next, on its own line to copy, after `text`. */
 	readonly command?: string;
@@ -412,8 +431,11 @@ function actionLine(
 			};
 		case "failed":
 			return {
-				text: t(`settings.backends.${run.action}.failed.${run.failure}`, { user }),
-				link: FAILURE_STEPS[run.failure]?.() ?? actionSteps(run.action, ui.steps),
+				text: t(`settings.backends.${run.action}.failed.${run.failure}`, {
+					user,
+				}),
+				link:
+					FAILURE_STEPS[run.failure]?.() ?? actionSteps(run.action, ui.steps),
 				command: FAILURE_COMMANDS[run.failure],
 				// What the host is, said plainly: nothing failed that a retry fixes.
 				tone: backendActionFailureIsFact(run.failure)
@@ -435,6 +457,14 @@ function replacedLine(failed: BackendFailedCheck | undefined): string {
 			failed.releases,
 		);
 	return t(`settings.backends.next.replacedCheck.${failed.check}`);
+}
+
+/** Which jump host stopped the way to a backend, and why. */
+function jumpHostLine(jumpHost: FailedJumpHost): RowLine {
+	const key = `settings.backends.next.jumpHost.${jumpHost.failure}`;
+	if (jumpHost.failure === "unclear") return { text: t(key) };
+	const { name } = jumpHost;
+	return { text: t(key, { jumpHost: name }), host: name };
 }
 
 /** What to do about a backend. */
@@ -473,6 +503,8 @@ function nextStep(
 				link: actionSteps("setup", "settings.backends.setupSteps"),
 			};
 		case "unreachable":
+			// The way out is at the jump host, not in the pin.
+			if (backend.jumpHost) return jumpHostLine(backend.jumpHost);
 			return {
 				text: t("settings.backends.next.unreachable"),
 				link: actionSteps("repin", "settings.backends.repinSteps"),
@@ -513,7 +545,8 @@ function StepLine({ step }: { step: RowLine }) {
 				text={step.text}
 				name={step.code ?? step.host}
 				className={
-					step.code && "rounded-sm bg-surface-sunken px-1 font-mono text-[0.88em]"
+					step.code &&
+					"rounded-sm bg-surface-sunken px-1 font-mono text-[0.88em]"
 				}
 			/>
 			{docs && !command && <> {docs}</>}
@@ -654,6 +687,7 @@ function BackendRow({
 	return (
 		<div
 			data-backend-row={backend.profileId}
+			tabIndex={-1}
 			data-status={kind}
 			data-action={run?.action}
 			data-action-phase={run?.phase}
@@ -739,12 +773,17 @@ function BackendRow({
 				}
 			/>
 			{!removal && children}
-			{onLeave && !removal && kind !== "checking" && run?.phase !== "running" && (
-				<LeaveButton
-					ask={unreachable || kind === "gone" ? "forget" : "remove"}
-					onClick={() => onLeave(unreachable || kind === "gone" ? "forget" : "remove")}
-				/>
-			)}
+			{onLeave &&
+				!removal &&
+				kind !== "checking" &&
+				run?.phase !== "running" && (
+					<LeaveButton
+						ask={unreachable || kind === "gone" ? "forget" : "remove"}
+						onClick={() =>
+							onLeave(unreachable || kind === "gone" ? "forget" : "remove")
+						}
+					/>
+				)}
 		</div>
 	);
 }
@@ -796,7 +835,10 @@ function HostRow({
 	const stopsAtLogout = useBackendActionStore(
 		(state) => state.stopsAtLogout[host.id] === true,
 	);
-	const note: HostSetupNote | Extract<HostSetup, { kind: "blocked" }> | undefined =
+	const note:
+		| HostSetupNote
+		| Extract<HostSetup, { kind: "blocked" }>
+		| undefined =
 		setup.kind === "blocked"
 			? setup
 			: setup.kind === "offer"
@@ -835,7 +877,9 @@ function HostRow({
 				<RowControls
 					status={status && t(status)}
 					warns={false}
-					action={setup.kind === "offer" ? offeredBackendAction(undefined, run) : null}
+					action={
+						setup.kind === "offer" ? offeredBackendAction(undefined, run) : null
+					}
 					running={run?.phase === "running"}
 					onAct={() => {
 						if (setup.kind === "offer") onSetUp(setup.profileId);

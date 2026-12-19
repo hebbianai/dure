@@ -11,6 +11,7 @@ const agent = {
 	sessionId: "s-1",
 	provider: "claude",
 	cwd: "/home/a/work",
+	name: null,
 	stateKnown: true,
 };
 
@@ -32,7 +33,11 @@ function plan(changes: {
 			releases: changes.releases ?? [{ name: "0.2.147+abc", bytes: 200 }],
 			chatRuntime: changes.chatRuntime ?? null,
 		},
-		keeps: { data: { path: "/home/a/.dure" } },
+		app: null,
+		keeps: {
+			worktrees: { uncommitted: [], unread: [] },
+			data: { path: "/home/a/.dure" },
+		},
 	};
 }
 

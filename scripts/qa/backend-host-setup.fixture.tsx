@@ -17,15 +17,19 @@
 // answer. `pins-one` has build-box's profile pin
 // no host key (#2232), `pins-many` three such profiles (one Pin again…
 // waiting on the key card, one the CLI refused, one linked to no Host), and
-// `pins-card` the corner's key card Pin again… waits on. `?lang=ko` reads it
-// in Korean.
+// `pins-card` the corner's key card Pin again… waits on. `jump-hosts` has one
+// backend for each way a jump host stops the route to it (#2458), and one
+// nothing is known about. `?lang=ko` reads it in Korean, and `?width=` sets the
+// page's width.
 //
 // Remove backend (#2245), over plans as `dure backend remove <ID> --json`
 // gives them: `remove` has the rows that offer it, one that can't be reached
 // and one that is gone; `remove-agents`, `remove-quiet`, `remove-reading`,
 // `remove-unreachable`, `remove-team`, `remove-app` and `remove-update` answer
 // the dialog that Remove backend… opens on build-box; `remove-stages` has
-// removals under way, stopped halfway and done; `agents-gone` is the Work list
+// removals under way, stopped halfway and done; `remove-worktrees` has many
+// worktrees with uncommitted work, and in `remove-unlooked` nobody could look
+// for any; `agents-gone` is the Work list
 // with agents on a backend that is gone and on one that can't be reached.
 import { createRoot } from "react-dom/client";
 import { BackendsPage } from "@/components/settings/BackendsPage";
@@ -33,6 +37,7 @@ import { AddSshHostDialog } from "@/components/ssh/SshHostDialogs";
 import { SshKeyAskCorner } from "@/components/ssh/SshKeyAskCorner";
 import { SshPane } from "@/components/ssh/SshPane";
 import { WorkPane } from "@/components/work/WorkPane";
+import type { FailedJumpHost } from "@/lib/ipc/dureBackendJumpHost";
 import { ensureLangLoaded, type Lang, setLang } from "@/lib/i18n";
 import {
 	askBackendSetup,
@@ -61,6 +66,7 @@ const pins = scene.startsWith("pins-");
 const removes = scene.startsWith("remove") && scene !== "remove-host";
 const lang = (query.get("lang") ?? "en") as Lang;
 const VERSION = "0.2.131";
+const WIDTH = Number(query.get("width") ?? 720);
 
 const host = (
 	id: string,
@@ -110,6 +116,7 @@ function backend(
 		  }
 		| { kind: "replaced"; failedCheck?: BackendFailedCheck }
 		| { kind: "unreachable" | "gone" }
+		| { kind: "unreachable"; jumpHost: FailedJumpHost }
 		| { kind: "notPinned"; hostId: string | null },
 ): BackendStatus {
 	return {
@@ -169,6 +176,25 @@ function catalogEntry(
 // A server no registered Host names: its profile was added by hand.
 const OLD_VM = host("old-vm", "old-vm", "old-vm.example.test");
 
+/** One Host for each way a jump host stops the route to it, and one with a
+ * backend that only gave no answer. */
+const JUMP_HOSTS: readonly { hostOf: SshHostConfig; jumpHost?: FailedJumpHost }[] = (
+	[
+		["build-box", { name: "bastion-2", failure: "refused" }],
+		["gpu-rig", { name: "ops@gateway.example.test:2200", failure: "timedOut" }],
+		["lab-server", { name: "lab-gate", failure: "notFound" }],
+		["staging", { name: "bastion-2", failure: "untrusted" }],
+		["ci-runner", { name: "bastion-2", failure: "hostKey" }],
+		["edge-box", { name: "edge-gate", failure: "signIn" }],
+		["nas", { name: "bastion-2", failure: "other" }],
+		["mac-mini", { failure: "unclear" }],
+		["old-laptop", undefined],
+	] as const
+).map(([name, jumpHost]) => ({
+	hostOf: host(`ssh-jump-${name}`, name, `${name}.example.test`),
+	...(jumpHost && { jumpHost }),
+}));
+
 /** The key build-box's server shows once Dure stopped trusting it. */
 const BUILD_KEY_ASK = {
 	name: "build.example.test",
@@ -206,26 +232,38 @@ const CHECKS: Record<string, unknown> = {
 	},
 };
 
+const SHOP = "/home/dure/work/shop/.worktrees";
 /** A server's plan, as the CLI reports it, with what `changes` says of it. */
 const plan = (changes: {
 	refusal?: BackendRemovalPlan["refusal"];
 	stops?: Partial<BackendRemovalPlan["stops"]>;
+	worktrees?: BackendRemovalPlan["keeps"]["worktrees"];
 }): BackendRemovalPlanRead => ({
 	kind: "plan",
 	plan: {
 		refusal: changes.refusal ?? null,
+		app:
+			changes.refusal?.code === "backend_remove_app_installed"
+				? { dataFolder: "/home/dure/.local/share/io.hebbian.ade" }
+				: null,
 		stops: { agents: [], schedules: [], phones: [], teams: [], ...changes.stops },
 		removes: {
 			releases: [{ name: `${VERSION}+9f2c41d07ab3e815`, bytes: 279_969_792 }],
 			chatRuntime: { bytes: 304_087_040 },
 		},
-		keeps: { data: { path: "/home/dure/.dure" } },
+		keeps: {
+			worktrees:
+				changes.worktrees === undefined
+					? { uncommitted: [`${SHOP}/search-index`], unread: [] }
+					: changes.worktrees,
+			data: { path: "/home/dure/.dure" },
+		},
 	},
 });
 const REMOVAL_AGENTS = [
-	{ sessionId: "s-login", provider: "claude", cwd: "/home/dure/work/shop", stateKnown: true },
-	{ sessionId: "s-search", provider: "codex", cwd: "/home/dure/work/shop/.worktrees/search-index", stateKnown: true },
-	{ sessionId: "s-elsewhere", provider: "codex", cwd: "/home/dure/work/api", stateKnown: false },
+	{ sessionId: "s-login", provider: "claude", cwd: "/home/dure/work/shop", name: "login", stateKnown: true },
+	{ sessionId: "s-search", provider: "codex", cwd: "/home/dure/work/shop/.worktrees/search-index", name: null, stateKnown: true },
+	{ sessionId: "s-elsewhere", provider: "codex", cwd: "/home/dure/work/api", name: "Review the API", stateKnown: false },
 ];
 const PLANS: Record<string, BackendRemovalPlanRead> = {
 	"remove-agents": plan({
@@ -236,7 +274,19 @@ const PLANS: Record<string, BackendRemovalPlanRead> = {
 			phones: ["Mina's iPhone", "Studio iPad"],
 		},
 	}),
-	"remove-quiet": plan({}),
+	"remove-quiet": plan({ worktrees: { uncommitted: [], unread: [] } }),
+	"remove-worktrees": plan({
+		worktrees: {
+			uncommitted: [
+				"/home/dure/work/shop",
+				...["cart-totals", "search-index", "payment-provider-fallback-for-expired-cards", "login", "faster-images", "tax-rates", "invoices"].map(
+					(name) => `${SHOP}/${name}`,
+				),
+			],
+			unread: ["/srv/shared/design-system"],
+		},
+	}),
+	"remove-unlooked": plan({ worktrees: null }),
 	"remove-unreachable": {
 		kind: "unreachable",
 		message:
@@ -288,6 +338,8 @@ bridge.invoke = (cmd, args) => {
 			profiles:
 				scene === "empty"
 					? []
+					: scene === "jump-hosts"
+						? JUMP_HOSTS.map(({ hostOf }) => catalogEntry(hostOf.name, hostOf))
 					: scene === "shared"
 						? [catalogEntry("build-box", build)]
 						: scene === "gone" || removes
@@ -374,6 +426,8 @@ function seed() {
 		sshHosts:
 			scene === "empty"
 				? [gpu, lab, laptop]
+				: scene === "jump-hosts"
+					? JUMP_HOSTS.map(({ hostOf }) => hostOf)
 				: scene === "shared" || scene === "shared-both"
 					? [build, TWIN, gpu]
 					: scene === "gone"
@@ -404,6 +458,13 @@ function seed() {
 		backends:
 			scene === "empty"
 				? []
+				: scene === "jump-hosts"
+					? JUMP_HOSTS.map(({ hostOf, jumpHost }) =>
+						backend(hostOf.name, hostOf, {
+							kind: "unreachable",
+							...(jumpHost && { jumpHost }),
+						}),
+					)
 				: scene === "shared"
 					? [backend("build-box", build, { kind: "current", version: VERSION })]
 					: scene === "gone"
@@ -592,7 +653,7 @@ async function render() {
 		) : (
 			<main
 				className="text-foreground"
-				style={{ width: 720, margin: "24px auto", padding: "0 24px" }}
+				style={{ width: WIDTH, margin: "24px auto", padding: "0 24px" }}
 				data-fixture-scene={scene}
 			>
 				<BackendsPage onClose={() => {}} removal={removes ? REMOVAL : undefined} />

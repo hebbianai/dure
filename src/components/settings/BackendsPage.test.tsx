@@ -129,6 +129,33 @@ const COPY_LINGERING = "Copy sudo loginctl enable-linger $USER";
 const hostRow = (hostId: string) =>
 	document.querySelector<HTMLElement>(`[data-backend-host-row="${hostId}"]`);
 
+describe("a backend another page sent the person to", () => {
+	const two = ["build-vm", "gpu-box"].map((profileId) => ({
+		profileId,
+		remote,
+		kind: "current" as const,
+		version: "0.2.117",
+	}));
+
+	it("is brought into view and takes the focus, once the list names it", () => {
+		const seen: (string | null)[] = [];
+		const original = Element.prototype.scrollIntoView;
+		Element.prototype.scrollIntoView = function scroll(this: Element) {
+			seen.push(this.getAttribute("data-backend-row"));
+		};
+		try {
+			useBackendCompatibilityStore.setState({ backends: [] });
+			render(<BackendsPage onClose={() => {}} shown="gpu-box" />);
+			expect(seen).toEqual([]);
+			act(() => useBackendCompatibilityStore.setState({ backends: two }));
+			expect(seen).toEqual(["gpu-box"]);
+			expect(document.activeElement?.getAttribute("data-backend-row")).toBe("gpu-box");
+		} finally {
+			Element.prototype.scrollIntoView = original;
+		}
+	});
+});
+
 describe("BackendsPage", () => {
 	it("says how each backend stands, with its release and where it runs", () => {
 		show([
@@ -235,6 +262,47 @@ describe("BackendsPage", () => {
 		);
 		expect(openExternalUrl).toHaveBeenLastCalledWith(
 			"https://docs.dureai.dev/en/cli-and-automation#add-a-remote-backend",
+		);
+	});
+
+	it("names the jump host that stopped the way to a backend, and why, instead of the pin", () => {
+		const reasons = {
+			refused:
+				"Couldn't reach the server through ops@bastion-2: the connection was refused.",
+			timedOut:
+				"Couldn't reach the server through ops@bastion-2: it didn't answer in time.",
+			notFound:
+				"no address was found for that name. Check the name in your SSH config.",
+			// What to do names the machine, never the server's by mistake.
+			untrusted: "Connect to ops@bastion-2 once with ssh",
+			hostKey: "Ask whoever runs ops@bastion-2 whether the key was changed.",
+			signIn: "the user and key your SSH config uses for ops@bastion-2.",
+		} as const;
+		const failures = Object.keys(reasons) as (keyof typeof reasons)[];
+		show(
+			[
+				...[...failures, "other" as const].map((failure) => ({
+					name: "ops@bastion-2",
+					failure,
+				})),
+				{ failure: "unclear" as const },
+			].map((jumpHost) => ({
+				profileId: jumpHost.failure,
+				remote,
+				kind: "unreachable",
+				jumpHost,
+			})),
+		);
+
+		for (const failure of failures) {
+			expect(row(failure)?.textContent).toContain(reasons[failure]);
+			expect(row(failure)?.textContent).not.toContain("pin it again");
+		}
+		expect(row("other")?.textContent).toContain(
+			"Couldn't reach the server through ops@bastion-2. The app asks again",
+		);
+		expect(row("unclear")?.textContent).toContain(
+			"Dure can't tell whether one of them or the server itself stopped the connection.",
 		);
 	});
 

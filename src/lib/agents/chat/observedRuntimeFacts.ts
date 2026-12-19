@@ -113,7 +113,7 @@ export function observedSessionInit(
  * session summary later). A description, never an identity — the agent name
  * stays the only user-renamable label. Newest evidence wins. */
 export function observedConversationTitle(
-	page: AgentTimelinePageV1 | undefined,
+	page: Pick<AgentTimelinePageV1, "rows"> | undefined,
 ): string | null {
 	if (!page) return null;
 	for (let index = page.rows.length - 1; index >= 0; index -= 1) {

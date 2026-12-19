@@ -14,6 +14,7 @@ import { setLang } from "@/lib/i18n";
 import { useStore } from "@/store";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { SharedAgentConversation } from "./SharedAgentConversation";
+import { heldLiveText } from "@/test/chatLiveTextFixture";
 
 const mocks = vi.hoisted(() => ({
 	session: null as unknown as AgentChatSessionView,
@@ -126,7 +127,6 @@ beforeEach(() => {
 					createdAtMs: index + 1,
 				},
 			})),
-			liveText: [],
 			pendingRequests: [],
 			activeTurn: null,
 			recovery: null,
@@ -141,6 +141,7 @@ beforeEach(() => {
 			hasMore: false,
 		},
 		putGoal: vi.fn(),
+		liveText: heldLiveText(),
 		retryConnection: vi.fn(),
 		loadOlder: vi.fn(),
 		readProviderHistory: vi.fn(async () => null),

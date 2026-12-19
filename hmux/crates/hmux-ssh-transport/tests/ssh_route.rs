@@ -223,7 +223,12 @@ fn a_jump_host_with_an_unknown_key_is_refused_even_where_its_config_would_accept
     let lab = Lab::start();
     let error = lab.run("unknown-jump").unwrap_err();
     assert!(error.contains("ProxyJump stranger"), "{error}");
-    assert!(error.contains("Host key verification failed"), "{error}");
+    assert!(
+        error.contains(
+            "the host key of the jump host stranger doesn't match the one this computer trusts"
+        ),
+        "{error}"
+    );
     assert_eq!(lab.logins(), 0);
     let known_hosts = std::fs::read_to_string(lab.path("known_hosts")).unwrap();
     assert!(

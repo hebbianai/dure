@@ -1,4 +1,12 @@
-import { type ReactNode, useCallback, useEffect, useMemo, useRef } from "react";
+import {
+	type ComponentProps,
+	type ReactNode,
+	useCallback,
+	useEffect,
+	useMemo,
+	useRef,
+	useSyncExternalStore,
+} from "react";
 import { TranscriptContents } from "@/components/agents/chat/AgentChatTimelineRows";
 import {
 	type ChatTurnFailureRecovery,
@@ -16,7 +24,10 @@ import {
 import { PanelStatus } from "@/components/common/PanelStatus";
 import { LoadingRow } from "@/components/common/StatusBlocks";
 import { Button } from "@/components/ui/button";
-import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
+import type {
+	AgentChatLiveText,
+	AgentChatSessionView,
+} from "@/lib/agents/chat/agentChatSessionView";
 import type { AgentPendingRequestV1 } from "@/lib/agents/chat/agentConversationContract";
 import {
 	CHAT_ATTACHMENTS_ON_THIS_COMPUTER,
@@ -190,8 +201,9 @@ export function AgentChatTranscript({
 			>
 				<ProviderHistoryGapContext.Provider value={gaps}>
 					<ChatAttachmentTargetContext.Provider value={attachmentTarget}>
-						<TranscriptContents
+						<LiveTranscript
 							page={page}
+							liveText={session.liveText}
 							active={Boolean(session.activeTurn)}
 							shimmerTurn={shimmerTurn}
 							loadingOlder={session.loadingOlder || (older?.loading ?? false)}
@@ -212,4 +224,19 @@ export function AgentChatTranscript({
 			</ChatTurnFailureSurfaceProvider>
 		</div>
 	);
+}
+
+/** The rows with the text the running turn is still writing. Only this draws
+ * again for a streamed word. */
+function LiveTranscript({
+	page,
+	liveText,
+	...props
+}: Omit<ComponentProps<typeof TranscriptContents>, "page"> & {
+	page: NonNullable<AgentChatSessionView["page"]>;
+	liveText: AgentChatLiveText;
+}) {
+	const text = useSyncExternalStore(liveText.subscribe, liveText.read);
+	const live = useMemo(() => ({ ...page, liveText: [...text] }), [page, text]);
+	return <TranscriptContents {...props} page={live} />;
 }

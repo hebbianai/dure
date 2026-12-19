@@ -151,15 +151,18 @@ pub fn authenticate(
 ///   ([`DeviceList::removed`]).
 /// - A peer that did not ask, such as a phone released before it could ask,
 ///   would drop every paired server on that close (#1418).
-pub(crate) fn end_unaccepted(mut tls: TlsConnection, error: &HandshakeError) {
-    if let HandshakeError::Rejected {
+///
+/// Whether the peer was told that it was removed: the answer left this
+/// computer. Nothing says that it arrived.
+pub(crate) fn end_unaccepted(mut tls: TlsConnection, error: &HandshakeError) -> bool {
+    let HandshakeError::Rejected {
         removal_notice: true,
     } = error
-    {
-        tls.conn.send_close_notify();
-        // A phone that already left needs no answer.
-        let _ = tls.flush();
-    }
+    else {
+        return false;
+    };
+    tls.conn.send_close_notify();
+    tls.flush().is_ok()
 }
 
 /// 받아들였다고 답한다.
