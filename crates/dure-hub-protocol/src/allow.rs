@@ -25,6 +25,12 @@ pub struct AllowShown {
     /// that predates it sends none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rule: Option<String>,
+    /// The card showed every file outside the workspace that the request lists
+    /// (`AgentChatPendingKind::Permission`, `whole_with_files`). It does not
+    /// repeat the list: what waits under a request's ID never changes. For any
+    /// other request it says nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub files: bool,
 }
 
 #[cfg(test)]
@@ -38,10 +44,19 @@ mod tests {
             scope: ALLOW_ONCE.to_string(),
             partial: false,
             rule: None,
+            files: false,
         };
         assert_eq!(
             serde_json::to_value(&once).unwrap(),
             json!({"scope": "once"})
+        );
+        let with_files = AllowShown {
+            files: true,
+            ..once
+        };
+        assert_eq!(
+            serde_json::to_value(&with_files).unwrap(),
+            json!({"scope": "once", "files": true})
         );
         let partial: AllowShown =
             serde_json::from_value(json!({"scope": "turn", "partial": true, "later": 1})).unwrap();
@@ -51,6 +66,7 @@ mod tests {
                 scope: "turn".to_string(),
                 partial: true,
                 rule: None,
+                files: false,
             }
         );
     }
@@ -61,6 +77,7 @@ mod tests {
             scope: "always".to_string(),
             partial: false,
             rule: Some("Bash(*)".to_string()),
+            files: false,
         };
         let sent = serde_json::to_value(&always).unwrap();
         assert_eq!(sent, json!({"scope": "always", "rule": "Bash(*)"}));

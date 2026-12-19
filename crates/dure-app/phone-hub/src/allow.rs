@@ -34,6 +34,7 @@ mod tests {
             scope: scope.to_string(),
             partial,
             rule: None,
+            files: false,
         }
     }
 
