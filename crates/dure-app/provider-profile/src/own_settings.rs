@@ -203,7 +203,7 @@ impl Rules {
             last.map(Some),
             None,
         )
-        .unwrap_or_else(|| home.clone())
+        .unwrap_or_else(|| D::table(Vec::new()))
     }
 
     fn merge_at<D: Document>(
@@ -274,8 +274,16 @@ impl Rules {
             place.pop();
             merged.extend(value.map(|value| (name.clone(), value)));
         }
-        // A table stands while it holds something or the home has it.
-        (home.is_some() || !merged.is_empty()).then(|| D::table(merged))
+        // An empty table stands only where somebody wrote one.
+        let stands = match side {
+            Some(Side::Home) => home.is_some(),
+            Some(Side::Account) => account.is_some(),
+            None => {
+                let entries = home.and_then(Document::entries);
+                entries.is_some_and(|entries| entries.is_empty())
+            }
+        };
+        (stands || !merged.is_empty()).then(|| D::table(merged))
     }
 
     /// Whose value counts for a setting that is the account's own. While nobody

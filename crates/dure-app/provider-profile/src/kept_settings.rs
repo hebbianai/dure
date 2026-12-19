@@ -14,7 +14,7 @@
 use super::{
     DiskFault, FaultInjection, OverlayTransaction, WriteFailure, WriteStep,
     atomic_replace_regular_file, is_managed_notify,
-    own_settings::{self, Document, Rules, digests},
+    own_settings::{self, Rules, digests},
     read_settings_file,
 };
 use chrono::{DateTime, NaiveDateTime, TimeDelta, Utc};

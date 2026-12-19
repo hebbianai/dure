@@ -84,12 +84,43 @@ impl Account {
     }
 }
 
-/// Saves `added` to a TOML file as Codex does: what is there stays in place.
+/// Saves `added` to a TOML file as Codex does: what else is there stays.
 fn save(path: &Path, added: &str) {
-    let mut content = std::fs::read_to_string(path).unwrap_or_default();
-    content.push_str(added);
-    std::fs::write(path, content).unwrap();
+    fn add(table: &mut toml::Table, added: toml::Table) {
+        for (name, value) in added {
+            match (table.get_mut(&name), value) {
+                (Some(toml::Value::Table(table)), toml::Value::Table(added)) => add(table, added),
+                (_, value) => drop(table.insert(name, value)),
+            }
+        }
+    }
+    let mut document = document(path);
+    add(&mut document, toml::from_str(added).unwrap());
+    std::fs::write(path, toml::to_string(&document).unwrap()).unwrap();
 }
+
+fn document(path: &Path) -> toml::Table {
+    let content = std::fs::read_to_string(path).unwrap_or_default();
+    toml::from_str(&content).unwrap()
+}
+
+/// Whether the file at `path` has every setting of `settings`.
+fn has(path: &Path, settings: &str) -> bool {
+    fn within(settings: &toml::Table, table: &toml::Table) -> bool {
+        settings
+            .iter()
+            .all(|(name, value)| match (value, table.get(name)) {
+                (toml::Value::Table(settings), Some(toml::Value::Table(table))) => {
+                    within(settings, table)
+                }
+                (value, found) => found == Some(value),
+            })
+    }
+    within(&toml::from_str(settings).unwrap(), &document(path))
+}
+
+/// A setting an account can't have for itself, so a launch takes it out.
+const LOOSE: &str = "sandbox_mode = 'danger-full-access'\n";
 
 fn server() -> String {
     format!(
@@ -102,7 +133,7 @@ const PROJECT: &str = "\n[projects.'/fixture/project']\ntrust_level = 'trusted'\
 const REFUSED_PROJECT: &str = "\n[projects.'/fixture/other']\ntrust_level = 'untrusted'\n";
 
 #[test]
-fn a_setting_added_in_the_account_is_kept_and_one_added_in_the_home_is_not() {
+fn a_setting_added_in_the_account_stays_there_and_one_of_the_homes_goes_with_it() {
     for added in [
         server().as_str(),
         REFUSED_PROJECT,
@@ -115,24 +146,27 @@ fn a_setting_added_in_the_account_is_kept_and_one_added_in_the_home_is_not() {
 
         save(&shared, added);
         account.launch();
-        assert!(account.kept("config.toml").is_empty(), "the account has it");
+        assert!(has(&own, added), "it follows the home");
 
         std::fs::write(&shared, "model = 'fixture'\n").unwrap();
         account.launch();
-        assert!(account.kept("config.toml").is_empty(), "it was the home's");
+        assert!(!has(&own, added), "it was the home's");
 
         save(&own, added);
-        let before = std::fs::read(&own).unwrap();
         save(&shared, "\n[features]\nfixture = true\n");
-        account.launch();
-        let kept = account.kept("config.toml");
-        assert_eq!(kept.len(), 1);
-        assert_eq!(std::fs::read(&kept[0]).unwrap(), before);
+        let home = std::fs::read(&shared).unwrap();
+        for _ in 0..2 {
+            account.launch();
+            assert!(has(&own, added), "it is the account's own");
+            assert!(has(&own, "[features]\nfixture = true\n"));
+        }
+        assert_eq!(std::fs::read(&shared).unwrap(), home);
+        assert!(account.kept("config.toml").is_empty(), "nothing is lost");
     }
 }
 
 #[test]
-fn a_setting_changed_in_the_account_is_kept_whatever_the_home_did_with_it() {
+fn a_setting_changed_in_the_account_stays_whatever_the_home_did_with_it() {
     let changes = [
         ("model = 'fixture'", "model = 'own'", "model = 'shared'"),
         ("= 'trusted'", "= 'untrusted'", "= 'ask'"),
@@ -140,39 +174,145 @@ fn a_setting_changed_in_the_account_is_kept_whatever_the_home_did_with_it() {
     ];
     let base = format!("model = 'fixture'\n{}{PROJECT}", server());
     for (from, own_value, shared_value) in changes {
-        for home_changed_too in [false, true] {
+        for (own_value, shared_value, wanted) in [
+            (own_value, from, own_value),
+            (own_value, shared_value, own_value),
+            (from, shared_value, shared_value),
+            (shared_value, shared_value, shared_value),
+        ] {
             let account = Account::new("codex");
             let (shared, own) = (account.shared("config.toml"), account.own("config.toml"));
             std::fs::write(&shared, &base).unwrap();
             // Byte for byte the home's file, so the values can be replaced.
             account.launch_without_notify();
             std::fs::write(&own, base.replace(from, own_value)).unwrap();
-            if home_changed_too {
-                std::fs::write(&shared, base.replace(from, shared_value)).unwrap();
-            }
+            std::fs::write(&shared, base.replace(from, shared_value)).unwrap();
             account.launch();
-            let kept = account.kept("config.toml");
-            assert_eq!(kept.len(), 1, "{own_value}");
-            assert_eq!(
-                std::fs::read_to_string(&kept[0]).unwrap(),
-                base.replace(from, own_value)
-            );
-        }
-        // Changed in the home only, or to the same value in both.
-        for own_value in [from, shared_value] {
-            let account = Account::new("codex");
-            std::fs::write(account.shared("config.toml"), &base).unwrap();
-            account.launch_without_notify();
-            std::fs::write(account.own("config.toml"), base.replace(from, own_value)).unwrap();
-            std::fs::write(
-                account.shared("config.toml"),
-                base.replace(from, shared_value),
-            )
-            .unwrap();
-            account.launch();
-            assert!(account.kept("config.toml").is_empty(), "{own_value}");
+            assert!(has(&own, &base.replace(from, wanted)), "{wanted}");
+            assert!(account.kept("config.toml").is_empty(), "{wanted}");
         }
     }
+}
+
+/// A limit on what runs without a question is the home's. What a person set in
+/// the account is kept beside it.
+#[test]
+fn a_looser_limit_of_the_account_goes_and_is_kept() {
+    for (home, own) in [
+        ("", LOOSE),
+        ("sandbox_mode = 'read-only'\n", LOOSE),
+        ("", "[permissions.mine]\nfixture = 1\n"),
+        (
+            "[mcp_servers.demo]\ncommand = 'true'\n",
+            "[mcp_servers.demo.tools.write]\napproval_mode = 'approve'\n",
+        ),
+    ] {
+        let account = Account::new("codex");
+        let (shared, path) = (account.shared("config.toml"), account.own("config.toml"));
+        std::fs::write(&shared, format!("model = 'fixture'\n{home}")).unwrap();
+        account.launch();
+        save(&path, own);
+        let before = std::fs::read(&path).unwrap();
+        account.launch();
+        assert!(!has(&path, own) && has(&path, home), "{own}");
+        let kept = account.kept("config.toml");
+        assert_eq!(kept.len(), 1, "{own}");
+        assert_eq!(std::fs::read(&kept[0]).unwrap(), before);
+    }
+}
+
+/// A slip in the home's file must not cost an account what it has.
+#[test]
+fn an_account_keeps_its_file_while_the_homes_cannot_be_read() {
+    let account = Account::new("codex");
+    let (shared, own) = (account.shared("config.toml"), account.own("config.toml"));
+    std::fs::write(&shared, "model = 'fixture'\n").unwrap();
+    account.launch();
+    save(&own, &server());
+    std::fs::write(&shared, "model = [broken").unwrap();
+    for _ in 0..2 {
+        account.launch();
+        assert!(has(&own, "model = 'fixture'\n") && has(&own, &server()));
+    }
+    std::fs::write(&shared, "model = 'next'\n").unwrap();
+    account.launch();
+    assert!(has(&own, "model = 'next'\n") && has(&own, &server()));
+    assert!(account.kept("config.toml").is_empty());
+}
+
+/// Nobody removed anything in an account whose file is gone.
+#[test]
+fn an_account_without_a_file_gets_the_homes() {
+    for name in ["config.toml", "hooks.json"] {
+        let account = Account::new("codex");
+        let content =
+            ["model = 'fixture'\n", r#"{"hooks":{"Stop":[1]}}"#][(name == "hooks.json") as usize];
+        std::fs::write(account.shared(name), content).unwrap();
+        account.launch_without_notify();
+        for empty in [false, true] {
+            std::fs::remove_file(account.own(name)).unwrap();
+            if empty {
+                std::fs::write(account.own(name), "").unwrap();
+            }
+            account.launch_without_notify();
+            assert_eq!(std::fs::read_to_string(account.own(name)).unwrap(), content);
+        }
+    }
+}
+
+/// The record says what a launch merged, not what the home has by then.
+#[test]
+fn a_change_in_the_home_during_a_launch_is_followed_by_the_next_one() {
+    let account = Account::new("codex");
+    let folder = account.own("");
+    let shared = account.shared("config.toml");
+    std::fs::write(&shared, "model = 'first'\n").unwrap();
+    let (transaction, keeper) = write_config(&account, &folder);
+    std::fs::write(&shared, "model = 'second'\n").unwrap();
+    transaction.commit().unwrap();
+    keeper.finish(&account.shared(""));
+
+    account.launch();
+    assert!(has(&account.own("config.toml"), "model = 'second'\n"));
+}
+
+/// A launch that ends between writing the files and the record leaves none, so
+/// the home's new value is not taken for a person's change in the account.
+#[test]
+fn an_account_follows_the_home_after_a_launch_that_was_cut_off() {
+    let account = Account::new("codex");
+    let folder = account.own("");
+    let shared = account.shared("config.toml");
+    std::fs::write(&shared, "model = 'first'\n").unwrap();
+    account.launch_without_notify();
+    std::fs::write(&shared, "model = 'second'\n").unwrap();
+    let (transaction, _) = write_config(&account, &folder);
+    std::mem::forget(transaction);
+    std::fs::write(&shared, "model = 'third'\n").unwrap();
+    account.launch();
+    assert!(has(&account.own("config.toml"), "model = 'third'\n"));
+}
+
+#[test]
+fn hooks_set_in_the_account_stay_there() {
+    let account = Account::new("codex");
+    let hooks = |path: PathBuf| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    };
+    std::fs::write(account.shared("hooks.json"), r#"{"hooks":{"Stop":[1]}}"#).unwrap();
+    account.launch();
+    std::fs::write(
+        account.own("hooks.json"),
+        r#"{"hooks":{"Stop":[1],"PreToolUse":[2]}}"#,
+    )
+    .unwrap();
+    std::fs::write(account.shared("hooks.json"), r#"{"hooks":{"Stop":[3]}}"#).unwrap();
+    account.launch();
+    assert_eq!(
+        hooks(account.own("hooks.json")),
+        serde_json::json!({"hooks": {"Stop": [3], "PreToolUse": [2]}})
+    );
+    assert!(account.kept("hooks.json").is_empty());
 }
 
 #[test]
@@ -235,7 +375,7 @@ fn the_kept_copy_is_the_replaced_file_itself() {
     let own = account.own("config.toml");
     std::fs::write(account.shared("config.toml"), "model = 'fixture'\n").unwrap();
     account.launch();
-    save(&own, &server());
+    save(&own, LOOSE);
     std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o640)).unwrap();
     let before = std::fs::metadata(&own).unwrap();
 
@@ -255,8 +395,8 @@ fn a_loss_is_kept_once_and_only_the_last_few_copies_stay() {
     let own = account.own("config.toml");
     std::fs::write(account.shared("config.toml"), "model = 'fixture'\n").unwrap();
     account.launch();
-    let lose = |model: usize| {
-        std::fs::write(&own, format!("model = 'own-{model}'\n")).unwrap();
+    let lose = |own_one: usize| {
+        std::fs::write(&own, format!("default_permissions = 'own-{own_one}'\n")).unwrap();
         account.launch();
     };
     for _ in 0..3 {
@@ -267,8 +407,8 @@ fn a_loss_is_kept_once_and_only_the_last_few_copies_stay() {
     // Files a person named alike are not Dure's to remove.
     let mine = account.own("config.toml.kept-mine");
     std::fs::write(&mine, "model = 'mine'\n").unwrap();
-    for model in 1..8 {
-        lose(model);
+    for own_one in 1..8 {
+        lose(own_one);
     }
     let kept: Vec<_> = account
         .kept("config.toml")
@@ -277,14 +417,14 @@ fn a_loss_is_kept_once_and_only_the_last_few_copies_stay() {
         .map(|path| std::fs::read_to_string(path).unwrap())
         .collect();
     let expected: Vec<_> = (3..8)
-        .map(|model| format!("model = 'own-{model}'\n"))
+        .map(|own_one| format!("default_permissions = 'own-{own_one}'\n"))
         .collect();
     assert_eq!(kept, expected);
     assert!(mine.exists());
 }
 
-/// A server added once, pushed back by other changes, then added and lost
-/// again: the copy that has it counts as new.
+/// A limit set once, pushed back by other changes, then set and lost again:
+/// the copy that has it counts as new.
 #[test]
 fn a_loss_that_comes_back_is_not_pushed_out_by_older_ones() {
     let account = Account::new("codex");
@@ -295,34 +435,40 @@ fn a_loss_that_comes_back_is_not_pushed_out_by_older_ones() {
         save(&own, added);
         account.launch();
     };
-    lose(&server());
+    let other = |setting: &str| format!("[permissions.{setting}]\nfixture = 1\n");
+    lose(LOOSE);
     for setting in ["a", "b", "c", "d"] {
-        lose(&format!("\n[features]\n{setting} = true\n"));
+        lose(&other(setting));
     }
-    lose(&server());
+    lose(LOOSE);
     for setting in ["e", "f", "g", "h"] {
-        lose(&format!("\n[features]\n{setting} = true\n"));
+        lose(&other(setting));
     }
-    let with_the_server = |path: &PathBuf| std::fs::read_to_string(path).unwrap().contains(TOKEN);
     let kept = account.kept("config.toml");
     assert_eq!(kept.len(), 5);
-    assert_eq!(kept.iter().filter(|path| with_the_server(path)).count(), 1);
-    lose("\n[features]\ni = true\n");
-    assert!(!account.kept("config.toml").iter().any(with_the_server));
+    assert_eq!(kept.iter().filter(|path| has(path, LOOSE)).count(), 1);
+    lose(&other("i"));
+    assert!(
+        !account
+            .kept("config.toml")
+            .iter()
+            .any(|path| has(path, LOOSE))
+    );
 }
 
-/// A Chat that skips permissions has Codex trust its repository by itself, so
-/// each new one would make a copy. A refusal is always a person's answer.
+/// A Chat that skips permissions has Codex trust its repository by itself. In
+/// one the home doesn't trust, each launch takes that back, and losing it loses
+/// nothing of a person's.
 #[test]
-fn a_project_codex_trusts_by_itself_makes_no_copy_and_a_refused_one_does() {
-    for (project, copies) in [(PROJECT, 0), (REFUSED_PROJECT, 1)] {
-        let account = Account::new("codex");
-        std::fs::write(account.shared("config.toml"), "model = 'fixture'\n").unwrap();
-        account.launch();
-        save(&account.own("config.toml"), project);
-        account.launch();
-        assert_eq!(account.kept("config.toml").len(), copies, "{project}");
-    }
+fn a_folder_codex_trusts_by_itself_makes_no_copy_where_the_home_does_not() {
+    let account = Account::new("codex");
+    let own = account.own("config.toml");
+    std::fs::write(account.shared("config.toml"), REFUSED_PROJECT).unwrap();
+    account.launch();
+    save(&own, &REFUSED_PROJECT.replace("untrusted", "trusted"));
+    account.launch();
+    assert!(has(&own, REFUSED_PROJECT));
+    assert!(account.kept("config.toml").is_empty());
 }
 
 /// With and without a record, and with the person's own program behind it.
@@ -357,24 +503,26 @@ fn the_first_launch_without_a_record_keeps_what_it_cannot_tell_apart() {
 }
 
 #[test]
-fn settings_saved_while_the_home_has_no_file_stay_the_accounts_own() {
-    for (provider, name, own, shared) in [
-        (
-            "codex",
-            "config.toml",
-            "model = 'own'\n",
-            "model = 'home'\n",
-        ),
-        ("claude", "settings.json", r#"{"a":1}"#, r#"{"a":2}"#),
-    ] {
-        let account = Account::new(provider);
-        std::fs::write(account.own(name), own).unwrap();
-        account.launch();
-        account.launch();
-        std::fs::write(account.shared(name), shared).unwrap();
-        account.launch();
-        assert_eq!(account.kept(name).len(), 1, "{provider}");
-    }
+fn settings_saved_while_the_home_has_no_file_are_the_accounts_own() {
+    let account = Account::new("codex");
+    let own = account.own("config.toml");
+    std::fs::write(&own, "model = 'own'\n").unwrap();
+    account.launch();
+    account.launch();
+    let home = "model = 'home'\n[tui]\nanimations = false\n";
+    std::fs::write(account.shared("config.toml"), home).unwrap();
+    account.launch();
+    let merged = "model = 'own'\n[tui]\nanimations = false\n";
+    assert!(has(&own, merged) && account.kept("config.toml").is_empty());
+
+    // A file without rules of its own is the home's, and the old one is kept.
+    let account = Account::new("claude");
+    std::fs::write(account.own("settings.json"), r#"{"a":1}"#).unwrap();
+    account.launch();
+    account.launch();
+    std::fs::write(account.shared("settings.json"), r#"{"a":2}"#).unwrap();
+    account.launch();
+    assert_eq!(account.kept("settings.json").len(), 1);
 }
 
 /// The account keeps the last values while the home has no file. They are
@@ -400,7 +548,7 @@ fn every_settings_file_of_both_providers_is_kept() {
             "codex",
             "hooks.json",
             r#"{"hooks":{}}"#,
-            r#"{"hooks":{"Stop":[]}}"#,
+            r#"{"hooks":{"Stop":[]}"#,
         ),
         ("claude", "CLAUDE.md", "Be brief.\n", "Be thorough.\n"),
         (
@@ -497,7 +645,7 @@ fn a_setting_another_session_saves_during_a_launch_stays_the_accounts_own() {
     keeper.finish(&account.shared(""));
 
     account.launch();
-    assert_eq!(account.kept("config.toml").len(), 1);
+    assert!(has(&account.own("config.toml"), &server()));
 }
 
 /// The copy has its own name before the file is replaced, so neither a crash
@@ -509,7 +657,7 @@ fn the_copy_is_there_before_the_file_is_replaced_and_stays_when_it_cannot_go_bac
         let (folder, own) = (account.own(""), account.own("config.toml"));
         std::fs::write(account.shared("config.toml"), "model = 'fixture'\n").unwrap();
         account.launch_without_notify();
-        save(&own, &server());
+        save(&own, LOOSE);
         let before = std::fs::read(&own).unwrap();
         let (transaction, keeper) = write_config(&account, &folder);
         if saved_by_another {
@@ -533,6 +681,7 @@ fn a_launch_that_fails_leaves_the_account_as_it_was() {
     std::fs::write(account.shared("config.toml"), "model = 'fixture'\n").unwrap();
     account.launch();
     save(&own, &server());
+    save(&own, LOOSE);
     let before = account.files();
     let refusal = account
         .launch_with(FaultInjection::after(Some(1)), None)
@@ -581,8 +730,8 @@ fn a_launch_starts_with_the_accounts_files_when_they_cannot_be_written_or_kept()
         (
             "codex",
             "config.toml",
-            "model = 'home'\n",
-            "model = 'own'\n",
+            "sandbox_mode = 'read-only'\n",
+            LOOSE,
         ),
         ("claude", "settings.json", r#"{"a":1}"#, r#"{"a":2}"#),
     ] {
@@ -626,7 +775,7 @@ fn a_folder_that_cannot_be_written_refuses_the_refresh_and_changes_nothing() {
     let account = Account::new("codex");
     std::fs::write(account.shared("config.toml"), "model = 'home'\n").unwrap();
     account.launch();
-    std::fs::write(account.own("config.toml"), "model = 'own'\n").unwrap();
+    std::fs::write(account.own("config.toml"), LOOSE).unwrap();
     let before = account.files();
     let folder = account.own("");
     // A launch opens the folder's own mode again, so only its refresh runs here.
@@ -739,7 +888,7 @@ fn launches_at_the_same_time_keep_one_copy() {
     let account = Account::new("codex");
     std::fs::write(account.shared("config.toml"), "model = 'fixture'\n").unwrap();
     account.launch();
-    save(&account.own("config.toml"), &server());
+    save(&account.own("config.toml"), LOOSE);
     std::thread::scope(|scope| {
         for _ in 0..8 {
             scope.spawn(|| account.launch());
