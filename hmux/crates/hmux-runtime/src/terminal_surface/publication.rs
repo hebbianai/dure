@@ -1,5 +1,6 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use hmux_host::local_protocol::{ErrorCode, ErrorFrame, FrameBody, RetryPosture};
@@ -295,6 +296,23 @@ pub(crate) struct AttachmentViewportProjection {
     projection: Mutex<ViewProjection>,
     state: Mutex<AttachmentProjectionState>,
     changed: Condvar,
+}
+
+/// The thread that projects one attachment's viewport. It keeps the client's
+/// place among the active connections, so dropping this waits for the job it is
+/// running.
+pub(crate) struct AttachmentProjectionWorker {
+    projection: Arc<AttachmentViewportProjection>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Drop for AttachmentProjectionWorker {
+    fn drop(&mut self) {
+        self.projection.close();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
 }
 
 impl AttachmentViewportProjection {
@@ -850,9 +868,11 @@ impl ServerState {
         client_id: u64,
         projection: Arc<AttachmentViewportProjection>,
         active_connection: RetainedActiveConnection,
-    ) {
+    ) -> AttachmentProjectionWorker {
         let state = Arc::downgrade(self);
-        std::thread::spawn(move || {
+        let jobs = Arc::clone(&projection);
+        let thread = std::thread::spawn(move || {
+            let projection = jobs;
             let _active_connection = active_connection;
             while let Some(job) = projection.wait_job() {
                 let generation = job.generation;
@@ -875,6 +895,10 @@ impl ServerState {
                 }
             }
         });
+        AttachmentProjectionWorker {
+            projection,
+            thread: Some(thread),
+        }
     }
 
     fn publish_attachment_viewport(
@@ -1466,6 +1490,26 @@ mod tests {
 
         publication.close();
         assert_eq!(worker.join().unwrap(), None);
+    }
+
+    #[test]
+    fn dropping_a_projection_worker_waits_for_its_running_job() {
+        let projection =
+            AttachmentViewportProjection::new(replay().attach_view_projection().unwrap());
+        let ended = Arc::new(AtomicBool::new(false));
+        let jobs = Arc::clone(&projection);
+        let worker_ended = Arc::clone(&ended);
+        let worker = AttachmentProjectionWorker {
+            projection,
+            thread: Some(std::thread::spawn(move || {
+                assert!(jobs.wait_job().is_none());
+                std::thread::sleep(Duration::from_millis(50));
+                worker_ended.store(true, Ordering::Release);
+            })),
+        };
+
+        drop(worker);
+        assert!(ended.load(Ordering::Acquire));
     }
 
     #[test]
