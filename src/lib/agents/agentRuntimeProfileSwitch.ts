@@ -1,4 +1,4 @@
-import { supportsStructuredChat } from "@/lib/agents/providers";
+import { supportsBackendRuntime } from "@/lib/agents/providers";
 import {
 	exactGenerationConversationIdentity,
 	sameHmuxManagedGeneration,
@@ -168,7 +168,7 @@ export function assertAgentRuntimeProjectionContext(
 	const { projectionContext, routeAuthority, sshHosts } = contextOptions;
 	const worktreePath = agent.worktreePath;
 	const commonIdentityMatches =
-		supportsStructuredChat(agent.provider) &&
+		supportsBackendRuntime(agent.provider) &&
 		projectionContext.agent.agentId === agent.id &&
 		projectionContext.agent.providerId === agent.provider &&
 		(agent.projectId === undefined ||
@@ -214,7 +214,7 @@ export function agentRuntimeTransitionRoute(
 	project: AgentRuntimeProjectionProjectV1 | undefined,
 ): AgentRuntimeTransitionRouteV1 | undefined {
 	if (
-		!supportsStructuredChat(agent.provider) ||
+		!supportsBackendRuntime(agent.provider) ||
 		!project ||
 		project.id !== agent.projectId
 	) {

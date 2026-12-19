@@ -72,6 +72,7 @@ pub(crate) fn relayed_sender(from_profile_id: &str) -> InteractionSender {
         )),
         replace_key: None,
         remote: None,
+        origin: None,
     }
 }
 

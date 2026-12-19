@@ -58,7 +58,12 @@ const RESULT_EVENT = "dure://agent-session/source-command-result";
 const COMMAND_TIMEOUT_MS = 120_000;
 
 type AgentSessionCredentialCommand =
-	| { action: "switch"; targetCredentialId: string | null }
+	| {
+			action: "switch";
+			targetCredentialId: string | null;
+			/** The person agreed that the accounts share conversations. */
+			shareConversations?: true;
+	  }
 	| { action: "apply_pending" }
 	| { action: "cancel_pending" };
 
@@ -338,8 +343,10 @@ function parseCommand(value: unknown): CommandPayload | undefined {
 	}
 	if (payload.action === "switch") {
 		if (
-			payload.targetCredentialId !== null &&
-			!commandId(payload.targetCredentialId)
+			(payload.targetCredentialId !== null &&
+				!commandId(payload.targetCredentialId)) ||
+			(payload.shareConversations !== undefined &&
+				payload.shareConversations !== true)
 		) {
 			return undefined;
 		}
@@ -550,8 +557,10 @@ export function agentSessionWindowCredentialPort(
 			transport,
 		);
 	return {
-		switch: (targetCredentialId: string | null) =>
-			send({ action: "switch", targetCredentialId }),
+		switch: (
+			targetCredentialId: string | null,
+			options?: { shareConversations?: true },
+		) => send({ action: "switch", targetCredentialId, ...options }),
 		applyPending: () => send({ action: "apply_pending" }),
 		cancelPending: () => send({ action: "cancel_pending" }),
 	};
@@ -812,6 +821,7 @@ function commandExecution(
 				action: "switch",
 				...target,
 				targetCredentialId: payload.targetCredentialId,
+				...(payload.shareConversations ? { shareConversations: true } : {}),
 			};
 		case "apply_pending":
 		case "cancel_pending":

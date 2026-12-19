@@ -4,11 +4,13 @@
 //! Two sides decide that: the bridge that read the provider's request says
 //! whether it passed on everything (`presentation.whole`), and this module
 //! whether its text says everything it got and is drawn as it is written.
+//!
+//! And the connector a provider asks the person to reconnect.
 
 use super::agent_chat::text_field;
 use super::agent_chat_files::{Outside, request_files};
 use super::allow::{Asked, takes_allow};
-use dure_hub_protocol::agent_chat::AgentChatPendingKind;
+use dure_hub_protocol::agent_chat::{AgentChatPendingKind, MAX_AGENT_CHAT_LABEL_BYTES};
 use dure_hub_protocol::allow::{ALLOW_ONCE, AllowShown};
 use dure_provider_hooks::native_approval::{
     ClaudePermissionPrompt, claude_permission_prompt, is_drawn_as_written,
@@ -67,6 +69,21 @@ pub(super) fn permission_for_phone(provider_id: &str, payload: &Value) -> AgentC
         more_files,
         whole_with_files: whole_with_files && says_everything,
     }
+}
+
+/// The connector a provider's question asks the person to reconnect, or none
+/// for any other question. Its page crosses whole or not at all: a phone must
+/// not open an address that was cut.
+pub(super) fn reconnect_for_phone(payload: &Value) -> Option<AgentChatPendingKind> {
+    let reconnect = payload.get("reconnect")?;
+    let connector = text_field(reconnect.get("connector"))?;
+    let url = text_field(reconnect.get("url"))?;
+    (url.len() <= MAX_AGENT_CHAT_LABEL_BYTES).then(|| AgentChatPendingKind::Reconnect {
+        connector: bounded(printable(&connector, false), MAX_TOOL_NAME_BYTES),
+        message: said(payload, "description")
+            .map(|text| bounded(printable(&text, true), MAX_SUMMARY_BYTES)),
+        url,
+    })
 }
 
 fn holds_once(scope: Option<&str>) -> bool {
@@ -351,6 +368,38 @@ mod tests {
         assert!(!whole);
         assert!(
             tool_name.is_some_and(|name| name.len() <= MAX_TOOL_NAME_BYTES && name.ends_with('…'))
+        );
+    }
+
+    /// As the Codex bridge presents it (`codex_timeline_bridge::pending`).
+    #[test]
+    fn a_connector_to_reconnect_crosses_with_its_whole_page_or_not_at_all() {
+        let asked = |connector: &str, url: &str| {
+            reconnect_for_phone(&json!({
+                "presentation": { "description": "Reconnect GitHub on ChatGPT.", "blockedPath": null },
+                "reconnect": { "connector": connector, "url": url },
+                "providerRequest": { "method": "mcpServer/elicitation/request" },
+            }))
+        };
+        let page = "https://chatgpt.com/apps/github/connector_1";
+        let crossed = |connector: &str, url: &str| {
+            Some(AgentChatPendingKind::Reconnect {
+                connector: connector.into(),
+                message: Some("Reconnect GitHub on ChatGPT.".into()),
+                url: url.into(),
+            })
+        };
+        assert_eq!(asked("GitHub", page), crossed("GitHub", page));
+        assert_eq!(asked("Git\nHub", page), crossed("Git Hub", page));
+        let filler = MAX_AGENT_CHAT_LABEL_BYTES - page.len();
+        let longest = format!("{page}{}", "x".repeat(filler));
+        assert_eq!(asked("GitHub", &longest), crossed("GitHub", &longest));
+        assert_eq!(asked("GitHub", &format!("{longest}x")), None);
+        assert_eq!(asked(" ", page), None);
+        assert_eq!(asked("GitHub", ""), None);
+        assert_eq!(
+            reconnect_for_phone(&json!({ "input": { "questions": [] } })),
+            None
         );
     }
 

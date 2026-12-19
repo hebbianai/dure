@@ -378,6 +378,9 @@ impl Organization {
 fn takes_text_away(change: &Change) -> bool {
     matches!(
         change,
-        Change::DeleteMessage { .. } | Change::EditMessage { .. } | Change::Purge { .. }
+        Change::DeleteMessage { .. }
+            | Change::EditMessage { .. }
+            | Change::Purge { .. }
+            | Change::SettleDelivery { .. }
     )
 }

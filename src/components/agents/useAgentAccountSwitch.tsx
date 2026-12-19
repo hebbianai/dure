@@ -1,14 +1,26 @@
 import { type ComponentProps, type ReactNode, useState } from "react";
+import { AccountSharingDialog } from "@/components/agents/AccountSharingDialog";
 import { AccountsDialog } from "@/components/agents/AccountsDialog";
 import type { AgentCredentialSwitcher } from "@/components/agents/AgentCredentialSwitcher";
 import { useAccountServersOffer } from "@/components/agents/useAccountServersOffer";
 import { useAgentAccountChoices } from "@/components/agents/useAgentAccountChoices";
 import { useRuntimeOwnedValue } from "@/components/agents/useRuntimeOwnedValue";
 import { useNativeAgentToolbarState } from "@/components/panels/useAgentPanelState";
+import {
+	type AccountToShare,
+	readAccountsToShare,
+} from "@/lib/agents/accountConversationSharing";
 import { noteSwitchByHand } from "@/lib/agents/accountServersLeft";
+import {
+	accountSwitchFailureSentence,
+	isParkedSwitch,
+	isSharingNotAgreed,
+} from "@/lib/agents/accountSwitchFailure";
+import { accountChoiceLabel } from "@/lib/agents/agentAccountChoices";
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
 import { evaluateAgentProviderMutation } from "@/lib/agents/agentProviderMutationPolicy";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
+import { credentialSwitchFailureDescription } from "@/lib/agents/credentialSwitchFailureDescription";
 import {
 	type CredentialProfileRecovery,
 	runCredentialSwitchWithFeedback,
@@ -16,9 +28,11 @@ import {
 import {
 	managedCredentialSwitchFailureMessage,
 	managedCredentialSwitchIdentityBlock,
+	switchesWithoutBackend,
 } from "@/lib/agents/freshCredentialSwitch";
 import {
 	supportsAccounts,
+	supportsBackendRuntime,
 	supportsStructuredChat,
 } from "@/lib/agents/providers";
 import { t } from "@/lib/i18n";
@@ -27,7 +41,10 @@ import type { AccountProfile, Agent } from "@/types";
 
 /** Where a surface runs an Agent's credential moves. */
 export interface AgentAccountPort {
-	switch(accountId: string | null): Promise<unknown>;
+	switch(
+		accountId: string | null,
+		options?: { shareConversations?: true },
+	): Promise<unknown>;
 	applyPending(): Promise<unknown>;
 	cancelPending(): Promise<unknown>;
 	/** The pane also opens the account menu from its sign-in recovery. */
@@ -48,6 +65,14 @@ export interface AgentAccountSwitch {
 	readonly mustShow: boolean;
 	/** The accounts dialog the switcher opens, while it is open. */
 	readonly dialog: ReactNode;
+}
+
+/** A switch that waits for the person to agree that accounts share. */
+interface SharingRequest {
+	readonly accountId: string | null;
+	readonly accounts: readonly AccountToShare[];
+	readonly busy?: boolean;
+	readonly failure?: string;
 }
 
 /** One Agent's account control, wherever it is drawn: the pane's toolbar,
@@ -89,11 +114,20 @@ export function useAgentAccountSwitch({
 	const accountsOpen = ownedAccountsOpen ?? false;
 	const [accountRecovery, setAccountRecovery] =
 		useRuntimeOwnedValue<CredentialProfileRecovery>(runtimeOwnerKey);
+	// What a switch asked and how it failed is about this session. Switching
+	// reads the agent's runtime record first, which can complete it, and both
+	// must outlive that.
+	const sessionKey =
+		binding?.runtime === "hmux_managed_v1"
+			? `${agent.id}\u0000${agent.sessionId}`
+			: runtimeOwnerKey;
 	const [accountFailure, setAccountFailure] =
-		useRuntimeOwnedValue<string>(runtimeOwnerKey);
+		useRuntimeOwnedValue<string>(sessionKey);
 	const [remoteRecoveryAccount, setRemoteRecoveryAccount] =
 		useRuntimeOwnedValue<AccountProfile>(runtimeOwnerKey);
 
+	const [sharing, setSharing] =
+		useRuntimeOwnedValue<SharingRequest>(sessionKey);
 	// Servers are offered for an agent whose accounts are on this computer.
 	const servers = useAccountServersOffer({
 		agentId: agent.id,
@@ -110,7 +144,7 @@ export function useAgentAccountSwitch({
 	const sourceUnavailable = sourceUnavailableTitle !== undefined;
 	const backendManaged = binding?.runtime === "hmux_managed_v1";
 	const structuredRuntimeActionsAvailable =
-		backendManaged && supportsStructuredChat(agent.provider);
+		backendManaged && supportsBackendRuntime(agent.provider);
 	const credentialMutation = evaluateAgentProviderMutation(
 		binding,
 		"credential",
@@ -128,8 +162,12 @@ export function useAgentAccountSwitch({
 				agent.pendingCredentialSwitch.sourceCredentialId)
 			? agent.pendingCredentialSwitch
 			: undefined;
+	// Over SSH without a backend a provider with Chat still moves its
+	// conversation; one that finds it by its account can't.
 	const identityBlock =
-		backendManaged && !structuredRuntimeActionsAvailable
+		backendManaged &&
+		(!structuredRuntimeActionsAvailable ||
+			(switchesWithoutBackend(agent) && !supportsStructuredChat(agent.provider)))
 			? managedCredentialSwitchIdentityBlock(agent, agentRuntimeState)
 			: undefined;
 	const openAccountRecovery = (recovery: CredentialProfileRecovery) => {
@@ -140,6 +178,11 @@ export function useAgentAccountSwitch({
 	// Say why it was blocked: waiting for the first message and a conflict the
 	// user must resolve are different states.
 	const reportAccountFailure = (error: unknown) => {
+		const worded = accountSwitchFailureSentence(error);
+		if (worded) {
+			setAccountFailure(worded);
+			return;
+		}
 		if (structuredRuntimeActionsAvailable) {
 			setAccountFailure(error instanceof Error ? error.message : String(error));
 			return;
@@ -156,8 +199,12 @@ export function useAgentAccountSwitch({
 			setTransitioning(false);
 		}
 	};
-	const runAccountSwitch = (accountId: string | null) => {
+	const runAccountSwitch = (
+		accountId: string | null,
+		agreed?: SharingRequest,
+	) => {
 		setAccountFailure(undefined);
+		setSharing(agreed && { ...agreed, busy: true, failure: undefined });
 		setRemoteRecoveryAccount(undefined);
 		// A login on a remote backend has no folder here: nothing to repair
 		// or sign in on this computer's side.
@@ -171,22 +218,54 @@ export function useAgentAccountSwitch({
 				if (accountId && !accountChoices.choiceOf(accountId)) {
 					throw new Error("credential_reference_unavailable");
 				}
-				await whileTransitioning(() =>
-					servers.switchTo(accountId, () => port.switch(accountId)),
-				);
+				await whileTransitioning(async () => {
+					try {
+						await servers.switchTo(accountId, () =>
+							agreed
+								? port.switch(accountId, { shareConversations: true })
+								: port.switch(accountId),
+						);
+						setSharing(undefined);
+					} catch (error) {
+						if (!isSharingNotAgreed(error)) throw error;
+						// Nothing was stopped or queued: ask, then switch again.
+						const accounts = await readAccountsToShare(agent, accountId, {
+							refused: true,
+						});
+						if (accounts.length === 0) throw error;
+						setSharing({ accountId, accounts });
+					}
+				});
 			},
 			account: localTarget,
 			onRecovery: (recovery) => {
+				setSharing(undefined);
 				setRemoteRecoveryAccount(localTarget);
 				openAccountRecovery(recovery);
 			},
 			onFailure: (error) => {
+				if (agreed) {
+					// Said where the person is looking, and where they can try again.
+					const text = error instanceof Error ? error.message : String(error);
+					setSharing({
+						...agreed,
+						failure: credentialSwitchFailureDescription(text) ?? text,
+					});
+					// A stopped agent still says why once the dialog is closed.
+					if (!isParkedSwitch(error)) return;
+				}
 				setRemoteRecoveryAccount(localTarget);
 				reportAccountFailure(error);
 			},
 		}).then((outcome) => {
 			if (outcome === "completed") setRemoteRecoveryAccount(undefined);
 		});
+	};
+	const nameOfAccount = (accountId: string | null) => {
+		const choice = accountChoices.current(accountId);
+		return choice
+			? accountChoiceLabel(choice)
+			: (accountId ?? t("agents.account.defaultCli"));
 	};
 	const applyPendingAccountSwitch = () => {
 		setAccountFailure(undefined);
@@ -264,7 +343,18 @@ export function useAgentAccountSwitch({
 				}
 			: undefined,
 		mustShow: !!pendingCredentialSwitch || !!accountFailure || accountMenuOpen,
-		dialog: accountsOpen ? (
+		dialog: sharing ? (
+			<AccountSharingDialog
+				provider={agent.provider}
+				target={nameOfAccount(sharing.accountId)}
+				accounts={sharing.accounts}
+				nameOf={nameOfAccount}
+				busy={sharing.busy ?? false}
+				failure={sharing.failure}
+				onCancel={() => setSharing(undefined)}
+				onConfirm={() => runAccountSwitch(sharing.accountId, sharing)}
+			/>
+		) : accountsOpen ? (
 			<AccountsDialog
 				recovery={accountRecovery}
 				onClose={() => {

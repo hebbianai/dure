@@ -3,9 +3,9 @@
 //! Two facts on the terminal side mean only the person can move the agent
 //! forward, though its provider reported nothing for them:
 //! - a dialog holds the terminal's keys (see `terminal_dialog`);
-//! - the person's unsent text has held the agent's prompts long enough, or
-//!   held enough of them, while the agent waits at its prompt (see
-//!   `held_prompts`).
+//! - the person's unsent text, or what their Enter opened, has held the
+//!   agent's prompts long enough, or held enough of them, while the agent
+//!   waits at its prompt (see `held_prompts`).
 //!
 //! The Host publishes such a wait as `input_required` with its typed
 //! `input_reason`, so every view (rows, Needs you, notifications, the phone
@@ -18,6 +18,7 @@
 //! outside the fold reads that one.
 use super::TerminalReplay;
 use super::agent_runtime::KeysSinceRaised;
+use super::held_prompts::PromptsHeldBy;
 use crate::local_protocol::{
     AgentApprovalAlways, AgentInputReason, AgentRuntimeActivity, AgentRuntimeAttention,
     AgentRuntimeLifecycle, AgentRuntimeStateProjection,
@@ -46,8 +47,8 @@ struct WaitFacts {
     /// A first-run question the provider is silent behind is due
     /// (`first_run_prompt`).
     first_run_prompt_due: bool,
-    /// Unsent text holds prompts and their wait is due (`held_prompts`).
-    held_prompts_due: bool,
+    /// What holds prompts whose wait is due (`held_prompts`).
+    held_prompts_due: Option<PromptsHeldBy>,
 }
 
 /// The wait the Host raises over `observed`, if any. A provider attention is
@@ -55,7 +56,8 @@ struct WaitFacts {
 /// comes first. Held prompts wait on the person only once the agent's prompt
 /// would take them: it waits there, or its turn ended beside background work
 /// (`background_work`). While a turn works, its messages would wait for the
-/// turn anyway.
+/// turn anyway. What an Enter opened is a dialog that nobody reported: it is
+/// closed in the terminal, like one the program reports.
 fn raised_reason(
     observed: &AgentRuntimeStateProjection,
     facts: WaitFacts,
@@ -69,12 +71,16 @@ fn raised_reason(
         Some(AgentInputReason::TerminalDialog)
     } else if facts.first_run_prompt_due {
         Some(AgentInputReason::FirstRunPrompt)
-    } else if facts.held_prompts_due
-        && (observed.activity == AgentRuntimeActivity::Waiting || observed.background_work)
-    {
-        Some(AgentInputReason::HeldPrompts)
     } else {
-        None
+        facts
+            .held_prompts_due
+            .filter(|_| {
+                observed.activity == AgentRuntimeActivity::Waiting || observed.background_work
+            })
+            .map(|by| match by {
+                PromptsHeldBy::UnsentText => AgentInputReason::HeldPrompts,
+                PromptsHeldBy::OpenedByEnter => AgentInputReason::TerminalDialog,
+            })
     }
 }
 
@@ -111,7 +117,7 @@ impl TerminalReplay {
         WaitFacts {
             dialog_due: self.terminal_dialog_due(now),
             first_run_prompt_due: self.first_run_prompt_due(now),
-            held_prompts_due: self.held_agent_prompts.due(now),
+            held_prompts_due: self.held_prompts_due(now),
         }
     }
 
@@ -258,17 +264,22 @@ mod tests {
     const DIALOG: WaitFacts = WaitFacts {
         dialog_due: true,
         first_run_prompt_due: false,
-        held_prompts_due: false,
+        held_prompts_due: None,
     };
     const FIRST_RUN: WaitFacts = WaitFacts {
         dialog_due: false,
         first_run_prompt_due: true,
-        held_prompts_due: false,
+        held_prompts_due: None,
     };
     const HELD: WaitFacts = WaitFacts {
         dialog_due: false,
         first_run_prompt_due: false,
-        held_prompts_due: true,
+        held_prompts_due: Some(PromptsHeldBy::UnsentText),
+    };
+    const OPENED: WaitFacts = WaitFacts {
+        dialog_due: false,
+        first_run_prompt_due: false,
+        held_prompts_due: Some(PromptsHeldBy::OpenedByEnter),
     };
 
     fn observed(
@@ -316,11 +327,16 @@ mod tests {
                 WaitFacts {
                     dialog_due: true,
                     first_run_prompt_due: false,
-                    held_prompts_due: true,
+                    held_prompts_due: Some(PromptsHeldBy::UnsentText),
                 }
             ),
             Some(AgentInputReason::TerminalDialog),
             "a dialog holds the keys, so it is answered first"
+        );
+        assert_eq!(
+            raised_reason(&idle, OPENED),
+            Some(AgentInputReason::TerminalDialog),
+            "what an Enter opened is closed like a dialog, and no text is unsent"
         );
         assert_eq!(
             raised_reason(&idle, FIRST_RUN),
@@ -343,11 +359,13 @@ mod tests {
             Some(AgentInputReason::TerminalDialog),
             "a dialog during a turn waits on the person too"
         );
-        assert_eq!(
-            raised_reason(&working, HELD),
-            None,
-            "held prompts wait for the turn while the agent works"
-        );
+        for held in [HELD, OPENED] {
+            assert_eq!(
+                raised_reason(&working, held),
+                None,
+                "held prompts wait for the turn while the agent works"
+            );
+        }
         let beside_background_work = AgentRuntimeStateProjection {
             background_work: true,
             ..working.clone()
@@ -362,7 +380,7 @@ mod tests {
             AgentRuntimeAttention::ApprovalRequired,
             AgentRuntimeAttention::Error,
         ] {
-            for facts in [DIALOG, HELD] {
+            for facts in [DIALOG, HELD, OPENED] {
                 assert_eq!(
                     raised_reason(&observed(AgentRuntimeActivity::Waiting, attention), facts),
                     None,
@@ -376,6 +394,7 @@ mod tests {
         };
         assert_eq!(raised_reason(&exited, DIALOG), None);
         assert_eq!(raised_reason(&exited, HELD), None);
+        assert_eq!(raised_reason(&exited, OPENED), None);
     }
 
     #[test]

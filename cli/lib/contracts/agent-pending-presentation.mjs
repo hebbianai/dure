@@ -94,9 +94,33 @@ export function parsePendingQuestions(payload) {
   return questions;
 }
 
+/** A web page that may be opened for the person: one on `https`, without a
+ * name or password, which can make an address look like another host's. */
+function webPage(value) {
+  let page;
+  try { page = new URL(nonEmptyText(value) ?? ""); } catch { return undefined; }
+  return page.protocol === "https:" && !page.username && !page.password ? page : undefined;
+}
+
+/** A connector that the provider asks the person to reconnect on a page of
+ * its own. The address comes from outside Dure: show `host`, which is where a
+ * browser goes, and open `url` only when the person asks to. */
+export function parsePendingReconnect(payload) {
+  const request = record(payload);
+  const reconnect = record(request?.reconnect);
+  const connector = nonEmptyText(reconnect?.connector);
+  const page = webPage(reconnect?.url);
+  if (!connector || !page) return undefined;
+  const message = nonEmptyText(record(request.presentation)?.description);
+  return { connector, host: page.host, url: page.href, ...(message ? { message } : {}) };
+}
+
 /** A waiting request as a reader of plain text shows it. */
 export function pendingPresentation(request) {
-  if (request.kind === "question") return { kind: request.kind, questions: parsePendingQuestions(request.payload) };
+  if (request.kind === "question") {
+    const reconnect = parsePendingReconnect(request.payload);
+    return { kind: request.kind, questions: parsePendingQuestions(request.payload), ...(reconnect ? { reconnect } : {}) };
+  }
   const { input, presentation } = request.payload ?? {};
   const permission = parsePendingPermissionPresentation(request.payload);
   // The input says it already.
@@ -106,8 +130,11 @@ export function pendingPresentation(request) {
     ...(isPendingPlanApproval(request.payload) ? { plan: true } : {}) };
 }
 
-/** Everything a waiting request asks, as plain English text for Slack and the CLI. */
-export function pendingRequestText({ kind, questions, permission, toolName, input, plan }) {
+/** Everything a waiting request asks, as plain English text for Slack and the
+ * CLI. The page of a connector to reconnect is opened from Dure alone: Slack
+ * itself fetches the addresses in a message, and an agent may read this. */
+export function pendingRequestText({ kind, questions, reconnect, permission, toolName, input, plan }) {
+  if (reconnect) return [`Reconnect ${reconnect.connector}`, reconnect.message].filter(Boolean).join("\n\n");
   if (kind === "question") {
     return questions?.map((question) => [question.question, ...question.options.map((option) =>
       `• ${option.label}${option.description ? ` — ${option.description}` : ""}`)].join("\n")).join("\n\n") ??
@@ -141,8 +168,10 @@ export function presentPendingAnswer(request, answer) {
   const decision = ["allow", "deny"].includes(value?.decision) ? value.decision : undefined;
   const questions = request.kind === "question" ? parsePendingQuestions(request.payload) ?? [] : [];
   const answers = record(value?.answers);
+  const reconnect = request.kind === "question" ? parsePendingReconnect(request.payload)?.connector : undefined;
   return {
     ...(decision ? { decision } : {}),
+    ...(reconnect ? { reconnect } : {}),
     ...(request.kind === "permission" ? { permission: parsePendingPermissionPresentation(request.payload) } : {}),
     questions: questions.flatMap((question) => typeof answers?.[question.id] === "string" ? [{
       question: question.question,

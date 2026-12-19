@@ -3738,6 +3738,23 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 )
                 .await?;
             }
+            85 => {
+                // A Message's sender can name where on this backend it came
+                // from, such as a channel that mentioned the agent (#2651).
+                // The table keeps its shape; the version tells an older
+                // host, which cannot read such a sender, to refuse this
+                // store instead.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    85,
+                    86,
+                    &[],
+                    "migrate_v85_to_v86",
+                )
+                .await?;
+            }
             version => {
                 return Err(DomainStoreErrorV1::Compatibility {
                     code: "unsupported_migration_source",

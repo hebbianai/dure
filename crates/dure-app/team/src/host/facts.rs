@@ -178,13 +178,10 @@ pub trait HostFacts: PolicyFacts + Membership {
         limit: usize,
     ) -> Vec<Message>;
 
-    /// The principal an owner's agent already has here.
-    fn agent_principal(
-        &self,
-        owner: &PrincipalId,
-        home: &HomeId,
-        agent: &AgentRef,
-    ) -> Option<PrincipalId>;
+    /// The principal the agent a backend calls `agent` already has here,
+    /// whoever owns it: one agent stands once in an organization, so one
+    /// mention never wakes it twice.
+    fn agent_principal(&self, home: &HomeId, agent: &AgentRef) -> Option<PrincipalId>;
 
     /// Where an agent principal runs, and what that backend calls it.
     fn agent_home(&self, principal: &PrincipalId) -> Option<(HomeId, AgentRef)>;

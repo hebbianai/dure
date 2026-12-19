@@ -112,7 +112,8 @@ With `--json` the receipt starts with `summary` — `agentId`, `sessionId`,
 next command needs are the first keys in the output; a value the receipt cannot
 vouch for is `null`. `startupGate` names the first-run gate an unfinished
 Run is stopped at (`login` or `workspace_trust`, below). A Run that stopped
-short says why in `error` (`stage`, `code`, `detail`). A `--branch` that
+short says why in `error` (`stage`, `code`, `detail`, and what to do in
+`message`, if known). A `--branch` that
 already exists is refused before anything starts
 (`agent_spawn_worktree_branch_exists`); pick a new branch or worktree name. The full
 `receipt`, `presentation` and `registration` follow unchanged. `source.backend`
@@ -169,6 +170,11 @@ to it again once a newer usage reading shows that.
 Without another account, or when `dure runs recovery NAME` says recovery keeps
 the agent on its account, someone signs it in with `/login` in the session.
 
+A Codex Chat Run has no sign-in screen. When its login is missing or expired the
+receipt ends `retry_required` with `codex_app_server_credential_unavailable`,
+nothing was sent, and the output says how to start on another account or keep
+the Run.
+
 ## Choose a Run account
 
 Without `--account` a Run, headless or not, uses the provider account selected in
@@ -176,13 +182,18 @@ the app. While the app is closed it uses the account the app last selected, or t
 provider's default login when the app selected none or never ran on this computer.
 A last-selected account that is signed out or no longer on the backend is refused
 by name before anything starts; the Run never moves to another login.
+A child Run does not take its parent's account. On a server without the app, an
+agent on a registered account that starts a Run of the same provider passes its own
+account (the ACCOUNT column of `dure ls`) with `--account`; otherwise the child
+uses the provider's default login there.
 Use `dure run --account ACCOUNT_ID ...` to pin an exact app account or one
 registered on the backend (`dure recovery get PROVIDER` lists them), also while the
 app is closed, or `--account default` for the provider's default login. An explicit
 unavailable account fails before launch.
 The Run receipt's `plan.request.executionProfile` records the non-secret account
 reference and credential generation. Human output includes `account`; `dure ls`
-shows the account from a current client projection, or `unknown` when unavailable.
+shows the account an agent runs on (`provider_default` for the provider's default
+login), or `unknown`.
 Automatic account recovery moves an agent only within its account's organization,
 between personal plans, or within a recovery group (`dure recovery --help`). Add
 `--no-recovery` to keep the Run on its account even then; at its limit it waits

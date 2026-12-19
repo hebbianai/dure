@@ -43,6 +43,7 @@ interface HostReading {
 	readonly held_prompts?: {
 		readonly count: string;
 		readonly since_unix_ms: string;
+		readonly opened_by_enter?: boolean;
 	};
 }
 
@@ -126,6 +127,7 @@ function desktopReading(reading: HostReading): HmuxAgentRuntimeState {
 					heldPrompts: {
 						count: Number(reading.held_prompts.count),
 						sinceUnixMs: Number(reading.held_prompts.since_unix_ms),
+						openedByEnter: reading.held_prompts.opened_by_enter,
 						senders: [],
 					},
 				}

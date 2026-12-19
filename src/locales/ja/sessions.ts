@@ -71,6 +71,7 @@ export const sessions: Record<string, string> = {
 	"sessions.hubAccountSwitch.alreadyCurrent": "このセッションはすでにそのアカウントを使っています。",
 	"sessions.hubAccountSwitch.busy": "セッションが作業中で、切り替えを予約できませんでした。ターンが終わってからもう一度試してください。",
 	"sessions.hubAccountSwitch.stillSwitching": "このコンピュータでアカウントの切り替えがまだ進行中です。もう一度試す前にセッションを確認してください。",
+	"sessions.hubAccountSwitch.needsComputer": "この切り替えでは、先にアカウントの会話の表示のしかたが変わるため、コンピュータでの確認が必要です。一度コンピュータで切り替えると、次からはここでもできます。",
 	"sessions.hubAccountSwitch.failed": "アカウントを切り替えられませんでした: {error}",
 	"sessions.identity.ambiguous": "会話を一つに特定できません — このセッションには複数の会話が開かれています",
 	"sessions.identity.conversationNotStarted": "このセッションではまだ会話が開始されていません — 最初のメッセージを送信してからアカウントを切り替えてください",

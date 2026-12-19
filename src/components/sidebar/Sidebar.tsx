@@ -11,7 +11,7 @@ import { SpacesPane } from "@/components/spaces/SpacesPane";
 import { TeamChannelsSidebar } from "@/components/team/flows/TeamFlowsEntry";
 import { WorkPane } from "@/components/work/WorkPane";
 import type { PageId } from "@/components/settings/settingsNav";
-import { onOpenSettings } from "@/lib/settings/settingsBus";
+import { onCloseSettings, onOpenSettings } from "@/lib/settings/settingsBus";
 import {
   pluginSidebarContainerKey,
   selectPluginSidebarContainer,
@@ -120,6 +120,7 @@ export function Sidebar({ fullscreen = false }: { fullscreen?: boolean } = {}) {
       }),
     [],
   );
+  useEffect(() => onCloseSettings(() => setSettingsOpen(false)), []);
   const sidebarWidth = useWindowSidebarStore((state) => state.width);
   const setSidebarWidth = useWindowSidebarStore((state) => state.setWidth);
   const dragging = useRef(false);
