@@ -24,7 +24,7 @@ import type { Agent } from "@/types";
 export { MANAGED_AGENT_REHOSTED_EVENT } from "@/lib/sessions/managed/managedAgentRehostSyncContract";
 
 export interface ManagedAgentRehostCommitOptions {
-	/** Manual recovery selects its pane; unattended off-screen rehost must not. */
+	/** Manual recovery selects its pane; unattended reboot recovery must not. */
 	activate?: boolean;
 }
 

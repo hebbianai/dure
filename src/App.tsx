@@ -25,7 +25,7 @@ import { installAgentReadMarkSync } from "@/lib/agents/agentReadMarkSync";
 import { installAgentRunNameRuntime } from "@/lib/agents/agentRunNameRuntime";
 import { installAgentTracker } from "@/lib/agents/agentTracker";
 import { refreshInstalledProviders } from "@/lib/agents/agentInstalls";
-import { installAutomaticManagedRehostService } from "@/lib/sessions/managed/automaticManagedRehostService";
+import { installAutomaticManagedRebootRecoveryService } from "@/lib/sessions/managed/automaticManagedRebootRecoveryService";
 import { installAutomaticManagedShellService } from "@/lib/sessions/managed/automaticManagedShellService";
 import { startBackendCompatibilityWatch } from "@/lib/platform/backendCompatibilityStore";
 import { startPreviousBackendWatch } from "@/lib/platform/previousBackend";
@@ -368,11 +368,11 @@ export default function App() {
     if (!isMainWindow()) return;
     return installAgentRunNameRuntime();
   }, []);
-  // 구형 managed Host는 exact idle/off-screen generation만 메인 창 한 곳에서
-  // journal-first로 점진 교체한다. credential switch와 visible pane은 제외된다.
+  // Local Agents whose Host is gone (after a reboot) are restored in the
+  // visible Spaces from the one main window; the rest wait for Restore all.
   useEffect(() => {
     if (!isMainWindow()) return;
-    return installAutomaticManagedRehostService();
+    return installAutomaticManagedRebootRecoveryService();
   }, []);
   // Dure가 만든 구형 standalone 일반 shell은 off-screen + idle 상태에서만
   // managed local-shell로 승격한다. 외부/imported standalone은 건드리지 않는다.
