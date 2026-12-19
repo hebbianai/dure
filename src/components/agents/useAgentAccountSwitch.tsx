@@ -2,6 +2,7 @@ import { type ComponentProps, type ReactNode, useState } from "react";
 import { AccountSharingDialog } from "@/components/agents/AccountSharingDialog";
 import { AccountsDialog } from "@/components/agents/AccountsDialog";
 import type { AgentCredentialSwitcher } from "@/components/agents/AgentCredentialSwitcher";
+import { useAccountServersOffer } from "@/components/agents/useAccountServersOffer";
 import { useAgentAccountChoices } from "@/components/agents/useAgentAccountChoices";
 import { useRuntimeOwnedValue } from "@/components/agents/useRuntimeOwnedValue";
 import { useNativeAgentToolbarState } from "@/components/panels/useAgentPanelState";
@@ -9,6 +10,7 @@ import {
 	type AccountToShare,
 	readAccountsToShare,
 } from "@/lib/agents/accountConversationSharing";
+import { noteSwitchByHand } from "@/lib/agents/accountServersLeft";
 import {
 	accountSwitchFailureSentence,
 	isParkedSwitch,
@@ -126,6 +128,18 @@ export function useAgentAccountSwitch({
 
 	const [sharing, setSharing] =
 		useRuntimeOwnedValue<SharingRequest>(sessionKey);
+	// Servers are offered for an agent whose accounts are on this computer.
+	const servers = useAccountServersOffer({
+		agentId: agent.id,
+		provider: agent.provider,
+		accounts: accountChoices.choices,
+		currentId: agentCredentialReferenceId(agent) ?? null,
+		enabled:
+			supportsAccounts(agent.provider) &&
+			!accountChoices.backend &&
+			project?.kind === "local",
+		open: accountMenuOpen,
+	});
 
 	const sourceUnavailable = sourceUnavailableTitle !== undefined;
 	const backendManaged = binding?.runtime === "hmux_managed_v1";
@@ -206,9 +220,11 @@ export function useAgentAccountSwitch({
 				}
 				await whileTransitioning(async () => {
 					try {
-						await (agreed
-							? port.switch(accountId, { shareConversations: true })
-							: port.switch(accountId));
+						await servers.switchTo(accountId, () =>
+							agreed
+								? port.switch(accountId, { shareConversations: true })
+								: port.switch(accountId),
+						);
 						setSharing(undefined);
 					} catch (error) {
 						if (!isSharingNotAgreed(error)) throw error;
@@ -264,6 +280,7 @@ export function useAgentAccountSwitch({
 	};
 	const cancelPendingAccountSwitch = () => {
 		setAccountFailure(undefined);
+		noteSwitchByHand(agent.id);
 		void port.cancelPending().catch(reportAccountFailure);
 	};
 	const { backend } = accountChoices;
@@ -291,6 +308,7 @@ export function useAgentAccountSwitch({
 					...(backend?.failed ? { accountsFailure: backend } : {}),
 					accountsChecking: !!backend?.observing,
 					addLogin: backend?.addLoginCommand,
+					...(servers.offer ? { servers: servers.offer } : {}),
 					followsGlobal: false,
 					pending: pendingCredentialSwitch,
 					failure: accountFailure,

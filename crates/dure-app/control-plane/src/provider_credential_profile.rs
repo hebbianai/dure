@@ -21,6 +21,8 @@ mod account_conversations;
 pub(crate) use account_conversations::SharingRefusalV1;
 #[path = "provider_credential_profile_marker.rs"]
 mod marker;
+#[path = "provider_credential_profile_servers.rs"]
+pub(crate) mod servers;
 
 use crate::backend_log;
 use crate::backend_log::event::{self, AccountProvider, SystemCode};
@@ -91,11 +93,6 @@ impl PreparedProviderCredentialLaunchV1 {
 }
 
 pub(crate) trait ProviderCredentialProfileLaunchPreparer: Send + Sync {
-    /// The home folder whose provider state this backend's launches use.
-    fn platform_home(&self) -> Option<&Path> {
-        None
-    }
-
     /// How many process sessions run the provider on the account `folder`.
     fn sessions_on(
         &self,
@@ -127,6 +124,11 @@ pub(crate) trait ProviderCredentialProfileLaunchPreparer: Send + Sync {
             Ok(false) => Err("schedule_claude_project_trust_required"),
             Err(_) => Err("schedule_claude_trust_unavailable"),
         }
+    }
+
+    /// Where the providers' own folders are.
+    fn platform_home(&self) -> Option<&Path> {
+        None
     }
 
     /// Prepare one profile directory. A refusal's detail names only the failed

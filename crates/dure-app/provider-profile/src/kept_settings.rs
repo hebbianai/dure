@@ -464,6 +464,34 @@ fn read_record(path: &Path) -> Record {
         .unwrap_or_default()
 }
 
+/// Forgets that the home had `entries` in a table of its `name`, so that what
+/// the account has there from now on counts as its own.
+pub(super) fn forget<'a>(
+    directory: &Path,
+    name: &str,
+    table: &str,
+    entries: impl Iterator<Item = &'a String>,
+) -> Result<(), String> {
+    let path = directory.join(RECORD_FILE);
+    let mut record = read_record(&path);
+    let table = digest(table.as_bytes());
+    let table = record
+        .settings
+        .get_mut(name)
+        .and_then(|it| it.get_mut(table));
+    let Some(table) = table.and_then(Value::as_object_mut) else {
+        return Ok(());
+    };
+    let before = table.len();
+    for entry in entries {
+        table.remove(&digest(entry.as_bytes()));
+    }
+    if table.len() == before {
+        return Ok(());
+    }
+    save(&path, &record)
+}
+
 fn save(path: &Path, record: &Record) -> Result<(), String> {
     let record = serde_json::json!(record).to_string();
     let mut transaction = OverlayTransaction::default();

@@ -103,7 +103,7 @@ impl<S: ProviderCredentialProfileStore> ProviderCredentialProfileRegistry<S> {
     }
 
     /// The account folder `profile` names; none for the provider's own login.
-    async fn account_folder(
+    async fn profile_folder(
         &self,
         provider_id: &ProviderIdV1,
         profile: &AgentExecutionProfileV1,
@@ -134,7 +134,7 @@ impl<S: ProviderCredentialProfileStore> ProviderCredentialProfileRegistry<S> {
         let mut found = Vec::new();
         for profile in registered {
             let Ok(Some(folder)) = self
-                .account_folder(
+                .profile_folder(
                     provider_id,
                     &AgentExecutionProfileV1::CredentialReference {
                         reference_id: profile.reference_id.clone(),
@@ -193,7 +193,7 @@ impl<S: ProviderCredentialProfileStore> ProviderCredentialProfileRegistry<S> {
         provider_id: &ProviderIdV1,
         source: &AgentExecutionProfileV1,
     ) -> Result<Option<PathBuf>, ProviderCredentialLaunchFailureV1> {
-        match self.account_folder(provider_id, source).await {
+        match self.profile_folder(provider_id, source).await {
             Err(failure) if failure.error == ProviderCredentialProfileErrorV1::Unavailable => {
                 Ok(None)
             }
@@ -211,7 +211,7 @@ impl<S: ProviderCredentialProfileStore> ProviderCredentialProfileRegistry<S> {
             return Ok(folders);
         };
         let source = self.source_folder(provider_id, profiles[0]).await?;
-        let target = self.account_folder(provider_id, profiles[1]).await?;
+        let target = self.profile_folder(provider_id, profiles[1]).await?;
         // One login under two IDs: the conversation stays where it is.
         if source == target {
             return Ok(folders);
@@ -241,7 +241,7 @@ impl<S: ProviderCredentialProfileStore> ProviderCredentialProfileRegistry<S> {
             return Ok(());
         };
         let source = self.source_folder(provider_id, source).await?;
-        let target = self.account_folder(provider_id, target).await?;
+        let target = self.profile_folder(provider_id, target).await?;
         let moving = source_runs.then_some(moving);
         let accounts: Vec<&Path> = [&source, &target]
             .into_iter()
@@ -332,7 +332,7 @@ impl<S: ProviderCredentialProfileStore> ProviderCredentialProfileRegistry<S> {
         }
         // The target was readied for its launch before the source stopped, so
         // it learns here what the source began: through the person's folder.
-        let target_account = self.account_folder(provider_id, profiles[1]).await?;
+        let target_account = self.profile_folder(provider_id, profiles[1]).await?;
         let (provider, home) = (provider.to_owned(), home.to_path_buf());
         tokio::task::spawn_blocking(move || {
             for folder in [source_account, target_account].iter().flatten() {
@@ -517,7 +517,7 @@ mod tests {
         let fixture = fixture().await;
         let folder = fixture
             .accounts
-            .account_folder(&fixture.agy, &fixture.work)
+            .profile_folder(&fixture.agy, &fixture.work)
             .await
             .unwrap()
             .unwrap();

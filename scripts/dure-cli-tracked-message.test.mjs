@@ -229,6 +229,7 @@ test("a deferred wake explains why no prompt was written, without implying a res
   expect(deferredWake(queued("earlier_wake_unread"))).toMatchObject({ wakeReasonCode: "earlier_wake_unread", message: expect.stringContaining("returns this message too") });
   expect(deferredWake(queued("earlier_wake_unread")).message).toContain("only if that read leaves this message unread");
   expect(deferredWake(queued("constructor")).message).toContain("prompt was not taking input");
+  expect(deferredWake(queued("hmux_agent_prompt_runtime_changed")).message).toContain("or what a person's Enter opened there (such as a /model list)");
   expect(deferredWake([{ wake: { state: "triggered", effectRef: "effect" } }])).toBeNull();
   expect(deferredWake(undefined)).toBeNull();
 });
@@ -239,7 +240,8 @@ test("a Session reading its own inbox learns why its messages have no wake line 
   const one = inboxReadWakeNotice([busy, { wake: { state: "triggered", effectRef: "effect" } }]);
   expect(one).toMatch(/^1 of these messages has no wake line yet/);
   expect(one).toContain("prompt was not taking input");
-  expect(one).toContain("hmux_agent_prompt_runtime_changed) holds it on a provider that takes no input during a turn");
+  expect(one).toContain("what a person's Enter opened (such as a /model list)");
+  expect(one).toContain("a running turn holds it on a provider that takes no input during a turn; hmux_agent_prompt_runtime_changed can mean any of these but the unsent text");
   expect(one).toContain("at the next step on a provider that takes input during a turn, such as Claude Code");
   expect(one).toContain("A message you acknowledge gets no wake line");
   expect(one).toContain("limit: 1");

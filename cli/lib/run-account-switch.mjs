@@ -10,6 +10,7 @@ import { readRegisteredAccountProfiles, registeredAccountLabel, registeredAccoun
   selectRegisteredAccount } from "./registered-account-profiles.mjs";
 import { namedMessage, runCommandLine, withAgentId } from "./run-reference.mjs";
 import { runRecoverySteps } from "./run-recovery.mjs";
+import { serversStaying, serversStayingLine } from "./servers-staying.mjs";
 import { agentExecutionProfile, agentRuntimeRestartableClosedSource, agentRuntimeSourceUnavailableReason,
   sameAgentExecutionProfile } from "./contracts/agent-runtime.mjs";
 import { accountsToShare, SHARE_CONVERSATIONS_FLAG, sharingLines, sharingParked, sharingUnsupported,
@@ -101,7 +102,13 @@ export async function collectRunAccountSwitch({
     "--expected-revision", String(sourceRevision), ...(onlyIfEnded ? ["--only-if-ended"] : []),
     ...(sharesConversations.length ? [SHARE_CONVERSATIONS_FLAG] : []),
     "--idempotency-key", requestId, "--backend", backend.profile.id, "--json"];
-  const prepared = { ...base, account, ...(accountLabel ? { accountLabel } : {}), ...firstAgent, target,
+  const left = source?.executionProfile?.reference_id;
+  const names = await serversStaying({ providerId: run.providerId, from: left,
+    to: profile?.referenceId, backend, requestBackend });
+  const leftProfile = profiles.find(({ referenceId }) => referenceId === left);
+  const staying = names ? { serversStaying: { names,
+    account: leftProfile ? registeredAccountLabel(profiles, leftProfile) : left } } : {};
+  const prepared = { ...base, account, ...(accountLabel ? { accountLabel } : {}), ...firstAgent, ...staying, target,
     ...(sharesConversations.length ? { sharesConversations } : {}), ok: true, state: "preview", continuation: {
     requestId, start, retry: [...start],
     status: statusCommand(run.agentId, backend),
@@ -339,6 +346,7 @@ export function formatRunAccountSwitch(report, reference) {
     ...(report.state === "completed" && report.conversationId ? [`Conversation: ${report.conversationId}`] : []),
     ...(report.state === "completed" ? oldFolderLines(report) : []),
     ...(["preview", "completed"].includes(report.state) && report.accountAgentRan === false ? [firstAgentLine(reference)] : []),
+    ...(["preview", "completed"].includes(report.state) && report.serversStaying ? [serversStayingLine(report.serversStaying)] : []),
     ...(report.waited ? WAITED[report.waited.outcome](report.waited) : []),
     ...(report.error ? [`${refusalLabel(report.error)}: ` +
       namedMessage(report.error.message ?? "Account switch failed", reference)] : []),
