@@ -1,5 +1,6 @@
 import { type RefObject, useCallback, useRef } from "react";
 import type { TerminalBoxCache } from "@/lib/terminal/geometry/terminalBoxCache";
+import { terminalGridForHost } from "@/lib/terminal/geometry/terminalCellLimit";
 import { encodeTerminalResizeIntent } from "@/lib/terminal/state/terminalInputIntent";
 import {
 	observeTerminalResizeGeometry,
@@ -36,6 +37,7 @@ interface GeometryCommitOptions {
 	attachedGeometryPendingRef: RefObject<string | undefined>;
 	paintedPresentationRef: RefObject<PaintedPresentation | null>;
 	sessionId: string;
+	surfaceId: string;
 }
 
 /** Publish measured desktop geometry and verified phone width on the same attachment. */
@@ -56,10 +58,11 @@ export function useStructuredTerminalGeometryCommit({
 	attachedGeometryPendingRef,
 	paintedPresentationRef,
 	sessionId,
+	surfaceId,
 }: GeometryCommitOptions) {
-	const measuredGridRef = useRef<{ columns: number; rows: number } | undefined>(
-		undefined,
-	);
+	const measuredGridRef = useRef<
+		{ columns: number; rows: number; rowHeight: number } | undefined
+	>(undefined);
 	const {
 		replica: viewportReplica,
 		observerIdRef,
@@ -101,16 +104,21 @@ export function useStructuredTerminalGeometryCommit({
 			measuredGridRef.current = {
 				columns: measured.columns,
 				rows: measured.rows,
+				rowHeight: measured.rowHeight,
 			};
 		}
 		const measured = measuredGridRef.current;
 		if (!measured) return false;
 		// Existing Hosts still choose the narrowest writer. Lift this desktop's
 		// proposal while a verified Hub phone connection needs a wider grid.
-		const metrics = {
-			columns: Math.max(measured.columns, phoneColumns ?? measured.columns),
-			rows: measured.rows,
-		};
+		const metrics = terminalGridForHost(
+			surfaceId,
+			{
+				columns: Math.max(measured.columns, phoneColumns ?? measured.columns),
+				rows: measured.rows,
+			},
+			measured.rowHeight,
+		);
 		if (
 			resizePresentationRef.current.requestGeneration !== undefined &&
 			resizePresentationRef.current.finalGrid?.columns === metrics.columns &&
@@ -220,6 +228,7 @@ export function useStructuredTerminalGeometryCommit({
 		sendInput,
 		sessionId,
 		surfaceBox,
+		surfaceId,
 		syncLargeViewReturnTarget,
 		viewportReplica,
 	]);
