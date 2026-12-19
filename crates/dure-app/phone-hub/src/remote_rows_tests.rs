@@ -82,7 +82,7 @@ impl RemoteBoxes for Scripted {
         &self,
         _: &RemoteHost,
         _: bool,
-        _: &crate::host::StillAsked,
+        _: &crate::permission::PhonePermission,
     ) -> Result<RemoteGateway, String> {
         Err("no gateway in these tests".to_string())
     }

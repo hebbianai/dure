@@ -500,7 +500,7 @@ async function cmdOrchestrationTool(opts) {
 }
 
 async function cmdBackend(opts) {
-  const setup = { install: "runBackendInstallCommand", check: "runBackendCheckCommand", update: "runBackendUpdateCommand", repin: "runBackendRepinCommand", remove: "runBackendRemoveCommand", prepare: "runBackendPrepareCommand", releases: "runBackendReleasesCommand", "team-trial": "runBackendTeamTrialCommand", previous: "runBackendPreviousCommand", "end-previous": "runBackendEndPreviousCommand" };
+  const setup = { install: "runBackendInstallCommand", check: "runBackendCheckCommand", update: "runBackendUpdateCommand", repin: "runBackendRepinCommand", remove: "runBackendRemoveCommand", "remove-here": "runBackendRemoveHereCommand", prepare: "runBackendPrepareCommand", releases: "runBackendReleasesCommand", "team-trial": "runBackendTeamTrialCommand", previous: "runBackendPreviousCommand", "end-previous": "runBackendEndPreviousCommand" };
   const subcommand = groupSubcommand(BACKEND_COMMANDS, opts.rest, [...Object.keys(setup), "reconcile", "activate", "status", "health"]);
   if (subcommand === undefined) return;
   const usage = `Usage: ${commandUsage(BACKEND_COMMANDS, subcommand)}`;
@@ -4130,10 +4130,10 @@ async function main() {
         resolveContext: async (options) => {
           if (options.subject !== "response" && options.subject !== "children") return { backend: await backendProfileQueryContext(options) };
           // Run records (children, an agent with no Session in the app's list)
-          // come from the selected backend or else the default one, resolved
-          // only when a wait reads them.
+          // come from the selected backend or else the default one, and a Chat
+          // agent's Session from that one or else the recorded local one.
           const context = await sessionQueryContext(options, loadSessionClientProjection);
-          return { ...context, runBackend: async () => context.backend ?? await backendProfileQueryContext(options) };
+          return { ...context, localBackend: recordedLocalBackend, runBackend: async () => context.backend ?? await backendProfileQueryContext(options) };
         },
       });
     } finally {

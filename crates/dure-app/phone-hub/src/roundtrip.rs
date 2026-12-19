@@ -10,6 +10,7 @@
 //! 그래서 규칙은 여기 한 벌이고, 종류별로 다른 것은 마감을 넘겼을 때 무엇을
 //! 돌려주는가뿐이다.
 
+use crate::permission::PhonePermission;
 use dure_hub_protocol::hello::CLIENT_READ_TIMEOUT;
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -64,9 +65,10 @@ pub trait RoundTrip: Sized {
 ///
 /// Every kind is delivered the same way, handing over the question and
 /// returning the answer, so one trait names them all by their question and
-/// answer. Each family module names its own pairing (`GitStatusSink` and so on).
+/// answer. The screen acts on it at once, so `permission` is asked right before the
+/// question reaches it, whether it reads or writes. Each family module names its own pairing (`GitStatusSink` and so on).
 pub trait Deliver<Request, Reply>: Send + Sync {
-    fn deliver(&self, request: Request) -> Reply;
+    fn deliver(&self, request: Request, permission: &PhonePermission) -> Reply;
 }
 
 /// Ask `sink`, or answer `unavailable` when this hub has nobody to ask, such
@@ -75,10 +77,11 @@ pub trait Deliver<Request, Reply>: Send + Sync {
 pub fn deliver_or<Request, Reply>(
     sink: Option<&dyn Deliver<Request, Reply>>,
     request: Request,
+    permission: &PhonePermission,
     unavailable: impl FnOnce(Request) -> Reply,
 ) -> Reply {
     match sink {
-        Some(sink) => sink.deliver(request),
+        Some(sink) => sink.deliver(request, permission),
         None => unavailable(request),
     }
 }

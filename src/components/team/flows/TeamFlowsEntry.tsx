@@ -219,7 +219,11 @@ export function TeamFlowsDialogs() {
 /** Whether team chat is off on this computer, with workspaces that wait for
  * it: what the Channels tab is there for then. */
 function useTeamChatOff(): boolean {
-	return useTeamSpace()?.link === false;
+	const off = useTeamSpace()?.link === false;
+	// The person's own workspace (#2651) is this computer's, and needs none
+	// of team chat.
+	const personal = useChannelsSelection().organization?.personal === true;
+	return off && !personal;
 }
 
 /** What the Channels tab says while team chat is off: that, and the way to
