@@ -257,7 +257,7 @@ fn a_value_in_the_place_of_a_name_is_told_and_not_shown() {
             &["bearer_token_env_var"],
         ),
         ("env_vars = [\"MY_TOKEN\", { name = \"OTHER\" }]", &[]),
-        ("env_vars = [\"key=SECRET\"]", &["env_vars"]),
+        ("env_vars = [\"KEY=SECRET\"]", &["env_vars"]),
         ("env_http_headers = { X-Key = \"MY_TOKEN\" }", &[]),
         (
             "env_http_headers = { X-Key = \"Bearer SECRET\", Y = \"MY_TOKEN\" }",
