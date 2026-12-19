@@ -8,7 +8,7 @@ use super::{
 use std::fs::{DirBuilder, OpenOptions};
 use std::io::ErrorKind;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub(super) fn reserve_reviewed_sources(
     canonical: &Path,
@@ -48,10 +48,7 @@ pub fn check_provider_profile_links(
     SharedEntries::inspect(&canonical, &account, policy).map(|_| ())
 }
 
-fn existing_canonical_directory(
-    canonical: &Path,
-    relative_path: &Path,
-) -> Result<Option<PathBuf>, String> {
+fn existing_canonical_directory(canonical: &Path, relative_path: &Path) -> Result<bool, String> {
     let mut source = canonical.to_path_buf();
     let mut has_component = false;
     for component in relative_path.components() {
@@ -65,7 +62,7 @@ fn existing_canonical_directory(
         source.push(name);
         match std::fs::symlink_metadata(&source) {
             Ok(_) => require_canonical_entry(&source, true)?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
             Err(error) => {
                 return Err(typed_error(
                     "credential_overlay_io",
@@ -80,7 +77,7 @@ fn existing_canonical_directory(
             "shared tooling path must not be empty",
         ));
     }
-    Ok(Some(source))
+    Ok(true)
 }
 
 #[derive(Clone, Copy)]
@@ -144,6 +141,7 @@ const LISTED_NAME_BYTES: usize = 80;
 /// names every conflict and a blocked account keeps all its own entries.
 #[derive(Default)]
 pub(super) struct SharedEntries {
+    tooling: Vec<&'static str>,
     missing: Vec<(&'static str, Link)>,
     blocked: Vec<&'static str>,
     blocked_code: Option<&'static str>,
@@ -161,13 +159,19 @@ impl SharedEntries {
         }
         for &name in policy.shared_tooling_directories {
             let path = Path::new(name);
-            if existing_canonical_directory(canonical, path)?.is_some() {
-                if let Some(parent) = path.parent() {
-                    // Never look through a symlink in an account's tooling path.
-                    existing_canonical_directory(account, parent)?;
-                }
-                entries.record(name, Link::Directory, canonical, account)?;
+            if !existing_canonical_directory(canonical, path)? {
+                continue;
             }
+            // Never inspect a nested entry through a blocked account parent.
+            if path
+                .parent()
+                .is_some_and(|parent| existing_canonical_directory(account, parent).is_err())
+            {
+                entries.block(name, "credential_overlay_wrong_type");
+                continue;
+            }
+            entries.tooling.push(name);
+            entries.record(name, Link::Directory, canonical, account)?;
         }
         for &name in policy.append_files {
             entries.record(name, Link::AppendFile, canonical, account)?;
@@ -186,17 +190,18 @@ impl SharedEntries {
         match link.inspect(&canonical.join(name), &account.join(name))? {
             SharedEntry::Missing => self.missing.push((name, link)),
             SharedEntry::Shared => {}
-            SharedEntry::Blocked(code) => {
-                self.blocked_code.get_or_insert(code);
-                // A nested path is named by its top folder: moving that out
-                // clears it, and the name stays free of path separators.
-                let folder = name.split('/').next().unwrap_or(name);
-                if !self.blocked.contains(&folder) {
-                    self.blocked.push(folder);
-                }
-            }
+            SharedEntry::Blocked(code) => self.block(name, code),
         }
         Ok(())
+    }
+
+    fn block(&mut self, name: &'static str, code: &'static str) {
+        self.blocked_code.get_or_insert(code);
+        // Only name the top folder. It keeps paths out of the refusal.
+        let folder = name.split('/').next().unwrap_or(name);
+        if !self.blocked.contains(&folder) {
+            self.blocked.push(folder);
+        }
     }
 
     pub(super) fn publish(
@@ -206,11 +211,14 @@ impl SharedEntries {
         transaction: &mut OverlayTransaction,
         fault: &mut FaultInjection,
     ) -> Result<(), String> {
+        // A repeat launch secures the parent even when the link is current.
+        for name in self.tooling {
+            ensure_overlay_parent_directories(account, Path::new(name), transaction, fault)?;
+        }
         for (name, link) in self.missing {
             let source = canonical.join(name);
             let destination = account.join(name);
             require_canonical_entry(&source, matches!(link, Link::Directory))?;
-            ensure_overlay_parent_directories(account, Path::new(name), transaction, fault)?;
             match link {
                 Link::Directory => std::os::unix::fs::symlink(&source, &destination),
                 Link::AppendFile => std::fs::hard_link(&source, &destination),
@@ -471,6 +479,14 @@ mod tests {
             b"canonical auth"
         );
 
+        let packages = account.join("packages");
+        let mode = || std::fs::metadata(&packages).unwrap().mode() & 0o777;
+        std::fs::set_permissions(&packages, std::fs::Permissions::from_mode(0o755)).unwrap();
+        super::check_provider_profile_links("codex", &home, &account).unwrap();
+        assert_eq!(mode(), 0o755);
+        prepare_codex_overlay_for_test(&home, &account, None).unwrap();
+        assert_eq!(mode(), 0o700);
+
         let second_account = home.join(".dure/accounts/codex-personal");
         std::fs::create_dir(&second_account).unwrap();
         prepare_codex_overlay_for_test(&home, &second_account, None).unwrap();
@@ -496,6 +512,25 @@ mod tests {
 
         assert!(error.starts_with("credential_overlay_source_untrusted:"));
         assert!(!account.join("packages").exists());
+    }
+
+    #[test]
+    fn a_linked_tooling_parent_is_a_conflict_alongside_other_entries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let account = home.join(".dure/accounts/codex-work");
+        std::fs::create_dir_all(home.join(".codex/packages/standalone")).unwrap();
+        std::fs::create_dir_all(account.join("sessions/own")).unwrap();
+        let elsewhere = home.join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, account.join("packages")).unwrap();
+        let error = super::check_provider_profile_links("codex", home, &account).unwrap_err();
+        assert!(error.contains("sessions and packages"), "{error}");
+        assert_eq!(
+            prepare_codex_overlay_for_test(home, &account, None).unwrap_err(),
+            error
+        );
+        assert!(has_no_entry(&elsewhere.join("standalone")));
     }
 
     #[test]

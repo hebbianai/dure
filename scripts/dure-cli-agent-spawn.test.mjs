@@ -285,6 +285,7 @@ describe("agent spawn query contract", () => {
       expect(report.error.remoteCode).toBe(code);
       expect(report.error.message).toContain("dure accounts add PROVIDER --name NEW_NAME");
       expect(report.error.message).toContain("Leave it intact");
+      expect(report.error.message).toContain("omit --idempotency-key or use a new key");
       expect(formatAgentSpawnQuery(report)).toContain(report.error.message);
       expect(JSON.stringify(report)).not.toContain("private locator");
     },

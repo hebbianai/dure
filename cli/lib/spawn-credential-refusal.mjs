@@ -4,8 +4,8 @@
 // provider's own. The backend names no folder.
 const BLOCKED_LINK = "The account folder has its own files, folders or links where Dure shares provider state. " +
   "Registering the same folder again won't clear the conflict. Leave it intact if a session uses it. " +
-  "Sign in separately with dure accounts add PROVIDER --name NEW_NAME on the same backend, then run " +
-  "with --account and the new account ID.";
+  "Sign in separately with dure accounts add PROVIDER --name NEW_NAME on the same backend. " +
+  "Start a new Run with --account NEW_ID and omit --idempotency-key or use a new key.";
 
 const ACCOUNT_REFUSALS = {
   credential_overlay_wrong_type: BLOCKED_LINK,
