@@ -852,7 +852,7 @@ describe("what a start downloads", () => {
 		await runQuickDispatch({ ...intent, providerId: "codex" }, another as never);
 		const inTerminal = makeDeps();
 		inTerminal.readState = () =>
-			({ projects: [project], agents: [], accounts: [], uiPrefs: { interfaceMode: "basic" } }) as never;
+			({ projects: [project], agents: [], accounts: [], uiPrefs: { defaultAgentPane: "terminal" } }) as never;
 		await runQuickDispatch(intent, inTerminal as never);
 
 		for (const deps of [another, inTerminal]) {

@@ -109,14 +109,18 @@ describe("watchStartDownload", () => {
 	});
 
 	it("asks a server less often, since each question is a login, and follows the start to another backend", async () => {
-		const ask = answering({ receivedBytes: 5 });
+		const asked: DureBackendRouteAuthorityV1[] = [];
+		const ask = async (_intentId: string, authority: DureBackendRouteAuthorityV1) => {
+			asked.push(authority);
+			return waiting({ receivedBytes: 5 });
+		};
 		let route = there;
 		const end = watchStartDownload("qd_1", () => route, ask);
 		await pass(8_000 + 14_999);
-		expect(ask).toHaveBeenCalledTimes(1);
+		expect(asked).toEqual([there]);
 		route = here;
 		await pass(1 + 3_000);
-		expect(ask.mock.calls.map(([, authority]) => authority)).toEqual([there, here, here]);
+		expect(asked).toEqual([there, here, here]);
 		act(end);
 	});
 
