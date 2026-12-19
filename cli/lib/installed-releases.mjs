@@ -29,6 +29,7 @@ import { chmodSync, lstatSync, readFileSync, readdirSync, realpathSync, renameSy
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { appHome } from "./backend-profiles.mjs";
+import { GLOBAL_COMMANDS } from "./backend-install-host.mjs";
 import { acquireDureCliMutationLock, releaseDureCliMutationLock } from "./dure-cli-mutation-lock.mjs";
 import { ownedVersionMetadata } from "./dure-cli-promotion.mjs";
 import { ReleaseUseUnknownError, readReleaseUses } from "./release-uses.mjs";
@@ -239,6 +240,45 @@ function outside({ installRoot }) {
 
 const unused = ({ uses }) => uses.length === 0;
 
+/** The uses that end with the backend on this computer: what the install, the
+ * backend and the integrations put there goes with it, and what runs from a
+ * release there is stopped first. */
+const ENDS_WITH_BACKEND = new Set([
+  "current",
+  "backend_record",
+  "install_backup",
+  "published_file",
+  "provider_settings",
+  "process",
+]);
+
+/** Why a release stays when the backend is removed from this computer, as an
+ * entry of `listInstalledReleases` tells: the uses that go on without a
+ * backend, and whether its files changed. Null when nothing keeps it. */
+export function staysWithoutBackend({ uses, changed = false }) {
+  const left = uses
+    // A link with any other name than Dure's commands have is the person's own.
+    .map(({ use, by }) => ({ use, by: use === "command" ? by.filter((path) => !GLOBAL_COMMANDS.includes(basename(path))) : by }))
+    .filter(({ use, by }) => by.length > 0 && !ENDS_WITH_BACKEND.has(use));
+  return changed || left.length > 0 ? { uses: left, changed } : null;
+}
+
+/** `releases` split into the ones that are exactly what Dure installed and the
+ * ones that are not, which stay. It reads every byte of them. */
+function checkUnchanged(releases, checkFiles = ownedVersionMetadata) {
+  const intact = new Set();
+  const changed = [];
+  for (const { id, folder } of releases) {
+    try {
+      checkFiles(folder);
+      intact.add(id);
+    } catch {
+      changed.push(id);
+    }
+  }
+  return { intact, changed };
+}
+
 /** What a use that could not be read leaves unknown; any other error goes on. */
 function whatIsUnknown(error) {
   if (error instanceof ReleaseUseUnknownError) return error.what;
@@ -247,24 +287,17 @@ function whatIsUnknown(error) {
 
 /** The unused releases that are exactly what Dure installed, with their size,
  * the ones that are not, which stay, and what could not be read when nothing
- * can be said. It reads every byte of them. */
+ * can be said. */
 function checkUnused(store, checkFiles, options) {
-  const found = { intact: new Map(), changed: [], unknown: null };
   let releases;
   try {
-    releases = survey(store, options).releases;
+    releases = survey(store, options).releases.filter(unused);
   } catch (error) {
-    return { ...found, unknown: whatIsUnknown(error) };
+    return { intact: new Map(), changed: [], unknown: whatIsUnknown(error) };
   }
-  for (const { id, folder } of releases.filter(unused)) {
-    try {
-      checkFiles(folder);
-      found.intact.set(id, treeBytes(folder));
-    } catch {
-      found.changed.push(id);
-    }
-  }
-  return found;
+  const { intact, changed } = checkUnchanged(releases, checkFiles);
+  const sizes = releases.filter(({ id }) => intact.has(id)).map(({ id, folder }) => [id, treeBytes(folder)]);
+  return { intact: new Map(sizes), changed, unknown: null };
 }
 
 /** The installer's own lock. Without it, as on a full disk, nothing changes. */
@@ -507,18 +540,27 @@ export function removeUnusedReleases(
   return { ...outcome.report, removed, unfinished: [...outcome.report.unfinished, ...unfinished] };
 }
 
-/** Every installed release with its size and uses, changing nothing. */
+/** Every installed release with its size, its uses and whether its files
+ * changed, and what lies outside `versions/`: the releases set aside and
+ * `waiting`, which are whole, and the `leftovers` of deletions that were cut.
+ * It changes nothing. */
 export function listInstalledReleases(store, options) {
   const { releases, unrecognized } = survey(store, options);
+  const { intact } = checkUnchanged(releases);
+  const out = outside(store);
+  const outUses = out.length > 0 ? readReleaseUses(store, out, options) : new Map();
+  const listed = out.map((release) => ({ ...release, uses: outUses.get(release.id), bytes: treeBytes(release.folder) }));
   return {
     installRoot: store.installRoot,
     releases: releases.map((release) => ({
       ...release,
       bytes: treeBytes(release.folder),
+      changed: !intact.has(release.id),
     })),
-    waiting: outside(store)
+    waiting: listed
       .filter(({ leftover }) => !leftover)
-      .map((release) => waitingEntry(store, release)),
+      .map((release) => ({ ...waitingEntry(store, release), uses: release.uses })),
     unrecognized,
+    leftovers: listed.filter(({ leftover }) => leftover),
   };
 }

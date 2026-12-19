@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -14,7 +15,9 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { HOST_RELEASES_SCRIPT, parseInstalledReleases } from "../cli/lib/backend-remove-host.mjs";
 import { releaseCleanupLines, runBackendReleasesCommand } from "../cli/lib/backend-releases-command.mjs";
 import {
   installedReleaseStore,
@@ -22,7 +25,11 @@ import {
   removeUnusedReleases,
 } from "../cli/lib/installed-releases.mjs";
 import { ReleaseUseUnknownError } from "../cli/lib/release-uses.mjs";
-import { writeInstalledRelease } from "./lib/installed-release-fixture.mjs";
+import { lifecycleHookCommand } from "../cli/lib/orchestration-integration-entries.mjs";
+import { mutateOrchestrationIntegrations } from "../cli/lib/orchestration-integration.mjs";
+import { relayEntry, writeInstalledRelease } from "./lib/installed-release-fixture.mjs";
+
+const CLI = fileURLToPath(new URL("../cli/dure.mjs", import.meta.url));
 
 // The fixture's releases carry no integration to move.
 vi.mock("../cli/lib/orchestration-integration-dependency.mjs", () => ({ refreshApprovedIntegrations: () => [] }));
@@ -147,23 +154,50 @@ const NAMED_BY = {
   "Claude's settings": [
     "provider_settings",
     ({ write, path, old }) =>
-      write(".claude.json", JSON.stringify({ mcpServers: { "dure-orchestration": { command: path(old) } } })),
+      write(".claude.json", JSON.stringify({ mcpServers: { "dure-orchestration": relayEntry("claude", path(old, "bin")) } })),
   ],
   "Codex's settings": [
     "provider_settings",
-    ({ write, path, old }) => write(".codex/config.toml", `command = "${path(old)}"\n`),
+    ({ write, path, old }) => {
+      const { command, args } = relayEntry("codex", path(old, "bin"));
+      write(".codex/config.toml", `[mcp_servers.dure-orchestration]\ncommand = ${JSON.stringify(command)}\nargs = ${JSON.stringify(args)}\n`);
+    },
   ],
   "a Codex account's copy of the settings": [
     "provider_settings",
-    ({ write, path, old }) => write(".dure/accounts/codex-2/config.toml", `command = "${path(old)}"\n`),
+    ({ write, path, old }) => {
+      const { command, args } = relayEntry("codex", path(old, "bin"));
+      write(".dure/accounts/codex-2/config.toml", `[mcp_servers.dure-orchestration]\ncommand = ${JSON.stringify(command)}\nargs = ${JSON.stringify(args)}\n`);
+    },
   ],
   "a Claude account's copy of the settings": [
     "provider_settings",
-    ({ write, path, old }) => write(".dure/accounts/claude-2/.claude.json", JSON.stringify({ command: path(old) })),
+    ({ write, path, old }) =>
+      write(".dure/accounts/claude-2/.claude.json", JSON.stringify({ mcpServers: { "dure-orchestration": relayEntry("claude", path(old, "bin")) } })),
   ],
   "a Claude account's hooks": [
     "provider_settings",
-    ({ write, path, old }) => write(".dure/accounts/claude-2/settings.json", JSON.stringify({ command: path(old) })),
+    ({ home, write, path, old }) => {
+      const command = lifecycleHookCommand(path(old), join(home, ".claude/dure/orchestration/orchestration-lifecycle.mjs"));
+      write(".dure/accounts/claude-2/settings.json", JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: "command", command }] }] } }));
+    },
+  ],
+  "a person's own server in Claude's settings": [
+    "own_settings",
+    ({ write, path, old }) => write(".claude.json", JSON.stringify({ mcpServers: { mine: { command: path(old), args: ["mine.mjs"] } } })),
+  ],
+  "a person's own hook": [
+    "own_settings",
+    ({ write, path, old }) =>
+      write(".claude/settings.json", JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: `${path(old)} x.mjs` }] }] } })),
+  ],
+  "a person's own server in a Codex account": [
+    "own_settings",
+    ({ write, path, old }) => write(".dure/accounts/codex-2/config.toml", `[mcp_servers.mine]\ncommand = "${path(old)}"\n`),
+  ],
+  "settings that can't be read as settings": [
+    "own_settings",
+    ({ write, path, old }) => write(".codex/hooks.json", `{ "${path(old)}"`),
   ],
   "a project folder an integration was installed into": [
     "project_settings",
@@ -543,7 +577,7 @@ describe("on a Mac, where a program that is starting can stay unseen", () => {
 
     expect(report.removed).toEqual([]);
     expect(usesOf(report, fixture.old)).toEqual(["session"]);
-    expect(usesOf(report, fixture.older)).toEqual(["provider_settings"]);
+    expect(usesOf(report, fixture.older)).toEqual(["own_settings"]);
     expect(fixture.versions()).toHaveLength(3);
   });
 
@@ -590,6 +624,19 @@ describe("on a Mac, where a program that is starting can stay unseen", () => {
 
     expect(ids(list.releases)).toEqual([fixture.current]);
     expect(ids(list.waiting)).toEqual([fixture.old, fixture.older].sort());
+  });
+
+  it("a plan to remove the backend takes what was set aside, and keeps what a session still needs", () => {
+    const fixture = setAside();
+    const machineUse = () => ({ processes: {}, sessions: { [hmuxOf(fixture.old)]: ["s-1"] } });
+
+    const listed = { kind: "dure.releases", ...listInstalledReleases(fixture.store, { machineUse }) };
+    const plan = parseInstalledReleases(Buffer.from(`releases=${JSON.stringify(listed)}`));
+
+    const named = (releases) => releases.map(({ name }) => name).sort();
+    expect(named(plan.releases)).toEqual([fixture.current, fixture.older].sort());
+    expect(named(plan.keptReleases)).toEqual([fixture.old]);
+    expect(plan.leftovers).toEqual([]);
   });
 });
 
@@ -683,7 +730,7 @@ describe("removing an installed release", () => {
 
     const report = cleanUp(fixture.store, { machineUse });
 
-    expect(usesOf(report, fixture.old)).toEqual(["provider_settings"]);
+    expect(usesOf(report, fixture.old)).toEqual(["own_settings"]);
     expect(ids(report.removed)).toEqual([fixture.older]);
   });
 
@@ -930,6 +977,91 @@ describe("the note of what was removed", () => {
     expect(code).toBe(0);
     expect(said).toMatch(/^Removed 2 older Dure releases/);
     expect(fixture.versions()).toEqual([fixture.current]);
+  });
+});
+
+describe("the releases in the plan for removing the backend", () => {
+  /** An account with one more release for each place that can name one, one
+   * with a changed file, one that only a process uses, one that a terminal runs
+   * on, one that a cleanup left and a folder of the person's. */
+  function everyCase() {
+    const there = account();
+    const { installRoot, path } = there;
+    const named = Object.entries(NAMED_BY).map(([what, [, write]], index) => {
+      const id = writeInstalledRelease(installRoot, `0.1.${index}`);
+      return { what, id, write: () => write({ ...there, old: id }) };
+    });
+    const changed = writeInstalledRelease(installRoot, "0.3.1");
+    writeFileSync(path(changed), "mine");
+    const ended = writeInstalledRelease(installRoot, "0.3.2");
+    const terminal = writeInstalledRelease(installRoot, "0.3.3");
+    const cut = `0.3.4+${"a".repeat(16)}`;
+    mkdirSync(join(installRoot, `.remove.${cut}.${"b".repeat(8)}`));
+    const cutInUse = `0.3.5+${"a".repeat(16)}`;
+    mkdirSync(join(installRoot, `.remove.${cutInUse}.${"b".repeat(8)}`));
+    mkdirSync(join(installRoot, "versions", "notes"));
+    return { ...there, named, changed, ended, terminal, cut, cutInUse };
+  }
+  const planned = (store, machineUse) =>
+    parseInstalledReleases(Buffer.from(`releases=${JSON.stringify({ kind: "dure.releases", ...listInstalledReleases(store, { machineUse }) })}`));
+  const named = (releases) => releases.map(({ name }) => name).sort();
+
+  it.each(Object.keys(NAMED_BY))("are the ones a removal takes, with one named by %s", (what) => {
+    const there = everyCase();
+    const { home, installRoot, store, current, changed, ended, terminal, cut, cutInUse } = there;
+    there.named.find((release) => release.what === what).write();
+    const sessions = { "0.3.3+c0ffee000000": ["s-1"], "0.3.5+c0ffee000000": ["s-2"] };
+    const plan = planned(store, () => ({ processes: { [current]: [41], [ended]: [42] }, sessions }));
+    expect(named(plan.releases)).toContain(ended);
+    expect(named(plan.keptReleases)).toEqual(expect.arrayContaining([changed, terminal, cutInUse]));
+
+    // What goes with the backend, but for `current`, without which nothing
+    // tells what is in use: the integration by its own uninstall, which leaves
+    // a file alone that doesn't name it.
+    mutateOrchestrationIntegrations({
+      action: "uninstall", cliScriptPath: CLI, channel: "test", homeDirectory: home, global: true, approval: true,
+    });
+    for (const path of [".dure/backend", ".cache", `${installRoot.slice(home.length + 1)}/bin`]) {
+      rmSync(join(home, path), { recursive: true, force: true });
+    }
+    for (const name of readdirSync(join(home, ".dure")).filter((entry) => /^(managed-|\.command-bridges-)/.test(entry))) {
+      rmSync(join(home, ".dure", name), { recursive: true });
+    }
+    rmSync(join(home, ".local", "bin", "hebbian-ide"), { force: true });
+    const report = removeUnusedReleases(store, { machineUse: () => ({ processes: {}, sessions }) });
+
+    expect([...ids(report.removed), current].sort()).toEqual(named(plan.releases));
+    const stayed = [...ids(report.kept.filter(({ id }) => id !== current)), ...report.changed, ...ids(report.misplaced)];
+    expect(stayed.sort()).toEqual(named(plan.keptReleases));
+    expect(report.unrecognized).toEqual(plan.unknownReleases);
+    expect(named(plan.leftovers)).toEqual([cut]);
+    expect(readdirSync(installRoot).filter((name) => name.startsWith(".remove.")).map((name) => name.slice(8, -9))).toEqual([cutInUse]);
+  });
+
+  it("are asked from the release in use there, and an older one says that it can't tell", () => {
+    const { home, installRoot, current } = account();
+    const ask = () => spawnSync("/bin/sh", ["-s"], { input: HOST_RELEASES_SCRIPT, env: { HOME: home, PATH: process.env.PATH } }).stdout;
+    expect(parseInstalledReleases(ask())).toBeNull();
+    const bin = join(installRoot, "versions", current, "bin");
+    writeFileSync(join(bin, "lib", "installed-releases.mjs"), "");
+    const list = JSON.stringify({ kind: "dure.releases", releases: [], leftovers: [], unrecognized: ["notes"] });
+    writeFileSync(join(bin, "dure.mjs"), `#!/bin/sh\n[ "$*" = "backend releases --json" ] || exit 1\nprintf '${list}'\ncat\nexit 2\n`);
+    expect(parseInstalledReleases(ask())).toMatchObject({ releases: [], unknownReleases: ["notes"] });
+  });
+
+  const use = { use: "current", by: ["/x"] };
+  const release = { id: "0.2.1+a", bytes: 1, changed: false, uses: [use] };
+  const list = { kind: "dure.releases", releases: [release], leftovers: [], unrecognized: [] };
+  it.each([
+    ["a list after a greeting", list, "Welcome!\n{ hi }\n", (read) => expect(read.releases).toHaveLength(1)],
+    ["a list from before it said which changed", { ...list, releases: [{ ...release, changed: undefined }] }, "", (read) => expect(read).toBeNull()],
+    ["a list from before it named leftovers", { ...list, leftovers: undefined }, "", (read) => expect(read).toBeNull()],
+    ["no releases", { ...list, releases: undefined }, "", (read) => expect(read).toEqual({ unread: "the installed releases" })],
+    ["a release without uses", { ...list, releases: [{ ...release, uses: undefined }] }, "", (read) => expect(read).toEqual({ unread: "the installed releases" })],
+    ["a use that names nothing", { ...list, releases: [{ ...release, uses: [{ use: "current" }] }] }, "", (read) => expect(read).toEqual({ unread: "the installed releases" })],
+    ["a name that is no text", { ...list, releases: [{ ...release, uses: [{ use: "current", by: [{ toString: 1 }] }] }] }, "", (read) => expect(read).toEqual({ unread: "the installed releases" })],
+  ])("are read from %s", (_what, said, before, check) => {
+    check(parseInstalledReleases(Buffer.from(`${before}releases=${JSON.stringify(said)}\n`)));
   });
 });
 
