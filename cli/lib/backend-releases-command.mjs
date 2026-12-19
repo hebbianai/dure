@@ -42,6 +42,7 @@ const USES = Object.freeze({
 const usesText = (uses) =>
   uses.map(({ use, by }) => (Object.hasOwn(USES, use) ? USES[use](by.length) : use)).join(", ");
 const sizeText = (bytes) => (bytes === null ? "size unknown" : formatBytes(bytes));
+const totalSize = (releases) => formatBytes(releases.reduce((sum, { bytes }) => sum + (bytes ?? 0), 0));
 const count = (number, noun) => `${number} ${noun}${number === 1 ? "" : "s"}`;
 
 /** Why a provider's integration was not moved to this release. */
@@ -65,10 +66,17 @@ export function releaseCleanupLines(cleanup, { there = false } = {}) {
   }
   if (cleanup.unknown !== null) lines.push(`No older Dure release was removed${at}: ${cleanup.unknown}`);
   if (cleanup.removed.length > 0) {
-    const bytes = cleanup.removed.reduce((sum, release) => sum + (release.bytes ?? 0), 0);
     lines.push(
-      `Removed ${count(cleanup.removed.length, "older Dure release")}${at}, ${formatBytes(bytes)}: ` +
+      `Removed ${count(cleanup.removed.length, "older Dure release")}${at}, ${totalSize(cleanup.removed)}: ` +
         cleanup.removed.map(({ version }) => version).join(", "),
+    );
+  }
+  // The report of a server has none of these (installed-releases.mjs, ASIDE_MS).
+  const waiting = cleanup.waiting ?? [];
+  if (waiting.length > 0) {
+    lines.push(
+      `Set aside ${count(waiting.length, "older Dure release")}${at} that nothing uses, ${totalSize(waiting)}: ` +
+        `${waiting.map(({ version }) => version).join(", ")}. A later cleanup deletes what is still unused then.`,
     );
   }
   for (const { version, uses } of cleanup.unknown === null ? cleanup.kept : []) {
@@ -86,17 +94,19 @@ export function releaseCleanupLines(cleanup, { there = false } = {}) {
   return lines;
 }
 
-function formatList({ installRoot, releases, unrecognized }) {
-  const total = releases.reduce((sum, { bytes }) => sum + (bytes ?? 0), 0);
+function formatList({ installRoot, releases, waiting, unrecognized }) {
   const unused = releases.filter(({ uses }) => uses.length === 0);
   const width = Math.max(0, ...releases.map(({ id }) => id.length));
   return [
-    `${count(releases.length, "Dure release")} in ${installRoot}, ${formatBytes(total)}`,
+    `${count(releases.length, "Dure release")} in ${installRoot}, ${totalSize(releases)}`,
     ...releases.map(
       ({ id, bytes, uses }) =>
         `  ${id.padEnd(width)}  ${sizeText(bytes).padStart(9)}  ${uses.length === 0 ? "unused" : usesText(uses)}`,
     ),
     ...unrecognized.map((name) => `  ${name.padEnd(width)}  not a Dure release of this account`),
+    ...waiting.map(
+      ({ id, bytes }) => `  ${id.padEnd(width)}  ${sizeText(bytes).padStart(9)}  set aside as unused, a later cleanup deletes it`,
+    ),
     ...(unused.length === 0 ? [] : ["Remove what is unused: dure backend releases prune --yes"]),
   ].join("\n");
 }

@@ -11,9 +11,13 @@ use crate::dure_cli_install::{BackendReconcileError, ReconciledBackendAuthority}
 const STABLE_RESET_AFTER: Duration = Duration::from_secs(30);
 const RECOVERY_JOIN_TIMEOUT: Duration = Duration::from_secs(45);
 const RETRY_DELAYS: [u64; 6] = [1, 2, 4, 8, 16, 30];
-/// How long after the app's start the releases nothing uses are removed: the
-/// panes come back first, and a backend an update replaced has ended by then.
-const RELEASE_CLEANUP_DELAY: Duration = Duration::from_secs(120);
+/// When the releases nothing uses are cleaned up after the app's start, each
+/// counted from the one before. The panes come back first, and a backend an
+/// update replaced has ended by then. On a Mac the first cleanup sets releases
+/// aside, and only one at least ten minutes later deletes them (`ASIDE_MS` in
+/// cli/lib/installed-releases.mjs): the second, or a later start's first.
+const RELEASE_CLEANUP_DELAYS: [Duration; 2] =
+    [Duration::from_secs(120), Duration::from_secs(12 * 60)];
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct RecoveryTicket {
@@ -353,14 +357,16 @@ async fn clean_up_releases(channel: &'static str) {
     if !cleans_up_releases(channel) {
         return;
     }
-    tokio::time::sleep(RELEASE_CLEANUP_DELAY).await;
-    let said = tauri::async_runtime::spawn_blocking(move || {
-        crate::dure_cli_install::remove_unused_releases(channel)
-    })
-    .await
-    .unwrap_or_else(|error| Err(format!("the Dure release cleanup task failed: {error}")))
-    .unwrap_or_else(|error| error);
-    eprintln!("dure: installed releases: {said}");
+    for delay in RELEASE_CLEANUP_DELAYS {
+        tokio::time::sleep(delay).await;
+        let said = tauri::async_runtime::spawn_blocking(move || {
+            crate::dure_cli_install::remove_unused_releases(channel)
+        })
+        .await
+        .unwrap_or_else(|error| Err(format!("the Dure release cleanup task failed: {error}")))
+        .unwrap_or_else(|error| error);
+        eprintln!("dure: installed releases: {said}");
+    }
 }
 
 /// `after_start` runs once, beside the recoveries, when the start worked.
