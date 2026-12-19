@@ -119,6 +119,11 @@
             "hmux.terminal-state-binary-v1",
           ],
         };
+      // One page is every window here, so it always sees the newest write.
+      case "durable_write_take":
+        return args.shown + 1;
+      case "durable_write_newest":
+        return args.shown;
       // The page is the whole window here: what moves in front moves here.
       case "plugin:window|is_focused":
         return document.hasFocus();

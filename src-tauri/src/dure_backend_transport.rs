@@ -23,6 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 
+use crate::ssh::route::remove_left_route_folders;
 use dure_app::{
     is_durable_agent_observation, AgentInputOriginV1, AGENT_PERSON_INPUT_CAPABILITY_V1,
 };
@@ -38,12 +39,13 @@ use tauri::State;
 use tokio::sync::{Mutex, Semaphore};
 use tokio::time::{timeout_at, Instant};
 
-/// Removes the temporary SSH folders earlier runs left, off the main thread,
+/// Removes the temporary SSH folders earlier runs left, of backend connections
+/// and of routes through jump hosts, off the main thread,
 /// and says how many there were.
 pub(crate) fn remove_left_ssh_folders_in_background() {
     let spawned = std::thread::Builder::new()
         .name("ssh-folders".into())
-        .spawn(|| match remove_left_ssh_folders() {
+        .spawn(|| match remove_left_ssh_folders() + remove_left_route_folders() {
             0 => {}
             count => eprintln!("[backend] removed {count} temporary SSH folders earlier runs left"),
         });
@@ -407,10 +409,13 @@ impl DureBackendTransportState {
                 Ok(response) => response,
                 Err(error) => {
                     retire_connection(&mut cached).await;
-                    // A replaced backend answers a new connection the same way.
+                    // A replaced backend answers a new connection the same way,
+                    // and a route that failed fails again: its reason would
+                    // only be lost to the deadline.
                     let retry = attempt == 0
                         && Instant::now() < deadline
-                        && error.code != BACKEND_REPLACED_CODE;
+                        && error.code != BACKEND_REPLACED_CODE
+                        && !error.of_route();
                     last_error = Some(error);
                     if retry {
                         continue;
@@ -679,6 +684,7 @@ mod tests {
     use dure_backend_client::test_support::{
         local_profile, remote_profile, replace_catalog, replace_catalog_profiles, response_for,
         ssh_selected, write_catalog, write_catalog_profiles, write_owner_file,
+        write_ssh_reference_fixture,
     };
     use std::os::unix::fs::PermissionsExt as _;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -1607,6 +1613,78 @@ mod tests {
         let request_ids = server.await.unwrap();
         assert_eq!(request_ids.len(), 2);
         assert_eq!(request_ids[0], request_ids[1]);
+        state.close().await;
+    }
+
+    /// The second try would take the same route, log in to its jump hosts
+    /// again, and lose the first one's reason to the request's deadline (#2458).
+    #[tokio::test]
+    async fn a_route_that_failed_is_not_taken_again_for_the_same_request() {
+        let temporary = tempfile::Builder::new()
+            .prefix("dure-route-failed-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let root = temporary.path();
+        std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        write_ssh_reference_fixture(root);
+        write_catalog(root, remote_profile("remote-a", true));
+        let routes = json!({
+            "schemaVersion": 1,
+            "kind": "dure.backend_ssh_routes",
+            "routes": [{ "profileId": "remote-a", "sshConfigAlias": "build-box" }],
+        });
+        write_owner_file(&root.join("backend-ssh-routes.json"), routes.to_string().as_bytes(), false);
+        let jump_host = json!({ "name": "bastion-2", "failure": "timedOut" });
+        let report = json!({
+            "schemaVersion": 1,
+            "code": "hmux_ssh_jump_host_failed",
+            "message": "the jump host bastion-2 didn't answer in time",
+            "jumpHost": jump_host,
+        });
+        // `ssh` whose route command reports, and an Hmux that has the command.
+        let (ssh, hmux, dials) = (root.join("ssh"), root.join("hmux"), root.join("dials"));
+        write_owner_file(
+            &ssh,
+            format!(
+                "#!/bin/sh\necho dialled >> '{dials}'\nprintf '%s' '{report}' > '{root}/report'\n\
+                 for word in \"$@\"; do case \"$word\" in\n\
+                 ProxyCommand=*) to=${{word##*--report \\'}}; to=${{to%\\'}};;\nesac; done\n\
+                 chmod 600 '{root}/report' && mv '{root}/report' \"$to\"\nexit 255\n",
+                dials = dials.display(),
+                report = report.to_string().replace('\'', "'\\''"),
+                root = root.display(),
+            )
+            .as_bytes(),
+            true,
+        );
+        write_owner_file(
+            &hmux,
+            b"#!/bin/sh\necho '{\"capabilities\":[\"ssh_route_stdio_v1\"]}'\n",
+            true,
+        );
+        let state = DureBackendTransportState {
+            config: RuntimeConfig {
+                ssh_command: ssh,
+                route_command: Some(hmux),
+                ..RuntimeConfig::default()
+            },
+            ..DureBackendTransportState::default()
+        };
+        let failed = state
+            .request(
+                root,
+                &selected_route("remote-a"),
+                "client_view.authority.read",
+                json!({ "schemaVersion": 1, "namespace": {
+                    "tenantId": "tenant", "userId": "user", "clientId": "client"
+                }}),
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(failed.code, "backend_transport_ssh_route_failed", "{failed:?}");
+        assert_eq!(failed.details.unwrap()["jumpHost"], jump_host);
+        assert_eq!(std::fs::read_to_string(&dials).unwrap().lines().count(), 1);
         state.close().await;
     }
 

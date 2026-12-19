@@ -14,6 +14,12 @@ const OUTDATED: BackendStatus[] = [
 		version: "0.2.90",
 	},
 	{ profileId: "gpu-box", remote: null, kind: "unreachable" },
+	{
+		profileId: "lab",
+		remote,
+		kind: "unreachable",
+		jumpHost: { name: "bastion", failure: "hostKey" },
+	},
 ];
 
 /** One window's own copy of the modules: windows share no memory. */
@@ -51,8 +57,13 @@ it("shows every window the backends the main window watches, until it closes", a
 	expect(second.store.getState().backends).toEqual(OUTDATED);
 
 	// A payload that does not read whole changes nothing.
-	bus.deliver([{ profileId: "build-vm", remote, kind: "outdated" }]);
-	expect(second.store.getState().backends).toEqual(OUTDATED);
+	for (const partial of [
+		{ kind: "outdated" },
+		{ kind: "unreachable", jumpHost: { name: "bastion" } },
+	]) {
+		bus.deliver([{ profileId: "build-vm", remote, ...partial }]);
+		expect(second.store.getState().backends).toEqual(OUTDATED);
+	}
 
 	bus.destroyMain();
 	expect(second.store.getState().backends).toEqual([]);

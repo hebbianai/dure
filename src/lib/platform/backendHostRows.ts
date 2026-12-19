@@ -12,7 +12,7 @@ import {
 	type DureBackendProfileSummary,
 	type HostBackend,
 	hostBackend,
-	sshHostOfProfile,
+	hostNamedByBackend,
 } from "@/lib/ipc/dureBackendProfiles";
 import {
 	type BackendStatus,
@@ -118,9 +118,7 @@ export function backendHostRows(
 	const backendRows = backendsByAttention(backends).map(
 		(backend): BackendHostRow => {
 			const profile = profiles.find(({ id }) => id === backend.profileId);
-			const linked = profile && sshHostOfProfile(profile, profiles, hosts);
-			const host =
-				linked && backendOf(linked).kind === "one" ? linked : undefined;
+			const host = profile && hostNamedByBackend(profile, profiles, hosts);
 			const offersSetup =
 				backend.kind === "gone" ||
 				(UNANSWERED.has(backend.kind) && host && settingUp(host.id));
