@@ -155,7 +155,12 @@ impl RemovedPhone {
     /// The servers that keep a key of it. One that holds the phone too is named
     /// once.
     fn leaves_keys(&mut self, failures: Vec<PairingRevokeFailure>) {
-        for PairingRevokeFailure { name, failure, connection_only } in failures {
+        for PairingRevokeFailure {
+            name,
+            failure,
+            connection_only,
+        } in failures
+        {
             if connection_only {
                 if !self.connections.contains(&name) {
                     self.connections.push(name);

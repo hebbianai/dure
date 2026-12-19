@@ -26,6 +26,7 @@ use fs2::FileExt as _;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// Name of the lock file placed beside `authorized_keys`.
 const LOCK_FILE_NAME: &str = ".hmux-pairing.lock";
@@ -139,7 +140,7 @@ impl AuthorizedKeysFile {
     /// Appends `entry` under an exclusive lock, atomically, preserving mode.
     pub(crate) fn append(&self, entry: &str) -> io::Result<AppliedChange> {
         let directory = self.ssh_directory()?;
-        let _lock = DirectoryLock::acquire(&directory)?;
+        let _lock = DirectoryLock::acquire(&directory, None)?;
         let existing = read_optional(&self.path)?;
         match append_entry(&existing, entry) {
             AppendOutcome::AlreadyPresent => Ok(AppliedChange::AlreadyPresent),
@@ -151,9 +152,14 @@ impl AuthorizedKeysFile {
     }
 
     /// Removes `entry` under the same lock and the same atomicity.
-    pub(crate) fn remove<T>(&self, entry: &str, after: impl FnOnce() -> T) -> io::Result<(AppliedChange, T)> {
+    pub(crate) fn remove<T>(
+        &self,
+        entry: &str,
+        deadline: Instant,
+        after: impl FnOnce() -> T,
+    ) -> io::Result<(AppliedChange, T)> {
         let directory = self.ssh_directory()?;
-        let _lock = DirectoryLock::acquire(&directory)?;
+        let _lock = DirectoryLock::acquire(&directory, Some(deadline))?;
         let existing = read_optional(&self.path)?;
         let change = match remove_entry(&existing, entry) {
             None => AppliedChange::AlreadyPresent,
@@ -227,16 +233,38 @@ fn read_optional(path: &Path) -> io::Result<Vec<u8>> {
     }
 }
 
+/// All locks on the server side of a removal share one budget.
+pub(crate) fn lock_until(file: &File, deadline: Instant) -> io::Result<()> {
+    loop {
+        match file.try_lock_exclusive() {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "pairing lock is still held",
+                    ));
+                }
+                std::thread::sleep(left.min(Duration::from_millis(20)));
+            }
+            result => return result,
+        }
+    }
+}
+
 struct DirectoryLock(File);
 
 impl DirectoryLock {
-    fn acquire(directory: &Path) -> io::Result<Self> {
+    fn acquire(directory: &Path, deadline: Option<Instant>) -> io::Result<Self> {
         let file = OpenOptions::new()
             .create(true)
             .truncate(false)
             .write(true)
             .open(directory.join(LOCK_FILE_NAME))?;
-        file.lock_exclusive()?;
+        match deadline {
+            Some(deadline) => lock_until(&file, deadline)?,
+            None => file.lock_exclusive()?,
+        }
         Ok(Self(file))
     }
 }
@@ -303,12 +331,14 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let file = AuthorizedKeysFile::in_home(home.path());
         file.append(ENTRY).unwrap();
-        let (_, published) = file.remove(ENTRY, || {
-            assert!(std::fs::read(file.path()).unwrap().is_empty());
-            let other = File::open(file.path().parent().unwrap().join(LOCK_FILE_NAME)).unwrap();
-            assert!(other.try_lock_exclusive().is_err());
-            true
-        }).unwrap();
+        let (_, published) = file
+            .remove(ENTRY, Instant::now(), || {
+                assert!(std::fs::read(file.path()).unwrap().is_empty());
+                let other = File::open(file.path().parent().unwrap().join(LOCK_FILE_NAME)).unwrap();
+                assert!(other.try_lock_exclusive().is_err());
+                true
+            })
+            .unwrap();
         assert!(published);
     }
 

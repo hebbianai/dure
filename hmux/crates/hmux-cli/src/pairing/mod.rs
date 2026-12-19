@@ -81,6 +81,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use token::{PairingSession, PairingToken, RedeemRefusal};
 
+const REMOVAL_WAIT: Duration = Duration::from_secs(5);
+
 pub(crate) type CommandResult = Result<(), Box<dyn Error>>;
 
 #[derive(Debug, Subcommand)]
@@ -978,7 +980,10 @@ pub(crate) fn revoke(args: PairRevokeArgs, json: bool) -> CommandResult {
     let home = dirs::home_dir().ok_or_else(|| {
         CliError("revocation could not resolve this account's home directory".into())
     })?;
-    let mut registry = DeviceRegistry::acquire(DeviceRegistry::default_path()?, None)?;
+    let mut registry = DeviceRegistry::acquire(
+        DeviceRegistry::default_path()?,
+        Some(Instant::now() + REMOVAL_WAIT),
+    )?;
     let device = registry.find(&args.device)?.clone();
     let installer = SshExecInstaller::new(home, args.remote_hmux, None);
     let current_hosts = args
@@ -1039,10 +1044,24 @@ pub(crate) fn revoke(args: PairRevokeArgs, json: bool) -> CommandResult {
         for (record, outcome) in &results {
             match outcome {
                 Ok(receipt) => {
-                    let action = if receipt.as_ref().is_some_and(|r| r.installed) { "Removed" } else { "Absent " };
-                    cli_println!("  {action}  {}@{}:{}", record.user, record.host, record.port)?;
+                    let action = if receipt.as_ref().is_some_and(|r| r.installed) {
+                        "Removed"
+                    } else {
+                        "Absent "
+                    };
+                    cli_println!(
+                        "  {action}  {}@{}:{}",
+                        record.user,
+                        record.host,
+                        record.port
+                    )?;
                     if let Some(receipt) = receipt {
-                        cli_println!("           {}", receipt.warning().unwrap_or("All earlier phone gateways using the current Hmux have ended."))?;
+                        cli_println!(
+                            "           {}",
+                            receipt.warning().unwrap_or(
+                                "All earlier phone gateways using the current Hmux have ended."
+                            )
+                        )?;
                     }
                 }
                 Err(error) => cli_println!(
@@ -1182,7 +1201,10 @@ pub(crate) fn apply_authorized_key_stdio(remove: bool) -> CommandResult {
         .into());
     }
     let (receipt, legacy_host_key_fingerprint) = if remove {
-        (installer::revoke_locally(&home, &line).map_err(CliError)?, None)
+        (
+            installer::revoke_locally(&home, &line).map_err(CliError)?,
+            None,
+        )
     } else {
         // Keep the v1 field readable by deployed controllers. Current code
         // authorizes only the key observed by its own OpenSSH process.

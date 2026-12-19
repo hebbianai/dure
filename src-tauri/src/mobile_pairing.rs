@@ -540,23 +540,10 @@ pub(crate) fn take_back_ssh_invite(
     let binary = resolve_hmux(app)?;
     let pairing = [device_id.to_string()];
     let _one_at_a_time = one_removal_at_a_time();
-    let mut warnings = Vec::new();
-    let mut left = remove_keys_and_invite(
-        || {
-            let mut result = remove_ssh_keys(&binary, &pairing, forget_unreachable)?;
-            // A second listing may already have forgotten this pairing.
-            result.retain(|row| {
-                if row.connection_only {
-                    warnings.push(row.clone());
-                }
-                !row.connection_only
-            });
-            Ok::<_, String>(result)
-        },
+    remove_keys_and_invite(
+        || remove_ssh_keys(&binary, &pairing, forget_unreachable),
         || app.state::<PairingProcess>().stop_for(device_id),
-    )?;
-    left.extend(warnings);
-    Ok(left)
+    )
 }
 
 /// A removal lists the records first. Of two that list the same one, the
@@ -581,13 +568,24 @@ enum KeysOf {
 /// The keys first: `hmux pair revoke` waits for an installation that is under
 /// way. Stopped halfway, its key could still land after the removal. One that
 /// began between the two left its record first, so the second look finds it.
-fn remove_keys_and_invite<T>(remove: impl Fn() -> T, stop: impl FnOnce() -> bool) -> T {
+fn remove_keys_and_invite(
+    remove: impl Fn() -> Result<Vec<PairingRevokeFailure>, String>,
+    stop: impl FnOnce() -> bool,
+) -> Result<Vec<PairingRevokeFailure>, String> {
     let removed = remove();
-    if stop() {
-        remove()
-    } else {
-        removed
+    if !stop() {
+        return removed;
     }
+    // The first pass may have removed the key and forgotten the pairing.
+    // Its connection warnings still belong to this removal.
+    let mut left = remove()?;
+    left.extend(
+        removed
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|row| row.connection_only),
+    );
+    Ok(left)
 }
 
 fn remove_ssh_keys(
@@ -639,7 +637,9 @@ fn remove_each(
         // Hmux says so too when a server keeps a key, and keeps its record.
         let explained = !forget_unreachable && failures.iter().any(|row| !row.connection_only);
         for failure in failures {
-            if !all_failures.iter().any(|known| known.name == failure.name && known.connection_only == failure.connection_only) {
+            if !all_failures.iter().any(|known| {
+                known.name == failure.name && known.connection_only == failure.connection_only
+            }) {
                 all_failures.push(failure);
             }
         }
@@ -688,8 +688,9 @@ fn list_pairings(binary: &std::path::Path) -> std::io::Result<std::process::Outp
 }
 
 fn pairing_revoke_failures(report: &str) -> Result<Vec<PairingRevokeFailure>, String> {
-    let report: PairingRevokeReport = serde_json::from_str(report)
-        .map_err(|error| format!("Could not read the Hmux per-server key deletion result: {error}"))?;
+    let report: PairingRevokeReport = serde_json::from_str(report).map_err(|error| {
+        format!("Could not read the Hmux per-server key deletion result: {error}")
+    })?;
     Ok(report
         .hosts
         .into_iter()
@@ -953,12 +954,16 @@ mod tests {
         for (waiting, expected) in [(false, "keys stop"), (true, "keys stop keys")] {
             let log = std::cell::RefCell::new(Vec::new());
             remove_keys_and_invite(
-                || log.borrow_mut().push("keys"),
+                || {
+                    log.borrow_mut().push("keys");
+                    Ok(Vec::new())
+                },
                 || {
                     log.borrow_mut().push("stop");
                     waiting
                 },
-            );
+            )
+            .unwrap();
             assert_eq!(log.borrow().join(" "), expected);
         }
     }

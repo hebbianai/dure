@@ -138,7 +138,10 @@ fn route(
         ),
         &expected.terminal_epoch,
         paths,
-        || { watch.check(); true },
+        || {
+            watch.check();
+            true
+        },
     )
 }
 

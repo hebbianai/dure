@@ -951,10 +951,20 @@ fn removal_on_an_older_server_names_the_connection_and_the_update() {
     let answer = pairing.request(&pairing.signed_request("phone", &sample_public_key(4)));
     let id = answer["device_id"].as_str().unwrap();
     pairing.finish();
-    let revoked = fixture.command().env("FAKE_OLDER","yes").args(["pair","revoke",id]).output().unwrap();
+    let revoked = fixture
+        .command()
+        .env("FAKE_OLDER", "yes")
+        .args(["pair", "revoke", id])
+        .output()
+        .unwrap();
     assert!(revoked.status.success());
     let report = String::from_utf8(revoked.stdout).unwrap();
-    for expected in ["build.example", "couldn't check", "end the phone's SSH connection", "hmux:provision"] {
+    for expected in [
+        "build.example",
+        "couldn't check",
+        "end the phone's SSH connection",
+        "hmux:provision",
+    ] {
         assert!(report.contains(expected), "{report}");
     }
 }

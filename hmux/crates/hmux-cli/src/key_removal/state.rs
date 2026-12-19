@@ -21,14 +21,17 @@ struct Removal {
 }
 
 impl Removal {
-    fn precedes(&self, boot: String, started: u64) -> bool {
+    fn precedes(&self, boot: &str, started: u64) -> bool {
         self.boot != boot || self.ticks < started
     }
 }
 
 fn directory(home: &Path) -> io::Result<PathBuf> {
     let dir = home.join(".hmux");
-    fs::DirBuilder::new().mode(0o700).recursive(true).create(&dir)?;
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(&dir)?;
     Ok(dir)
 }
 
@@ -47,7 +50,11 @@ fn read(dir: &Path) -> io::Result<Option<Removal>> {
         return Err(io::Error::other("expected a small regular file"));
     }
     let removal: Removal = serde_json::from_reader(file.take(1025)).map_err(io::Error::other)?;
-    if removal.count == 0 || uuid::Uuid::parse_str(&removal.boot).ok().is_none_or(|id| id.is_nil()) {
+    if removal.count == 0
+        || uuid::Uuid::parse_str(&removal.boot)
+            .ok()
+            .is_none_or(|id| id.is_nil() || id.to_string() != removal.boot)
+    {
         return Err(io::Error::other("invalid key removal record"));
     }
     Ok(Some(removal))
@@ -79,7 +86,9 @@ fn publish(home: &Path, deadline: Instant) -> io::Result<Connections> {
     let dir = directory(home)?;
     let previous = read(&dir)?.map_or(0, |r| r.count);
     let removal = Removal {
-        count: previous.checked_add(1).ok_or_else(|| io::Error::other("removal count overflow"))?,
+        count: previous
+            .checked_add(1)
+            .ok_or_else(|| io::Error::other("removal count overflow"))?,
         boot: local_boot_identity()?,
         ticks: connection::now()?,
     };
@@ -92,24 +101,22 @@ fn publish(home: &Path, deadline: Instant) -> io::Result<Connections> {
     let mut result = Connections::Ended;
     for entry in fs::read_dir(&dir)? {
         let entry = entry?;
-        let Some(count) = entry.file_name().to_str()
+        let Some(count) = entry
+            .file_name()
+            .to_str()
             .and_then(|name| name.strip_prefix(LOCK_PREFIX))
             .and_then(|number| number.parse::<u64>().ok())
             .filter(|count| *count < removal.count)
-        else { continue };
+        else {
+            continue;
+        };
         let lock = lock_file(&dir, count)?;
-        loop {
-            match lock.try_lock_exclusive() {
-                Ok(()) => break,
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    let left = deadline.saturating_duration_since(Instant::now());
-                    if left.is_zero() {
-                        return Ok(Connections::Pending);
-                    }
-                    thread::sleep(left.min(Duration::from_millis(20)));
-                }
-                Err(error) => return Err(error),
+        match crate::pairing::authorized_keys::lock_until(&lock, deadline) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::TimedOut => {
+                return Ok(Connections::Pending);
             }
+            Err(error) => return Err(error),
         }
         if lock.metadata()?.len() != 0 {
             result = Connections::Unchecked;
@@ -131,11 +138,20 @@ impl Gateway {
         let mine = read(&dir)?;
         let lock = lock_file(&dir, mine.as_ref().map_or(0, |r| r.count))?;
         FileExt::try_lock_shared(&lock)?;
-        let gateway = Self { dir, mine, lock, connection };
+        let gateway = Self {
+            dir,
+            mine,
+            lock,
+            connection,
+        };
         // A channel can be new on a connection that predates this count.
         if let Some(removal) = &gateway.mine {
             let boot = local_boot_identity()?;
-            if !gateway.connection.as_ref().is_some_and(|c| removal.precedes(boot, c.connection_started())) {
+            if !gateway
+                .connection
+                .as_ref()
+                .is_some_and(|c| removal.precedes(&boot, c.connection_started()))
+            {
                 gateway.end("cannot confirm the SSH connection started after key removal");
             }
         }
@@ -153,7 +169,11 @@ impl Gateway {
     }
 
     fn end(&self, reason: &str) -> ! {
-        if !self.connection.as_deref().is_some_and(connection::Connection::end) {
+        if !self
+            .connection
+            .as_deref()
+            .is_some_and(connection::Connection::end)
+        {
             // Mark this count before releasing the shared lock.
             let _ = self.lock.set_len(1);
         }
@@ -162,7 +182,20 @@ impl Gateway {
 }
 
 fn finish(reason: &str) -> ! {
-    eprintln!("hmux: mobile-gateway: {reason}");
+    // Report on stderr only if it can take the diagnostic now.
+    let mut stderr = libc::pollfd {
+        fd: libc::STDERR_FILENO,
+        events: libc::POLLOUT,
+        revents: 0,
+    };
+    // SAFETY: poll reads and updates exactly one descriptor entry.
+    if unsafe { libc::poll(&mut stderr, 1, 0) } == 1 && stderr.revents & libc::POLLOUT != 0 {
+        let message = format!("hmux: mobile-gateway: {reason}\n");
+        // SAFETY: message stays alive for this one best-effort write.
+        unsafe {
+            libc::write(stderr.fd, message.as_ptr().cast(), message.len());
+        }
+    }
     // A peer may have stopped reading while another thread owns stdout.
     // SAFETY: only the dedicated gateway process exits. The kernel closes
     // its attach socket and releases its count lock even with blocked I/O.
@@ -189,9 +222,11 @@ impl Watch {
             }
         };
         let idle = Arc::clone(&gateway);
-        thread::spawn(move || loop {
-            thread::sleep(Duration::from_secs(2));
-            idle.check();
+        thread::spawn(move || {
+            loop {
+                thread::sleep(Duration::from_secs(2));
+                idle.check();
+            }
         });
         Self(Some(gateway))
     }
@@ -210,11 +245,15 @@ mod tests {
 
     #[test]
     fn the_same_tick_is_earlier_and_a_new_boot_has_no_earlier_connections() {
-        let removal = Removal { count: 7, boot: "first".into(), ticks: 10 };
-        assert!(!removal.precedes("first".into(), 9));
-        assert!(!removal.precedes("first".into(), 10));
-        assert!(removal.precedes("first".into(), 11));
-        assert!(removal.precedes("second".into(), 1));
+        let removal = Removal {
+            count: 7,
+            boot: "first".into(),
+            ticks: 10,
+        };
+        assert!(!removal.precedes("first", 9));
+        assert!(!removal.precedes("first", 10));
+        assert!(removal.precedes("first", 11));
+        assert!(removal.precedes("second", 1));
     }
 
     #[test]

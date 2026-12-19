@@ -33,7 +33,9 @@ impl Connection {
     fn verified(&self) -> bool {
         // SAFETY: geteuid takes no arguments.
         let uid = unsafe { libc::geteuid() };
-        self.held.owner().is_ok_and(|owner| owner.real_user == uid && owner.effective_user == uid)
+        self.held
+            .owner()
+            .is_ok_and(|owner| owner.real_user == uid && owner.effective_user == uid)
             && ancestor().as_ref() == Some(&self.identity)
             && self.held.is_current().unwrap_or(false)
     }
@@ -52,7 +54,8 @@ struct Process {
 
 fn connection_title(program: &str, title: &str) -> bool {
     matches!(program, "sshd" | "sshd-session")
-        && title.strip_prefix(program)
+        && title
+            .strip_prefix(program)
             .and_then(|s| s.strip_prefix(": "))
             .and_then(|s| s.trim_end().strip_suffix("@notty"))
             .is_some_and(|user| !user.is_empty() && !user.contains([' ', '/', '[', ']']))
@@ -63,7 +66,10 @@ fn ancestor() -> Option<Identity> {
     let mut pid = u32::try_from(unsafe { libc::getppid() }).ok()?;
     let mut process = platform::process(pid)?;
     if process.args.get(1).is_some_and(|arg| arg == "-c")
-        && process.args.get(2).is_some_and(|arg| arg.contains("mobile-gateway"))
+        && process
+            .args
+            .get(2)
+            .is_some_and(|arg| arg.contains("mobile-gateway"))
     {
         pid = process.parent;
         process = platform::process(pid)?;
@@ -85,7 +91,10 @@ mod platform {
 
     // /proc starttime is CLOCK_BOOTTIME in USER_HZ, including suspend.
     pub(crate) fn now() -> io::Result<u64> {
-        let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        let mut ts = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
         // SAFETY: clock_gettime receives one writable timespec. sysconf
         // takes only the numeric selector.
         let rate = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
@@ -100,14 +109,27 @@ mod platform {
         let (_, rest) = stat.split_once('(')?;
         let (program, fields) = rest.rsplit_once(')')?;
         let fields: Vec<_> = fields.split_whitespace().collect();
-        Some((program.into(), fields.get(1)?.parse().ok()?, fields.get(19)?.parse().ok()?))
+        Some((
+            program.into(),
+            fields.get(1)?.parse().ok()?,
+            fields.get(19)?.parse().ok()?,
+        ))
     }
 
     pub(super) fn process(pid: u32) -> Option<Process> {
         let (program, parent, started) = stat(pid)?;
-        let args = fs::read_to_string(format!("/proc/{pid}/cmdline")).ok()?
-            .split('\0').take(3).map(str::to_owned).collect();
-        Some(Process { parent, program, started, args })
+        let args = fs::read_to_string(format!("/proc/{pid}/cmdline"))
+            .ok()?
+            .split('\0')
+            .take(3)
+            .map(str::to_owned)
+            .collect();
+        Some(Process {
+            parent,
+            program,
+            started,
+            args,
+        })
     }
 
     // The monitor belongs to this connection from before authentication.
@@ -145,25 +167,56 @@ mod platform {
         let size = size_of::<libc::proc_bsdinfo>() as i32;
         // SAFETY: the flavor and size describe the output buffer exactly.
         let info = unsafe {
-            if libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, info.as_mut_ptr().cast(), size) != size {
+            if libc::proc_pidinfo(
+                pid,
+                libc::PROC_PIDTBSDINFO,
+                0,
+                info.as_mut_ptr().cast(),
+                size,
+            ) != size
+            {
                 return None;
             }
             info.assume_init()
         };
-        let program = info.pbi_comm.iter().take_while(|c| **c != 0).map(|c| *c as u8 as char).collect();
+        let program = info
+            .pbi_comm
+            .iter()
+            .take_while(|c| **c != 0)
+            .map(|c| *c as u8 as char)
+            .collect();
         let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
         let mut bytes = vec![0u8; 1024 * 1024];
         let mut len = bytes.len();
         // SAFETY: sysctl reads three selectors and writes up to len bytes.
-        if unsafe { libc::sysctl(mib.as_mut_ptr(), 3, bytes.as_mut_ptr().cast(), &mut len, std::ptr::null_mut(), 0) } != 0 {
+        if unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                3,
+                bytes.as_mut_ptr().cast(),
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        } != 0
+        {
             return None;
         }
         // The argument count and executable path precede NUL padding and argv.
         let bytes = bytes.get(size_of::<i32>()..len)?;
         let first = bytes.iter().position(|b| *b == 0)?;
-        let args = bytes[first..].split(|b| *b == 0).skip_while(|s| s.is_empty())
-            .take(3).map(|s| String::from_utf8_lossy(s).into_owned()).collect();
-        Some(Process { parent: info.pbi_ppid, program, started: started(pid)?, args })
+        let args = bytes[first..]
+            .split(|b| *b == 0)
+            .skip_while(|s| s.is_empty())
+            .take(3)
+            .map(|s| String::from_utf8_lossy(s).into_owned())
+            .collect();
+        Some(Process {
+            parent: info.pbi_ppid,
+            program,
+            started: started(pid)?,
+            args,
+        })
     }
 
     pub(super) fn connection_start(process: &Process) -> Option<u64> {
@@ -180,8 +233,12 @@ mod platform {
         Err(io::Error::other("no SSH connection clock on this platform"))
     }
 
-    pub(super) fn process(_: u32) -> Option<Process> { None }
-    pub(super) fn connection_start(_: &Process) -> Option<u64> { None }
+    pub(super) fn process(_: u32) -> Option<Process> {
+        None
+    }
+    pub(super) fn connection_start(_: &Process) -> Option<u64> {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -191,8 +248,16 @@ mod tests {
     #[test]
     fn only_an_openssh_connection_serving_commands_has_the_right_title() {
         for program in ["sshd", "sshd-session"] {
-            assert!(connection_title(program, &format!("{program}: person@notty  ")));
-            for title in ["person [priv]", "person@ttys001", "/usr/sbin/sshd [listener]", "person@notty [listener]"] {
+            assert!(connection_title(
+                program,
+                &format!("{program}: person@notty  ")
+            ));
+            for title in [
+                "person [priv]",
+                "person@ttys001",
+                "/usr/sbin/sshd [listener]",
+                "person@notty [listener]",
+            ] {
                 assert!(!connection_title(program, &format!("{program}: {title}")));
             }
         }

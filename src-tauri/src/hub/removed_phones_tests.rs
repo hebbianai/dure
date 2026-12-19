@@ -1026,9 +1026,14 @@ async fn an_unchecked_connection_stays_visible_until_acknowledged() {
     let id = "phone";
     removed.begin(RemovedPhone::code(id));
     let tried = attempt(
-        &Servers::with(&keys), &removed, id, Asks::TheApp,
-        async { Ok(Cut::Saved) }, async { Ok(None) },
-    ).await;
+        &Servers::with(&keys),
+        &removed,
+        id,
+        Asks::TheApp,
+        async { Ok(Cut::Saved) },
+        async { Ok(None) },
+    )
+    .await;
     assert_eq!(tried, Tried::Done);
     let listed = removed.listed(known);
     assert_eq!(listed[0].connections, ["Build"]);

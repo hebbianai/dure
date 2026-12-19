@@ -190,7 +190,6 @@ impl AuthorizedKeyInstaller for ScriptedInstaller {
         }
         Ok(true)
     }
-
 }
 
 struct Harness {

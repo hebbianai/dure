@@ -407,7 +407,10 @@ pub(crate) fn serve_stdio(
         workspace_id,
         role,
         caller,
-        GatewayInput { source: io::stdin(), watch },
+        GatewayInput {
+            source: io::stdin(),
+            watch,
+        },
         io::stdout(),
     )
 }
@@ -5568,7 +5571,10 @@ mod tests {
         let terminal_handles = connection.terminal_upstream_handles();
 
         pump_upstream(
-            GatewayInput { source: Cursor::new(relayed), watch: Default::default() },
+            GatewayInput {
+                source: Cursor::new(relayed),
+                watch: Default::default(),
+            },
             connection.writer(),
             terminal_handles,
             &sink,

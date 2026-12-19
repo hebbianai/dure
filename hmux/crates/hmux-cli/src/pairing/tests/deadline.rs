@@ -22,7 +22,6 @@ impl AuthorizedKeyInstaller for SlowFleet {
         self.mutated.lock().unwrap().push(host.id.clone());
         Ok(true)
     }
-
 }
 
 fn complete_with_deadline(

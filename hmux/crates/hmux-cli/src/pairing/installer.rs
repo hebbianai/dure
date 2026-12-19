@@ -35,13 +35,13 @@
 use super::authorized_keys::{AppliedChange, AuthorizedKeysFile};
 use super::inventory::{HostTarget, InventoryHost};
 use super::system_ssh::{Asking, Candidates, Failure, KeyRoute, Refused, SystemSsh};
+use crate::key_removal::Connections;
 use hmux_ssh_transport::{
     HostKey, KnownHost, RejectedKey, host_key_type_rank, openssh_host_key_algorithms, trusted_keys,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
-use crate::key_removal::Connections;
+use std::time::Instant;
 
 /// Where `scripts/provision-hmux-remote.mjs` installs hmux. Quoted so a home
 /// directory with a space survives the remote shell.
@@ -108,8 +108,11 @@ pub(crate) fn serialize_wire_receipt(
 /// Removes an entry from this machine's `authorized_keys`.
 pub(crate) fn revoke_locally(home: &std::path::Path, entry: &str) -> Result<ApplyReceipt, String> {
     let file = AuthorizedKeysFile::in_home(home);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let (change, connections) = file.remove(entry, || crate::key_removal::raise(home, deadline))
+    let deadline = Instant::now() + super::REMOVAL_WAIT;
+    let (change, connections) = file
+        .remove(entry, deadline, || {
+            crate::key_removal::raise(home, deadline)
+        })
         .map_err(|error| format!("could not update {}: {error}", file.path().display()))?;
     Ok(ApplyReceipt {
         version: APPLY_PROTOCOL_VERSION,
@@ -124,9 +127,15 @@ impl ApplyReceipt {
     pub(crate) fn warning(&self) -> Option<&'static str> {
         match self.connections {
             Some(Connections::Ended) => None,
-            Some(Connections::Pending) => Some("A phone gateway may still be open. Ask the server administrator to end the phone's SSH connection."),
-            Some(Connections::Unchecked) => Some("Hmux couldn't check the connection. Ask the server administrator to end the phone's SSH connection."),
-            None => Some("This older Hmux couldn't check the connection. It stays open until it disconnects. Ask the server administrator to end the phone's SSH connection. Update Hmux with pnpm hmux:provision --prebuilt-root <dir> <host>."),
+            Some(Connections::Pending) => Some(
+                "A phone gateway may still be open. Ask the server administrator to end the phone's SSH connection.",
+            ),
+            Some(Connections::Unchecked) => Some(
+                "Hmux couldn't check the connection. Ask the server administrator to end the phone's SSH connection.",
+            ),
+            None => Some(
+                "This older Hmux couldn't check the connection. It stays open until it disconnects. Ask the server administrator to end the phone's SSH connection. To update Hmux, reopen the latest Dure while the server is online or run pnpm hmux:provision --prebuilt-root <dir> <host>.",
+            ),
         }
     }
 }
@@ -142,7 +151,6 @@ pub(crate) trait AuthorizedKeyInstaller {
         deadline: Option<Instant>,
         before_mutation: &mut dyn FnMut(&str) -> Result<(), String>,
     ) -> Result<bool, String>;
-
 }
 
 /// The shipped installer: in-process for this laptop, `ssh` for everything else.
@@ -210,7 +218,6 @@ impl AuthorizedKeyInstaller for SshExecInstaller {
             .map_err(|failure| install_refusal(&failure, &route.known_host))?;
         parse_receipt(&stdout, host).map(|receipt| receipt.installed)
     }
-
 }
 
 impl SshExecInstaller {
