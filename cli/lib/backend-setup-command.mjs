@@ -27,6 +27,7 @@ import { PROFILES_COMMANDS } from "./profiles-commands-help.mjs";
 // `profiles remove` takes a profile out again, with the host keys it pinned.
 
 export { runBackendEndPreviousCommand, runBackendPreviousCommand } from "./backend-previous.mjs";
+export { runBackendRemoveHereCommand } from "./backend-remove-here.mjs";
 
 const backendUsage = (name) => commandUsage(BACKEND_COMMANDS, name);
 
@@ -238,16 +239,30 @@ export async function runBackendRepinCommand(opts, context) {
 }
 
 /** `dure backend remove <ID>`: what removing the backend on the host profile
- * `<ID>` reaches would stop, remove and leave. It changes nothing. */
+ * `<ID>` reaches would stop, remove and leave, with the token that carries it
+ * out. It changes nothing; `--plan <token>` does. */
 export async function runBackendRemoveCommand(opts, context) {
-  const { profileId } = profileIdArguments(opts, context, backendUsage("remove"));
+  const [command, id, flag, token, ...rest] = opts.rest;
+  const carriesOut = flag === "--plan" && token !== undefined && rest.length === 0;
+  const { profileId } = profileIdArguments(
+    carriesOut ? { ...opts, rest: [command, id] } : opts, context, backendUsage("remove"),
+  );
   const { backendRemoveErrorReport, formatBackendRemovalPlan, planBackendRemoval } = await import(
     "./backend-remove.mjs"
   );
-  await reportOutcome(opts, () => planBackendRemoval({ profileId }), {
-    format: formatBackendRemovalPlan,
-    errorReport: backendRemoveErrorReport,
-  });
+  const { formatBackendRemoved, removalToken, removeBackend } = await import("./backend-remove-run.mjs");
+  await reportOutcome(
+    opts,
+    async () => {
+      if (carriesOut) return removeBackend({ profileId, token });
+      const plan = await planBackendRemoval({ profileId });
+      return { ...plan, token: removalToken(plan) };
+    },
+    {
+      format: (report) => (report.kind === "dure.backend.remove.done" ? formatBackendRemoved : formatBackendRemovalPlan)(report),
+      errorReport: backendRemoveErrorReport,
+    },
+  );
 }
 
 /** `dure backend prepare`: download what this host's agents need ahead of their first turn. */

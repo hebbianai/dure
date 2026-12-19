@@ -19,8 +19,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { HOST_RELEASES_SCRIPT, parseInstalledReleases } from "../cli/lib/backend-remove-host.mjs";
 import { releaseCleanupLines } from "../cli/lib/backend-releases-command.mjs";
 import {
+  holdInstalledReleases,
   installedReleaseStore,
   listInstalledReleases,
+  releasesRun,
+  removeReleasesWithBackend,
   removeUnusedReleases,
 } from "../cli/lib/installed-releases.mjs";
 import { ReleaseUseUnknownError } from "../cli/lib/release-uses.mjs";
@@ -465,6 +468,10 @@ describe("when Dure cannot tell what is in use", () => {
       echo '{"schemaVersion":1,"processes":{"${fixture.old}":[9]},"sessions":{}}'`);
     expect(usesOf(removeUnusedReleases(fixture.store), fixture.old)).toEqual(["process"]);
 
+    // It names itself where it runs from the release that is asked for.
+    controlPlane(`cat > /dev/null; echo "{\\"schemaVersion\\":1,\\"processes\\":{\\"${fixture.old}\\":[$$]},\\"sessions\\":{}}"`);
+    expect(releasesRun(fixture.store)).toBe(false);
+
     controlPlane("echo 'dure-control-plane: which processes name a path can only be read on Linux' >&2; exit 1");
     expect(removeUnusedReleases(fixture.store).unknown).toBe(
       "which processes name a path can only be read on Linux",
@@ -643,24 +650,17 @@ describe("the releases in the plan for removing the backend", () => {
     expect(named(plan.releases)).toContain(ended);
     expect(named(plan.keptReleases)).toEqual(expect.arrayContaining([changed, terminal, cutInUse]));
 
-    // What goes with the backend, but for `current`, without which nothing
-    // tells what is in use: the integration by its own uninstall, which leaves
-    // a file alone that doesn't name it.
+    // The removal's own two steps: the integration's uninstall, which leaves a
+    // file alone that doesn't name it, and the releases once nothing runs.
     mutateOrchestrationIntegrations({
       action: "uninstall", cliScriptPath: CLI, channel: "test", homeDirectory: home, global: true, approval: true,
     });
-    for (const path of [".dure/backend", ".cache", `${installRoot.slice(home.length + 1)}/bin`]) {
-      rmSync(join(home, path), { recursive: true, force: true });
-    }
-    for (const name of readdirSync(join(home, ".dure")).filter((entry) => /^(managed-|\.command-bridges-)/.test(entry))) {
-      rmSync(join(home, ".dure", name), { recursive: true });
-    }
-    rmSync(join(home, ".local", "bin", "hebbian-ide"), { force: true });
-    const report = removeUnusedReleases(store, { machineUse: () => ({ processes: {}, sessions }) });
+    const report = removeReleasesWithBackend(store, { lock: holdInstalledReleases(store).lock, machineUse: () => ({ processes: { [current]: [process.pid] }, sessions }) });
 
-    expect([...ids(report.removed), current].sort()).toEqual(named(plan.releases));
-    const stayed = [...ids(report.kept.filter(({ id }) => id !== current)), ...report.changed, ...ids(report.misplaced)];
+    expect(ids(report.removed)).toEqual(named([...plan.releases, ...plan.leftovers]));
+    const stayed = [...ids(report.kept), ...ids(report.misplaced)];
     expect(stayed.sort()).toEqual(named(plan.keptReleases));
+    expect(report.changed).toEqual([changed]);
     expect(report.unrecognized).toEqual(plan.unknownReleases);
     expect(named(plan.leftovers)).toEqual([cut]);
     expect(readdirSync(installRoot).filter((name) => name.startsWith(".remove.")).map((name) => name.slice(8, -9))).toEqual([cutInUse]);
@@ -671,7 +671,10 @@ describe("the releases in the plan for removing the backend", () => {
     const ask = () => spawnSync("/bin/sh", ["-s"], { input: HOST_RELEASES_SCRIPT, env: { HOME: home, PATH: process.env.PATH } }).stdout;
     expect(parseInstalledReleases(ask())).toBeNull();
     const bin = join(installRoot, "versions", current, "bin");
+    // One that lists its releases and can't remove itself yet.
     writeFileSync(join(bin, "lib", "installed-releases.mjs"), "");
+    expect(parseInstalledReleases(ask())).toBeNull();
+    writeFileSync(join(bin, "lib", "backend-remove-here.mjs"), "");
     const list = JSON.stringify({ kind: "dure.releases", releases: [], leftovers: [], unrecognized: ["notes"] });
     writeFileSync(join(bin, "dure.mjs"), `#!/bin/sh\n[ "$*" = "backend releases --json" ] || exit 1\nprintf '${list}'\ncat\nexit 2\n`);
     expect(parseInstalledReleases(ask())).toMatchObject({ releases: [], unknownReleases: ["notes"] });
@@ -690,6 +693,35 @@ describe("the releases in the plan for removing the backend", () => {
     ["a name that is no text", { ...list, releases: [{ ...release, uses: [{ use: "current", by: [{ toString: 1 }] }] }] }, "", (read) => expect(read).toEqual({ unread: "the installed releases" })],
   ])("are read from %s", (_what, said, before, check) => {
     check(parseInstalledReleases(Buffer.from(`${before}releases=${JSON.stringify(said)}\n`)));
+  });
+});
+
+describe("removing every release with the backend", () => {
+  it("takes the release that does the work last, and reads its uses from where it lies then", () => {
+    const { home, installRoot } = account();
+    const own = writeInstalledRelease(installRoot, "0.2.9", {
+      controlPlane: `cat > /dev/null\necho '{"processes":{},"sessions":{}}'\n`,
+    });
+    const inUse = join(installRoot, "current");
+    rmSync(inUse);
+    symlinkSync(`versions/${own}`, inUse);
+    const store = installedReleaseStore({
+      cliScriptPath: join(inUse, "bin", "dure.mjs"), environment: { HOME: home }, platform: "linux",
+    });
+    // While any other goes, the one in use still works: a removal that is cut
+    // off there can be started again.
+    const works = [];
+    const report = removeReleasesWithBackend(store, { lock: holdInstalledReleases(store).lock,
+      deleteTree: (folder) => {
+        works.push(existsSync(join(inUse, "bin", "dure.mjs")));
+        rmSync(folder, { recursive: true });
+        return null;
+      },
+    });
+    expect(report.unknown).toBeNull();
+    expect(report.removed.at(-1).id).toBe(own);
+    expect(works).toEqual([true, true, true, false]);
+    expect(existsSync(installRoot)).toBe(false);
   });
 });
 

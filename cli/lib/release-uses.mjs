@@ -30,7 +30,7 @@ const RELEASE_USE_DEADLINE_MS = 60_000;
 const MAX_RELEASE_USE_BYTES = 16 * 1024 * 1024;
 /** Dure's own files at the top of its home that start programs: the hooks and
  * launchers the backend or the app publishes, and the app's SSH bridges. */
-const PUBLISHED = /^(managed-|\.command-bridges-)/;
+export const PUBLISHED_FILES = /^(managed-|\.command-bridges-)/;
 /** The descriptor of a backend that another one still waits to replace. */
 const REPLACED = /^control-plane\..+\.replaced\.json$/;
 /** Something that may name a release could not be read, so nothing may be
@@ -170,7 +170,7 @@ const SOURCES = Object.freeze([
   },
   function* publishedFiles({ dureHomes }) {
     for (const dureHome of dureHomes) {
-      for (const entry of entriesOf(dureHome).filter(({ name }) => PUBLISHED.test(name))) {
+      for (const entry of entriesOf(dureHome).filter(({ name }) => PUBLISHED_FILES.test(name))) {
         const path = join(dureHome, entry.name);
         yield* files("published_file", entry.isDirectory() ? filesIn(path) : [path]);
       }
@@ -242,7 +242,10 @@ function readMachineUse(controlPlane, releases, hmuxDiscoveryRoots) {
     throw unknown(result.stderr?.trim().replace(/^dure-control-plane: /, ""), result.error);
   }
   try {
-    return JSON.parse(result.stdout);
+    const { processes, sessions } = JSON.parse(result.stdout);
+    // The reader runs from a release too, and has ended by now.
+    const others = Object.entries(processes).map(([id, pids]) => [id, pids.filter((pid) => pid !== result.pid)]);
+    return { processes: Object.fromEntries(others), sessions };
   } catch (cause) {
     throw unknown(null, cause);
   }

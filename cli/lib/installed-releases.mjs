@@ -18,7 +18,7 @@
 // deletes it.
 
 import { randomBytes } from "node:crypto";
-import { chmodSync, lstatSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync } from "node:fs";
+import { chmodSync, lstatSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { appHome } from "./backend-profiles.mjs";
@@ -33,7 +33,11 @@ const MAX_METADATA_BYTES = 64 * 1024;
 const RELEASE_ID = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$/;
 /** A release on its way out: `.remove.<release>.<8 hex digits>`. */
 const HOLDING_PREFIX = ".remove.";
-const HOLDING = /^\.remove\.(.+)\.[0-9a-f]{8}$/;
+/** The same for one that nothing uses any more, as a removal of the backend
+ * found after it was out of its place: only deleting it is left, and that can
+ * be done without a release that works (`HOST_LEFTOVERS_SCRIPT`). */
+const DELETING_PREFIX = ".gone.";
+const HOLDING = /^\.(?:remove|gone)\.(.+)\.[0-9a-f]{8}$/;
 
 /** This command cannot act on the releases here. */
 export class InstalledReleasesError extends Error {
@@ -175,7 +179,7 @@ function makeFoldersWritable(directory) {
 }
 
 /** Delete a tree without following a link in it. Null, or why some is left. */
-function deleteTree(directory) {
+export function deleteTree(directory) {
   try {
     rmSync(directory, { recursive: true, force: true });
     return null;
@@ -280,7 +284,7 @@ function takeOut({ installRoot }, releases) {
  * `recover` gets one that is in use, or whose use is `unknown`, and returns
  * what it became in the report.
  */
-function settle(store, holdings, { removeTree, recover, ...options }) {
+function settle(store, holdings, { removeTree, recover, isUnused = unused, mark = ({ folder }) => folder, ...options }) {
   const outcome = { removed: [], kept: [], misplaced: [], unfinished: [], unknown: null };
   if (holdings.length === 0) return outcome;
   let uses = new Map();
@@ -292,14 +296,15 @@ function settle(store, holdings, { removeTree, recover, ...options }) {
   }
   for (const holding of holdings) {
     const found = { ...holding, uses: uses.get(holding.id) ?? [] };
-    if (outcome.unknown !== null || !unused(found)) {
+    if (outcome.unknown !== null || !isUnused(found)) {
       for (const [list, entry] of Object.entries(recover(found, outcome.unknown))) outcome[list].push(entry);
       continue;
     }
     const bytes = treeBytes(holding.folder);
-    const reason = removeTree(holding.folder);
+    const folder = mark(holding);
+    const reason = removeTree(folder);
     if (reason === null) outcome.removed.push({ id: holding.id, version: holding.version, bytes });
-    else outcome.unfinished.push({ id: holding.id, path: holding.folder, reason });
+    else outcome.unfinished.push({ id: holding.id, path: folder, reason });
   }
   return outcome;
 }
@@ -384,6 +389,120 @@ export function removeUnusedReleases(store, { deleteTree: removeTree = deleteTre
   } finally {
     releaseDureCliMutationLock(lock);
   }
+}
+
+/** The programs of `uses` but for this command's own. */
+const otherProcesses = (uses) =>
+  uses.filter(({ use }) => use === "process").flatMap(({ by }) => by.filter((pid) => pid !== process.pid));
+
+/** Whether a program other than this command runs now from an installed release
+ * that nothing else keeps, as `staysWithoutBackend` tells. Also true while that
+ * can't be told. */
+export function releasesRun(store, options) {
+  try {
+    const { releases } = installed(store);
+    const uses = readReleaseUses(store, releases, options);
+    return releases.some(({ id }) =>
+      staysWithoutBackend({ uses: uses.get(id) }) === null && otherProcesses(uses.get(id)).length > 0);
+  } catch (error) {
+    if (error instanceof ReleaseUseUnknownError) return true;
+    throw error;
+  }
+}
+
+/** Take an empty folder away; one with something in it stays. */
+function removeIfEmpty(folder) {
+  try {
+    rmdirSync(folder);
+  } catch (error) {
+    if (!["ENOTEMPTY", "EEXIST", "ENOENT", "ENOTDIR"].includes(error?.code)) throw error;
+  }
+}
+
+/**
+ * Remove every release from a computer whose backend has stopped for good, by
+ * the rule of `staysWithoutBackend`, and then what the install put beside them.
+ * A release that a program runs from stays, except for this command's own,
+ * which goes last and only when all the others are settled: until then the
+ * release in use works, and a removal that stopped can go on with it. The
+ * report is `removeUnusedReleases`'s; `kept` has for each what keeps it.
+ * `lock` is the installer's, held by the caller.
+ */
+export function removeReleasesWithBackend(store, { lock, deleteTree: removeTree = deleteTree, ...options }) {
+  const { installRoot } = store;
+  const own = dirname(dirname(store.controlPlane));
+  const isOwn = ({ folder }) => folder === own;
+  const keeps = ({ uses }, changed = false) => {
+    const processes = otherProcesses(uses);
+    const stays = staysWithoutBackend({ uses, changed });
+    return stays === null && processes.length === 0
+      ? null
+      : [...(stays?.uses ?? []), ...(processes.length > 0 ? [{ use: "process", by: processes }] : [])];
+  };
+  const taking = {
+    removeTree,
+    isUnused: (release) => keeps(release) === null,
+    // Seen unused once nothing can start from it: from here on it only goes.
+    mark: ({ folder }) => {
+      if (basename(folder).startsWith(DELETING_PREFIX)) return folder;
+      const marked = join(installRoot, `${DELETING_PREFIX}${basename(folder).slice(HOLDING_PREFIX.length)}`);
+      renameSync(folder, marked);
+      return marked;
+    },
+    ...options,
+  };
+  const outcome = { removed: [], kept: [], misplaced: [], unfinished: [], unknown: null };
+  const add = (settled) => {
+    for (const list of ["removed", "kept", "misplaced", "unfinished"]) outcome[list].push(...(settled[list] ?? []));
+    outcome.unknown ??= settled.unknown ?? null;
+  };
+  const ended = () => {
+    const kept = outcome.kept.map(({ id, version, folder, uses }) => ({ id, version, folder, uses: keeps({ uses }) ?? [] }));
+    return report(store, { ...outcome, kept });
+  };
+  const take = (releases, reader = store) => {
+    const { taken, failed } = takeOut(store, releases);
+    const moved = taken.find(({ id }) => id === basename(reader.own ?? ""));
+    const from = moved ? { ...store, controlPlane: join(moved.folder, "bin", basename(store.controlPlane)) } : store;
+    add(settle(from, taken, { recover: (release) => putBack(store, release), ...taking }));
+    add({ unfinished: failed });
+  };
+
+  add(settle(store, leftovers(store), { recover: leave, ...taking }));
+  if (outcome.unknown !== null) return ended();
+  let now;
+  try {
+    now = survey(store, options);
+  } catch (error) {
+    if (!(error instanceof ReleaseUseUnknownError)) throw error;
+    outcome.unknown = error.what;
+    return ended();
+  }
+  const { intact, changed } = checkUnchanged(now.releases);
+  const goes = (release) => keeps(release, !intact.has(release.id)) === null;
+  outcome.changed = changed;
+  outcome.unrecognized = now.unrecognized;
+  outcome.kept = now.releases.filter((release) => !goes(release));
+  take(now.releases.filter((release) => goes(release) && !isOwn(release)));
+  if (outcome.unknown !== null || outcome.unfinished.length > 0) return ended();
+  take(now.releases.filter((release) => goes(release) && isOwn(release)), { own });
+  if (outcome.unknown !== null || outcome.unfinished.some(({ path }) => path === own)) return ended();
+  // Also where this release stays: without a backend nothing is installed here.
+  rmSync(join(installRoot, "current"), { force: true });
+  for (const [folder, name] of [["bin", "dure"], ["launcher", "dure.mjs"]]) {
+    const stat = lstatSync(join(installRoot, folder), { throwIfNoEntry: false });
+    if (stat && isOwnFolder(stat)) rmSync(join(installRoot, folder, name), { force: true });
+  }
+  releaseDureCliMutationLock(lock);
+  for (const folder of ["bin", "launcher", "versions", ""]) removeIfEmpty(join(installRoot, folder));
+  return ended();
+}
+
+/** The installer's lock on the releases of this computer, for a removal of its
+ * backend: `release` gives it back, also when the releases are gone. */
+export function holdInstalledReleases(store) {
+  const lock = lockStore(store);
+  return { lock, release: () => releaseDureCliMutationLock(lock) };
 }
 
 /** Every installed release with its size, its uses and whether its files

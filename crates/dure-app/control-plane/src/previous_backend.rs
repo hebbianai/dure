@@ -1,4 +1,6 @@
-//! The older backend a replacement still waits for, and ending it (#1995).
+//! The older backend a replacement still waits for, and ending it (#1995). The
+//! same for one that the removal of this computer's backend told to stop
+//! (#2245): nothing takes its place, and its files can't go while it runs.
 //!
 //! A replacement never takes over beside the backend it replaces, so one that
 //! hung keeps the activation waiting. The replacement intent on disk names its
@@ -12,6 +14,7 @@
 //! were read from, never to a PID, a name or a process group.
 
 use std::io;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -240,8 +243,8 @@ struct Verified {
 }
 
 impl Previous {
-    /// The older backend a replacement on disk waits for, while some process
-    /// still serves its generation.
+    /// The older backend a replacement on disk, or a removal, waits for, while
+    /// some process still serves its generation.
     fn find(root: &Path) -> Result<Option<Self>, ControlPlaneError> {
         let Some(current) = read_descriptor(&root.join("control-plane.json"))? else {
             return Ok(None);
@@ -250,6 +253,7 @@ impl Previous {
             .activation_source_generation
             .clone()
             .filter(|source| valid_generation(source) && intent_exists(root, source));
+        let removed = replaced.is_none() && removal_waits(root, &current.generation);
         let (generation, descriptor) = match replaced {
             // The switch is done, and the new backend waits for authority.
             Some(source) => {
@@ -260,13 +264,15 @@ impl Previous {
                 (source, descriptor)
             }
             // The switch waits for this one to stop.
-            None if intent_exists(root, &current.generation) => {
+            None if removed || intent_exists(root, &current.generation) => {
                 (current.generation.clone(), Some(current))
             }
             None => return Ok(None),
         };
-        read_replacement_intent(root, &generation)
-            .map_err(|_| ControlPlaneError::Invalid("the replacement intent is invalid"))?;
+        if !removed {
+            read_replacement_intent(root, &generation)
+                .map_err(|_| ControlPlaneError::Invalid("the replacement intent is invalid"))?;
+        }
         if generation_lock::released(root, &generation) {
             return Ok(None);
         }
@@ -524,6 +530,33 @@ fn line_is_full(error: &io::Error) -> bool {
         } else {
             io::ErrorKind::ConnectionRefused
         }
+}
+
+/// Whether the removal of this computer's backend told the process that runs
+/// `generation` to stop, as cli/lib/backend-remove-here.mjs records it just
+/// before it does. Each start writes the descriptor anew, also one at the same
+/// generation, so the record names that file: an old one says nothing of a
+/// process that started since.
+fn removal_waits(root: &Path, generation: &str) -> bool {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Removal {
+        schema_version: u16,
+        generation: String,
+        descriptor: String,
+    }
+    let Ok(descriptor) = std::fs::symlink_metadata(root.join("control-plane.json")) else {
+        return false;
+    };
+    private_record::read(&root.join("removal.json"))
+        .ok()
+        .flatten()
+        .and_then(|source| serde_json::from_slice::<Removal>(&source).ok())
+        .is_some_and(|removal| {
+            removal.schema_version == 1
+                && removal.generation == generation
+                && removal.descriptor == format!("{}:{}", descriptor.ino(), descriptor.ctime())
+        })
 }
 
 fn intent_exists(root: &Path, generation: &str) -> bool {

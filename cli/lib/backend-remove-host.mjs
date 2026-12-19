@@ -6,7 +6,9 @@
 // path, so that a gap is never mistaken for nothing.
 
 import { SERVICE, SERVICE_FOLDER } from "./backend-boot-service.mjs";
-import { COMMAND_FOLDER, GLOBAL_COMMANDS, hostText, INSTALL_CACHE, INSTALL_ROOT } from "./backend-install-host.mjs";
+import {
+  COMMAND_FOLDER, GLOBAL_COMMANDS, HOST_BUSY_EXIT, HOST_LOCK, hostText, INSTALL_CACHE, INSTALL_ROOT,
+} from "./backend-install-host.mjs";
 import { CHECKPOINT_HOOK_COMMAND, HOOK_PROVIDERS } from "./checkpoint-hook.mjs";
 import { LINGERING_STATE } from "./host-lingering.mjs";
 import { staysWithoutBackend } from "./installed-releases.mjs";
@@ -14,6 +16,10 @@ import { SETTINGS_COPY } from "./kept-settings-copy.mjs";
 import { globalIntegrationPaths } from "./orchestration-integration-target.mjs";
 import { LIFECYCLE_EXTENSION_LOCATIONS } from "./provider-lifecycle-extensions.mjs";
 
+/** What the Dure app calls its data folder. */
+export const APP_DATA_FOLDER = "io.hebbian.ade";
+/** Beside the backend's data: says that a removal told the backend to stop. */
+export const REMOVAL_RECORD = "removal.json";
 const INTEGRATIONS = globalIntegrationPaths();
 /** The provider settings files that can hold Dure's entries, in the home. */
 const SETTINGS = [
@@ -27,8 +33,12 @@ const ACCOUNT_SETTINGS = [...new Set(SETTINGS.map((path) => path.split("/").at(-
 /** The folders in providers' homes that hold only Dure's files. */
 const FOLDERS = [...INTEGRATIONS.flatMap(({ folders }) => folders), ...LIFECYCLE_EXTENSION_LOCATIONS];
 
+/** Goes on only with a `$name` that ends in a dot and eight hexadecimal digits,
+ * as a release that was taken out of use has. */
+const EIGHT_DIGITS = 'case "${name##*.}" in *[!0-9a-f]*|"") continue;; ????????) ;; *) continue;; esac';
+
 /** A path as the report shows it. */
-const inHome = (path) => path.replace("$HOME", "~");
+export const inHome = (path) => path.replace("$HOME", "~");
 
 /** Read-only facts as `key=value` lines; a key can come more than once. `root`
  * is the program files' folder behind any link, which the installer's own
@@ -81,6 +91,48 @@ else
     fi
   done
 fi
+# What a removal of releases left: ".gone." is only to be deleted, and of the
+# others only a release that works can say what still uses them.
+for entry in "$listed"/.gone.* "$listed"/.remove.*; do
+  [ -d "$entry" ] && [ ! -L "$entry" ] && [ -O "$entry" ] || continue
+  name=\${entry##*/.}
+  kind=\${name%%.*}
+  name=\${name#*.}
+  ${EIGHT_DIGITS}
+  case "$name" in *[!A-Za-z0-9._+-]*) continue;; esac
+  printf '%s=%s %s\\n' "$kind" "$(kib "$entry")" "\${name%.*}"
+done
+if present "$listed/current"; then
+  inUse=$(readlink "$listed/current")
+  [ -x "$listed/current/bin/dure" ] && echo current=works || printf 'current=%s\\n' "\${inUse##*/}"
+fi
+record="$HOME/.dure/backend/${REMOVAL_RECORD}"
+if [ -r "$record" ]; then
+  descriptor="$HOME/.dure/backend/control-plane.json"
+  stamp=$(stat -c '%i:%Z' "$descriptor" 2>/dev/null || stat -f '%i:%c' "$descriptor" 2>/dev/null)
+  told=$(sed -n 's/^{"schemaVersion":1,"generation":"\\(local-v1-[0-9a-f]*\\)","descriptor":"\\([0-9:]*\\)","stopped":\\([a-z]*\\)}$/\\1 \\2 \\3/p' "$record")
+  ended() {
+    [ ! -x "$listed/current/bin/dure-control-plane" ] ||
+      "$listed/current/bin/dure-control-plane" await-generation-stopped --home "$HOME/.dure" --generation "$1" --timeout-ms 0 </dev/null >/dev/null 2>&1
+  }
+  case "$told" in
+    *" $stamp true") ended "\${told%% *}" && echo "removal=stopped \${told%% *}";;
+    *" $stamp false") ended "\${told%% *}" || echo "removal=waits \${told%% *}";;
+  esac
+fi
+# Dure deletes nothing behind a link, so one on the way is told at once.
+ways() {
+  way=\${1%/*}
+  while [ "$way" != "$HOME" ] && [ -n "$way" ]; do
+    [ -L "$way" ] && printf 'linked=~%s\\n' "\${way#"$HOME"}"
+    way=\${way%/*}
+  done
+}
+present "$listed" && ways "$listed/versions"
+for path in "$HOME/.dure/backend/" "$HOME/.dure/runtimes/claude-code" "${SERVICE_FOLDER}/${SERVICE}" "$HOME/.cache/dure/cli-verification"; do
+  present "$path" && ways "$path"
+done
+for name in ${GLOBAL_COMMANDS.join(" ")}; do [ -L "${COMMAND_FOLDER}/$name" ] && ways "${COMMAND_FOLDER}/$name"; done
 closed "${COMMAND_FOLDER}" && unread "${inHome(COMMAND_FOLDER)}"
 for name in ${GLOBAL_COMMANDS.join(" ")}; do
   path="${COMMAND_FOLDER}/$name"
@@ -108,16 +160,16 @@ else
     closed "$HOME/.dure/$path" && unread "~/.dure/$path"
   done
 fi
-folder "$HOME/.dure/runtimes" && printf 'chatRuntimeKiB=%s\\n' "$(kib "$HOME/.dure/runtimes")"
+folder "$HOME/.dure/runtimes/claude-code" && printf 'chatRuntimeKiB=%s\\n' "$(kib "$HOME/.dure/runtimes/claude-code")"
 folder "$HOME/.dure" && printf 'dataKiB=%s\\n' "$(kib "$HOME/.dure")"
 present "$HOME/.dure/skills/receipts" && echo skills=present
 closed "$HOME/.local/share" && unread "~/.local/share"
-present "$HOME/.local/share/io.hebbian.ade" && echo "app=~/.local/share/io.hebbian.ade"
+present "$HOME/.local/share/${APP_DATA_FOLDER}" && echo "app=~/.local/share/${APP_DATA_FOLDER}"
 if [ -n "\${XDG_DATA_HOME:-}" ]; then
   if present "$XDG_DATA_HOME" && ! folder "$XDG_DATA_HOME"; then
     unread '$XDG_DATA_HOME'
-  elif present "$XDG_DATA_HOME/io.hebbian.ade"; then
-    printf 'app=%s/io.hebbian.ade\\n' "$XDG_DATA_HOME"
+  elif present "$XDG_DATA_HOME/${APP_DATA_FOLDER}"; then
+    printf 'app=%s/${APP_DATA_FOLDER}\\n' "$XDG_DATA_HOME"
   fi
 fi
 mentions() {
@@ -128,7 +180,7 @@ mentions() {
   case $? in 0) printf 'settings=%s\\n' "$2";; 1) ;; *) unread "$2";; esac
 }
 owned() {
-  if closed "\${1%/*}"; then unread "\${2%/*}"; elif present "$1"; then printf 'folder=%s\\n' "$2"; fi
+  if closed "\${1%/*}"; then unread "\${2%/*}"; elif present "$1"; then printf 'folder=%s\\n' "$2"; ways "$1"; fi
 }
 for file in ${SETTINGS.join(" ")}; do mentions "$HOME/$file" "~/$file"; done
 for path in ${FOLDERS.join(" ")}; do owned "$HOME/$path" "~/$path"; done
@@ -149,13 +201,71 @@ echo read=all
 /** Before the list, as a server can print a greeting first. */
 const LISTING = "releases=";
 /** The releases there, as the release in use there lists them: the module that
- * removes them says what it would keep. One from before it says "absent". */
+ * removes them says what it would keep. One that can't remove itself, from
+ * before it could, says "absent". */
 export const HOST_RELEASES_SCRIPT = `# dure-backend-remove releases
 release="${INSTALL_ROOT}/current/bin"
-[ -f "$release/lib/installed-releases.mjs" ] || { echo "${LISTING}absent"; exit 0; }
+[ -f "$release/lib/backend-remove-here.mjs" ] || { echo "${LISTING}absent"; exit 0; }
 printf %s "${LISTING}"
 "$release/dure" backend releases --json </dev/null 2>/dev/null
 exit 0
+`;
+
+/** Takes the install's lock, so that no computer installs meanwhile. */
+const LOCKED = `mkdir -p "$HOME/.cache" && exec 9>"${HOST_LOCK}" || exit 1
+flock -n -E ${HOST_BUSY_EXIT} 9 || exit $?`;
+
+/** The removal itself, by the release in use there. One that was cut off while
+ * that release was out of its place gets it back first: \`current\` still names
+ * it. */
+export const hostRemoveScript = (generation, stops) => `# dure-backend-remove run
+${LOCKED}
+root="${INSTALL_ROOT}"
+inUse=$(readlink "$root/current")
+inUse=\${inUse##*/}
+if [ -n "$inUse" ] && [ ! -e "$root/versions/$inUse" ]; then
+  for entry in "$root/.remove.$inUse".*; do
+    name=$entry
+    ${EIGHT_DIGITS}
+    [ "\${entry%.*}" = "$root/.remove.$inUse" ] && [ -d "$entry" ] && [ ! -L "$entry" ] && [ -O "$entry" ] || continue
+    mv "$entry" "$root/versions/$inUse" && break
+  done
+fi
+"$root/current/bin/dure" backend remove-here --generation ${generation} --stops ${stops} </dev/null 2>/dev/null
+status=$?
+[ $status -eq 0 ] && rm -f "${HOST_LOCK}"
+exit $status
+`;
+
+/** Finishes a removal that was cut off in its very last step, when the release
+ * that did the work is gone: the folders it had found unused and marked to be
+ * deleted, by their exact names, and what the install put beside the releases.
+ * Any other folder stays, as nothing there can say what uses it any more. */
+export const HOST_LEFTOVERS_SCRIPT = `# dure-backend-remove leftovers
+${LOCKED}
+root="${INSTALL_ROOT}"
+record="$HOME/.dure/backend/${REMOVAL_RECORD}"
+grep -q '"stopped":true}$' "$record" || exit 1
+# Cut off after its last folder, or deleted by hand since: nothing is left.
+[ -e "$root" ] || [ -L "$root" ] || { rm -f "$record" "${HOST_LOCK}"; exit 0; }
+[ ! -L "$root" ] && [ -O "$root" ] && cd "$root" && [ ! -x current/bin/dure ] || exit 1
+status=0
+for entry in .gone.*; do
+  [ -d "$entry" ] && [ ! -L "$entry" ] && [ -O "$entry" ] || continue
+  name=\${entry#.gone.}
+  ${EIGHT_DIGITS}
+  case "$name" in *[!A-Za-z0-9._+-]*) continue;; esac
+  chmod -R u+rwX "./$entry" 2>/dev/null
+  rm -rf "./$entry" || { status=1; printf 'left=%s\\n' "$entry"; }
+done
+[ $status -eq 0 ] || exit $status
+rm -f current
+for file in bin/dure launcher/dure.mjs .mutation-lock/owner-*.json; do
+  [ -d "\${file%/*}" ] && [ ! -L "\${file%/*}" ] && rm -f "$file"
+done
+rmdir bin launcher versions .mutation-lock 2>/dev/null
+cd "$HOME" && rmdir "$root" 2>/dev/null
+rm -f "$record" "${HOST_LOCK}"
 `;
 
 const sized = ({ id, bytes }) => ({ name: hostText(id), bytes: Number.isSafeInteger(bytes) ? bytes : null });
@@ -231,17 +341,30 @@ export function parseRemoveFacts(stdout) {
   const all = (key) => values.get(key) ?? [];
   const one = (key) => all(key)[0] ?? null;
   if (one("read") !== "all" || !one("home")?.startsWith("/")) return null;
+  const named = (value) => {
+    const [first, name] = value.split(" ");
+    return name === undefined ? { name: first, bytes: null } : { name, bytes: bytesOf(first) };
+  };
   const chatRuntimeBytes = bytesOf(one("chatRuntimeKiB"));
   const dataBytes = bytesOf(one("dataKiB"));
   return {
     system: one("system"),
     home: one("home"),
     // A size the host couldn't give leaves the name alone on its line.
-    releases: all("release").map((value) => {
-      const [first, name] = value.split(" ");
-      return name === undefined ? { name: first, bytes: null } : { name, bytes: bytesOf(first) };
-    }),
+    releases: all("release").map(named),
+    /** Releases out of their place: ones that are only to be deleted, and ones
+     * that something may still use. */
+    deleting: all("gone").map(named),
+    leftovers: all("remove").map(named),
+    /** The backend that a removal told to stop and no other has followed, by its
+     * generation, and whether it did stop. */
+    removal: one("removal") && { stopped: one("removal").startsWith("stopped "), generation: one("removal").split(" ")[1] },
+    /** Folders on the way to Dure's files that are links. */
+    linked: [...new Set(all("linked"))],
     unknownReleases: all("unknownRelease"),
+    /** Whether a release is in use there: "works", the name of one that isn't in
+     * its place, or null. */
+    current: one("current"),
     commands: all("command"),
     otherCommands: all("otherCommand"),
     service: one("service") === "present",
