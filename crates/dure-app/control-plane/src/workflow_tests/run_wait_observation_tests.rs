@@ -107,16 +107,15 @@ async fn a_starts_status_tells_what_its_chat_waits_for() {
         .register(ProviderIdV1::new("codex").unwrap(), runtime.clone())
         .unwrap();
     state.structured_runtimes = Arc::new(runtimes);
-    state.agent_providers =
-        Arc::new(provider_extension::test_codex_structured_agent_provider_registry());
     let _repository = register_child_project(&state).await;
-    let state = Arc::new(state);
-
     // A start in a terminal never waits for a chat's download.
     apply_registered_child(&state, json!({ "idempotencyKey": "in-a-terminal" }), None).await;
     let status = start_status(&state, "in-a-terminal", true).await;
     assert!(status.get("waitingFor").is_none());
 
+    state.agent_providers =
+        Arc::new(provider_extension::test_codex_structured_agent_provider_registry());
+    let state = Arc::new(state);
     // Two chats wait for the same download, and both say so.
     let starts = ["first-chat", "second-chat"].map(|key| {
         let state = Arc::clone(&state);
