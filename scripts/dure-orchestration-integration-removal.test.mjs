@@ -535,6 +535,52 @@ mutateOrchestrationIntegrations(${JSON.stringify({ ...person.options, action: "u
     }
   }, 30_000);
 
+  it.each(["claude", "codex"])("finishes when another uninstall of %s runs between any two of its steps", (provider) => {
+    const person = home();
+    mutateOrchestrationIntegrations({ ...person.options, provider, action: "install" });
+    person.sync();
+    const before = `${person.root}-before`;
+    roots.push(before);
+    fs.cpSync(person.root, before, { recursive: true });
+    const there = (file) => typeof file === "string" && file.startsWith(person.root);
+    let step = 0;
+    let steps = 1;
+    const trips = [];
+    // Waiting for the disk would take most of the time, and isn't the point here.
+    vi.spyOn(fs, "fsyncSync").mockImplementation(() => {});
+    for (const [name, work] of Object.entries(fs)) {
+      if (typeof work !== "function" || !name.endsWith("Sync") || ["cpSync", "fsyncSync"].includes(name)) continue;
+      vi.spyOn(fs, name).mockImplementation((...args) => {
+        if (step > 0 && there(args[0]) && --step === 0) {
+          try {
+            person.uninstall({ provider, sharedStateLockTimeoutMs: 1 });
+          } catch (error) {
+            // It waits for a lock the first one holds, and gives up.
+            if (!/is busy/.test(error.message)) trips.push(`the second, at ${name} ${args[0]}: ${error.message}`);
+          }
+          steps += 1;
+        }
+        return work.apply(fs, args);
+      });
+    }
+    for (let at = 1; at <= steps; at += 1) {
+      fs.rmSync(person.root, { recursive: true });
+      fs.cpSync(before, person.root, { recursive: true });
+      step = at;
+      try {
+        person.uninstall({ provider });
+      } catch (error) {
+        trips.push(`the first, at step ${at}: ${error.message}`);
+      }
+      step = 0;
+      const left = tree(person.root).filter(([file, , content]) =>
+        file.includes(provider) && !file.includes(".before-dure-") && /dure-orchestration|orchestration-lifecycle/.test(content));
+      if (left.length > 0) trips.push(`left after step ${at}: ${left.map(([file]) => file)}`);
+    }
+    expect(steps).toBeGreaterThan(50);
+    expect(trips).toEqual([]);
+  }, 60_000);
+
   it("names a few files when many can't be changed", () => {
     const person = installed();
     for (const name of ["a", "b", "c", "d"]) {

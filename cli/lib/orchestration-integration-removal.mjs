@@ -107,7 +107,7 @@ function assertChangeable(files, target, payload) {
   if (payload) {
     check(payload.root, () => assertWritable(path.dirname(payload.root)));
     const skill = installedSkill(target, payload);
-    if (skill) check(skill, () => assertReplaceable(skill));
+    if (skill) check(skill.file, () => assertReplaceable(skill.file));
   }
   if (refused.length === 0) return;
   throw new Error(
@@ -126,9 +126,8 @@ function removeFromHome(target, payload, files) {
     if (!payload) return;
     const skill = installedSkill(target, payload);
     if (skill) {
-      const [before, mode] = [fs.readFileSync(skill), fs.statSync(skill).mode & 0o7777];
-      fs.rmSync(skill, { force: true });
-      undo.push(() => writeWhole(skill, before, mode, () => !fs.existsSync(skill)));
+      fs.rmSync(skill.file, { force: true });
+      undo.push(() => writeWhole(skill.file, skill.content, skill.mode, () => !fs.existsSync(skill.file)));
     }
     // While the receipt is in its place, an uninstall that is cut short starts
     // over; once it is set aside, only deleting it is left.
@@ -177,12 +176,15 @@ function removeFromCopies(dureHome, timeoutMs, files) {
 /** The payload an install put there with its receipt, or the one an uninstall
  * set aside and was cut short before it deleted it. */
 function installedPayload(target, installRoots) {
-  const receiptAt = (root) => JSON.parse(fs.readFileSync(path.join(root, RECEIPT), "utf8"));
+  const receiptAt = (root) => {
+    const receipt = contentOf(path.join(root, RECEIPT));
+    return receipt && JSON.parse(receipt.toString("utf8"));
+  };
   const isOwned = (receipt, roots) =>
     receipt?.schemaVersion === 1 && receipt.provider === target.provider && roots.includes(receipt.installRoot);
-  if (fs.existsSync(path.join(target.installRoot, RECEIPT))) {
-    const root = fs.realpathSync(target.installRoot);
-    const receipt = receiptAt(root);
+  const root = ifThere(() => fs.realpathSync(target.installRoot));
+  const receipt = root && receiptAt(root);
+  if (receipt) {
     if (isOwned(receipt, [root])) return { root, receipt };
     throw new Error(`refusing to remove unowned integration root: ${target.installRoot}`);
   }
@@ -257,15 +259,25 @@ function accountFolders(dureHome, provider) {
 
 /** The skill file an install wrote, or null when it isn't there as it was. */
 function installedSkill(target, payload) {
-  const skill = path.join(target.skillRoot, "SKILL.md");
-  const installed = path.join(payload.root, "SKILL.md");
-  const isThere =
-    fs.lstatSync(target.skillRoot, { throwIfNoEntry: false })?.isDirectory() === true &&
-    fs.lstatSync(skill, { throwIfNoEntry: false })?.isFile() === true &&
-    fs.existsSync(installed) &&
-    holds(skill, fs.readFileSync(installed));
-  return isThere ? skill : null;
+  const file = path.join(target.skillRoot, "SKILL.md");
+  const content = contentOf(path.join(payload.root, "SKILL.md"));
+  if (!content || !fs.lstatSync(target.skillRoot, { throwIfNoEntry: false })?.isDirectory()) return null;
+  const found = fs.lstatSync(file, { throwIfNoEntry: false });
+  return found?.isFile() && holds(file, content) ? { file, content, mode: found.mode & 0o7777 } : null;
 }
+
+/** What `look` finds, or null when there is nothing: another uninstall can take
+ * a file away between any two looks at it. */
+function ifThere(look) {
+  try {
+    return look();
+  } catch (error) {
+    if (error?.code === "ENOENT" || error?.code === "ENOTDIR") return null;
+    throw error;
+  }
+}
+
+const contentOf = (file) => ifThere(() => fs.readFileSync(file));
 
 /** What `file` holds, and holds without Dure's entries, or null when there are
  * none. One that doesn't name the integration is the person's alone, whatever
@@ -273,25 +285,25 @@ function installedSkill(target, payload) {
 function readEntries(file, edit) {
   const found = fs.statSync(file, { throwIfNoEntry: false });
   if (!found?.isFile()) return null;
-  const before = fs.readFileSync(file);
-  if (![MCP_NAME, LIFECYCLE_SCRIPT, CODEX_MARK].some((name) => before.includes(name))) return null;
+  const before = contentOf(file);
+  if (!before || ![MCP_NAME, LIFECYCLE_SCRIPT, CODEX_MARK].some((name) => before.includes(name))) return null;
   const content = before.toString("utf8");
   if (!Buffer.from(content).equals(before)) throw new Error("it is not UTF-8 text");
   const next = edit(content);
   if (next === content) return null;
-  if (fs.lstatSync(file).isSymbolicLink()) throw new Error("it is a link");
+  if (fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("it is a link");
   if (process.getuid && found.uid !== process.getuid()) throw new Error("it belongs to another user");
   assertReplaceable(file);
   return { before, after: Buffer.from(next), mode: found.mode & 0o7777 };
 }
 
-const holds = (file, bytes) => fs.existsSync(file) && fs.readFileSync(file).equals(bytes);
+const holds = (file, bytes) => contentOf(file)?.equals(bytes) === true;
 const assertWritable = (folder) => fs.accessSync(folder, fs.constants.W_OK | fs.constants.X_OK);
 
 function assertReplaceable(file) {
-  assertWritable(path.dirname(file));
+  ifThere(() => assertWritable(path.dirname(file)));
   try {
-    fs.closeSync(fs.openSync(file, "r+"));
+    ifThere(() => fs.closeSync(fs.openSync(file, "r+")));
   } catch (error) {
     // A read-only file can be replaced; one the system locks can't.
     if (error?.code === "EPERM") throw new Error("it is locked");
