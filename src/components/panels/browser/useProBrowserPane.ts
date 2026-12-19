@@ -15,6 +15,7 @@ import {
 	sameBrowserPaneBinding,
 	sameBrowserPaneCreation,
 } from "@/lib/browser/browserPaneBinding";
+import { trackBrowserPaneParameters } from "@/lib/browser/browserPaneParameters";
 import {
 	BrowserPaneSession,
 	type BrowserPaneView,
@@ -84,10 +85,12 @@ export function useProBrowserPane(
 	);
 	const connectionRequested = revealed || bindingRequested;
 	const bindingError = useRef(restored.error);
-	const receivedParameters = useRef({
-		binding: props.params.browserBinding,
-		creation: props.params.browserCreation,
-	});
+	const [parameters] = useState(() =>
+		trackBrowserPaneParameters({
+			binding: props.params.browserBinding,
+			creation: props.params.browserCreation,
+		}),
+	);
 	const savedBinding = useRef(restored.binding);
 	const creation = useRef(restored.creation);
 	// The backend this view was opened for, until it has a route of its own.
@@ -102,12 +105,13 @@ export function useProBrowserPane(
 		(binding: BrowserPaneBinding | undefined, pending = creation.current) => {
 			savedBinding.current = binding;
 			creation.current = pending;
+			parameters.save({ binding, creation: pending });
 			props.api.updateParameters({
 				browserBinding: binding,
 				browserCreation: pending,
 			});
 		},
-		[props.api],
+		[props.api, parameters],
 	);
 	const createResource = useCallback(
 		async (
@@ -328,16 +332,11 @@ export function useProBrowserPane(
 		};
 	}, [connectionRequested, connect]);
 	useEffect(() => {
-		const previous = receivedParameters.current;
-		if (
-			previous.binding === props.params.browserBinding &&
-			previous.creation === props.params.browserCreation
-		)
-			return;
-		receivedParameters.current = {
+		const requested = parameters.receive({
 			binding: props.params.browserBinding,
 			creation: props.params.browserCreation,
-		};
+		});
+		if (!requested) return;
 		const incoming = readBrowserPaneBinding(props.params);
 		if (
 			!incoming.error &&
@@ -376,6 +375,7 @@ export function useProBrowserPane(
 		connection,
 		connectionRequested,
 		connect,
+		parameters,
 	]);
 	useEffect(() => {
 		const subscription = props.api.onDidVisibilityChange(() =>
@@ -493,6 +493,18 @@ export function useProBrowserPane(
 		creation.current = undefined;
 		return attach(created);
 	};
+	/** Opens `url` here, in a new browser when the pane has none. */
+	const open = async (current: () => boolean, url: string) => {
+		const opened = session ?? (await create(current));
+		if (!opened || !current() || !active.current) return;
+		if (!session) {
+			await opened.refresh();
+			if (!current() || !active.current) return;
+			await opened.handoff(controllerId);
+			if (!current() || !active.current) return;
+		}
+		await opened.input({ kind: "navigate", url });
+	};
 	const renderedSelection = selection.current;
 	return {
 		active: visible && workspaceActive,
@@ -514,7 +526,9 @@ export function useProBrowserPane(
 				const rows = await connection.client.list();
 				if (current()) setResources(rows);
 			}),
-		installRuntime: () =>
+		/** Installs the runtime, then opens `url`, or a browser without one. It is
+		 * one operation, so nothing after a refusal takes its reason away. */
+		installRuntime: (url?: string) =>
 			run(async (current) => {
 				if (!connection) return;
 				setInstalling(true);
@@ -532,7 +546,7 @@ export function useProBrowserPane(
 						if (!current()) return;
 						status = await connection.client.runtimeInstallation();
 					}
-					if (current()) await create(current);
+					if (current()) await (url ? open(current, url) : create(current));
 				} finally {
 					if (current()) setInstalling(false);
 				}
@@ -633,15 +647,7 @@ export function useProBrowserPane(
 					!workspaceActive
 				)
 					return;
-				const opened = session ?? (await create(current));
-				if (!opened || !current() || !active.current) return;
-				if (!session) {
-					await opened.refresh();
-					if (!current() || !active.current) return;
-					await opened.handoff(controllerId);
-					if (!current() || !active.current) return;
-				}
-				await opened.input({ kind: "navigate", url });
+				await open(current, url);
 			}),
 		close: () =>
 			run(async (current) => {

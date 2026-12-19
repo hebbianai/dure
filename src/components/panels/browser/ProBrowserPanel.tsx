@@ -45,12 +45,12 @@ export function ProBrowserPanel(
 	const [optionsOpen, setOptionsOpen] = useState(false);
 	const [navigation, setNavigation] = useState<{ url: string }>();
 	const navigate = useCallback(
-		async (url: string) => {
+		async (url: string, open = pane.navigate) => {
 			const intent = { url };
 			setNavigation(intent);
 			setAddress(url);
 			try {
-				await pane.navigate(url);
+				await open(url);
 			} finally {
 				setNavigation((pending) => (pending === intent ? undefined : pending));
 			}
@@ -352,12 +352,14 @@ export function ProBrowserPanel(
 					{canInstallBrowserRuntime(failure) && (
 						<Button
 							disabled={pane.busy || !pane.connected}
-							onClick={() => {
-								initialAddress.current = address
-									? normalizeBrowserAddress(address)
-									: undefined;
-								void pane.installRuntime();
-							}}
+							onClick={() =>
+								void (address
+									? navigate(
+											normalizeBrowserAddress(address),
+											pane.installRuntime,
+										)
+									: pane.installRuntime())
+							}
 						>
 							{t("panels.browser.installRuntime")}
 						</Button>
