@@ -444,8 +444,10 @@ export function TeamWorkspacesSettings({ onClose }: { onClose(): void }) {
 		<>
 			<PageTitle
 				title={t("team.flows.settings.title")}
-				desc={t("team.flows.settings.description")}
+				desc={t(personal?.offered ? "team.flows.settings.descriptionPersonal" : "team.flows.settings.description")}
 			/>
+			{/* First: the team workspaces then follow the switch they belong to. */}
+			{personal?.offered && <PersonalSpaceSwitch on={personal.on} unavailable={personal.unavailable === true} />}
 			{space?.offered && (
 				<TeamChatSwitch
 					on={space.link}
@@ -454,7 +456,6 @@ export function TeamWorkspacesSettings({ onClose }: { onClose(): void }) {
 					unlisted={space.hosted > 0 && flows?.snapshot.hostedRead === false}
 				/>
 			)}
-			{personal?.offered && <PersonalSpaceSwitch on={personal.on} unavailable={personal.unavailable === true} />}
 			{flows && <Workspaces paused={space?.offered === true && !space.link} onClose={onClose} />}
 		</>
 	);

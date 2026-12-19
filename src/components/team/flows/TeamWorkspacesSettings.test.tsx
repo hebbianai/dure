@@ -652,6 +652,18 @@ describe("the personal workspace's switch", () => {
 		space.personal = { offered: false, on: false };
 		show();
 		expect(screen.queryByRole("switch", { name: t("team.personal.title") })).toBeNull();
+		expect(screen.getByText(t("team.flows.settings.description"))).toBeTruthy();
+		cleanup();
+
+		// Above team chat's, whose team workspaces then follow it; the page
+		// says it holds both.
+		space.says = { offered: true, link: false, hosted: 0 };
+		space.personal = { offered: true, on: true };
+		show();
+		const [first, second] = screen.getAllByRole("switch");
+		expect(first).toBe(toggle());
+		expect(second).toBe(screen.getByRole("switch", { name: t("team.space.title") }));
+		expect(screen.getByText(t("team.flows.settings.descriptionPersonal"))).toBeTruthy();
 		cleanup();
 
 		// Team chat is not offered here; the personal workspace needs none of it.

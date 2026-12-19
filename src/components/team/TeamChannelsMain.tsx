@@ -19,7 +19,7 @@ import { useChannelsSelection, useReadingMark } from "@/components/team/useChann
 import { useTellChatView } from "@/components/team/useTellChatView";
 import { Button } from "@/components/ui/button";
 import { ToolbarControl } from "@/components/ui/toolbar-control";
-import { t } from "@/lib/i18n";
+import { t, tAround } from "@/lib/i18n";
 import { organizationControls } from "@/lib/team/grantedControls";
 import { membersShown } from "@/lib/team/memberTree";
 import { nameInWords, teamPrincipalLine } from "@/lib/team/principalLine";
@@ -45,6 +45,7 @@ function ConversationHeader({
 	onToggleMembers(opener: HTMLElement): void;
 }) {
 	const { snapshot } = useTeamChannels();
+	const { organization } = useChannelsSelection();
 	const { conversation } = listed;
 	const partner = dmPartner(snapshot, conversation);
 	// The members the list shows, and "+" while there are more: "50+". No
@@ -54,7 +55,7 @@ function ConversationHeader({
 	const Glyph = conversation.visibility === "private" ? Lock : Hash;
 	const detail =
 		partner?.kind === "agent"
-			? [teamPrincipalLine(snapshot, partner), activityLabel(agentDisplayState(partner.state))]
+			? [teamPrincipalLine(snapshot, partner, organization), activityLabel(agentDisplayState(partner.state))]
 					.filter(Boolean)
 					.join(" · ")
 			: undefined;
@@ -83,9 +84,23 @@ function ConversationHeader({
 	);
 }
 
+/** What an empty channel of the personal workspace (#2651) says: how its
+ * agents post there, and that what the person writes reaches none of them
+ * yet (#2651 slice 2). */
+function PersonalEmptyHint() {
+	const [before, after] = tAround("team.personal.conversation.emptyHint", "command");
+	return (
+		<>
+			{before}
+			<code className="font-mono">dure channel post</code>
+			{after}
+		</>
+	);
+}
+
 function Conversation({ listed }: { listed: TeamListedConversation }) {
 	const { snapshot, actions } = useTeamChannels();
-	const { panel, openPanel } = useChannelsSelection();
+	const { organization, panel, openPanel } = useChannelsSelection();
 	// The control that opened the side panel, where focus returns when it
 	// closes: the conversation may have been hidden behind it meanwhile.
 	const opener = useRef<HTMLElement | null>(null);
@@ -166,7 +181,7 @@ function Conversation({ listed }: { listed: TeamListedConversation }) {
 				{rows.length === 0 ? (
 					<PaneEmptyState
 						title={t("team.conversation.empty", { name: shownTitle })}
-						description={t("team.conversation.emptyHint")}
+						description={organization?.personal ? <PersonalEmptyHint /> : t("team.conversation.emptyHint")}
 					/>
 				) : (
 					<TeamTimeline
