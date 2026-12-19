@@ -32,27 +32,29 @@ afterEach(() => {
 
 const choices = (scope: Pick<typeof screen, "getAllByRole"> = screen) =>
 	scope.getAllByRole("checkbox").map((box) => [box.textContent, box.getAttribute("aria-checked")]);
+/** The first page's one form, apart from the sidebar's own Create a channel. */
+const start = () => within(screen.getByRole("form", { name: t("team.personal.start.title") }));
 
 describe("the personal workspace's first page", () => {
 	it("makes a channel and adds agents in one step, the leads that run now first and chosen", async () => {
 		render(<TeamChannelsQaRoot scenario="personal" />);
 		expect(screen.getByRole("heading", { name: t("team.personal.start.title") })).toBeTruthy();
 		// The one on a server isn't offered; the line says why.
-		expect(choices()).toEqual([
+		expect(choices(start())).toEqual([
 			[`Docs${WAITING}`, "true"],
 			[`Release lead${WORKING}`, "true"],
 			[`Fix the login redirect${WORKING}`, "false"],
 			[`Triage${OFFLINE}`, "false"],
 		]);
 		expect(screen.getByText(t("team.personal.otherBackends"))).toBeTruthy();
-		const create = screen.getByRole("button", { name: t("team.sidebar.createChannel") });
+		const create = start().getByRole("button", { name: t("team.sidebar.createChannel") });
 		expect(create.hasAttribute("disabled")).toBe(true);
 
-		fireEvent.change(screen.getByRole("textbox", { name: t("team.sidebar.channelName") }), {
+		fireEvent.change(start().getByRole("textbox", { name: t("team.sidebar.channelName") }), {
 			target: { value: "launch" },
 		});
-		fireEvent.click(screen.getByRole("checkbox", { name: /^Docs/ }));
-		fireEvent.click(screen.getByRole("checkbox", { name: /^Triage/ }));
+		fireEvent.click(start().getByRole("checkbox", { name: /^Docs/ }));
+		fireEvent.click(start().getByRole("checkbox", { name: /^Triage/ }));
 		await act(async () => {
 			fireEvent.click(create);
 		});
@@ -68,11 +70,11 @@ describe("the personal workspace's first page", () => {
 
 	it("offers in a channel's members only the agents not in it yet, none chosen", async () => {
 		render(<TeamChannelsQaRoot scenario="personal" />);
-		fireEvent.change(screen.getByRole("textbox", { name: t("team.sidebar.channelName") }), {
+		fireEvent.change(start().getByRole("textbox", { name: t("team.sidebar.channelName") }), {
 			target: { value: "ops" },
 		});
 		await act(async () => {
-			fireEvent.click(screen.getByRole("button", { name: t("team.sidebar.createChannel") }));
+			fireEvent.click(start().getByRole("button", { name: t("team.sidebar.createChannel") }));
 		});
 		fireEvent.click(screen.getByRole("button", { name: t("team.members.show", { count: "3" }) }));
 		const panel = within(screen.getByRole("complementary"));
