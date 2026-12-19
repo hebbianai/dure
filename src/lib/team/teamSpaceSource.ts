@@ -23,20 +23,20 @@ export interface TeamSpaceStatus {
 const ASK_AGAIN_MS = 3_000;
 const ASK_AGAIN_MAX_MS = 60_000;
 
-export interface TeamSpaceCalls {
+export interface TeamSpaceCalls<S = TeamSpaceStatus> {
 	/** The hub's word; `undefined` when it could not give one, or did not
 	 * answer in time. */
-	read(): Promise<TeamSpaceStatus | undefined>;
+	read(): Promise<S | undefined>;
 	turn(on: boolean): Promise<TeamOutcome>;
 	/** Each time the switch was turned, or its offer changed; `off` where the
 	 * news says it is off now. */
 	onChange(changed: (news: { off: boolean }) => void): Promise<() => void>;
 }
 
-export interface TeamSpaceSource {
+export interface TeamSpaceSource<S = TeamSpaceStatus> {
 	subscribe(listener: () => void): () => void;
 	/** Nothing until the hub said. */
-	getSnapshot(): TeamSpaceStatus | undefined;
+	getSnapshot(): S | undefined;
 	/** Keeps the answer current until the returned function is called. */
 	start(): () => void;
 	/** Asks again where it matters that the answer is the newest: an offer made
@@ -47,8 +47,29 @@ export interface TeamSpaceSource {
 	turn(on: boolean): Promise<TeamOutcome>;
 }
 
+/** Which part of a status is its switch, and the reason a refusal gives
+ * when the switch was turned off and that could not be saved. */
+export interface StatusSwitch<S> {
+	on(status: S): boolean;
+	turned(status: S, on: boolean): S;
+	unsavedOff: string;
+}
+
+/** Team chat's switch: whether the team link may start. */
+const TEAM_LINK: StatusSwitch<TeamSpaceStatus> = {
+	on: (status) => status.link,
+	turned: (status, link) => ({ ...status, link }),
+	unsavedOff: "hosting.switch_off",
+};
+
 export function createTeamSpaceSource(calls: TeamSpaceCalls): TeamSpaceSource {
-	let space: TeamSpaceStatus | undefined;
+	return createSwitchSource(calls, TEAM_LINK);
+}
+
+/** One status the backend keeps with a switch in it, for the whole window,
+ * as `createTeamSpaceSource` keeps team chat's. */
+export function createSwitchSource<S>(calls: TeamSpaceCalls<S>, field: StatusSwitch<S>): TeamSpaceSource<S> {
+	let space: S | undefined;
 	/** The answer held is the hub's word now, as far as this window heard. */
 	let known = false;
 	const listeners = new Set<() => void>();
@@ -61,7 +82,7 @@ export function createTeamSpaceSource(calls: TeamSpaceCalls): TeamSpaceSource {
 	let wait = ASK_AGAIN_MS;
 	let stop = () => {};
 
-	const says = (answer: TeamSpaceStatus) => {
+	const says = (answer: S) => {
 		space = answer;
 		for (const listener of listeners) listener();
 	};
@@ -114,7 +135,7 @@ export function createTeamSpaceSource(calls: TeamSpaceCalls): TeamSpaceSource {
 				const listening = calls.onChange(({ off }) => {
 					// Off counts at once: nothing that runs over the link, such as
 					// an alert about to go out, waits for the rest to be read.
-					if (off && space?.link) says({ ...space, link: false });
+					if (off && space !== undefined && field.on(space)) says(field.turned(space, false));
 					void changed();
 				}).then(
 					(end) => {
@@ -144,13 +165,13 @@ export function createTeamSpaceSource(calls: TeamSpaceCalls): TeamSpaceSource {
 		},
 		look,
 		async turn(on) {
-			const stood = space?.link;
+			const stood = space === undefined ? undefined : field.on(space);
 			const outcome = await calls.turn(on);
 			// Turned off, and not saved.
-			const unsaved = !outcome.taken && outcome.notice.reason === "hosting.switch_off";
+			const unsaved = !outcome.taken && outcome.notice.reason === field.unsavedOff;
 			// Taken, or done without being saved, it stands so from now on, and
 			// the rest is read after it.
-			if ((outcome.taken || unsaved) && space) says({ ...space, link: on });
+			if ((outcome.taken || unsaved) && space !== undefined) says(field.turned(space, on));
 			void changed();
 			if (outcome.taken) return outcome;
 			// Refused, it may stand otherwise than it shows; and as it was asked
@@ -164,7 +185,8 @@ export function createTeamSpaceSource(calls: TeamSpaceCalls): TeamSpaceSource {
 			// Only a reading does: news alone may be of an earlier turn. And only
 			// where it stood otherwise: an off asked for again, to have it saved,
 			// was off before.
-			const stands = known && stood !== on && space?.link === on && !unsaved;
+			const now = space === undefined ? undefined : field.on(space);
+			const stands = known && stood !== on && now === on && !unsaved;
 			return stands ? { taken: true } : outcome;
 		},
 	};

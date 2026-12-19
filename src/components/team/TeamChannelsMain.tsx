@@ -4,6 +4,7 @@ import { activityLabel } from "@/components/agents/StatusBits";
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
 import { PaneEmptyState } from "@/components/common/PaneEmptyState";
 import { useElementShown } from "@/components/common/useElementShown";
+import { PersonalChannelStart } from "@/components/team/PersonalChannelAgents";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamComposer } from "@/components/team/TeamComposer";
 import { TeamHostNotice } from "@/components/team/TeamHostNotice";
@@ -245,6 +246,8 @@ export function TeamChannelsMain() {
 function ChannelsMainContent() {
 	const { organization, selected, setCreatingChannel } = useChannelsSelection();
 	const may = organizationControls(organization?.granted ?? []);
+	if (!selected && organization?.personal && may.createChannel)
+		return <PersonalChannelStart key={organization.id} organization={organization.id} />;
 	if (!selected) {
 		return (
 			<PaneEmptyState

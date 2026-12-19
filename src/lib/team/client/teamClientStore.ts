@@ -73,6 +73,14 @@ const BRIEF_BUSY_MS = 5_000;
 /** How many recent events are kept to replay after a read: the core's own
  * bound on how far behind a watcher may be (`watch::MAX_BEHIND`). */
 const RECENT = 1_000;
+/** What a change's reply tells beside that it was taken: the conversation
+ * it opened, whom a post did not reach, or an agent's principal. */
+type Replied = {
+	conversation?: ConversationId;
+	notDelivered?: readonly TeamNotDelivered[];
+	principal?: PrincipalId;
+};
+
 /** The shortest time between two read marks of one conversation: every
  * team call is a dial through the relay, so marks are gathered and only
  * the newest place goes. */
@@ -611,7 +619,7 @@ export function createTeamClientStore(
 	const send = async (
 		organization: OrganizationId,
 		change: Exclude<TeamCommand, { do: "mark_read" }>,
-	): Promise<TeamOutcome<{ conversation?: ConversationId; notDelivered?: readonly TeamNotDelivered[] }>> => {
+	): Promise<TeamOutcome<Replied>> => {
 		const reply = await command(organization, change);
 		await unsent.after(organization, change, reply);
 		if (reply && "reply" in reply && reply.reply === "conversation")
@@ -627,13 +635,12 @@ export function createTeamClientStore(
 		}
 	};
 	/** A change's outcome from its reply, its refusal, or no answer. */
-	const outcomeOf = (
-		reply: TeamReply | TeamRefused | undefined,
-	): TeamOutcome<{ conversation?: ConversationId; notDelivered?: readonly TeamNotDelivered[] }> => {
+	const outcomeOf = (reply: TeamReply | TeamRefused | undefined): TeamOutcome<Replied> => {
 		if (reply === undefined) return { taken: false, notice: UNREACHABLE.refused };
 		if ("refused" in reply) return { taken: false, notice: reply.refused };
 		if (reply.reply === "conversation") return { taken: true, conversation: reply.id };
 		if (reply.reply === "posted") return { taken: true, notDelivered: reply.notDelivered };
+		if (reply.reply === "agent") return { taken: true, principal: reply.principal };
 		return { taken: true };
 	};
 	const marks = createReadMarks({

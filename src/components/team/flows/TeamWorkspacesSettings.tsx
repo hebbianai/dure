@@ -4,7 +4,7 @@ import { FlatRow } from "@/components/settings/FlatRow";
 import { PageTitle } from "@/components/settings/PageTitle";
 import { TeamAvatar } from "@/components/team/TeamAvatar";
 import { TeamInlineNotice } from "@/components/team/TeamNotice";
-import { useTeamSpace } from "@/components/team/TeamSpaceRoot";
+import { usePersonalSpace, useTeamSpace } from "@/components/team/TeamSpaceRoot";
 import {
 	useFlowRequest,
 	useOptionalTeamFlows,
@@ -27,6 +27,7 @@ import {
 	workspaceControls,
 	workspaceSettingsRows,
 } from "@/lib/team/flows/workspaceFlows";
+import { personalSpace } from "@/lib/team/personalSpace";
 import { teamSpace } from "@/lib/team/teamSpace";
 import type { TeamOutcome } from "@/lib/team/teamModel";
 import { dayLabel } from "@/lib/team/teamTime";
@@ -259,6 +260,67 @@ function WorkspaceSection({
 	);
 }
 
+/** A switch's request: the refusal it got, until the switch was turned
+ * since by another window, and what was asked for last. */
+function useSwitchRequest(
+	on: boolean,
+	turnTo: (on: boolean) => Promise<TeamOutcome>,
+	onTaken?: () => void,
+) {
+	const { busy, notice: refusal, run } = useFlowRequest();
+	// A refusal tells of the switch as it stood when it came: turned since, by
+	// another window, it is settled.
+	const [told, setTold] = useState({ refusal, on, settled: false });
+	if (told.refusal !== refusal || told.on !== on)
+		setTold({ refusal, on, settled: told.refusal === refusal });
+	const notice = told.settled ? undefined : refusal;
+	const [wanted, setWanted] = useState(on);
+	const turn = (next: boolean) => {
+		setWanted(next);
+		void run(() => turnTo(next), onTaken);
+	};
+	return { busy, notice, wanted, turn };
+}
+
+/** The switch of the person's personal workspace (#2651), where they and
+ * this computer's agents post: its own, off until they turn it on, and
+ * apart from team chat's. Off, what is in it is kept for when it is on
+ * again, so turning it off asks nothing. */
+function PersonalSpaceSwitch({ on, unavailable }: { on: boolean; unavailable: boolean }) {
+	const { busy, notice, wanted, turn } = useSwitchRequest(on, (next) => personalSpace.turn(next));
+	const title = t("team.personal.title");
+	return (
+		<div className="flex flex-col gap-3 pt-2">
+			<FlatRow
+				title={title}
+				badge={<Badge size="sm" variant="secondary">{t("team.space.beta")}</Badge>}
+				desc={t("team.personal.description")}
+			>
+				<Switch checked={on} disabled={busy} aria-label={title} onCheckedChange={turn} />
+			</FlatRow>
+			{notice ? (
+				<TeamInlineNotice notice={notice} />
+			) : (
+				on && unavailable && <TeamInlineNotice notice={{ reason: "hosting.storage" }} />
+			)}
+			{/* Refused, and the switch shows off already: pressing it would turn
+			    it on. */}
+			{!on && !wanted && notice && (
+				<Button
+					type="button"
+					size="xs"
+					variant="outline"
+					className="self-start"
+					disabled={busy}
+					onClick={() => turn(false)}
+				>
+					{t("common.retry")}
+				</Button>
+			)}
+		</div>
+	);
+}
+
 /** Team chat's switch for this computer. Turning it off asks only where
  * this computer hosts a workspace: its members lose their way in. The row
  * stays as it is and asks in its description's place. */
@@ -274,16 +336,10 @@ function TeamChatSwitch({
 	/** This computer hosts some, and which ones wasn't read. */
 	unlisted: boolean;
 }) {
-	const { busy, notice: refusal, run } = useFlowRequest();
-	// A refusal tells of the switch as it stood when it came: turned since, by
-	// another window, it is settled.
-	const [told, setTold] = useState({ refusal, on, settled: false });
-	if (told.refusal !== refusal || told.on !== on)
-		setTold({ refusal, on, settled: told.refusal === refusal });
-	const notice = told.settled ? undefined : refusal;
 	const [pressed, setPressed] = useState(false);
-	/** What was asked for last. */
-	const [wanted, setWanted] = useState(on);
+	const { busy, notice, wanted, turn } = useSwitchRequest(on, (next) => teamSpace.turn(next), () =>
+		setPressed(false),
+	);
 	const toggle = useRef<HTMLButtonElement>(null);
 	const confirm = useRef<HTMLButtonElement>(null);
 	const again = useRef<HTMLButtonElement>(null);
@@ -307,10 +363,6 @@ function TeamChatSwitch({
 		const next = asking ? confirm.current : (again.current ?? toggle.current);
 		if (asking || document.activeElement?.contains(next)) next?.focus();
 	}, [asking, busy]);
-	const turn = (next: boolean) => {
-		setWanted(next);
-		void run(() => teamSpace.turn(next), () => setPressed(false));
-	};
 	const title = t("team.space.title");
 	const question =
 		reached.length > 0
@@ -387,6 +439,7 @@ function TeamChatSwitch({
 export function TeamWorkspacesSettings({ onClose }: { onClose(): void }) {
 	const flows = useOptionalTeamFlows();
 	const space = useTeamSpace();
+	const personal = usePersonalSpace();
 	return (
 		<>
 			<PageTitle
@@ -401,6 +454,7 @@ export function TeamWorkspacesSettings({ onClose }: { onClose(): void }) {
 					unlisted={space.hosted > 0 && flows?.snapshot.hostedRead === false}
 				/>
 			)}
+			{personal?.offered && <PersonalSpaceSwitch on={personal.on} unavailable={personal.unavailable === true} />}
 			{flows && <Workspaces paused={space?.offered === true && !space.link} onClose={onClose} />}
 		</>
 	);

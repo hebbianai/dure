@@ -54,11 +54,12 @@ pub async fn hub_personal(
     if !body.is_object() {
         return Err(TeamError::not_allowed());
     }
+    let turning_off = operation == PersonalOperation::Switch && body["on"] == false;
     let hub = BackendHub::local(&app).map_err(|_| TeamError::unreachable())?;
     let answer = hub
         .team(operation.name(), body)
         .await
-        .map_err(|error| failed(error.wire_code()))?;
+        .map_err(|error| failed(error.wire_code(), turning_off))?;
     if operation == PersonalOperation::Switch {
         if let Err(error) = app.emit(EVENT, &answer["personal"]) {
             eprintln!("[hub] Could not tell the windows about the personal workspace: {error}");
@@ -70,11 +71,13 @@ pub async fn hub_personal(
 /// Why the backend did not answer, as a window says it. Off and storage are
 /// the person's to see; a backend from before an operation needs an update;
 /// anything else, such as a backend that is just starting to host, is tried
-/// again.
-fn failed(code: &str) -> TeamError {
+/// again. Turned off and not saved, it is off all the same until the backend
+/// reads what was kept before.
+fn failed(code: &str, turning_off: bool) -> TeamError {
     match code {
         "team_personal_off" => TeamError::hosting("personal_off"),
         "team_storage_failed" | "team_personal_unavailable" => TeamError::hosting("storage"),
+        "team_switch_not_kept" if turning_off => TeamError::hosting("personal_switch_off"),
         "team_switch_not_kept" => TeamError::hosting("switch"),
         "team_operation_unknown"
         | "team_request_invalid"
@@ -117,7 +120,7 @@ mod tests {
     /// backend by their own reasons, anything else as unreachable.
     #[test]
     fn a_failure_is_told_by_its_reason() {
-        let because = |code: &str| failed(code).because;
+        let because = |code: &str| failed(code, false).because;
         assert_eq!(because("team_personal_off"), Some("personal_off"));
         assert_eq!(because("team_personal_unavailable"), Some("storage"));
         assert_eq!(because("team_operation_unknown"), Some("update"));
@@ -125,6 +128,11 @@ mod tests {
             because("backend_transport_capability_missing"),
             Some("update")
         );
-        assert_eq!(failed("team_not_hosted"), TeamError::unreachable());
+        assert_eq!(
+            failed("team_switch_not_kept", true).because,
+            Some("personal_switch_off")
+        );
+        assert_eq!(because("team_switch_not_kept"), Some("switch"));
+        assert_eq!(failed("team_not_hosted", false), TeamError::unreachable());
     }
 }

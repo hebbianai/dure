@@ -35,7 +35,8 @@ import { useBackendsPageShown } from "@/components/settings/useBackendsPageState
 import { useBasicFoldedSettingsPages } from "@/components/workspace/useInterfaceMode";
 import { ProvidersPage } from "@/components/settings/ProvidersPage";
 import { useOptionalTeamFlows } from "@/components/team/flows/TeamFlowsContext";
-import { useTeamSpace } from "@/components/team/TeamSpaceRoot";
+import { usePersonalSpace, useTeamSpace } from "@/components/team/TeamSpaceRoot";
+import { personalSpace } from "@/lib/team/personalSpace";
 import { teamSpace } from "@/lib/team/teamSpace";
 import { TeamWorkspacesSettings } from "@/components/team/flows/TeamWorkspacesSettings";
 // ================= 새 설정 창 (Figma 420-18557) =================
@@ -58,12 +59,17 @@ export function SettingsDialog({
 }) {
   const macPlatform = isMacPlatform();
   // Workspaces is the team's page: there where its source is mounted, or
-  // where team chat is offered on this computer and can be turned on.
+  // where team chat is offered on this computer and can be turned on, or
+  // where this computer's backend has the personal workspace's switch.
   // Backends is there only while an SSH backend is configured.
   const teamFlows = useOptionalTeamFlows();
   const offered = useTeamSpace()?.offered === true;
-  useEffect(() => teamSpace.look(), []);
-  const teamMounted = Boolean(teamFlows) || offered;
+  const personal = usePersonalSpace()?.offered === true;
+  useEffect(() => {
+    teamSpace.look();
+    personalSpace.look();
+  }, []);
+  const teamMounted = Boolean(teamFlows) || offered || personal;
   const sshBackends = useBackendsPageShown();
   const absent = useMemo(
     () => absentSettingsPages({ teamMounted, sshBackends }),
