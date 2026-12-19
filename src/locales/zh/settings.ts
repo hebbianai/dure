@@ -753,6 +753,8 @@ export const settings: Record<string, string> = {
 	"settings.accounts.separationUnsupported": "此提供商不支持账户隔离，将直接使用此设备的系统登录。",
 	"settings.accounts.separationNeedsPosix": "{label} 账号目前仅支持 macOS 和 Linux，因此直接使用此设备的系统登录。",
 	"settings.accounts.rename": "重命名",
+	"settings.accounts.nameTaken": "另一个 {provider} 账号已叫「{name}」。",
+	"settings.accounts.renameFailed": "账号仍使用原来的名称：Dure 后端未能保存新名称。请重试。",
 	"settings.appearance.scheme.import.duplicateId": "此 id 已被使用：{id}。请修改 JSON 中的 id 后重试。",
 	"settings.notifications.status.alreadyHandled": "此通知事件已处理。",
 	"settings.providers.capability.resume": "继续上次",

@@ -25,6 +25,7 @@ import {
 	dureBackendCapabilityMissing,
 } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
+import { asRecord } from "@/lib/payloadGuards";
 import {
 	type RegisteredLoginReading,
 	registeredLoginReadings,
@@ -48,7 +49,30 @@ export interface RecoverySettingsSnapshot {
 	/** What the backend observed of each login on its host, by credential
 	 * generation; null unless asked for and served. */
 	logins: ReadonlyMap<string, RegisteredLoginReading> | null;
+	/** What people call each login, by credential generation (#2659); null
+	 * from a backend that keeps no names. The backend owns them: the app, the
+	 * CLI and the phone show these. */
+	names?: ReadonlyMap<string, string> | null;
 	routeAuthority: DureBackendRouteAuthorityV1;
+}
+
+/** The names a backend keeps, by credential generation: null when it keeps
+ * none, undefined when the list is malformed. */
+function loginNames(
+	value: unknown,
+): ReadonlyMap<string, string> | null | undefined {
+	if (value === undefined) return null;
+	if (!Array.isArray(value)) return;
+	const names = new Map<string, string>();
+	for (const entry of value) {
+		const named = asRecord(entry);
+		const generation = named?.credentialGeneration;
+		const name = named?.name;
+		if (typeof generation !== "string" || typeof name !== "string" || !name)
+			return;
+		names.set(generation, name);
+	}
+	return names;
 }
 
 /** A list of one provider's profiles, or undefined when any entry is not. */
@@ -121,11 +145,13 @@ export function createAccountRecoveryClient(
 				response.result.agentRan === undefined
 					? null
 					: providerProfiles(response.result.agentRan, providerId);
+			const names = loginNames(response.result.names);
 			if (
 				policy === undefined ||
 				(policy && policy.providerId !== providerId) ||
 				!profiles ||
-				agentRan === undefined
+				agentRan === undefined ||
+				names === undefined
 			)
 				invalid();
 			return {
@@ -134,6 +160,7 @@ export function createAccountRecoveryClient(
 				profiles,
 				agentRan,
 				logins: registeredLoginReadings(response.result),
+				names,
 				routeAuthority: response.routeAuthority,
 			};
 		},

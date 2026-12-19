@@ -9,12 +9,17 @@ const {
 	addPanel,
 	checkWhenBehindMock,
 	openCommandTerminalOn,
+	renameAccountMock,
 	useRecentUsageMock,
 	useRegisteredAccountSyncMock,
 } = vi.hoisted(() => {
 	const addPanel = vi.fn();
 	return {
 		addPanel,
+		renameAccountMock: vi.fn(
+			async (_id: string, _name: string): Promise<"renamed" | "taken" | "failed"> =>
+				"renamed",
+		),
 		checkWhenBehindMock: vi.fn(async (_providers: readonly string[]) => {}),
 		useRegisteredAccountSyncMock: vi.fn(
 			():
@@ -59,6 +64,9 @@ vi.mock("@/components/usage/useRecentUsage", () => ({
 }));
 vi.mock("@/lib/agents/registeredAccountSync", () => ({
 	useRegisteredAccountSync: useRegisteredAccountSyncMock,
+}));
+vi.mock("@/lib/agents/accountRename", () => ({
+	renameAccount: renameAccountMock,
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ confirm: vi.fn(async () => false) }));
 vi.mock("@tauri-apps/plugin-opener", () => ({
@@ -660,6 +668,34 @@ describe("AccountsPage account rows", () => {
 		expect(await screen.findByText(dir)).toBeTruthy();
 		fireEvent.click(screen.getByRole("menuitem", { name: t("settings.storage.revealInFolder") }));
 		expect(revealItemInDir).toHaveBeenCalledWith(dir);
+	});
+
+	it("renames through the account owner and says why a name was refused (#2659)", async () => {
+		useStore.setState({
+			accounts: [
+				{ id: "acc-work", provider: "claude", name: "Work", dir: "/tmp/claude-work" },
+				{ id: "acc-home", provider: "claude", name: "Home", dir: "/tmp/claude-home" },
+			],
+		});
+		renameAccountMock.mockResolvedValueOnce("taken");
+		render(<AccountsPage onClose={() => {}} />);
+		const [workMenu] = screen.getAllByTitle(t("settings.accounts.actionsMenu"));
+		fireEvent.pointerDown(workMenu, { button: 0, ctrlKey: false });
+		fireEvent.click(
+			await screen.findByRole("menuitem", { name: t("settings.accounts.rename") }),
+		);
+		const input = await screen.findByDisplayValue("Work");
+		fireEvent.change(input, { target: { value: "home" } });
+		fireEvent.keyDown(input, { key: "Enter" });
+		expect(renameAccountMock).toHaveBeenCalledWith("acc-work", "home");
+		expect(
+			await screen.findByText(
+				t("settings.accounts.nameTaken", {
+					provider: PROVIDERS.claude.label,
+					name: "home",
+				}),
+			),
+		).toBeTruthy();
 	});
 
 	it("lists a login registered from the CLI without offering to remove it", async () => {

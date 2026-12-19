@@ -41,6 +41,7 @@ import { useOnShown } from "@/components/usage/useOnShown";
 import { useRecentUsage } from "@/components/usage/useRecentUsage";
 import { accountsWithoutAgentRuns } from "@/lib/agents/accountAgentRuns";
 import { preflightAccountProfileCreation } from "@/lib/agents/accountProfilePreflight";
+import { renameAccount } from "@/lib/agents/accountRename";
 import { useAvailableProviders } from "@/lib/agents/agentInstalls";
 import type { CredentialProfileRecovery } from "@/lib/agents/credentialSwitchRecovery";
 import { useLoginIdentity } from "@/lib/agents/loginIdentity";
@@ -428,7 +429,6 @@ export function AccountsPage({
 		accounts,
 		activeAccounts,
 		addAccount,
-		renameAccount,
 		removeAccount,
 		setActiveAccount,
 	} = useAccountsPageState();
@@ -524,10 +524,29 @@ export function AccountsPage({
 		onSignIn: () => signIn(provider, name, account),
 	});
 
+	// The name is kept on this computer's backend, for the CLI and the phone
+	// too (#2659); a refusal keeps the old name and says why.
 	const commitRename = () => {
+		const account = accounts.find((entry) => entry.id === renaming);
 		const name = renameDraft.trim();
-		if (renaming && name) renameAccount(renaming, name);
 		setRenaming(null);
+		if (!account || !name) return;
+		void renameAccount(account.id, name).then((outcome) =>
+			setError(
+				outcome === "renamed"
+					? null
+					: {
+							provider: account.provider,
+							message:
+								outcome === "taken"
+									? t("settings.accounts.nameTaken", {
+											provider: PROVIDERS[account.provider].label,
+											name,
+										})
+									: t("settings.accounts.renameFailed"),
+						},
+			),
+		);
 	};
 
 	const add = async (provider: Provider) => {

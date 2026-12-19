@@ -98,5 +98,6 @@ export function registryLoginChoices(
 		policy: snapshot.policy,
 		accounts,
 		readings: snapshot.logins,
+		names: snapshot.names,
 	});
 }
