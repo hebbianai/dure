@@ -16,7 +16,6 @@ import { TeamChannelsMain } from "@/components/team/TeamChannelsMain";
 import { TeamChannelsPane } from "@/components/team/TeamChannelsPane";
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
 import { useChannelsView } from "@/lib/team/channelsViewStore";
-import { localAgents } from "@/lib/team/personalAgents";
 import {
 	type ConversationKey,
 	conversationKey,
@@ -27,6 +26,7 @@ import {
 	type TeamMessage,
 } from "@/lib/team/teamModel";
 import { TeamClientSource } from "@/components/team/TeamClientSource";
+import { currentLocalAgents } from "@/components/team/usePersonalAgents";
 import { createFakeTeamHost } from "@/lib/team/client/fakeTeamClient";
 import { useStore } from "@/store";
 import {
@@ -299,7 +299,7 @@ export function fixtureActions(
 		// As the personal workspace's host brings this computer's agents in
 		// (#2651): each by the app's name for it, in the channel at once.
 		addAgents: async (conversation, agents) => {
-			const known = localAgents(useStore.getState());
+			const known = currentLocalAgents();
 			update((snapshot) => {
 				const directory = new Map(snapshot.directory);
 				const principals = agents.map((id) => {
