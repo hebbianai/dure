@@ -16,6 +16,7 @@ import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { NATIVE_AGENT_PENDING_IDLE_GRACE_MS } from "@/lib/agents/chat/nativeAgentChat";
 import { setNativeAgentView } from "@/lib/agents/chatHandoverRuntime";
+import type { AgentLaunchSelectionSurface } from "@/lib/agents/agentLaunchSelectionSurface";
 import type { AgentInputWhileWorking } from "@/lib/agents/providerInputWhileWorking";
 import { t } from "@/lib/i18n";
 import { dureBackendAnswers } from "@/lib/ipc/dureBackendAnswers";
@@ -30,6 +31,7 @@ import {
 } from "@/lib/platform/previousBackend";
 import { onOpenSettings } from "@/lib/settings/settingsBus";
 import { previousBackendFixture } from "@/test/previousBackendFixture";
+import { openSelect } from "@/test/select";
 import { useStore } from "@/store";
 import {
 	managedAgentFixture,
@@ -120,11 +122,17 @@ function Terminal() {
 	}, []);
 	return <input aria-label="Native prompt" defaultValue="unsent draft" />;
 }
-const view = (current = agent, disabled = false, paneId?: string) => (
+const view = (
+	current = agent,
+	disabled = false,
+	paneId?: string,
+	launchSelection?: AgentLaunchSelectionSurface,
+) => (
 	<NativeAgentResponseView
 		agent={current}
 		disabled={disabled}
 		paneId={paneId}
+		launchSelection={launchSelection}
 		setView={async (next) => setNativeAgentView(current.id, next)}
 	>
 		<Terminal />
@@ -1919,6 +1927,73 @@ describe("Pro conversation view", () => {
 		);
 		expect(alert.textContent).toContain("hmux_capability_missing");
 		expect(composer().value).toBe("Hello");
+	});
+
+	it("offers the pane's model and effort in the composer, run where the pane owns them", async () => {
+		const run = vi.fn(async () => {});
+		const launchSelection: AgentLaunchSelectionSurface = {
+			presentation: {
+				loaded: true,
+				hydrationError: false,
+				model: "gpt-fixture",
+				effort: "medium",
+				permissionMode: "default",
+				switching: false,
+				error: null,
+				observedModel: null,
+				catalog: { offered: true, status: "idle" },
+				modelOptions: [{ value: "gpt-fixture", label: "GPT Fixture" }],
+				effortOptions: [
+					{ value: "medium", label: "Medium" },
+					{ value: "high", label: "High" },
+				],
+				permissionOptions: [{ value: "default", label: "Default" }],
+			},
+			run,
+		};
+		const pill = (key: string) =>
+			screen.queryByRole("combobox", { name: t(key) });
+		const mounted = render(view(agent, false, "agent:agent-one", launchSelection));
+		// Over the terminal the toolbar has them; this view adds none.
+		expect(pill("agents.chat.effortLabel")).toBeNull();
+		showConversation();
+		await screen.findByText("First answer");
+		const effort = pill("agents.chat.effortLabel") as HTMLElement;
+		expect(effort.closest("form")).toBe(composer().closest("form"));
+		expect(effort.textContent).toContain("Medium");
+		expect(pill("agents.chat.modelLabel")?.textContent).toContain("GPT Fixture");
+		openSelect(effort);
+		fireEvent.click(screen.getByRole("option", { name: "High" }));
+		expect(run).toHaveBeenCalledWith({
+			kind: "select",
+			field: "effort",
+			value: "high",
+		});
+		// The Agent's own pending account switch locks them, as in the toolbar.
+		act(() =>
+			useStore.setState({
+				agents: [
+					{
+						...agent,
+						nativeView: "conversation",
+						pendingCredentialSwitch: {
+							requestId: "switch-1",
+						} as Agent["pendingCredentialSwitch"],
+					},
+				],
+			}),
+		);
+		mounted.rerender(
+			view(
+				useStore.getState().agents[0] as Agent,
+				false,
+				"agent:agent-one",
+				launchSelection,
+			),
+		);
+		expect(
+			(pill("agents.chat.effortLabel") as HTMLButtonElement).disabled,
+		).toBe(true);
 	});
 
 	it("shows the Conversation only for a live local terminal of this generation, in Basic too", async () => {

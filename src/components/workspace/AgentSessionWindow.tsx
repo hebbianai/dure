@@ -1,5 +1,6 @@
 import { AgentNameEdit } from "@/components/agents/AgentNameEdit";
 import { NativeAgentResponseView } from "@/components/agents/NativeAgentResponseView";
+import { AgentToolbarSurfaceProvider } from "@/components/agents/useAgentToolbarControls";
 import { useAgentTitle } from "@/components/agents/useAgentTitle";
 import { useAgentChatSession } from "@/components/agents/chat/useAgentChatSession";
 import { StructuredAgentView } from "@/components/panels/StructuredAgentView";
@@ -478,12 +479,22 @@ function AgentSessionWindowTerminal({
       [source, onFollow],
     ),
   );
+  // One surface for the toolbar and the composer under the Conversation,
+  // which takes the toolbar's launch pills.
   return (
-    <>
+    <AgentToolbarSurfaceProvider value={runtime.surface}>
       <NativeAgentToolbar agent={agent} binding={binding} runtime={runtime} />
       <div className="relative min-h-0 flex-1">
         <SessionRegion>
-          <NativeAgentResponseView agent={agent} setView={runtime.view.setView}>
+          {/* Disabled as the toolbar's View is, so both agree on what is
+              presented, as in the pane: the launch pills sit in exactly one
+              of them. */}
+          <NativeAgentResponseView
+            agent={agent}
+            disabled={runtime.transitioning || runtime.conversationViewDisabled}
+            launchSelection={runtime.launchSelection}
+            setView={runtime.view.setView}
+          >
             <TerminalView
               sessionId={binding.sessionId}
               providerHint={agent.provider}
@@ -506,7 +517,7 @@ function AgentSessionWindowTerminal({
           <ContinuedConversationNote agent={agent} />
         </SessionRegion>
       </div>
-    </>
+    </AgentToolbarSurfaceProvider>
   );
 }
 

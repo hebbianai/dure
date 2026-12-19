@@ -639,6 +639,7 @@ export function NativeAgentPanel({
               disabled={responseViewDisabled}
               shown={paneVisible}
               paneId={paneId}
+              launchSelection={launchControls}
               setView={viewPort.setView}
             >
               <TerminalView

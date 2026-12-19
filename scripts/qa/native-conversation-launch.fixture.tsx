@@ -1,0 +1,278 @@
+import { createRoot } from "react-dom/client";
+import { NativeAgentResponseView } from "@/components/agents/NativeAgentResponseView";
+import {
+	NativeAgentToolbar,
+	type NativeAgentToolbarRuntime,
+} from "@/components/panels/NativeAgentToolbar";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import {
+	type AgentLaunchSelectionSurface,
+	agentLaunchSelectionPresentation,
+} from "@/lib/agents/agentLaunchSelectionSurface";
+import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
+import { agentRuntimeSettingActions } from "@/lib/agents/agentRuntimeSettingActions";
+import { setNativeAgentView } from "@/lib/agents/chatHandoverRuntime";
+import type { ObservedProviderModelV1 } from "@/lib/agents/providerModels";
+import { setLang } from "@/lib/i18n";
+import type { DureAgentRuntimeLaunchSelectionV1 } from "@/lib/ipc/dureAgentRuntime";
+import { useStore } from "@/store";
+import {
+	managedAgentFixture,
+	managedBindingFixture,
+	stopFenceFixture,
+} from "@/test/agentFixtures";
+import type { Agent } from "@/types";
+import "@/index.css";
+
+// A terminal Claude Code agent's pane: its real toolbar over its real
+// Conversation view, with the pane's launch pills. Scenes: the terminal
+// shown (`terminal`), the Conversation with no, a few or many turns, a
+// narrow pane, and a change that waits for the turn to end (`pending`).
+const scene = new URLSearchParams(location.search).get("scene") ?? "few";
+const sessionId = "fixture-session";
+const workspaceId = "fixture-workspace";
+const terminalEpoch = "fixture-epoch";
+const conversationId = "fixture-conversation";
+const working = scene === "pending";
+
+const models: readonly ObservedProviderModelV1[] = [
+	{ value: "opus", displayName: "Opus 5.5", isDefault: true },
+	{ value: "sonnet", displayName: "Sonnet 5.5" },
+	{ value: "haiku", displayName: "Haiku 5.5" },
+].map((model) => ({
+	...model,
+	supportsEffort: model.value !== "haiku",
+	supportedEffortLevels:
+		model.value === "haiku" ? [] : ["low", "medium", "high", "xhigh", "max"],
+}));
+const selection: DureAgentRuntimeLaunchSelectionV1 = {
+	model: "opus",
+	effort: "high",
+	permissionMode: "default",
+};
+const waiting: DureAgentRuntimeLaunchSelectionV1 = { ...selection, effort: "max" };
+
+const binding = managedBindingFixture({
+	sessionId,
+	workspaceId,
+	conversationIdentity: {
+		...stopFenceFixture({ terminalEpoch }),
+		schemaVersion: 1,
+		sessionId,
+		workspaceId,
+		revision: "1",
+		observedThroughOutputSeq: "1",
+		source: "provider_event",
+		providerId: "claude",
+		conversationId,
+	},
+});
+const agent: Agent = managedAgentFixture({
+	id: "fixture-agent",
+	name: "release-walkthrough",
+	provider: "claude",
+	sessionId,
+	runtimeBinding: binding,
+	nativeView: scene === "terminal" ? "terminal" : "conversation",
+	...(working
+		? {
+				pendingCredentialSwitch: {
+					schemaVersion: 1,
+					requestId: "fixture-pending",
+					targetCredentialId: null,
+					targetCredentialDirectory: null,
+					sourceSessionId: sessionId,
+					sourceWorkspaceId: workspaceId,
+					sourceConversationId: conversationId,
+					sourceCredentialId: null,
+					sourceCreateIdempotencyKey: null,
+					sourceCredentialGeneration: null,
+					targetLaunchSelection: waiting,
+					sourceTerminalEpoch: terminalEpoch,
+					baselineRuntimeRevision: "1",
+					baselineTurnCompletedCount: "2",
+					panelId: "agent:fixture-agent",
+					requestedAtMs: Date.now(),
+				},
+			}
+		: {}),
+});
+
+const turns = { empty: 0, few: 2, narrow: 2, pending: 2, terminal: 2, many: 9 }[
+	scene
+] ?? 2;
+const entries = Array.from({ length: turns }, (_, index) => [
+	{
+		role: "user" as const,
+		text:
+			index === 0
+				? "Walk the release checklist for 0.2.151 and tell me what is left."
+				: `Step ${index + 1}: check the next item on the list and fix what fails.`,
+	},
+	{
+		role: "agent" as const,
+		text:
+			index === 0
+				? "The changelog and version bumps are done. Two items are left: the macOS notarization check and the Linux package smoke."
+				: `Item ${index + 1} passes now. I re-ran its check and recorded the result in the release notes.`,
+	},
+]).flat();
+
+// The transcript and background-work reads this view makes, answered here;
+// the canned backend answers everything else.
+const tauri = (
+	window as unknown as {
+		__TAURI_INTERNALS__: { invoke(cmd: string, args?: unknown): Promise<unknown> };
+	}
+).__TAURI_INTERNALS__;
+const cannedInvoke = tauri.invoke.bind(tauri);
+tauri.invoke = (cmd, args) => {
+	switch (cmd) {
+		case "read_provider_conversation_transcript":
+			return Promise.resolve({
+				schemaVersion: 1,
+				provider: "claude",
+				conversationId,
+				historyComplete: true,
+				finalResponse: entries[entries.length - 1]?.text ?? null,
+				entries,
+			});
+		case "transcript_follow_page":
+		case "follow_provider_conversation_transcript":
+			return Promise.reject(new Error("not followed in this fixture"));
+		case "read_agent_background_work":
+			return Promise.resolve({
+				items: [],
+				counts: { subagents: 0, workflows: 0, shells: 0, monitors: 0 },
+				truncated: false,
+			});
+		default:
+			return cannedInvoke(cmd, args);
+	}
+};
+
+setLang("en");
+useStore.setState({
+	language: "en",
+	uiPrefs: {
+		...useStore.getState().uiPrefs,
+		interfaceMode: "pro",
+		hiddenToolbarControls: [],
+	},
+	agents: [agent],
+	projects: [
+		{
+			id: agent.projectId,
+			name: "release-tools",
+			path: "/fixture/release-tools",
+			kind: "local",
+			isRepo: true,
+		},
+	],
+	sessionAgentRuntimeState: {
+		[sessionId]: {
+			terminalEpoch,
+			revision: "1",
+			observedThroughOutputSeq: "1",
+			source: "provider_event",
+			lifecycle: "running",
+			activity: working ? "working" : "waiting",
+			attention: "none",
+			turnCompletedCount: "2",
+		},
+	},
+});
+useAgentAttention.setState({
+	displayStates: { [agent.id]: working ? "working" : "waiting" },
+});
+setNativeAgentView(agent.id, agent.nativeView ?? "terminal");
+
+const settle = async () => ({ outcome: "applied" as const });
+const launch: AgentRuntimeLaunchSelectionView = {
+	ownerKey: "fixture-owner",
+	paneId: "agent:fixture-agent",
+	selectionRevision: 1,
+	conversationId,
+	loaded: true,
+	hydrationError: false,
+	...selection,
+	switching: false,
+	error: null,
+	...(working
+		? {
+				pending: { requestId: "fixture-pending", selection: waiting },
+				cancelPending: () => true,
+				applyPendingNow: async () => {},
+			}
+		: {}),
+	switchSelection: settle,
+	retryHydration: () => {},
+	dismissError: () => {},
+};
+const settings = agentRuntimeSettingActions({
+	provider: "claude",
+	launch,
+	models,
+	observedModel: null,
+	busy: false,
+});
+const launchSelection: AgentLaunchSelectionSurface = {
+	presentation: agentLaunchSelectionPresentation({
+		launch,
+		settings,
+		observedModel: null,
+		catalog: { offered: true, status: "idle" },
+	}),
+	run: async () => {},
+};
+const runtime: NativeAgentToolbarRuntime = {
+	surface: "pane",
+	transitioning: false,
+	setTransitioning: () => {},
+	conversationViewDisabled: false,
+	presentFork: async () => {},
+	account: {
+		switch: async () => {},
+		applyPending: async () => {},
+		cancelPending: async () => {},
+	},
+	view: {
+		setView: async (view) => setNativeAgentView(agent.id, view),
+		requestChat: async () => {},
+		applyChatNow: async () => {},
+		cancelChat: async () => {},
+	},
+	projectMove: { prepare: async () => undefined as never },
+	launchSelection,
+};
+
+function Pane() {
+	const shown =
+		useStore((state) => state.agents.find((entry) => entry.id === agent.id)) ??
+		agent;
+	return (
+		<div
+			className="flex flex-col overflow-hidden border-r bg-background text-foreground"
+			style={{ height: "100%", width: scene === "narrow" ? 440 : "100%" }}
+		>
+			<NativeAgentToolbar agent={shown} binding={binding} runtime={runtime} />
+			<div className="relative min-h-0 flex-1">
+				<NativeAgentResponseView
+					agent={shown}
+					paneId="agent:fixture-agent"
+					launchSelection={launchSelection}
+					setView={runtime.view.setView}
+				>
+					<pre
+						className="h-full bg-surface-terminal p-3 font-mono text-xs text-muted-foreground"
+						data-fixture-terminal
+					>
+						{"╭─ Claude Code ─────────────────────────╮\n│ ✻ Welcome back                         │\n╰───────────────────────────────────────╯\n\n> "}
+					</pre>
+				</NativeAgentResponseView>
+			</div>
+		</div>
+	);
+}
+
+createRoot(document.getElementById("root") as HTMLElement).render(<Pane />);

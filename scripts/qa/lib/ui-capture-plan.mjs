@@ -36,6 +36,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 440, height: 900 },
     about: "The iPhone panel beside a sample phone screen",
   },
+  "native-conversation-launch": {
+    page: "scripts/qa/native-conversation-launch.fixture.html",
+    viewport: { width: 900, height: 640 },
+    scenes: ["terminal", "empty", "few", "many", "narrow", "pending"],
+    about: "A terminal agent's pane seen as Chat: its toolbar, Conversation and composer with the launch pills",
+  },
   "pane-toolbar-responsive": {
     page: "scripts/qa/pane-toolbar-responsive.fixture.html",
     viewport: { width: 1440, height: 900 },

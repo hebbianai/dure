@@ -6,6 +6,7 @@ import { NativeAgentChatComposer } from "@/components/agents/NativeAgentChatComp
 import type { NativeAgentChatState } from "@/components/agents/useNativeAgentChatState";
 import { useNativeAgentTranscriptPage } from "@/components/agents/useNativeAgentTranscriptPage";
 import { PanelStatus } from "@/components/common/PanelStatus";
+import type { AgentLaunchSelectionSurface } from "@/lib/agents/agentLaunchSelectionSurface";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { backgroundWorkSession } from "@/lib/agents/chat/backgroundWork";
 import type { LiveNativeConversationRecordV1 } from "@/lib/agents/nativeConversationView";
@@ -26,6 +27,7 @@ export function NativeAgentChatView({
 	chat,
 	shown,
 	paneId,
+	launchSelection,
 	onContinueInTerminal,
 }: {
 	agent: Agent;
@@ -36,6 +38,8 @@ export function NativeAgentChatView({
 	shown?: boolean;
 	/** The pane that presents the agent in this window, if any. */
 	paneId?: string;
+	/** The launch pills the composer shows in the toolbar's place. */
+	launchSelection?: AgentLaunchSelectionSurface;
 	onContinueInTerminal(): void;
 }) {
 	// The desktop reads background work for its own managed sessions; for a
@@ -95,6 +99,7 @@ export function NativeAgentChatView({
 				state={state}
 				chat={chat}
 				paneId={paneId}
+				launchSelection={launchSelection}
 				notices={
 					page &&
 					readFailure && (

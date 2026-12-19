@@ -15,7 +15,11 @@ import {
 } from "@/lib/workspace/pane/agentToolbarControls";
 import { t } from "@/lib/i18n";
 import { useStore } from "@/store";
-import { managedAgentFixture } from "@/test/agentFixtures";
+import {
+	managedAgentFixture,
+	managedBindingFixture,
+	stopFenceFixture,
+} from "@/test/agentFixtures";
 
 vi.mock("@/components/scm/useGitAvailability", () => ({
 	useGitAvailability: () => ({ state: { status: "available" } }),
@@ -105,9 +109,13 @@ function completeRuntime(surface: AgentToolbarSurface): NativeAgentToolbarRuntim
 	};
 }
 
-function renderedControls(runtime: NativeAgentToolbarRuntime) {
+function renderedControls(
+	runtime: NativeAgentToolbarRuntime,
+	shown = agent,
+	shownBinding = binding,
+) {
 	const { container } = render(
-		<NativeAgentToolbar agent={agent} binding={binding} runtime={runtime} />,
+		<NativeAgentToolbar agent={shown} binding={shownBinding} runtime={runtime} />,
 	);
 	const ids = [...container.querySelectorAll("[data-agent-toolbar-control]")]
 		.map((node) => node.getAttribute("data-agent-toolbar-control"))
@@ -218,6 +226,67 @@ describe("NativeAgentToolbar surfaces", () => {
 			'[role="menuitemradio"], [role="menuitem"]',
 		);
 		expect(item?.getAttribute("aria-disabled")).toBe("true");
+	});
+});
+
+describe("NativeAgentToolbar beside the Conversation (#2718)", () => {
+	const conversationBinding = managedBindingFixture({
+		sessionId: "session-1",
+		workspaceId: "workspace-1",
+		conversationIdentity: {
+			...stopFenceFixture({ terminalEpoch: "epoch-1" }),
+			schemaVersion: 1,
+			sessionId: "session-1",
+			workspaceId: "workspace-1",
+			revision: "1",
+			observedThroughOutputSeq: "1",
+			source: "provider_event",
+			providerId: "codex",
+			conversationId: "conversation-1",
+		},
+	});
+	const launchControls = (nativeView: "terminal" | "conversation") => {
+		const shown = managedAgentFixture({
+			provider: "codex",
+			runtimeBinding: conversationBinding,
+			nativeView,
+		});
+		return renderedControls(completeRuntime("pane"), shown, conversationBinding)
+			.filter((id) => id?.startsWith("launch-"));
+	};
+
+	beforeEach(() => {
+		useStore.setState({
+			sessionAgentRuntimeState: {
+				[agent.sessionId]: {
+					terminalEpoch: "epoch-1",
+					revision: "1",
+					observedThroughOutputSeq: "1",
+					source: "provider_event",
+					lifecycle: "running",
+					activity: "waiting",
+					attention: "none",
+				},
+			},
+		});
+	});
+
+	it("leaves the launch pills to the composer while the Conversation is shown", () => {
+		expect(launchControls("terminal")).toEqual([
+			"launch-effort",
+			"launch-model",
+			"launch-permissions",
+		]);
+		expect(launchControls("conversation")).toEqual([]);
+	});
+
+	it("keeps them while the Conversation cannot be shown, which shows the terminal", () => {
+		useStore.setState({ sessionAgentRuntimeState: {} });
+		expect(launchControls("conversation")).toEqual([
+			"launch-effort",
+			"launch-model",
+			"launch-permissions",
+		]);
 	});
 });
 
