@@ -12,7 +12,7 @@ use dure_team::host::{Command, Settlement};
 use dure_team::id::{AgentRef, DeliveryId, HomeId, PrincipalId, ResourceId};
 use futures_util::future::BoxFuture;
 
-use super::child_result_delivery_tests::{manage_coordinator, parent_message};
+use super::child_result_delivery_tests::{chat_coordinator, manage_coordinator, parent_message};
 use super::team_personal_tests::{add, client, command, notes, switch};
 use super::*;
 use crate::phone_hub::personal_route::{
@@ -525,14 +525,42 @@ async fn a_removed_agent_lets_go_of_what_claimed_its_turn() {
     assert_eq!(mentioned.busy().await, Vec::<String>::new());
 }
 
-/// The backend's own reader takes an agent it keeps no record of as
-/// removed, whatever its runtime's last records say.
+/// The backend's own reader tells a removed agent, whose record stays until
+/// its removal is finished, from a stopped one, which may run again. One it
+/// keeps no record of is removed too.
 #[tokio::test]
-async fn an_agent_without_a_record_reads_as_removed() {
-    let mentioned = Mentioned::start().await;
-    let gone = AgentIdV1::new("agent-never-here").unwrap();
-    let turns = Runtimes.read(&mentioned.state, &gone).await;
-    assert_eq!(turns, AgentTurns::Removed);
+async fn the_backends_reader_tells_a_removed_agent_from_a_stopped_one() {
+    let (_root, state, _launcher, _wakes) = fixture(Vec::new()).await;
+    let (chat, _) = chat_coordinator(&state).await;
+    let agent = chat.binding.agent_id.clone();
+    let running = Runtimes.read(&state, &agent).await;
+    assert!(
+        !matches!(running, AgentTurns::Ended | AgentTurns::Removed),
+        "{running:?}"
+    );
+    let close = chat.stop(&state).await;
+    assert_eq!(Runtimes.read(&state, &agent).await, AgentTurns::Ended);
+
+    let intent = state
+        .store
+        .agent_runtime_close(&close)
+        .await
+        .unwrap()
+        .unwrap()
+        .intent;
+    let plan = dure_app::AgentRuntimeRemovalPlanV1 {
+        checkout: None,
+        managed_roots: Vec::new(),
+    };
+    state
+        .store
+        .admit_agent_runtime_removal(&intent, &plan)
+        .await
+        .unwrap();
+    assert!(state.store.agent(&agent).await.unwrap().is_some());
+    assert_eq!(Runtimes.read(&state, &agent).await, AgentTurns::Removed);
+    let never = AgentIdV1::new("agent-never-here").unwrap();
+    assert_eq!(Runtimes.read(&state, &never).await, AgentTurns::Removed);
 }
 
 /// Two agents whose turns can't be told have the oldest 64 waiting

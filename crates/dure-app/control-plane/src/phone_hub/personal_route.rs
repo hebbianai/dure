@@ -54,7 +54,7 @@ const LONGEST_REST: Duration = Duration::from_secs(10);
 pub(crate) enum AgentTurns {
     /// Its process is gone, or it was stopped.
     Ended,
-    /// It was removed from this backend.
+    /// It was removed from this backend, or is being removed.
     Removed,
     /// Nothing can be told now: it is between runtimes, or its Host did not
     /// answer or reports no state.
@@ -102,8 +102,8 @@ async fn read_runtime(
     state: &ServiceState,
     agent: &AgentIdV1,
 ) -> Result<AgentTurns, BackendDispatchError> {
-    // Whatever its runtime's last records say.
-    if removed(state, agent).await? {
+    // A removed agent's runtime reads as stopped: it is told apart first.
+    if super::personal_ops::removed(state, agent).await? {
         return Ok(AgentTurns::Removed);
     }
     Ok(match child_runtime(state, agent).await? {
@@ -156,13 +156,6 @@ async fn read_runtime(
             }
         }
     })
-}
-
-/// Whether this backend keeps no record of `agent`.
-async fn removed(state: &ServiceState, agent: &AgentIdV1) -> Result<bool, BackendDispatchError> {
-    let record = state.store.agent(agent).await;
-    let record = record.map_err(|_| BackendDispatchError::from("team_route_agent_unreadable"))?;
-    Ok(record.is_none())
 }
 
 /// A terminal Agent's turns, as its Host reads them. A question, approval
