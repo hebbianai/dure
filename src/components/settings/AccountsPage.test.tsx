@@ -65,7 +65,8 @@ vi.mock("@/components/usage/useRecentUsage", () => ({
 vi.mock("@/lib/agents/registeredAccountSync", () => ({
 	useRegisteredAccountSync: useRegisteredAccountSyncMock,
 }));
-vi.mock("@/lib/agents/accountRename", () => ({
+vi.mock("@/lib/agents/accountRename", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/agents/accountRename")>()),
 	renameAccount: renameAccountMock,
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ confirm: vi.fn(async () => false) }));
