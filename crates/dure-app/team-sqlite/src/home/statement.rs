@@ -6,8 +6,9 @@ use crate::statement::statements;
 statements! {
     TURN = "SELECT turn FROM home_turn WHERE agent = ?1";
     SET_TURN =
-        "INSERT INTO home_turn (agent, turn) VALUES (?1, ?2)
-         ON CONFLICT (agent) DO UPDATE SET turn = excluded.turn";
+        "INSERT INTO home_turn (agent, turn, busy) VALUES (?1, ?2, ?3)
+         ON CONFLICT (agent) DO UPDATE SET turn = excluded.turn, busy = excluded.busy";
+    BUSY = "SELECT agent FROM home_turn WHERE busy = 1 ORDER BY agent LIMIT ?1";
     HELD = "SELECT held FROM home_held WHERE agent = ?1 ORDER BY written LIMIT ?2";
     HOLD = "INSERT INTO home_held (agent, kind, item, held) VALUES (?1, ?2, ?3, ?4)";
     LET_GO = "DELETE FROM home_held WHERE kind = ?1 AND item = ?2 AND agent = ?3";

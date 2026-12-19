@@ -5,11 +5,16 @@
 -- again, and one that stops after has it on disk.
 
 -- Where each agent is between turns, as the core's JSON of it. An agent
--- with no row is idle, last under its owner's own authority.
+-- with no row is idle, last under its owner's own authority. `busy` while
+-- a turn runs or is claimed: what waits for an agent waits only behind
+-- such a turn, so these are the agents whose turns this backend follows.
 CREATE TABLE home_turn (
     agent TEXT NOT NULL PRIMARY KEY,
-    turn TEXT NOT NULL
+    turn TEXT NOT NULL,
+    busy INTEGER NOT NULL CHECK (busy IN (0, 1))
 ) STRICT, WITHOUT ROWID;
+
+CREATE INDEX home_turn_busy ON home_turn (busy, agent);
 
 -- What waits for an agent's turn to end, oldest first. It is the home's own
 -- copy: the host keeps none once it is told the delivery is held, and a
