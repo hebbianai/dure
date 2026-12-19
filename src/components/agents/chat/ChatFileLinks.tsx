@@ -13,6 +13,17 @@ export function useChatFileLinks(): FileLinkOpener | undefined {
 	return useContext(ChatFileLinksContext);
 }
 
+/** Words in the conversation that its agent didn't write, such as a child's
+ * result. The files they link may be on another computer or in another
+ * folder, so those links stay text. */
+export function NoChatFileLinks({ children }: { children: ReactNode }) {
+	return (
+		<ChatFileLinksContext.Provider value={undefined}>
+			{children}
+		</ChatFileLinksContext.Provider>
+	);
+}
+
 /** Lets the conversation inside it open the files `agent` links. */
 export function ChatFileLinks({
 	agent,

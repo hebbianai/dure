@@ -1173,8 +1173,10 @@ answer instead, with its absolute path as the text as well:
 In a Space, the person clicks the link in Chat, or the path in a terminal with
 Cmd (Ctrl on Windows and Linux), and the file opens in the app's file viewer,
 read from your computer. The text keeps the path readable where a link can't
-open, such as on the phone. Add `:12` or `#L12` to open a line, and put a path
-with spaces in angle brackets: `[/srv/a b.csv](</srv/a b.csv>)`.
+open, such as on the phone. Add `:12` to open a line. A path with spaces opens
+from Chat only and goes in angle brackets: `[/srv/a b.csv](</srv/a b.csv>)`. On
+Windows, write it with forward slashes, as in `C:/out/report.csv`: Markdown
+drops some backslashes.
 
 Mobile simulator workflows use the same pane UI and native device owner:
 

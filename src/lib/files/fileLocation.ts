@@ -81,19 +81,27 @@ const FRAGMENT = /#([^#\\/]*)$/;
 const LINE_FRAGMENT = /^L(\d+)(?:C(\d+))?(?:-.*)?$/;
 /** `path:12` and `path:12:3`. */
 const LINE_SUFFIX = /^(.+?):(\d+)(?::(\d+))?$/;
+const FILE_EXTENSION = /\.[A-Za-z0-9_-]*[A-Za-z][A-Za-z0-9_-]*$/;
 const URL_SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:/;
-/** A share on another machine. Opening one signs in to that machine, so a
- * link whose text may say anything never does. */
-const NETWORK_SHARE = /^[\\/]{2}/;
+/** A web address without its scheme. A file may end in `.org`. */
+const HOST_ADDRESS =
+	/^(?:\d{1,3}(?:\.\d{1,3}){3}|www\.[^\\/:]+\.[^\\/:]+|[^\\/:]+\.(?:com|net))(?=[\\/:]|$)/i;
+/** A path that Windows may read as a share on another computer, once its `.`
+ * and `..` are resolved. A link opens files of the agent's own computer. */
+const NETWORK_SHARE = /^(?:\\|\/\/)|\/\\/;
+
+/** Whether the last name in `path` ends in an extension. */
+export function hasFileExtension(path: string): boolean {
+	return FILE_EXTENSION.test(path);
+}
 
 /** The file a Markdown link's destination names, or null when it is a web
  * address, another scheme or a place in the same text. */
 export function fileLocationFromHref(href: string): FileLocation | null {
-	const written = href
-		.replace(/^file:\/\/(?=\/)/i, "")
-		.replace(/^\/(?=[A-Za-z]:[\\/])/, "");
-	const fragment = LINE_FRAGMENT.exec(FRAGMENT.exec(written)?.[1] ?? "");
-	const reference = decoded(written.replace(FRAGMENT, ""));
+	const { name, fragment } = splitFragment(
+		href.replace(/^file:\/\/(?=\/)/i, ""),
+	);
+	const reference = decoded(name).replace(/^\/(?=[A-Za-z]:[\\/])/, "");
 	const suffix = LINE_SUFFIX.exec(reference);
 	// Without a folder or an extension, `word:12` is a scheme, as in `tel:12`.
 	const located = suffix && /[.\\/]/.test(suffix[1]) ? suffix : null;
@@ -101,12 +109,14 @@ export function fileLocationFromHref(href: string): FileLocation | null {
 	if (
 		!path ||
 		NETWORK_SHARE.test(path) ||
+		HOST_ADDRESS.test(path) ||
 		(URL_SCHEME.test(path) && !WINDOWS_DRIVE.test(path)) ||
 		containsCliControlCharacter(path)
 	)
 		return null;
-	const line = position(located?.[2] ?? fragment?.[1]);
-	const column = position(located ? located[3] : fragment?.[2]);
+	const lineFragment = LINE_FRAGMENT.exec(fragment);
+	const line = position(located?.[2] ?? lineFragment?.[1]);
+	const column = position(located ? located[3] : lineFragment?.[2]);
 	return {
 		path,
 		...(line === undefined ? {} : { line }),
@@ -114,18 +124,39 @@ export function fileLocationFromHref(href: string): FileLocation | null {
 	};
 }
 
+/** Splits off a line or a heading. Any other `#` is part of the file's name,
+ * as in `issue#12.md`. */
+function splitFragment(written: string): { name: string; fragment: string } {
+	const match = FRAGMENT.exec(written);
+	if (!match) return { name: written, fragment: "" };
+	const name = written.slice(0, match.index);
+	const fragment = match[1];
+	const separate =
+		!name ||
+		LINE_FRAGMENT.test(fragment) ||
+		(hasFileExtension(name) && !hasFileExtension(fragment));
+	return separate ? { name, fragment } : { name: written, fragment: "" };
+}
+
 /** A 1-based line or column; nothing for one that is absent or 0. */
 function position(text: string | undefined): number | undefined {
 	return Number(text) || undefined;
 }
 
-/** Markdown percent-encodes a destination; a name with a bare `%` stays. */
+/** The percent escapes of one UTF-8 character. */
+const ESCAPED_CHARACTER =
+	/%[0-7][\da-f]|%[cd][\da-f]%[89ab][\da-f]|%e[\da-f](?:%[89ab][\da-f]){2}|%f[\da-f](?:%[89ab][\da-f]){3}/gi;
+
+/** Markdown percent-encodes a destination, and leaves a `%` it takes for an
+ * escape, as in `50%off.csv`: that one stays as it is. */
 function decoded(text: string): string {
-	try {
-		return decodeURIComponent(text);
-	} catch {
-		return text;
-	}
+	return text.replace(ESCAPED_CHARACTER, (escaped) => {
+		try {
+			return decodeURIComponent(escaped);
+		} catch {
+			return escaped;
+		}
+	});
 }
 
 function joinPath(base: string, relative: string): string {
@@ -138,16 +169,16 @@ function normalizePath(path: string): string {
 	const windows = WINDOWS_ROOT.test(path);
 	const separator = windows ? "\\" : "/";
 	const parts = path.split(windows ? /[\\/]+/ : /\/+/);
-	const root = windows
-		? path.startsWith("\\\\")
-			? "\\\\"
-			: `${parts.shift() ?? ""}\\`
-		: "/";
+	const share = path.startsWith("\\\\");
+	const drive = windows && !share ? parts.shift() : undefined;
+	const root = drive === undefined ? (share ? "\\\\" : "/") : `${drive}\\`;
+	// A share's root is `\\server\share`: nothing is above it.
+	const rootParts = share ? 2 : 0;
 	const resolved: string[] = [];
 	for (const part of parts) {
 		if (!part || part === ".") continue;
-		if (part === "..") resolved.pop();
-		else resolved.push(part);
+		if (part !== "..") resolved.push(part);
+		else if (resolved.length > rootParts) resolved.pop();
 	}
 	return root + resolved.join(separator);
 }

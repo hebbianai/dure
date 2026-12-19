@@ -23,6 +23,15 @@ describe("file paths on the machine that names them", () => {
 		expect(resolveFilePath("/a/./b//c.ts", local)).toBe("/a/b/c.ts");
 	});
 
+	it("keeps `..` inside the shared folder a Windows project is in", () => {
+		expect(
+			resolveFilePath("../../../other/data/a.csv", {
+				...local,
+				workingDirectory: "\\\\server\\share\\project",
+			}),
+		).toBe("\\\\server\\share\\other\\data\\a.csv");
+	});
+
 	it("expands ~/ with the local home and leaves it to an SSH Host's shell", () => {
 		expect(
 			resolveFilePath("~/n.md", { ...local, homeDirectory: "/Users/me" }),
@@ -65,6 +74,9 @@ describe("files a Markdown link names", () => {
 		["file:///data/report.csv", { path: "/data/report.csv" }],
 		["C:\\data\\report.csv", { path: "C:\\data\\report.csv" }],
 		["file:///C:/data/report.csv", { path: "C:/data/report.csv" }],
+		["file:///C:%5Cdata%5Creport.csv", { path: "C:\\data\\report.csv" }],
+		["notes.org", { path: "notes.org" }],
+		["www.conf", { path: "www.conf" }],
 	])("reads %s", (href, location) => {
 		expect(fileLocationFromHref(href)).toEqual(location);
 	});
@@ -81,13 +93,29 @@ describe("files a Markdown link names", () => {
 		expect(fileLocationFromHref(href)).toEqual(location);
 	});
 
-	it("decodes what Markdown escapes in a destination", () => {
-		expect(
-			fileLocationFromHref("/data/Q3%20report%20%231.csv"),
-		).toEqual({ path: "/data/Q3 report #1.csv" });
-		expect(fileLocationFromHref("/data/100%.csv")).toEqual({
-			path: "/data/100%.csv",
-		});
+	// Markdown escapes a destination, but leaves a `%` that two letters or
+	// digits follow as it was written.
+	it.each([
+		["/data/Q3%20report%20%231.csv", "/data/Q3 report #1.csv"],
+		["/data/100%.csv", "/data/100%.csv"],
+		["/data/100%25.csv", "/data/100%.csv"],
+		["/data/100%of%20total.csv", "/data/100%of total.csv"],
+		["/data/50%de%ED%95%9C.csv", "/data/50%de한.csv"],
+		["/data/%F0%9F%93%88.csv", "/data/📈.csv"],
+		["C:%5Cdata%5C50%off.csv", "C:\\data\\50%off.csv"],
+	])("decodes %s", (href, path) => {
+		expect(fileLocationFromHref(href)).toEqual({ path });
+	});
+
+	it.each([
+		["/repo/issue#12.md", "/repo/issue#12.md"],
+		["/repo/Q3%20#1.csv", "/repo/Q3 #1.csv"],
+		["/repo/C#.md", "/repo/C#.md"],
+		["/repo/C#/a.md", "/repo/C#/a.md"],
+		["/repo/guide.md#v1.2", "/repo/guide.md"],
+		["/repo/guide.md#", "/repo/guide.md"],
+	])("tells a heading from a name with # in %s", (href, path) => {
+		expect(fileLocationFromHref(href)).toEqual({ path });
 	});
 
 	it.each([
@@ -99,7 +127,12 @@ describe("files a Markdown link names", () => {
 		"tel:5551234",
 		"javascript:alert(1)",
 		"vscode://file/repo/a.ts:12",
-		// Another machine's share: opening one sends this person's login there.
+		"127.0.0.1:3000",
+		"127.0.0.1:3000/health",
+		"example.com:8080",
+		"example.com/docs/a.html",
+		"www.example.dev",
+		// Not on the computer the agent runs on.
 		"//server/share/a.csv",
 		"\\\\server\\share\\a.csv",
 		"/\\server/share/a.csv",
@@ -109,5 +142,33 @@ describe("files a Markdown link names", () => {
 		"/data/a%0A.csv",
 	])("names no file in %j", (href) => {
 		expect(fileLocationFromHref(href)).toBeNull();
+	});
+
+	it("leaves the computer the agent runs on in no spelling", () => {
+		const share = "\\server\\share\\a.csv";
+		const hrefs = [
+			`/./${share}`,
+			`/a/../${share}`,
+			`../../../${share}`,
+			`~/${share}`,
+			`file:///./${share}`,
+			`./${share}`,
+			share,
+			"/a/..//server/share/a.csv",
+		].flatMap((href) => [href, encodeURI(href), href.replace(/[.]/g, "%2E")]);
+		const opened = hrefs.flatMap((href) =>
+			["/", "/repo", "C:\\repo", "~/repo"].flatMap((workingDirectory) => {
+				const location = fileLocationFromHref(href);
+				const file =
+					location &&
+					locatedFile(location, {
+						backend: { source: "local" },
+						homeDirectory: "/",
+						workingDirectory,
+					});
+				return file ? [file.target.path] : [];
+			}),
+		);
+		expect(opened.filter((path) => /^[\\/]{2}/.test(path))).toEqual([]);
 	});
 });

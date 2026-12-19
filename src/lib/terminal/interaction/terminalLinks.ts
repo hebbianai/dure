@@ -10,6 +10,7 @@ import type {
 import { isMachineLocalUrl } from "@/lib/browser/browserAddress";
 import {
 	type FileLocationContext,
+	hasFileExtension,
 	isRootedPath,
 	type LocatedFile,
 	locatedFile,
@@ -72,7 +73,6 @@ const MARKDOWN_LINK_SEAM = "](";
  * suffix must end the token or precede another `:` (grep's `path:12:text`). */
 const LOCATION_SUFFIX =
 	/^(.+?)(?::(\d+)(?::(\d+))?|\((\d+)(?:,\s?(\d+))?\))(?=$|:)/;
-const FILE_EXTENSION = /\.[A-Za-z0-9_-]*[A-Za-z][A-Za-z0-9_-]*$/;
 const EMAIL = /^[^/\\@]+@[^/\\@]+\.[A-Za-z]+$/;
 const SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//;
 
@@ -280,7 +280,7 @@ function looksLikePath(path: string, hasLine: boolean): boolean {
 	const segments = path.split(/[\\/]/).filter(Boolean);
 	const last = segments[segments.length - 1];
 	if (!last || /^\.+$/.test(last)) return false;
-	const extension = FILE_EXTENSION.test(last);
+	const extension = hasFileExtension(last);
 	if (extension) return true;
 	if (hasLine) return segments.length > 1;
 	return (

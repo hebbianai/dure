@@ -10,6 +10,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatFileLinks } from "@/components/agents/chat/ChatFileLinks";
 import { ChatMarkdown } from "@/components/agents/chat/ChatMarkdown";
+import { ChatSystemText } from "@/components/agents/chat/ChatSystemRow";
 import { WorkspaceRuntimeProvider } from "@/components/workspace/WorkspaceRuntimeContext";
 import { openFileViewer } from "@/lib/files/fileViewerPane";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
@@ -140,6 +141,25 @@ describe("files an agent links in Chat", () => {
 		view.rerender(transcript(agentIn("gone", "/srv"), link, "space-1"));
 		expect(screen.queryByRole("button")).toBeNull();
 		expect(screen.getByText("report")).toBeTruthy();
+	});
+
+	it("opens no file another agent's words link: it may be on another computer", () => {
+		render(
+			<WorkspaceRuntimeProvider
+				desktopId="space-1"
+				active
+				presentationRoleStore={roles}
+				commitLayout={() => true}
+			>
+				<ChatFileLinks agent={agentIn("here", "/repo")}>
+					<ChatSystemText markdown="Child: [report](/srv/out/report.csv), [docs](https://example.com/)" />
+				</ChatFileLinks>
+			</WorkspaceRuntimeProvider>,
+		);
+		expect(screen.getByText("report")).toBeTruthy();
+		expect(
+			screen.getAllByRole("button").map((button) => button.textContent),
+		).toEqual(["docs"]);
 	});
 
 	it("keeps web links, and makes no link of other schemes", () => {
