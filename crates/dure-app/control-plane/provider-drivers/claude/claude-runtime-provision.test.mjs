@@ -128,6 +128,27 @@ test("the program is moved into place, and nothing else stays", (t) =>
 		assert.equal(fs.statSync(executablePath).mode & 0o777, 0o500);
 	}));
 
+test("what has arrived is found by the process and the file's name", { timeout: 10_000 }, () =>
+	withFixture(async ({ archive, configuration }) => {
+		// The backend reads the progress there (src/claude_sdk_host_supervisor/download.rs).
+		const arriving = () =>
+			fs
+				.readdirSync(configuration.runtimeRoot)
+				.filter((name) => name.startsWith(`.provision-${process.pid}-`))
+				.some((name) => fs.existsSync(path.join(configuration.runtimeRoot, name, "claude-source")));
+		const body = new ReadableStream({
+			async pull(controller) {
+				while (!arriving()) await new Promise((resolve) => setTimeout(resolve, 5));
+				controller.enqueue(archive);
+				controller.close();
+			},
+		});
+		await ensureClaudeRuntimeArtifact(configuration, {
+			fetchRequest: async () => new Response(body, { status: 200 }),
+		});
+		assert.equal(arriving(), false);
+	}));
+
 const MB = 1024 * 1024;
 
 test("a home without room for the program is said so before anything is requested", () =>

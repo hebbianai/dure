@@ -19,6 +19,8 @@ const PROVISION = "DURE_CLAUDE_RUNTIME_PROVISION";
 const ROOM_MARGIN_BYTES = 16 * 1024 * 1024;
 const FULL = new Set(["ENOSPC", "EDQUOT"]);
 /** A download's folder, named with the process that makes it. */
+// The backend reads a download's progress by this name and `claude-source`
+// (src/claude_sdk_host_supervisor/download.rs).
 const stagingPrefix = () => `.provision-${process.pid}-`;
 const STAGING = /^\.provision-(\d{1,10})-[A-Za-z0-9]{6}$/u;
 
