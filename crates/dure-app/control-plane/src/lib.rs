@@ -4074,6 +4074,12 @@ async fn dispatch_authorized(
         return boxed_operation(|| state.phone_hub.dispatch(&request.operation, &request.body))
             .await;
     }
+    if phone_hub::personal_ops::OPERATIONS.contains(&request.operation.as_str()) {
+        return boxed_operation(|| {
+            phone_hub::personal_ops::dispatch(state, &request.operation, &request.body)
+        })
+        .await;
+    }
     if let Some(result) = boxed_operation(|| {
         child_result_notices::serve(
             state,

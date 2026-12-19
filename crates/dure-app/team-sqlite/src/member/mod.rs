@@ -8,5 +8,5 @@ mod facts;
 mod row;
 pub(crate) mod statement;
 
-pub(crate) use apply::write;
+pub(crate) use apply::{add_principal, write};
 pub(crate) use facts::*;
