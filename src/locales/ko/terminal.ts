@@ -2,6 +2,10 @@
  *  의 같은 ID 항목이 정본이고, 이 파일은 ko 표시만 소유한다. */
 export const terminal: Record<string, string> = {
 	"terminal.chrome.scrollToBottom": "맨 아래로",
+	"terminal.chrome.contentReduced":
+		"화면에 표시할 내용이 너무 많아 일부 색상과 링크를 표시하지 않습니다. 터미널은 계속 실행 중입니다.",
+	"terminal.chrome.smallerThanPane":
+		"이 세션이 표시할 수 있는 크기보다 패널이 커서 터미널을 작게 표시합니다. 터미널은 계속 실행 중이며, 세션을 다시 시작하면 패널을 채웁니다.",
 	"terminal.find.label": "터미널에서 찾기",
 	"terminal.find.placeholder": "찾기",
 	"terminal.find.older": "이전 결과",

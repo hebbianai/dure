@@ -706,6 +706,40 @@ describe("AgentChatSurface", () => {
 		expect(screen.getByText(t("agents.chat.empty"))).toBeTruthy();
 	});
 
+	it("keeps the empty hint below hooks that don't run, until somebody speaks", () => {
+		const value = session();
+		if (!value.page) throw new Error("expected a timeline page");
+		const said = value.page.rows;
+		const hooks = {
+			cursor: { epoch: "timeline-1", sequence: 1 },
+			item: {
+				itemId: "hooks",
+				turnId: null,
+				clientMessageId: null,
+				providerMessageId: null,
+				body: {
+					type: "provider_evidence" as const,
+					namespace: "provider.codex",
+					kind: "hooks_skipped",
+					value: {
+						count: 1,
+						hooks: [{ event: "Stop", source: "project", reason: "new" }],
+					},
+				},
+				createdAtMs: 1,
+			},
+		};
+		value.page = { ...value.page, rows: [hooks] };
+		const view = render(<AgentChatSurface session={value} />);
+		expect(screen.getByText(t("agents.chat.skippedHooks.one"))).toBeTruthy();
+		expect(screen.getByText(t("agents.chat.empty"))).toBeTruthy();
+
+		value.page = { ...value.page, rows: [hooks, ...said] };
+		view.rerender(<AgentChatSurface session={value} />);
+		expect(screen.getByText(t("agents.chat.skippedHooks.one"))).toBeTruthy();
+		expect(screen.queryByText(t("agents.chat.empty"))).toBeNull();
+	});
+
 	it("shows the empty hint when the timeline contains only hidden lifecycle rows", () => {
 		const value = session();
 		if (!value.page) throw new Error("expected a timeline page");

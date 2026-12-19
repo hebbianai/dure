@@ -136,6 +136,7 @@ vi.mock("@/lib/agents/registeredAccountSync", () => ({
 }));
 
 import { AddAgentBody } from "@/components/agents/addAgent/AddAgentBody";
+import { resetBackendLoginsForTest } from "@/lib/agents/backendLoginRegistry";
 import { useStore } from "@/store";
 
 const repo: Project = {
@@ -538,6 +539,8 @@ beforeEach(() => {
 
 afterEach(() => {
 	cleanup();
+	// What a test's backend observed of its logins stays with that test.
+	resetBackendLoginsForTest();
 });
 
 /** Picks from the existing worktrees once they have loaded: the list is shown
@@ -1443,6 +1446,7 @@ describe("canonical backend Run", () => {
 
 		await waitFor(() => expect(mocks.presentManagedRun).toHaveBeenCalledOnce());
 		expect(backend.operations).toEqual([
+			"provider_recovery.get",
 			"agent_spawn.preview",
 			"agent_spawn.apply",
 		]);
@@ -1483,6 +1487,7 @@ describe("canonical backend Run", () => {
 
 		await waitFor(() =>
 			expect(backend.operations).toEqual([
+				"provider_recovery.get",
 				"agent_spawn.preview",
 				"agent_spawn.apply",
 			]),
@@ -1517,6 +1522,7 @@ describe("canonical backend Run", () => {
 
 		await waitFor(() =>
 			expect(backend.operations).toEqual([
+				"provider_recovery.get",
 				"agent_spawn.preview",
 				"agent_spawn.apply",
 			]),
@@ -1611,6 +1617,7 @@ describe("canonical backend Run", () => {
 
 		await waitFor(() =>
 			expect(backend.operations).toEqual([
+				"provider_recovery.get",
 				"agent_spawn.preview",
 				"agent_spawn.apply",
 				"agent_spawn.apply",
@@ -1792,6 +1799,7 @@ describe("canonical backend Run", () => {
 		await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
 		expect(routeCalls).toBe(2);
 		expect(backend.operations).toEqual([
+			"provider_recovery.get",
 			"agent_spawn.preview",
 			"agent_spawn.apply",
 		]);
@@ -1816,6 +1824,7 @@ describe("canonical backend Run", () => {
 
 		await waitFor(() =>
 			expect(backend.operations).toEqual([
+				"provider_recovery.get",
 				"agent_spawn.preview",
 				"agent_spawn.apply",
 			]),
@@ -2222,6 +2231,7 @@ describe("고급 · 자격 증명", () => {
 				: [],
 		);
 		expect(operations).toEqual([
+			"provider_recovery.get",
 			"provider_credential_profile.register",
 			"agent_spawn.preview",
 			"agent_spawn.apply",
@@ -2273,6 +2283,7 @@ describe("고급 · 자격 증명", () => {
 
 		await waitFor(() =>
 			expect(backend.operations).toEqual([
+				"provider_recovery.get",
 				"agent_spawn.preview",
 				"agent_spawn.apply",
 			]),
@@ -2287,6 +2298,64 @@ describe("고급 · 자격 증명", () => {
 			(previewCall[1] as { body: Record<string, unknown> }).body,
 		).not.toHaveProperty("credentialId");
 		expect(mocks.createSaga).not.toHaveBeenCalled();
+	});
+
+	// #2658: the active login's file is there, but its provider refused it.
+	it("shows, in every mode, that it skips an account this computer's backend found signed out", async () => {
+		// Basic mode with one Claude account shows no Advanced section otherwise.
+		useStore.setState((state) => ({
+			uiPrefs: { ...state.uiPrefs, interfaceMode: "basic" as const },
+			accounts: [claudePersonal, codexWork],
+		}));
+		const local = invokeMock.getMockImplementation()!;
+		invokeMock.mockImplementation(async (command, arguments_) => {
+			const request = (arguments_ ?? {}) as {
+				operation?: string;
+				route?: { profileId?: string };
+				body?: Record<string, unknown>;
+			};
+			if (
+				command !== "dure_backend_request" ||
+				request.operation !== "provider_recovery.get"
+			)
+				return local(command, arguments_);
+			expect(request.route?.profileId).toBe("local");
+			const providerId = request.body?.providerId as string;
+			const ids = providerId === "claude" ? [claudePersonal.id] : [];
+			return {
+				schemaVersion: 1,
+				backendId: "dure-local",
+				backendGeneration: "generation-1",
+				routeAuthority: testDureBackendRouteAuthority("dure-local", "generation-1"),
+				result: {
+					schemaVersion: 1,
+					policy: null,
+					profiles: ids.map((referenceId) => ({
+						schemaVersion: 1,
+						providerId,
+						referenceId,
+						credentialGeneration: `generation-${referenceId}`,
+					})),
+					...(request.body?.observeLogins
+						? {
+								logins: ids.map((referenceId) => ({
+									credentialGeneration: `generation-${referenceId}`,
+									signedIn: false,
+								})),
+							}
+						: {}),
+				},
+			};
+		});
+		renderBody();
+		const credential = await screen.findByRole("combobox", { name: "자격 증명" });
+		expect(screen.getByRole("button", { name: /고급/ }).getAttribute("aria-expanded")).toBe("true");
+		expect(credential.textContent).toBe(t("agents.account.defaultCli"));
+		openSelect(credential);
+		expect(
+			screen.getByRole("option", { name: new RegExp(claudePersonal.name) }).textContent,
+		).toContain(t("agents.status.signedOut"));
+		fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
 	});
 
 	it("provider를 바꾸면 이전 provider 계정을 남기지 않는다", async () => {

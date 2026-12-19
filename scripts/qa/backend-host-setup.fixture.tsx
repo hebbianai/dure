@@ -16,6 +16,8 @@
 // page read them, so turning them on for the other Host is refused, and
 // `remove-shared` shows the SSH sidebar, where removing build-box stops them,
 // which `shared-stopped` says on the other Host's row afterwards.
+// `shared-relay` has gpu-rig's messages on as well, and a relay to it from
+// build-box's backend, which both its Hosts' rows show.
 // `gone` has build-box's server answer without Dure on it, a
 // profile of no Host whose backend is gone too, and gpu-rig's server give no
 // answer. `pins-one` has build-box's profile pin
@@ -55,6 +57,7 @@ const both = [
 	"shared-refused",
 	"remove-shared",
 	"shared-stopped",
+	"shared-relay",
 ].includes(scene);
 const lang = (query.get("lang") ?? "en") as Lang;
 const VERSION = "0.2.131";
@@ -120,7 +123,7 @@ function backend(
 
 /** The consents this computer's backend keeps. */
 const CONSENTS =
-	scene === "shared-both" || scene === "remove-shared"
+	scene === "shared-both" || scene === "remove-shared" || scene === "shared-relay"
 		? [
 			{
 				consent: {
@@ -140,6 +143,34 @@ const CONSENTS =
 					failuresInARow: 0,
 					lastFailure: null,
 				},
+			},
+			...(scene === "shared-relay"
+				? [
+					{
+						consent: {
+							profileId: "gpu-rig",
+							scope: "any",
+							grantedVia: "presence",
+							grantedAtMs: FOLLOWED_AT,
+						},
+						holds: true,
+						alsoFor: [],
+					},
+				]
+				: []),
+		]
+		: [];
+const RELAYS =
+	scene === "shared-relay"
+		? [
+			{
+				relay: {
+					from: { profileId: "build-box" },
+					to: { profileId: "gpu-rig" },
+					grantedVia: "presence",
+					grantedAtMs: FOLLOWED_AT,
+				},
+				holds: true,
 			},
 		]
 		: [];
@@ -259,7 +290,11 @@ bridge.invoke = (cmd, args) => {
 								catalogEntry("old-vm", OLD_VM, OLD_VM.host, false),
 							]
 						: both
-							? [catalogEntry("build-box", build), catalogEntry("build-box-2", TWIN)]
+							? [
+								catalogEntry("build-box", build),
+								catalogEntry("build-box-2", TWIN),
+								...(scene === "shared-relay" ? [catalogEntry("gpu-rig", gpu)] : []),
+							]
 							: [
 							catalogEntry("build-box", build),
 							catalogEntry("ci-runner", ci),
@@ -295,7 +330,13 @@ bridge.invoke = (cmd, args) => {
 			backendId: "dure-local",
 			backendGeneration: "local-qa",
 			routeAuthority,
-			result: { schemaVersion: 1, asks: "presence", keyUsable: true, consents: CONSENTS },
+			result: {
+				schemaVersion: 1,
+				asks: "presence",
+				keyUsable: true,
+				consents: CONSENTS,
+				...(scene === "shared-relay" && { passesRelays: true, relays: RELAYS }),
+			},
 		});
 	}
 	return canned(cmd, args);
@@ -361,6 +402,9 @@ function seed() {
 						? [
 							backend("build-box", build, { kind: "current", version: VERSION }),
 							backend("build-box-2", TWIN, { kind: "current", version: VERSION }),
+							...(scene === "shared-relay"
+								? [backend("gpu-rig", gpu, { kind: "current", version: VERSION })]
+								: []),
 						]
 					: scene === "pins-many"
 						? [

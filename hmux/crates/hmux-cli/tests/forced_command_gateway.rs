@@ -60,6 +60,9 @@ use std::sync::{Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[path = "forced_command_gateway/login_tests.rs"]
+mod login_tests;
+
 /// Generous because every one of these crosses a real SSH handshake and starts a
 /// real Host. A wrong answer arrives fast; only a hang uses the whole budget.
 const FRAME_TIMEOUT: Duration = Duration::from_secs(30);
@@ -433,12 +436,24 @@ impl SshdLab {
     /// gateway. `relay()` keeps sending a string that would fail if it ever
     /// reached argv, which is what makes a regression there visible.
     fn relay_requesting(&self, command: &str) -> SshRelay {
+        self.relay_with_key(&self.path("client_key"), command)
+    }
+
+    /// [`Self::relay_requesting`] with the private key at `key`.
+    fn relay_with_key(&self, key: &Path, command: &str) -> SshRelay {
+        self.relay_asking(key, Some(command))
+    }
+
+    /// Opens a channel with the private key at `key`, asking sshd to run
+    /// `command`, or for a shell without one.
+    fn relay_asking(&self, key: &Path, command: Option<&str>) -> SshRelay {
         let mut child = Command::new("ssh")
             .args(["-F", "/dev/null"])
+            .args(command.is_none().then_some("-T"))
             .arg("-p")
             .arg(self.port.to_string())
             .arg("-i")
-            .arg(self.path("client_key"))
+            .arg(key)
             .args([
                 "-o",
                 "IdentitiesOnly=yes",
@@ -452,7 +467,7 @@ impl SshdLab {
                 "BatchMode=yes",
             ])
             .arg(format!("{}@127.0.0.1", current_username()))
-            .arg(command)
+            .args(command)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

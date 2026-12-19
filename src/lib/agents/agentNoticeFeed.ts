@@ -12,7 +12,7 @@
 // notice, so none is shown or relayed twice. A phone that is paired with the
 // server too, and has the notice from there, is left out (#2247).
 
-import { agentManagerBackendProfileId } from "@/lib/agents/agentManagerLinkSync";
+import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
 import { notifyAgentEvent } from "@/lib/agents/agentAttentionNotifier";
 import { agentNotificationsMuted } from "@/lib/agents/agentNotificationMute";
 import {

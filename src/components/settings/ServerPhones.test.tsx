@@ -37,12 +37,8 @@ vi.mock("@/lib/ipc/dureBackendProfiles", async (original) => ({
 	listDureBackendProfilesIfAny: profiles.list,
 }));
 vi.mock("@/lib/platform/backendHostRows", () => ({ hostsCanHaveBackends: () => true }));
-vi.mock("@/lib/hub/hostAlertChoices", () => ({
-	hostAlertChoices: (profileId: string) => ({
-		managedAgentDone: true,
-		agentMessages: true,
-		muted: [`muted-on-${profileId}`],
-	}),
+vi.mock("@/lib/hub/alertRules", () => ({
+	currentHubAlertRules: () => ({ managedAgentDone: true, agentMessages: true }),
 }));
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({ writeText: vi.fn() }));
 vi.mock("@/lib/settings/serverPhones", async (original) => ({
@@ -434,7 +430,7 @@ describe("a server's code", () => {
 			"box",
 			t("settings.hubRelay.defaultDeviceName"),
 			"box",
-			{ managedAgentDone: true, agentMessages: true, muted: ["muted-on-box"] },
+			{ managedAgentDone: true, agentMessages: true },
 		]);
 		expect(ipc.hubPairingOffer).not.toHaveBeenCalled();
 		expect(servers.box.openCodes).toBe(1);

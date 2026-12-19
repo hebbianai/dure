@@ -2,7 +2,7 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 
-import { errorReason } from "./error-reason.mjs";
+import { errorDetail, errorReason } from "./error-reason.mjs";
 import { HostFrameDecoder, encodeHostFrame } from "./sdk-host-protocol.mjs";
 import { createSharedClaudeSdkHost, hostContractError } from "./shared-sdk-host.mjs";
 
@@ -127,11 +127,12 @@ export async function startSharedClaudeSdkHostServer(configuration) {
 			send({ kind: "response", ok: true, requestSequence, result: result ?? null });
 		};
 		const reject = (requestSequence, error) => {
+			const detail = errorDetail(error);
 			send({
 				kind: "response",
 				ok: false,
 				requestSequence,
-				error: { reason: errorReason(error) },
+				error: { reason: errorReason(error), ...(detail === null ? {} : { detail }) },
 			});
 		};
 

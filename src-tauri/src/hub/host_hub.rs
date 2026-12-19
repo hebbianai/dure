@@ -34,6 +34,16 @@ use std::time::Duration;
 /// What a backend lists in `phone_hub.status` when it can host a full Host's
 /// own hub.
 const HOST_HUB: &str = "host_hub.v1";
+/// What it lists when its hub goes by the mutes it holds. A phone pairs with no
+/// other: an agent the person muted would alert from there.
+const HELD_MUTES: &str = "held_mutes.v1";
+
+/// Whether a phone can pair with a Host's hub that lists `features`.
+fn takes_phones(features: &[String]) -> bool {
+    [HOST_HUB, HELD_MUTES]
+        .iter()
+        .all(|needed| features.iter().any(|name| name == needed))
+}
 
 /// How long to wait before the Host is asked again whether its hub has
 /// registered with the relay. Each question crosses the SSH connection.
@@ -100,16 +110,13 @@ pub(super) struct HostPairingRequest {
     pub drawn_by: Option<String>,
 }
 
-/// The person's alert rules, and the agents of that Host they muted. A Host's
-/// hub has no screen to hear them from, so this app tells it: otherwise an
-/// agent muted here would still alert from there.
+/// The person's alert rules. A Host's hub has no screen to hear them from, so
+/// this app tells it. Which agents are muted the Host holds itself.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AlertChoices {
     managed_agent_done: bool,
     agent_messages: bool,
-    /// By agent id.
-    muted: Vec<String>,
 }
 
 /// The Host an agent of this app runs on, through its own backend.
@@ -194,7 +201,7 @@ impl<R: PhoneHubRequests> HostHub<R> {
             Err(BackendHubError::Unsupported) => return Ok(HostPhones::NeedsUpdate),
             answer => answer?,
         };
-        if !status.hub.features.iter().any(|name| name == HOST_HUB) {
+        if !takes_phones(&status.hub.features) {
             return Ok(HostPhones::NeedsUpdate);
         }
         match status.hub.home {
@@ -225,7 +232,7 @@ impl<R: PhoneHubRequests> HostHub<R> {
     /// The code a phone pairs with this Host by. Its hub runs as `account`.
     ///
     /// The person's alert choices go first, the latest that `turns` noted: a
-    /// phone that paired before them could hear of an agent the person muted.
+    /// phone that paired before them could hear of what the person turned off.
     pub(super) async fn pairing_offer(
         &self,
         account: HostAccount,
@@ -379,12 +386,13 @@ impl<R: PhoneHubRequests> HostHub<R> {
 
     /// Have the Host's hub follow `choices` from now on. They hold until it
     /// is told others, so with several computers the last to say wins. A Host
-    /// without a hub of its own is told nothing.
+    /// without a hub of its own is told nothing, nor is one no phone can pair
+    /// with: it expects the muted agents named as well.
     pub(super) async fn follow(&self, choices: &AlertChoices) -> Result<(), BackendHubError> {
-        if self.status().await?.is_none() {
-            return Ok(());
+        match self.status().await? {
+            Some(status) if takes_phones(&status.hub.features) => self.tell(choices).await,
+            _ => Ok(()),
         }
-        self.tell(choices).await
     }
 
     /// Tell a hub that is the Host's own.
@@ -405,7 +413,6 @@ mod tests {
         serde_json::from_value(json!({
             "managedAgentDone": true,
             "agentMessages": false,
-            "muted": ["agent-1"],
         }))
         .unwrap()
     }
@@ -414,6 +421,7 @@ mod tests {
         let mut answer = status(json!({ "running": true, "registered": true }));
         if let Some(host_hub) = host_hub {
             answer["hostHub"] = json!(host_hub);
+            answer["features"] = json!(["host.v1", HOST_HUB, HELD_MUTES]);
         }
         answer
     }
@@ -430,17 +438,25 @@ mod tests {
                 "schemaVersion": 1,
                 "managedAgentDone": true,
                 "agentMessages": false,
-                "muted": ["agent-1"],
             })
         );
     }
 
-    /// A backend from before Hosts had hubs, one whose hub is an app's or was
-    /// never turned on, and one without a phone hub at all.
+    /// A hub of the Host's own whose backend holds no mutes.
+    fn host_without_mutes() -> Value {
+        let mut answer = host_at("hosted", true, link(true));
+        answer["features"] = json!(["host.v1", HOST_HUB]);
+        answer
+    }
+
+    /// A backend from before Hosts had hubs, one whose hub no phone can pair
+    /// with, one whose hub is an app's or was never turned on, and one without a
+    /// phone hub at all.
     #[tokio::test]
     async fn a_host_without_a_hub_of_its_own_is_told_nothing() {
         for answer in [
             Ok(host_status(None)),
+            Ok(host_without_mutes()),
             Ok(host_status(Some(false))),
             Err(BackendHubError::Unsupported),
         ] {
@@ -450,10 +466,16 @@ mod tests {
         }
     }
 
-    fn muting(agent: &str) -> AlertChoices {
+    /// Three choices a test can tell apart.
+    fn choice(name: &str) -> AlertChoices {
+        let (managed_agent_done, agent_messages) = match name {
+            "older" => (true, false),
+            "newer" => (false, true),
+            _ => (false, false),
+        };
         AlertChoices {
-            muted: vec![agent.into()],
-            ..choices()
+            managed_agent_done,
+            agent_messages,
         }
     }
 
@@ -463,10 +485,14 @@ mod tests {
     async fn a_host_is_told_in_the_order_the_choices_were_sent() {
         let turns = HostTurns::default();
         let landed = Mutex::new(Vec::new());
-        let land = |told: AlertChoices| landed.lock().unwrap().push(told.muted[0].clone());
+        let land = |told: AlertChoices| {
+            let names = ["older", "newer", "other"];
+            let name = names.into_iter().find(|name| choice(name) == told);
+            landed.lock().unwrap().push(name.unwrap());
+        };
         let (slow, answered) = tokio::sync::oneshot::channel::<()>();
         let older = async {
-            turns.note("build", muting("older"));
+            turns.note("build", choice("older"));
             let told = turns.take("build", |latest| async {
                 let _ = answered.await;
                 land(latest);
@@ -474,11 +500,11 @@ mod tests {
             told.await
         };
         let newer = async {
-            turns.note("build", muting("newer"));
+            turns.note("build", choice("newer"));
             turns.take("build", |latest| async { land(latest) }).await
         };
         let elsewhere = async {
-            turns.note("other", muting("other"));
+            turns.note("other", choice("other"));
             turns.take("other", |latest| async { land(latest) }).await;
             let _ = slow.send(());
         };
@@ -492,14 +518,14 @@ mod tests {
     async fn a_turn_tells_the_choices_noted_last() {
         let turns = HostTurns::default();
         assert_eq!(turns.take("build", |latest| async { latest }).await, None);
-        turns.note("build", muting("older"));
-        turns.note("build", muting("newer"));
+        turns.note("build", choice("older"));
+        turns.note("build", choice("newer"));
         let told = turns.take("build", |latest| async { latest }).await;
-        assert_eq!(told, Some(muting("newer")));
+        assert_eq!(told, Some(choice("newer")));
     }
 
     /// A hub that can't be read now may be the Host's own: told nothing and
-    /// counted as told, it would alert about a muted agent once it can.
+    /// counted as told, it would go by older rules once it can.
     #[tokio::test]
     async fn a_hub_that_can_t_be_read_is_not_counted_as_told() {
         for home in ["broken", "a later state"] {
@@ -532,7 +558,7 @@ mod tests {
     /// relay link in `relay`.
     fn host_at(home: &str, host_hub: bool, relay: Value) -> Value {
         let mut answer = host_status(Some(host_hub));
-        answer["features"] = json!(["host.v1", HOST_HUB]);
+        answer["features"] = json!(["host.v1", HOST_HUB, HELD_MUTES]);
         answer["home"] = json!(home);
         answer["relay"] = relay;
         answer
@@ -553,6 +579,8 @@ mod tests {
         for (answer, state) in [
             (Err(BackendHubError::Unsupported), HostPhones::NeedsUpdate),
             (Ok(older), HostPhones::NeedsUpdate),
+            // A muted agent would alert from there.
+            (Ok(host_without_mutes()), HostPhones::NeedsUpdate),
             (Ok(host_at("absent", false, link(false))), HostPhones::Off),
             (Ok(host_at("copied", true, link(false))), HostPhones::Off),
             (
@@ -649,7 +677,7 @@ mod tests {
 
     /// The code is the Host's, and names the account this computer reached it
     /// as, this computer, and the person's name for the Host. The Host hears
-    /// the person's choices first: no phone is paired where a muted agent
+    /// the person's choices first: no phone is paired where what they turned off
     /// would still alert.
     #[tokio::test]
     async fn a_phone_pairs_with_the_host_by_its_own_code() {
@@ -689,23 +717,23 @@ mod tests {
             json!({ "schemaVersion": 1, "relayEndpoint": "relay.example:8787", "host": true })
         );
         assert_eq!(asked[2].0, "phone_hub.alert_rules");
-        assert_eq!(asked[2].1["muted"], json!(["agent-1"]));
+        assert_eq!(asked[2].1["agentMessages"], false);
     }
 
-    /// Pairing takes a while before it tells the Host anything. An agent the
-    /// person mutes meanwhile is muted there too, although the window already
-    /// counts that choice as told.
+    /// Pairing takes a while before it tells the Host anything. What the person
+    /// changes meanwhile holds there too, although the window already counts that
+    /// choice as told.
     #[tokio::test]
-    async fn an_agent_muted_while_a_phone_pairs_is_muted_on_the_host() {
-        struct MutesMeanwhile<'a>(&'a ScriptedBackend, &'a HostTurns);
-        impl PhoneHubRequests for MutesMeanwhile<'_> {
+    async fn a_choice_made_while_a_phone_pairs_is_the_one_the_host_hears() {
+        struct ChoosesMeanwhile<'a>(&'a ScriptedBackend, &'a HostTurns);
+        impl PhoneHubRequests for ChoosesMeanwhile<'_> {
             async fn request(
                 &self,
                 operation: &'static str,
                 body: Value,
             ) -> Result<Value, BackendHubError> {
                 if operation == "phone_hub.enable" {
-                    self.1.note("build", muting("agent-2"));
+                    self.1.note("build", choice("newer"));
                 }
                 self.0.request(operation, body).await
             }
@@ -713,11 +741,11 @@ mod tests {
         let script = turned_on().then("phone_hub.alert_rules", Err(BackendHubError::NotHosted));
         let turns = HostTurns::default();
         turns.note("build", choices());
-        let hub = HostHub(MutesMeanwhile(&script, &turns));
+        let hub = HostHub(ChoosesMeanwhile(&script, &turns));
         let offer = hub.pairing_offer(account(), pairing(), &turns).await;
         assert!(offer.is_err());
         let asked = script.asked.lock().unwrap();
-        assert_eq!(asked[2].1["muted"], json!(["agent-2"]));
+        assert_eq!(asked[2].1["agentMessages"], true);
     }
 
     /// No code is drawn on a Host that doesn't know the person's choices, and
@@ -752,10 +780,12 @@ mod tests {
                 ["phone_hub.status", "phone_hub.status"]
             );
         }
-        let script = ScriptedBackend::default()
-            .then("phone_hub.status", Ok(host_at("hosted", true, link(true))))
-            .then("phone_hub.revoke", Ok(json!({ "revoked": true })));
-        assert_eq!(HostHub(&script).remove_phone("device_1").await, Ok(true));
+        for own in [host_at("hosted", true, link(true)), host_without_mutes()] {
+            let script = ScriptedBackend::default()
+                .then("phone_hub.status", Ok(own))
+                .then("phone_hub.revoke", Ok(json!({ "revoked": true })));
+            assert_eq!(HostHub(&script).remove_phone("device_1").await, Ok(true));
+        }
     }
 
     /// The Dure app runs on that machine: its hub is the app's.

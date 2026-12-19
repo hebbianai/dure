@@ -8,7 +8,7 @@ export const settings: Record<string, string> = {
 	"settings.recovery.continueAfterResetDescription": "許可されたアカウントがなく、プロバイダーが上限のリセット時刻を報告した場合、サーバーはリセットの数分後に同じリクエストを一度だけ続行します。Dureを閉じても続行されます。それでも上限に達している場合、会話はあなたを待ちます。",
 	"settings.recovery.server": "サーバー",
 	"settings.recovery.provider": "プロバイダー",
-	"settings.recovery.accounts": "このサーバーで自動復旧に使用するアカウントを選択してください。",
+	"settings.recovery.accounts": "このサーバーで自動復旧に使用するアカウントを選択してください。選択していないアカウントで動くエージェントは、そのアカウントに残ります。",
 	"settings.recovery.empty": "このサーバーにアカウントを追加すると、ここに表示されます。",
 	"agents.recovery.exhausted": "利用できる許可済みアカウントがありません。アカウントを選択して続行してください。",
 	"agents.recovery.heldOtherOrganization": "他の許可済みアカウントは別の組織に属しているため、この会話は {account} に残ります。アカウントを選択して続行してください。",

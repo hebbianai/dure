@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { useBackendLogins } from "@/lib/agents/backendLoginRegistry";
+import {
+	useBackendLoginRegistries,
+	useBackendLogins,
+} from "@/lib/agents/backendLoginRegistry";
 
 const registry = vi.hoisted(() => ({ get: vi.fn() }));
 vi.mock("@/lib/ipc/dureAccountRecovery", () => ({
@@ -108,5 +111,42 @@ describe("useBackendLogins", () => {
 			useBackendLogins(undefined, "claude", { open: true, observe: true }),
 		);
 		expect(registry.get).not.toHaveBeenCalled();
+	});
+});
+
+describe("useBackendLoginRegistries", () => {
+	let profileId: string;
+	beforeEach(() => {
+		registry.get.mockReset();
+		profileId = `backend-${++backend}`;
+	});
+
+	it("reads each provider into the entry every surface shares, by provider", async () => {
+		registry.get.mockImplementation(async (provider: string) =>
+			provider === "claude" ? snapshot("claude-work") : Promise.reject(new Error("no")),
+		);
+		const page = renderHook(() =>
+			useBackendLoginRegistries(profileId, ["claude", "codex"], {
+				open: true,
+				observe: true,
+			}),
+		);
+		await waitFor(() =>
+			expect(page.result.current.get("claude")?.profiles).toHaveLength(1),
+		);
+		// A provider whose read failed is absent.
+		expect([...page.result.current.keys()]).toEqual(["claude"]);
+		expect(registry.get.mock.calls).toEqual([
+			["claude", undefined, { observeLogins: true }],
+			["codex", undefined, { observeLogins: true }],
+		]);
+		// A menu of the same backend reads the same entry.
+		const menu = renderHook(() =>
+			useBackendLogins(profileId, "claude", { open: false, observe: true }),
+		);
+		expect(menu.result.current.registry).toBe(page.result.current.get("claude"));
+		const before = page.result.current;
+		page.rerender();
+		expect(page.result.current).toBe(before);
 	});
 });

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import type { AgentChangeListener } from "@/lib/agents/agentChangeWatch";
 import {
-	type AgentManagerChangeListener,
 	type AgentManagerLinkSyncDependencies,
 	holdAgentManagerChoices,
 	installAgentManagerLinkSync,
@@ -51,7 +51,7 @@ function fixture(agents: Agent[]) {
 	let now = 0;
 	const listeners = new Set<() => void>();
 	let backstop: (() => void) | undefined;
-	let announce: AgentManagerChangeListener = () => undefined;
+	let announce: AgentChangeListener = () => undefined;
 	const recorded: ReadonlyMap<string, AgentManagerLinkV1>[] = [];
 	const read = vi.fn<AgentManagerLinkSyncDependencies["read"]>(
 		async (_profileId, agentIds) => ({

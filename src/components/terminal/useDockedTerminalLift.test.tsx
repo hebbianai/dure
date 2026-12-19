@@ -19,21 +19,23 @@ const raised = (root: Document) =>
 /** A grid of `lines` in a pane that is `visible` high. */
 function Terminal({
 	docked,
+	keepsGrid = docked,
 	lines,
 	followsTail = true,
 	cursorRow,
 }: {
 	docked: boolean;
+	keepsGrid?: boolean;
 	lines: string[];
 	followsTail?: boolean;
 	cursorRow?: number;
 }) {
 	const surface = useRef<HTMLDivElement>(null);
 	const grid = useRef<HTMLDivElement>(null);
-	useDockedTerminalLift(surface, grid, docked);
+	useDockedTerminalLift(surface, grid, docked, keepsGrid);
 	return (
 		<div ref={surface} data-testid="surface">
-			<div ref={grid} onWheel={terminalWheel}>
+			<div ref={grid} data-testid="grid" onWheel={terminalWheel}>
 				<div data-terminal-follows-tail={followsTail}>
 					{lines.map((line, index) => (
 						<div key={index} className="terminal-viewport-row">
@@ -170,4 +172,15 @@ it("leaves nothing behind once the message has gone", () => {
 	expect(view.getByTestId("surface").getAttribute("style")).toBeFalsy();
 	fireEvent.wheel(view.getByText("line 0"), { deltaY: -54 });
 	expect(terminalWheel).toHaveBeenCalledOnce();
+});
+
+it("holds the grid's height below a message and not below a note", () => {
+	const height = () => view.getByTestId("grid").style.minHeight;
+	const view = render(<Terminal docked keepsGrid={false} lines={full} />);
+	expect(lift(view)).toBe("0 -60px");
+	expect(height()).toBe("");
+	view.rerender(<Terminal docked lines={full} />);
+	expect(height()).toBe("360px");
+	view.rerender(<Terminal docked keepsGrid={false} lines={full} />);
+	expect(height()).toBe("");
 });

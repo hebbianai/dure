@@ -52,7 +52,6 @@ import { hmuxCommand } from "./lib/hmux-command.mjs";
 import { inspectHubRuns } from "./lib/hub-run-records.mjs";
 import {
   inspectRuntimeIdentity,
-  permissionAttributionHint,
   readProcessTable,
   readResponsibleProcessId,
 } from "./lib/app-bundle-identity.mjs";
@@ -93,6 +92,7 @@ import { commandGroupHelp, commandUsage, formatGroupRows, hasCommand, unknownCom
 import { fileMailboxRefusal, ORCH_COMMANDS } from "./lib/orchestration-commands-help.mjs";
 import { PROVIDER_DEFAULTS_COMMANDS } from "./lib/provider-defaults-commands-help.mjs";
 import { SESSIONS_COMMANDS, sessionsCommandHelp } from "./lib/sessions-commands-help.mjs";
+import { SKILLS_COMMANDS } from "./lib/skills-commands-help.mjs";
 import { SPACES_COMMANDS } from "./lib/spaces-commands-help.mjs";
 import { BACKEND_MODULE_HELP } from "./lib/backend-module-commands.mjs";
 import { loopbackFetch } from "./lib/loopback-fetch.mjs";
@@ -1886,8 +1886,8 @@ The Run receipt executionProfile identifies the credential reference and generat
 ${RUN_LAUNCH_SELECTION_HELP}
 With --json the receipt starts with summary: agentId, sessionId, workspaceId, panelId,
 spaceId, state (the Run receipt state), presentation (the pane outcome),
-interactionProfile, parent, parentAgent, sendDelivery, startupGate (login, workspace_trust or code_mode: the provider is
-stopped at sign-in, its folder-trust prompt or its one-time Code Mode question) and error (stage, code and detail of the
+interactionProfile, parent, parentAgent, sendDelivery, startupGate (login, workspace_trust, code_mode or hook_review: stopped at
+sign-in, its folder-trust prompt, its one-time Code Mode question or its question about new hooks) and error (stage, code and detail of the
 failure when the Run stopped short); a value the receipt cannot vouch for is null. The full receipt,
 presentation and registration follow unchanged. source.backend carries the backend
 identity, protocol and capabilityCount; --verbose adds its full capabilities list.
@@ -2867,10 +2867,6 @@ async function cmdTui(opts) {
 
 // ---------- durable orchestration client ----------
 
-function nowMs() {
-  return Date.now();
-}
-
 /** `dure orchestration` (or `dure orch`) with the words after it. */
 async function cmdOrch(args) {
   const opts = parseOpts(args);
@@ -3222,7 +3218,11 @@ function formatSkillsStatusLines(inspection) {
   return lines.length ? lines.join("\n") : "  (none)";
 }
 
-function cmdSkills(sub, opts) {
+function cmdSkills(opts) {
+  const sub = groupSubcommand(SKILLS_COMMANDS, opts.rest, ["get", "list", "path", "status", "install", "update", "remove"]);
+  if (!sub) return;
+  const usage = `Usage: ${commandUsage(SKILLS_COMMANDS, sub)}`;
+  if (opts.rest.length > (["list", "path", "status"].includes(sub) ? 1 : 2)) return skillUsageError(usage);
   const src = skillSrcDir();
   if (sub === "get") {
     // Validate the raw request: the legacy option parser consumes unknown
@@ -3230,7 +3230,7 @@ function cmdSkills(sub, opts) {
     const args = invocationArguments.slice(1).filter((arg) => arg !== "--json");
     const name = args[1];
     if (args.length !== 2 || args[0] !== "get" || !/^[a-z][a-z0-9-]*$/.test(name ?? "")) {
-      skillUsageError("Usage: dure skills get <name> [--json]");
+      skillUsageError(usage);
       return;
     }
     if (!shippedSkillNames(src).includes(name)) {
@@ -3253,7 +3253,7 @@ function cmdSkills(sub, opts) {
       : markdown);
     return;
   }
-  if (sub === "list" || !sub) {
+  if (sub === "list") {
     let names = [];
     try {
       names = readdirSync(src).filter((n) => existsSync(join(src, n, "SKILL.md")));
@@ -3261,8 +3261,8 @@ function cmdSkills(sub, opts) {
     process.stdout.write(
       "Bundled skills:\n" +
         (names.length ? names.map((n) => "  " + n).join("\n") : "  (none)") +
-        "\n\nRead this CLI's guide: dure skills get <name> [--json]\n" +
-        "Install: dure skills install [name] [--global] (omit the name with --global to install every bundled skill)\n" +
+        `\n\nRead this CLI's guide: ${commandUsage(SKILLS_COMMANDS, "get")}\n` +
+        `Install: ${commandUsage(SKILLS_COMMANDS, "install")} (omit the name with --global to install every bundled skill)\n` +
         EXTERNAL_SKILLS.map(
           (skill) =>
             `\nShipped separately:\n  ${skill.name}\n\nInstall: ${skill.install}\n`,
@@ -3371,8 +3371,8 @@ function cmdSkills(sub, opts) {
   }
   if (sub === "update") {
     const explicitName = opts.rest[1];
-    if (!opts.all && !explicitName) {
-      skillUsageError("Usage: dure skills update <name> | --all --global [--provider claude|codex|all]");
+    if (Boolean(opts.all) === Boolean(explicitName)) {
+      skillUsageError(usage);
       return;
     }
     if (!opts.global) {
@@ -3444,7 +3444,7 @@ function cmdSkills(sub, opts) {
   if (sub === "remove") {
     const name = opts.rest[1];
     if (!name) {
-      skillUsageError("Usage: dure skills remove <name> [--provider claude|codex|all]");
+      skillUsageError(usage);
       return;
     }
     // No bundle-membership check: a skill later dropped from the bundle must
@@ -3463,100 +3463,6 @@ function cmdSkills(sub, opts) {
       }
     }
     if (failed) process.exitCode = 1;
-    return;
-  }
-  process.stdout.write(
-    "dure skills <get <name> [--json]|status [--json]|list|path|" +
-      "install [name|--all] [--global] [--provider claude|codex|all]|" +
-      "update <name|--all> --global [--provider claude|codex|all]|" +
-      "remove <name> [--provider claude|codex|all]>\n",
-  );
-}
-
-// ---------- computer-use (macOS, osascript 기반 경량 데스크톱 제어) ----------
-// 접근성(손쉬운 사용) 권한 필요. 스크린샷은 화면 기록 권한 필요.
-
-// macOS checks a session's privacy access against the Dure copy that started
-// the session, which can differ from the app the user granted access to.
-function permissionAttribution() {
-  try {
-    const descriptor = loadAppControlDescriptor(APP_CONTROL_DIR);
-    const hint = permissionAttributionHint(inspectRuntimeIdentity({
-      home: homedir(),
-      appProcessId: Number.isSafeInteger(descriptor?.processId) ? descriptor.processId : null,
-      sessionProcessId: process.pid,
-      responsibleProcessId: readResponsibleProcessId(process.pid),
-      processes: readProcessTable(),
-    }));
-    return hint ? `\n${hint}` : "";
-  } catch {
-    return "";
-  }
-}
-
-function osa(script) {
-  const r = spawnSync("osascript", ["-e", script], { encoding: "utf8", timeout: 15000 });
-  if (r.status !== 0) fail((r.stderr || "osascript failed").trim() + "\n(Accessibility permission may be required: System Settings > Privacy & Security > Accessibility)" + permissionAttribution());
-  return r.stdout.trim();
-}
-
-function esc(s) {
-  return String(s).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-}
-
-async function cmdComputer(opts) {
-  const { sub, app } = opts;
-  switch (sub) {
-    case "apps": {
-      const out = osa(
-        'tell application "System Events" to get name of (every process whose background only is false)',
-      );
-      process.stdout.write(out.split(", ").join("\n") + "\n");
-      return;
-    }
-    case "state": {
-      const front = osa('tell application "System Events" to get name of first process whose frontmost is true');
-      let wins = "";
-      try {
-        wins = osa(
-          `tell application "System Events" to tell process "${esc(app || front)}" to get name of every window`,
-        );
-      } catch (error) {
-        if (error instanceof CommandExit) throw error;
-      }
-      process.stdout.write(`frontmost: ${front}\n` + (wins ? `windows(${app || front}): ${wins}\n` : ""));
-      return;
-    }
-    case "activate":
-    case "type":
-    case "key": {
-      const { runMacComputerInput } = await import("./lib/macos-computer-input.mjs");
-      let receipt;
-      try {
-        receipt = runMacComputerInput(opts);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        if (!/permission/i.test(message)) throw error;
-        fail(message + permissionAttribution());
-      }
-      const action = sub === "activate" ? "Activated" : `Dispatched ${receipt.focusMode} input to`;
-      process.stdout.write(`${action} ${app ?? "app"} (PID ${receipt.pid})\n`);
-      return;
-    }
-    case "menu": {
-      const { menu, item } = opts;
-      (await import("./lib/macos-computer-input.mjs")).clickMacMenu({ app, menu, item }, osa, fail);
-      process.stdout.write(`\x1b[32m✓\x1b[0m ${app}: ${menu} > ${item}\n`);
-      return;
-    }
-    case "screenshot": {
-      const path = opts.path ?? join(APP_CONTROL_DIR, `screenshot-${nowMs()}.png`);
-      // A literal path after -- must not become a screencapture option.
-      const r = spawnSync("screencapture", ["-x", resolvePath(path)], { encoding: "utf8" });
-      if (r.status !== 0) fail("screencapture failed (Screen Recording permission may be required)." + permissionAttribution());
-      process.stdout.write(path + "\n");
-      return;
-    }
   }
 }
 
@@ -3769,14 +3675,7 @@ ${formatGroupRows(ORCH_COMMANDS)}
                                    Move ~/.hebbian to ~/.dure (preview by default).
                                    Refuses while a lock owner is active; after migration,
                                    the old path remains available through a compatibility symlink.
-  dure skills get <name> [--json]  Read the guide bundled with this CLI; no running app required
-  dure skills status [--json]      Show every bundled skill's install state per provider; always the user's real home
-  dure skills install [name] [--global] [--provider claude|codex|all]
-                                      Install a bundled skill; --global widens to ~/.claude and ~/.codex; omit the name with --global to install every bundled skill
-  dure skills update <name|--all> --global [--provider claude|codex|all]
-                                      Re-install outdated/modified/unmanaged skills in the user's real home; leaves current ones alone; --global is required (receipts are per user)
-  dure skills remove <name> [--provider claude|codex|all]
-                                      Remove an installed skill and its receipt; always the user's real home
+${formatGroupRows(SKILLS_COMMANDS)}
   dure computer <sub> ...          Control the macOS desktop (osascript); see computer help
   dure github share <ssh-destination> --repo [HOST/]OWNER/REPO
                                       Share local gh issue reads with a Dure SSH terminal
@@ -4055,15 +3954,8 @@ async function main() {
     return;
   }
   if (cmd === "computer" || (cmd === "help" && rest[0] === "computer")) {
-    const { COMPUTER_HELP, parseComputerArgs } = await import("./lib/computer-options.mjs");
-    try {
-      const options = parseComputerArgs(cmd === "help" ? ["--help"] : rest);
-      if (options.sub === "help") process.stdout.write(`${COMPUTER_HELP}\n`);
-      else await cmdComputer(options);
-    } catch (error) {
-      if (error instanceof CommandExit) throw error;
-      fail(error.message);
-    }
+    const { runComputerCommand } = await import("./lib/computer-command.mjs");
+    runComputerCommand(cmd === "help" ? ["--help"] : rest, { controlDirectory: APP_CONTROL_DIR, fail });
     return;
   }
   if (cmd === "jev" || (cmd === "help" && rest[0] === "jev")) {
@@ -4352,7 +4244,7 @@ async function main() {
   if (cmd === "diagnostics") return await cmdDiagnostics(opts);
   if (cmd === "profiles") return await cmdProfiles(opts);
   if (cmd === "integration") return await cmdIntegration(opts.rest[0], opts);
-  if (cmd === "skills") return cmdSkills(opts.rest[0], opts);
+  if (cmd === "skills") return cmdSkills(opts);
   if (cmd === "hmux") return await cmdHmux(opts.rest[0], opts);
   if (cmd === "perf") return await cmdPerf(opts.rest[0], opts);
   if (cmd === "ls" || cmd === "list") return await cmdLs(opts);

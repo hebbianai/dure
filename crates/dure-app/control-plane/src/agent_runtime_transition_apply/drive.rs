@@ -92,7 +92,9 @@ pub(crate) async fn drive_locked(
                 return Ok(TransitionDriveOutcome::RepairRequired);
             }
             AgentRuntimeTransitionStateV1::TargetStarted => {
-                if let Err(code) = super::project_move::preflight(state, &transition.intent).await {
+                if let Err(code) =
+                    super::project_move::verify_target_project(state, &transition.intent).await
+                {
                     return reject_workspace_target(state, &transition, code).await;
                 }
                 match advance(

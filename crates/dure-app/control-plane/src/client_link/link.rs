@@ -337,7 +337,7 @@ impl Links {
     }
 
     /// `profile_id`'s budgets.
-    fn budgets(&self, profile_id: &str) -> Arc<Mutex<Budgets>> {
+    pub(crate) fn budgets(&self, profile_id: &str) -> Arc<Mutex<Budgets>> {
         let rates = self.rates;
         Arc::clone(
             self.budgets

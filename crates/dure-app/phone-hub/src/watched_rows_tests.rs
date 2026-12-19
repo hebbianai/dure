@@ -1111,7 +1111,12 @@ impl RemoteBoxes for TheRemoteBox {
         rows_of(&host.id).map(ListedBox::from)
     }
 
-    fn gateway(&self, _: &RemoteHost, _: bool) -> Result<RemoteGateway, String> {
+    fn gateway(
+        &self,
+        _: &RemoteHost,
+        _: bool,
+        _: &crate::host::StillAsked,
+    ) -> Result<RemoteGateway, String> {
         unreachable!("no phone attaches")
     }
 }
