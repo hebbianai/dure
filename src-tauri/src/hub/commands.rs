@@ -33,7 +33,7 @@ use dure_phone_hub::identity;
 use dure_phone_hub::layout::{LayoutState, SidebarLayout};
 use dure_phone_hub::listener;
 use dure_phone_hub::pairing::OfferGrant;
-use dure_phone_hub::pairing_codes::{PairingCodes, Withdrawal, CODE_LIFETIME};
+use dure_phone_hub::pairing_codes::{PairingCodes, Whom, Withdrawal, CODE_LIFETIME};
 use dure_phone_hub::push::{PushService, ServiceInUse};
 use dure_phone_hub::relay_dial;
 use dure_phone_hub::screen_link::desktop::DesktopScreen;
@@ -86,7 +86,7 @@ pub struct HubState {
     /// them (`ssh::phone`).
     pub(crate) key_asks: Arc<dure_phone_hub::ssh_key_asks::KeyAskState>,
     /// Who tells each Host's own phone hub the person's choices next.
-    host_turns: super::host_hub::HostTurns,
+    pub(super) host_turns: super::host_hub::HostTurns,
     /// When the hub in this app ends without a phone.
     last_phone: super::last_phone::LastPhone,
 }
@@ -677,8 +677,9 @@ impl PhoneHost for InAppHub<'_> {
         let revoked = self
             .state()
             .codes
-            .revoke(self.registry()?.as_ref(), device_id)
-            .map_err(|error| error.to_string())?;
+            .revoke(self.registry()?.as_ref(), Whom::One(device_id))
+            .map_err(|error| error.to_string())?
+            .any();
         if revoked {
             self.state().server.disconnect_device(device_id);
             self.state().relay.disconnect_device(device_id);
@@ -697,6 +698,16 @@ impl PhoneHost for InAppHub<'_> {
         self.registry()?
             .list(origin.as_deref())
             .map_err(|error| error.to_string())
+    }
+
+    /// Also while the hub is off: its phones know this computer by it.
+    async fn certificate(&self) -> Result<Option<String>, String> {
+        use dure_phone_hub::identity::{load_certificate, IdentityError};
+        match load_certificate(&hub_root(self.app)?) {
+            Ok(certificate) => Ok(Some(certificate.fingerprint())),
+            Err(IdentityError::Missing(_)) => Ok(None),
+            Err(error) => Err(error.to_string()),
+        }
     }
 
     async fn alert(
@@ -1456,11 +1467,14 @@ pub async fn hub_tell_host_alert_choices(
     profile_id: String,
     choices: super::host_hub::AlertChoices,
 ) -> Result<(), String> {
-    let hub = super::host_hub::HostHub::on(&app, &profile_id);
-    app.state::<HubState>()
-        .host_turns
-        .take(&profile_id, hub.follow(&choices))
+    let hub = &super::host_hub::HostHub::on(&app, &profile_id);
+    let turns = &app.state::<HubState>().host_turns;
+    turns.note(&profile_id, choices);
+    turns
+        .take(&profile_id, |latest| async move { hub.follow(&latest).await })
         .await
+        .transpose()
+        .map(drop)
         .map_err(|error| error.wire_code().to_owned())
 }
 
@@ -1803,7 +1817,7 @@ const MAX_SERVER_NAME: usize = 64;
 /// without the characters the notice rules refuse (controls, and those nobody
 /// sees or that reorder text), cut to 64 code points. None when nothing is
 /// left.
-fn shown_server_name(name: &str) -> Option<String> {
+pub(super) fn shown_server_name(name: &str) -> Option<String> {
     let line = name.split(['\n', '\r']).next().unwrap_or_default();
     let kept: String = line
         .chars()

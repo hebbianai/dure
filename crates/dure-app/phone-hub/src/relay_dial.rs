@@ -1188,7 +1188,7 @@ mod tests {
         let server_id = load_or_create_server_id(root.path()).unwrap();
         let registry = Arc::new(DeviceRegistry::new(root.path()));
         let device = registry.register("phone".to_string()).unwrap();
-        assert!(registry.revoke(&device.device_id).unwrap());
+        assert!(registry.revoke(&device.device_id).unwrap().is_some());
         let relay_endpoint = real_relay();
         let link = Arc::new(RelayLink::default());
         start(

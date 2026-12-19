@@ -1,4 +1,4 @@
-import { buildPendingQuestionAnswers, isPendingPlanApproval, parsePendingPermissionPresentation, parsePendingQuestions } from "../contracts/agent-pending-presentation.mjs";
+import { buildPendingQuestionAnswers, isPendingPlanApproval, parsePendingPermissionPresentation, parsePendingQuestions, permissionFilesText } from "../contracts/agent-pending-presentation.mjs";
 
 const plain = (text, limit) => ({ type: "plain_text", text: limit ? Array.from(text).slice(0, limit).join("") : text });
 const sections = (text, expand = false) => {
@@ -26,7 +26,7 @@ function permissionText({ permission, toolName, input, plan }) {
   const title = plan ? "Plan ready for review" : permission.title ?? "Permission requested";
   return drawn([title, plan || title === toolName ? undefined : toolName,
     plan ? "Approve the plan to let the agent start working." : undefined,
-    permission.description, permission.blockedPath, permission.decisionReason,
+    permission.description, permission.files && permissionFilesText(permission.files), permission.blockedPath, permission.decisionReason,
     input === undefined ? undefined : JSON.stringify(input, null, 2)].filter(Boolean).join("\n\n"));
 }
 

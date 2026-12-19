@@ -1238,6 +1238,14 @@ fn a_followed_alias_dials_the_saved_name_through_its_route_command() {
     );
 
     let saved = ssh_arguments(&selected, &references.known_hosts_file.path, None, None).unwrap();
+    // A route gets a second to say where it stopped before ssh gives up.
+    let connect_timeout = |arguments: &[String]| -> u64 {
+        let option = arguments
+            .iter()
+            .find_map(|argument| argument.strip_prefix("ConnectTimeout="));
+        option.unwrap().parse().unwrap()
+    };
+    assert_eq!(connect_timeout(&arguments), connect_timeout(&saved) + 1);
     assert!(
         !saved
             .iter()

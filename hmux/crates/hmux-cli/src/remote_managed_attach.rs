@@ -97,7 +97,10 @@ pub(crate) fn execute(request: RemoteManagedAttachArgs) -> Result<(), Box<dyn Er
     #[cfg(unix)]
     let _route_end = route
         .alias()
-        .map(|_| crate::route_end::RouteEnd::with_command())
+        .map(|_| {
+            crate::left_routes::remove_in_background();
+            crate::route_end::RouteEnd::with_command()
+        })
         .transpose()?;
     let endpoint = SshEndpoint {
         host: request.host,

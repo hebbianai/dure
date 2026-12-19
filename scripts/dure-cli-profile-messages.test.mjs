@@ -64,7 +64,8 @@ describe("dure profiles messages", () => {
       expect(sent(reset.request)).toEqual([{
         operation: "client_link.consents.reset", body: { schemaVersion: 1 }, requiredCapabilities: [CLIENT_LINK_CAPABILITY],
       }]);
-      expect(reset.output).toEqual([said]);
+      expect(reset.output).toEqual([`${said}This computer also forgot which of its agents were introduced to each ` +
+        "backend: consent for those alone reaches an agent again once it starts a Run or sends a message there.\n"]);
     }
   });
 

@@ -23,7 +23,10 @@ import {
   routeProxyCommand,
   routeRefusalCode,
 } from "../cli/lib/backend-ssh-route-command.mjs";
-import { performBackendProfileRequest } from "../cli/lib/backend-transport.mjs";
+import {
+  backendTransportErrorReport,
+  performBackendProfileRequest,
+} from "../cli/lib/backend-transport.mjs";
 import { sshBackendProfile } from "./lib/dure-cli-ssh-fixture.mjs";
 
 // The cases the app's reader (crates/dure-app/backend-client ssh_route.rs) is
@@ -151,6 +154,23 @@ describe("the route command a profile that follows an alias runs", () => {
     }
   });
 
+  it("reads the shared reported jump hosts as the app does", () => {
+    for (const { name, jumpHost, read } of routeCommands.reportedJumpHosts) {
+      const path = join(createRoot(), "route-report.json");
+      const message = "the jump host\u001b[31m did not answer";
+      writeFileSync(
+        path,
+        JSON.stringify({ schemaVersion: 1, code: "hmux_ssh_jump_host_failed", message, jumpHost }),
+        { mode: 0o600 },
+      );
+      const refusal = readRouteRefusal(path);
+      expect(refusal.details.jumpHost ?? null, name).toEqual(read);
+      expect(refusal.message, name).toContain("the jump host[31m did not answer");
+      const report = backendTransportErrorReport(refusal);
+      expect(report.error.jumpHost ?? null, name).toEqual(read);
+    }
+  });
+
   it("reads a report once, owner-only, bounded and never through a link", () => {
     const root = createRoot();
     const report = join(root, "route-report.json");
@@ -260,6 +280,9 @@ describe("an SSH backend profile that follows its alias", () => {
     expect(dial.some((argument) => argument.startsWith("HostKeyAlias="))).toBe(false);
     expect(dial.join(" ")).toContain("-p 2222 -l dure");
     expect(dial[dial.indexOf("--") + 1]).toBe("192.0.2.1");
+    // A route gets a second to say where it stopped before ssh gives up.
+    const seconds = Math.ceil(profile.transport.connectTimeoutMs / 1_000) + 1;
+    expect(dial).toContain(`ConnectTimeout=${seconds}`);
     expect(runner.calls).toHaveLength(2);
 
     // What it dialled and how ssh ended, never ssh's own output.

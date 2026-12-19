@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dure_app::{
@@ -28,12 +28,14 @@ use crate::agent_conversation::{
 };
 use crate::codex_app_server_protocol::provider_catalog_from_model_list;
 use crate::json_rpc_socket_client::{
-    HandedOverIncoming, JsonRpcSocketClient, JsonRpcSocketClientError, JsonRpcSocketIncomingV1,
+    ConnectionEnd, HandedOverIncoming, JsonRpcSocketClient, JsonRpcSocketClientError,
+    JsonRpcSocketIncomingV1,
 };
 use crate::provider_timeline_journal::session_start;
 use crate::provider_turn_settings::ProviderTurnSettings;
 
 mod commands;
+mod edited_files;
 mod events;
 mod history;
 mod pending;
@@ -43,6 +45,7 @@ mod projection;
 /// terminal driver reads it too.
 pub(crate) use projection::turn_failure_reason;
 
+use edited_files::*;
 use pending::*;
 use projection::*;
 
@@ -100,6 +103,8 @@ pub(crate) struct CodexTimelineBridge<S> {
     binding: AgentInteractionBindingV1,
     client: JsonRpcSocketClient,
     thread_id: String,
+    /// The folder the thread works in.
+    workspace: PathBuf,
     /// The provider home whose rollout of the thread the backend pages older
     /// history from (`agent_conversation_history`), where a history window
     /// places its start.
@@ -115,6 +120,12 @@ pub(crate) struct CodexTimelineBridge<S> {
     pending_routes: Mutex<BTreeMap<String, PendingRoute>>,
     timeline_projection: Mutex<CodexTimelineProjection>,
     replay_cover: Mutex<ReplayCover>,
+    /// The sequence through which the incoming messages are handled.
+    handled_through: AtomicU64,
+    /// Whether the connection ended because this backend let go of it.
+    detached: AtomicBool,
+    /// Set once the connection's handler has ended.
+    finished: tokio::sync::watch::Sender<bool>,
 }
 
 impl<S> CodexTimelineBridge<S>
@@ -125,6 +136,7 @@ where
         binding: AgentInteractionBindingV1,
         client: JsonRpcSocketClient,
         thread_id: String,
+        workspace: PathBuf,
         provider_home: Option<PathBuf>,
         settings: ProviderTurnSettings,
         service: Arc<AgentConversationService<S>>,
@@ -139,6 +151,7 @@ where
             binding,
             client,
             thread_id,
+            workspace,
             provider_home,
             settings,
             service,
@@ -151,6 +164,9 @@ where
             pending_routes: Mutex::new(BTreeMap::new()),
             timeline_projection: Mutex::new(CodexTimelineProjection::default()),
             replay_cover: Mutex::new(ReplayCover::default()),
+            handled_through: AtomicU64::new(0),
+            detached: AtomicBool::new(false),
+            finished: tokio::sync::watch::Sender::new(false),
         };
         bridge.reconcile_empty_pending_snapshot().await?;
         Ok(bridge)
@@ -186,17 +202,57 @@ where
             }
             let arrived = bridge.replay_cover.lock().await.without_repeats(arrived);
             let mut queued = arrived.into_iter().chain(queued).collect();
-            while let Some(event) = next_event(&mut queued, &mut incoming).await {
+            loop {
+                let Some(event) = next_event(&mut queued, &mut incoming).await else {
+                    bridge
+                        .handled_through
+                        .store(bridge.client.delivered(), Ordering::SeqCst);
+                    break;
+                };
+                let sequence = event.sequence;
                 if bridge.handle_incoming(event).await.is_err() {
                     break;
                 }
+                bridge.handled_through.store(sequence, Ordering::SeqCst);
             }
             bridge.accepting_turns.store(false, Ordering::SeqCst);
             bridge.connected.store(false, Ordering::SeqCst);
             bridge.client.disconnect();
-            let _ = bridge.reconcile_empty_pending_snapshot().await;
+            // A connection this backend let go of leaves the provider's
+            // requests standing for the next backend, as one that ends with
+            // the backend's process does.
+            if bridge.client.ended().await == ConnectionEnd::Detached {
+                bridge.detached.store(true, Ordering::SeqCst);
+            } else {
+                let _ = bridge.reconcile_empty_pending_snapshot().await;
+            }
             bridge.pending_routes.lock().await.clear();
+            bridge.finished.send_replace(true);
         })
+    }
+
+    /// Lets go of the app-server as a backend that goes away (#2467): no
+    /// turn starts from here, the connection closes as the connection
+    /// driver expects of a client that leaves, and the provider runs on for
+    /// the next backend. Resolves once what the app-server sent before it
+    /// let go is handled.
+    pub(crate) async fn detach(&self) {
+        self.accepting_turns.store(false, Ordering::SeqCst);
+        self.client.detach();
+        let mut finished = self.finished.subscribe();
+        let _ = finished.wait_for(|finished| *finished).await;
+    }
+
+    /// Whether the connection ended because this backend let go of it.
+    pub(crate) fn detached(&self) -> bool {
+        self.detached.load(Ordering::SeqCst)
+    }
+
+    /// How many incoming messages arrived and aren't handled.
+    pub(crate) fn unhandled(&self) -> u64 {
+        self.client
+            .delivered()
+            .saturating_sub(self.handled_through.load(Ordering::SeqCst))
     }
 
     pub(crate) fn is_connected(&self) -> bool {
@@ -661,6 +717,7 @@ mod tests {
             binding.clone(),
             client,
             "thread-history".into(),
+            PathBuf::new(),
             None,
             ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None),
             Arc::clone(service),
@@ -769,6 +826,7 @@ mod tests {
             binding.clone(),
             client,
             "thread-history".into(),
+            PathBuf::new(),
             None,
             ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None),
             Arc::clone(&service),
@@ -945,6 +1003,7 @@ mod tests {
             binding.clone(),
             client,
             "thread-history".into(),
+            PathBuf::new(),
             provider_home,
             ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None),
             Arc::clone(service),
@@ -1923,6 +1982,7 @@ mod tests {
             binding.clone(),
             client,
             "thread-history".into(),
+            PathBuf::new(),
             None,
             ProviderTurnSettings::new(ProviderPermissionModeV1::AutoEdit, None, None),
             service,
@@ -2293,6 +2353,56 @@ mod tests {
             )
             .expect("question"),
             json!({ "answers": { "database": { "answers": ["SQLite"] } } })
+        );
+    }
+
+    /// The files an approval's card lists are those of the edit it is about:
+    /// also one too large for the timeline, and one of a child agent.
+    #[test]
+    fn an_approval_lists_the_files_of_its_own_edit() {
+        let mut projection = CodexTimelineProjection::default();
+        let method = "item/fileChange/requestApproval";
+        let item = |path: &str| {
+            json!({ "id": "edit-1", "type": "fileChange", "changes": [{
+                "path": path, "kind": { "type": "add" }, "diff": "x".repeat(60 * 1024),
+            }]})
+        };
+        let files = |projection: &CodexTimelineProjection, thread: &str, item: &str| {
+            projection.approval_files(
+                "root",
+                method,
+                &json!({ "threadId": thread, "itemId": item }),
+            )
+        };
+        for (thread, path) in [("root", "/qa/a"), ("child", "/elsewhere/b")] {
+            let started = json!({ "threadId": thread, "item": item(path) });
+            projection.observe_edit("item/started", &started);
+        }
+        let added = |path: &str| Some(vec![Some((path.to_owned(), FileChange::Add))]);
+        assert_eq!(files(&projection, "root", "edit-1"), added("/qa/a"));
+        assert_eq!(files(&projection, "child", "edit-1"), added("/elsewhere/b"));
+        // One that Codex did not report: its card says that nobody knows.
+        assert_eq!(files(&projection, "root", "edit-2"), Some(Vec::new()));
+        // One that started before this backend attached is in the timeline.
+        projection.tools.insert(
+            provider_message_id("edit-3").unwrap().as_str().to_owned(),
+            AgentTimelineItemBodyV1::Tool {
+                tool_call_id: "edit-3".into(),
+                name: "fileChange".into(),
+                state: AgentTimelineToolStateV1::Running,
+                input: Some(json!({ "changes": [{ "path": "/qa/c", "kind": { "type": "add" } }] })),
+                output: None,
+            },
+        );
+        assert_eq!(files(&projection, "root", "edit-3"), added("/qa/c"));
+        projection.observe_edit(
+            "item/completed",
+            &json!({ "threadId": "root", "item": item("/qa/a") }),
+        );
+        assert_eq!(files(&projection, "root", "edit-1"), Some(Vec::new()));
+        assert_eq!(
+            projection.approval_files("root", "item/commandExecution/requestApproval", &json!({})),
+            None
         );
     }
 

@@ -482,8 +482,17 @@ pub fn read_owner_file(path: &Path) -> Result<Vec<u8>, DureBackendTransportError
     Ok(source)
 }
 
+const CATALOG_FILE: &str = "backend-profiles.json";
+
+/// Whether there is no catalog at `root`: no profile was added, or the last
+/// one was removed, which takes the catalog with it.
+pub fn has_no_catalog(root: &Path) -> bool {
+    std::fs::symlink_metadata(root.join(CATALOG_FILE))
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+}
+
 pub fn read_catalog(root: &Path) -> Result<BackendCatalog, DureBackendTransportError> {
-    let source = read_owner_file(&root.join("backend-profiles.json"))?;
+    let source = read_owner_file(&root.join(CATALOG_FILE))?;
     let catalog: BackendCatalog = serde_json::from_slice(&source).map_err(|_| {
         DureBackendTransportError::new(
             "backend_transport_profile_invalid",

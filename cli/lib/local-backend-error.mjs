@@ -70,6 +70,9 @@ const MESSAGES = Object.freeze({
 
 // The messages that name what the failure found, from the facts it carries.
 const FINDINGS = Object.freeze({
+  recovering: ({ previousRunning }) => previousRunning &&
+    "an older Dure backend is still running and doesn't answer, so the current one can't take over; " +
+    "`dure backend previous` shows it",
   cli_older_than_backend: ({ currentCli }) => `${MESSAGES.cli_older_than_backend}; ${currentCli
     ? `run the current Dure CLI instead: ${currentCli}`
     : MESSAGES.cli_update_required}`,
@@ -81,11 +84,13 @@ const FINDINGS = Object.freeze({
 export class LocalBackendError extends Error {
   /** `currentCli` names the current CLI of this one's channel when that is
    * another build (runtime-diagnostics.mjs `currentChannelLauncher`);
-   * `releases` the `running` and `target` release of a refused downgrade. */
-  constructor(code, { currentCli, releases, ...options } = {}) {
-    super(localBackendMessage(code, { currentCli, releases }), options);
+   * `releases` the `running` and `target` release of a refused downgrade;
+   * `previousRunning` that the process of a replaced backend still runs. */
+  constructor(code, { currentCli, releases, previousRunning, ...options } = {}) {
+    super(localBackendMessage(code, { currentCli, releases, previousRunning }), options);
     this.code = code;
     if (currentCli) this.currentCli = currentCli;
+    if (previousRunning) this.previousRunning = true;
     this.name = "LocalBackendError";
   }
 }

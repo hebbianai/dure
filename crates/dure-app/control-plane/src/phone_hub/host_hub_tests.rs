@@ -19,7 +19,7 @@ pub(super) fn copied(dure_home: &Path) -> tempfile::TempDir {
 
 /// Turn `hub` on as a full Host's own hub at `relay`, as a computer does
 /// over SSH, and wait for the relay to take it.
-async fn turn_on_host(hub: &PhoneHubService, relay: &str) -> Value {
+pub(super) async fn turn_on_host(hub: &PhoneHubService, relay: &str) -> Value {
     operation(
         hub,
         ENABLE,
@@ -29,14 +29,14 @@ async fn turn_on_host(hub: &PhoneHubService, relay: &str) -> Value {
     wait_registered(hub).await
 }
 
-async fn refused(hub: &PhoneHubService, operation: &str, body: Value) -> String {
+pub(super) async fn refused(hub: &PhoneHubService, operation: &str, body: Value) -> String {
     hub.dispatch(operation, &body)
         .await
         .expect_err("refused")
         .code
 }
 
-async fn status_of(hub: &PhoneHubService) -> Value {
+pub(super) async fn status_of(hub: &PhoneHubService) -> Value {
     operation(hub, STATUS, json!({ "schemaVersion": 1 })).await
 }
 
@@ -111,10 +111,6 @@ async fn a_hosts_own_hub_pairs_phones_by_code_alone() {
         )
         .await,
         CODES_ONLY
-    );
-    assert_eq!(
-        refused(&service, DISABLE, json!({ "schemaVersion": 1 })).await,
-        NO_SWITCH
     );
 
     let code = draw(&service).await;
@@ -415,10 +411,17 @@ async fn a_copied_home_is_turned_on_only_as_the_kind_it_was() {
     let hosts = tempfile::tempdir().unwrap();
     let original = hosting(hosts.path()).await;
     turn_on_host(&original, &relay).await;
+    let code = draw(&original).await;
+    Phone::redeeming(&code, "Pixel").await.unwrap();
     original.shutdown().await;
     let copy = copied(hosts.path());
     let service = hosting(copy.path()).await;
     assert_eq!(status_of(&service).await["home"], "copied");
+    // Off there already. Its phones are the original's, which still has them.
+    let give_up = json!({ "schemaVersion": 1, "host": true });
+    let off = operation(&service, DISABLE, give_up).await;
+    assert_eq!(off["devices"], 1);
+    assert_eq!(off["untoldPhones"], json!([]));
     assert_eq!(
         refused(
             &service,
@@ -427,10 +430,6 @@ async fn a_copied_home_is_turned_on_only_as_the_kind_it_was() {
         )
         .await,
         CODES_ONLY
-    );
-    assert_eq!(
-        refused(&service, DISABLE, json!({ "schemaVersion": 1 })).await,
-        NO_SWITCH
     );
     assert_eq!(refused(&service, ENABLE, app).await, HOST_HOME);
     let status = operation(&service, ENABLE, host).await;

@@ -78,6 +78,20 @@ export const BACKEND_COMMANDS = Object.freeze({
       summary: ["Offer team chat to this computer for an internal trial"],
       unlisted: true,
     },
+    // A person decides whether to end a process, so only the message of an
+    // activation that waits for it, and the app's Settings, lead here (#1995).
+    {
+      name: "previous",
+      usage: ["dure backend previous [--json]"],
+      summary: ["Show the older backend on this computer that the current one waits for"],
+      unlisted: true,
+    },
+    {
+      name: "end-previous",
+      usage: ["dure backend end-previous --process TOKEN [--json]"],
+      summary: ["End the process `dure backend previous` showed, and no other"],
+      unlisted: true,
+    },
   ],
   notes: [
     { about: ["install"], text: APP_SSH_HOST_ID_SOURCE },
