@@ -103,7 +103,7 @@ export async function collectRunAccountSwitch({
   // is the turn that ended last, so it is read again before each later try.
   const failedTurn = async () => {
     const lastTurnFailure = await readLastTurnFailure({ agentId: run.agentId, interactionProfile: mode, observation,
-      backend, requestBackend });
+      backend, requestBackend, signal: whenIdle?.signal });
     return lastTurnFailure ? { lastTurnFailure } : {};
   };
   let undone = await failedTurn();
@@ -249,11 +249,11 @@ const SCHEDULED_PREVIEW = "Cron jobs and wakeups it scheduled do not hold the sw
  * admitted; only its exact command repeats one whose outcome is unknown. */
 const NEXT_STEPS = {
   preview: (report, reference, account) => [`Apply: ${switchCommandLine(reference, account)}`,
-    ...formatTurnNotResent(report.lastTurnFailure, reference)],
+    ...formatTurnNotResent(report.lastTurnFailure)],
   refused: (_report, reference, account) => [`Retry once the session is idle: ${switchCommandLine(reference, account)}`,
     `Or wait and switch as soon as it is idle: ${switchCommandLine(reference, account, "--when-idle")}`],
-  waiting: (report, reference) => [`Status: ${dureCommandLine(report.continuation.status)}`,
-    "Running the switch again is not needed.", ...formatTurnNotResent(report.lastTurnFailure, reference)],
+  waiting: (report) => [`Status: ${dureCommandLine(report.continuation.status)}`,
+    "Running the switch again is not needed.", ...formatTurnNotResent(report.lastTurnFailure)],
   unconfirmed: (report, reference) => [
     `Status: ${runCommandLine(reference, "show")}`,
     `Retry: ${dureCommandLine(report.continuation.retry)}`,
@@ -270,7 +270,7 @@ const NEXT_STEPS = {
   completed: (report, reference) => [
     ...(report.restart ? ["The provider exited as it started on the new account; restarted the same conversation.",
       ...scheduledUntold(report.result?.receipt)] : []),
-    ...formatTurnNotResent(report.lastTurnFailure, reference),
+    ...formatTurnNotResent(report.lastTurnFailure),
   ],
   unchanged: (_report, reference) => [
     "This Agent already uses this account, so nothing was switched or restarted.",

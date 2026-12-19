@@ -88,6 +88,17 @@ export function isSignedOut(state) {
   return state?.startupGate === "login";
 }
 
+/** Why the provider's last turn failed, when it settled on a failure nobody
+ * has answered, as the backend reads the same facts: the reason its adapter
+ * reported, the sign-in it is stopped at, or null for an error without a
+ * reason. Undefined when the last turn did not fail. */
+export function settledTurnFailure(state) {
+  if (isSignedOut(state)) return "authentication_failed";
+  return state?.lifecycle === "running" && state.activity === "waiting" && state.attention === "error"
+    ? state.turnFailure ?? null
+    : undefined;
+}
+
 const INPUT_REASONS = new Set(["terminal_dialog", "held_prompts", "first_run_prompt"]);
 
 // Project the Host's observation; terminal output and client state never infer it.
