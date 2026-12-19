@@ -1,4 +1,4 @@
-import { SquareTerminal } from "lucide-react";
+import { Cpu, SquareTerminal } from "lucide-react";
 import { type ReactNode, useEffect, useId, useState } from "react";
 import { ActionErrorText } from "@/components/agents/chat/ActionErrorText";
 import { AgentPendingRequestCard } from "@/components/agents/chat/AgentPendingRequestCard";
@@ -93,7 +93,8 @@ import type { Agent } from "@/types";
  * reads them, as a paste into its terminal does, and the prompt references
  * them (nativeAgentPromptText). The launch pills of the pane that owns the
  * agent's launch selection sit in its control row, as in every chat
- * composer. The caller
+ * composer; where they don't reach, their place says they are in the
+ * agent's pane and opens it. The caller
  * owns the runtime-owned state (`chat`), so a sent prompt outlives this
  * composer; the draft lives in the shared chat draft store. */
 export function NativeAgentChatComposer({
@@ -104,6 +105,7 @@ export function NativeAgentChatComposer({
 	notices,
 	paneId,
 	launchSelection,
+	onOpenLaunchPane,
 	onContinueInTerminal,
 }: {
 	agent: Agent;
@@ -122,6 +124,9 @@ export function NativeAgentChatComposer({
 	 * here lock only for a pending account switch. A busy owner refuses a pick
 	 * it can't run, as it does from the toolbar. */
 	launchSelection?: AgentLaunchSelectionSurface;
+	/** Where no launch selection reaches this composer, opens the agent's
+	 * pane, which has it: the pills' place says they are there. */
+	onOpenLaunchPane?: () => void;
 	/** Shows the terminal itself, for what the conversation cannot answer;
 	 * absent where no terminal can be shown from here. */
 	onContinueInTerminal?: () => void;
@@ -506,11 +511,24 @@ export function NativeAgentChatComposer({
 			}}
 			controls={
 				<>
-					{launchSelection && (
+					{launchSelection ? (
 						<NativeAgentLaunchControls
 							agent={agent}
 							surface={launchSelection}
 						/>
+					) : (
+						onOpenLaunchPane && (
+							<ToolbarControl
+								label={t("agents.chat.launchInPaneOpen")}
+								icon={<Cpu aria-hidden="true" className="size-3.5 shrink-0" />}
+								reveal={0}
+								onClick={onOpenLaunchPane}
+							>
+								<span className="whitespace-nowrap">
+									{t("agents.chat.launchInPane")}
+								</span>
+							</ToolbarControl>
+						)
 					)}
 					{onContinueInTerminal && !answersInTerminal && (
 						<ToolbarControl

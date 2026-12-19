@@ -180,6 +180,9 @@ export const agents: Record<string, string> = {
 		"{host} にファイルをアップロードできませんでした。もう一度送信すると再試行します。",
 	"agents.chat.effortLabel": "推論の強さ",
 	"agents.chat.modelLabel": "モデル",
+	"agents.chat.launchInPane": "モデルと推論の強さはペインで",
+	"agents.chat.launchInPaneOpen":
+		"ペインを開いてモデル、推論の強さ、権限を変更",
 	"agents.launch.quotaLimit": "{account} は {group} の上限に達しています",
 	"agents.chat.permissionDefault": "デフォルト権限",
 	"agents.chat.permissionLabel": "権限",

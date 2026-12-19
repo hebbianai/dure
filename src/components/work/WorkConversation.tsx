@@ -34,7 +34,9 @@ import {
 	type NativeConversationRecordV1,
 	nativeConversationRecord,
 } from "@/lib/agents/nativeConversationView";
+import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { t } from "@/lib/i18n";
+import { useHiddenPanes } from "@/lib/workspace/pane/hiddenPanesStore";
 import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
 import type { Agent } from "@/types";
 
@@ -151,8 +153,10 @@ function WorkNativeConversation({
 	);
 	const record = nativeConversationRecord(agent, runtime, state);
 	// The model, effort and permissions of the pane that owns the agent's
-	// runtime, while that pane is in this window: every pick runs there.
-	const launchSelection = useAgentPaneLaunchSelection(paneId);
+	// runtime, while that pane is in this window: every pick runs there. A
+	// hidden pane is no pane to reveal, but it stays mounted and publishes.
+	const hiddenPaneId = useHiddenPanes((store) => store.hidden[agent.id]?.paneId);
+	const launchSelection = useAgentPaneLaunchSelection(paneId ?? hiddenPaneId);
 	// A signed-out provider takes no prompt: the composer's place says what
 	// holds it, in the words its phone card uses.
 	const held =
@@ -199,7 +203,8 @@ function WorkNativeTranscript({
 	/** In the composer's place while the provider takes no prompt. */
 	held?: ReactNode;
 	paneId?: string;
-	/** The launch pills of the agent's pane, which runs every pick. */
+	/** The launch pills of the agent's pane, which runs every pick. Without
+	 * them the composer offers the way to that pane. */
 	launchSelection?: AgentLaunchSelectionSurface;
 	onOpenLargeWindow?: () => void;
 }) {
@@ -266,6 +271,7 @@ function WorkNativeTranscript({
 					chat={chat}
 					paneId={paneId}
 					launchSelection={launchSelection}
+					onOpenLaunchPane={() => revealAgent(agent.id)}
 					onContinueInTerminal={onOpenLargeWindow}
 				/>
 			) : (

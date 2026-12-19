@@ -180,6 +180,9 @@ export const agents: Record<string, string> = {
 		"无法将文件上传到 {host}。再次发送即可重试。",
 	"agents.chat.effortLabel": "推理强度",
 	"agents.chat.modelLabel": "模型",
+	"agents.chat.launchInPane": "模型和推理强度在它的面板中",
+	"agents.chat.launchInPaneOpen":
+		"打开它的面板以更改模型、推理强度和权限",
 	"agents.launch.quotaLimit": "{account} 已达到 {group} 的用量上限",
 	"agents.chat.permissionDefault": "默认权限",
 	"agents.chat.permissionLabel": "权限",
