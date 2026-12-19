@@ -1213,11 +1213,11 @@ async fn schema_seventy_eight_opens_and_keeps_a_remote_sender() {
 /// the current version, and such a sender reads back as it was recorded,
 /// beside the label that groups it.
 #[tokio::test]
-async fn schema_eighty_four_opens_and_keeps_a_channel_origin() {
+async fn schema_eighty_five_opens_and_keeps_a_channel_origin() {
     let root = tempdir().unwrap();
     let path = root.path().join("domain.sqlite");
     let store = SqliteDomainStore::open(&path).await.unwrap();
-    sqlx::query("UPDATE store_metadata SET schema_version = 84")
+    sqlx::query("UPDATE store_metadata SET schema_version = 85")
         .execute(&store.pool)
         .await
         .unwrap();
