@@ -161,7 +161,11 @@ async fn switch_and_hibernate_busy_refusals_name_the_host_evidence_and_change_no
             json!({ "schemaVersion": 1, "agentId": "coordinator-1", "expectedSourceRevision": 1 });
         let hibernated = dispatch(&state, &hibernate).await.unwrap_err();
         assert_eq!(hibernated.code, "agent_runtime_source_busy", "{runtime}");
-        assert_eq!(reason(&hibernated), Some(expected), "{runtime}: {hibernated:?}");
+        assert_eq!(
+            reason(&hibernated),
+            Some(expected),
+            "{runtime}: {hibernated:?}"
+        );
         assert!(active_switch(&state).await.is_none(), "{runtime}");
         assert_eq!(error.code, "agent_runtime_source_busy", "{runtime}");
         assert_eq!(reason(&error), Some(expected), "{runtime}: {error:?}");
