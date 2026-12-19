@@ -956,7 +956,7 @@ impl PublishedPath {
         Self {
             path,
             generation: FileGeneration::from(metadata),
-            content_sensitive: metadata.is_file() && !metadata.file_type().is_symlink(),
+            content_sensitive: !metadata.is_dir(),
         }
     }
 

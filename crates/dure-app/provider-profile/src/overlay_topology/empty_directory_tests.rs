@@ -9,12 +9,12 @@ fn account(home: &Path) -> PathBuf {
     account
 }
 
-fn pending(home: &Path, account: &Path) -> PendingLink {
+fn pending(home: &Path, account: &Path, name: &str) -> PendingLink {
     SharedEntries::inspect(home, account, &CODEX_OVERLAY_POLICY)
         .unwrap()
         .pending
         .into_iter()
-        .find(|entry| entry.name == "memories")
+        .find(|entry| entry.name == name)
         .unwrap()
 }
 
@@ -91,7 +91,7 @@ fn an_unreadable_or_foreign_directory_stays_blocked() {
     if unsafe { libc::geteuid() } == 0 {
         std::os::unix::fs::chown(&empty, Some(1), None).unwrap();
     } else {
-        fs::set_permissions(&empty, fs::Permissions::from_mode(0)).unwrap();
+        fs::set_permissions(&empty, fs::Permissions::from_mode(0o000)).unwrap();
     }
     let refusal = prepare_codex_overlay_for_test(home, &account, None).unwrap_err();
     assert!(
@@ -107,14 +107,15 @@ fn a_file_arriving_after_inspection_prevents_removal() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path();
     let account = account(home);
-    let entry = pending(home, &account);
+    let entry = pending(home, &account, "memories");
     let empty = account.join(entry.name);
     fs::write(empty.join(".new"), b"keep").unwrap();
     let refusal = entry
         .publish(
+            &home.join(".codex/memories"),
             &empty,
             &mut OverlayTransaction::default(),
-            || unreachable!(),
+            |_, _| unreachable!(),
         )
         .unwrap_err();
     assert!(
@@ -133,17 +134,22 @@ fn a_failed_link_restores_the_original_mode_unless_the_space_was_claimed() {
         let account = account(home);
         let empty = account.join("memories");
         fs::set_permissions(&empty, fs::Permissions::from_mode(0o751)).unwrap();
-        let entry = pending(home, &account);
+        let entry = pending(home, &account, "memories");
         let mut transaction = OverlayTransaction::default();
         let refusal = entry
-            .publish(&empty, &mut transaction, || {
-                assert!(!empty.exists());
-                if occupied {
-                    fs::write(&empty, b"new")?;
-                    return symlink(home.join(".codex/memories"), &empty);
-                }
-                Err(std::io::Error::from_raw_os_error(libc::ENOSPC))
-            })
+            .publish(
+                &home.join(".codex/memories"),
+                &empty,
+                &mut transaction,
+                |source, destination| {
+                    assert!(!destination.exists());
+                    if occupied {
+                        fs::write(destination, b"new")?;
+                        return symlink(source, destination);
+                    }
+                    Err(std::io::Error::from_raw_os_error(libc::ENOSPC))
+                },
+            )
             .unwrap_err();
         assert!(refusal.starts_with("credential_overlay_io:"), "{refusal}");
         drop(transaction);
@@ -163,14 +169,67 @@ fn failure_after_publication_also_restores_the_empty_directory() {
     let home = tmp.path();
     let account = account(home);
     let empty = account.join("memories");
-    let entry = pending(home, &account);
+    let entry = pending(home, &account, "memories");
     let mut transaction = OverlayTransaction::default();
     entry
-        .publish(&empty, &mut transaction, || {
-            symlink(home.join(".codex/memories"), &empty)
-        })
+        .publish(
+            &home.join(".codex/memories"),
+            &empty,
+            &mut transaction,
+            |source, destination| entry.link.create(source, destination),
+        )
         .unwrap();
     assert!(empty.is_symlink());
     drop(transaction);
     assert!(fs::symlink_metadata(&empty).unwrap().is_dir());
+}
+
+#[test]
+fn another_writers_file_survives_rollback_after_link_creation() {
+    for name in ["history.jsonl", "memories"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let account = account(home);
+        let canonical = home.join(".codex");
+        fs::create_dir(&canonical).unwrap();
+        reserve_reviewed_sources(&canonical, &CODEX_OVERLAY_POLICY).unwrap();
+        let entry = pending(home, &account, name);
+        let destination = account.join(name);
+        let writer = home.join("new-file");
+        fs::write(&writer, b"keep").unwrap();
+        let mut transaction = OverlayTransaction::default();
+        let result = entry.publish(
+            &canonical.join(name),
+            &destination,
+            &mut transaction,
+            |source, destination| {
+                entry.link.create(source, destination)?;
+                fs::rename(&writer, destination)
+            },
+        );
+        assert!(result.is_err());
+        drop(transaction);
+        assert_eq!(fs::read(&destination).unwrap(), b"keep");
+    }
+}
+
+#[test]
+fn preflight_accepts_a_link_published_during_inspection() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let account = account(home);
+    let empty = account.join("memories");
+    let source = home.canonicalize().unwrap().join(".codex/memories");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("shared"), b"content").unwrap();
+    let original = fs::symlink_metadata(&empty).unwrap();
+    let inspect = || {
+        Link::Directory
+            .inspect_entry(&source, &empty, Some(original.clone()))
+            .unwrap()
+    };
+    fs::remove_dir(&empty).unwrap();
+    assert!(matches!(inspect(), SharedEntry::Missing));
+    symlink(&source, &empty).unwrap();
+    assert!(matches!(inspect(), SharedEntry::Shared(_)));
 }

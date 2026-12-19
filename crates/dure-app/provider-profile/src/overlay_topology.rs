@@ -82,31 +82,46 @@ enum Link {
 }
 
 impl Link {
+    fn create(self, source: &Path, destination: &Path) -> std::io::Result<()> {
+        match self {
+            Self::Directory => std::os::unix::fs::symlink(source, destination),
+            Self::AppendFile => std::fs::hard_link(source, destination),
+        }
+    }
+
     fn inspect(self, source: &Path, destination: &Path) -> Result<SharedEntry, String> {
+        self.inspect_entry(source, destination, observed_entry(destination)?)
+    }
+
+    fn inspect_entry(
+        self,
+        source: &Path,
+        destination: &Path,
+        observed: Option<std::fs::Metadata>,
+    ) -> Result<SharedEntry, String> {
         // The provider may have no shared state before the first launch.
         // An unreadable or untrusted source still blocks a missing link.
         let shared = inspect_canonical_entry(source, matches!(self, Self::Directory))?;
-        let entry = match std::fs::symlink_metadata(destination) {
-            Ok(entry) => entry,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(SharedEntry::Missing),
-            Err(error) => {
-                return Err(typed_error(
-                    "credential_overlay_io",
-                    format!("inspect shared entry: {error}"),
-                ));
-            }
+        let Some(mut entry) = observed else {
+            return Ok(SharedEntry::Missing);
         };
-        let matches = match self {
+        if matches!(self, Self::Directory)
+            && entry.is_dir()
+            && entry.uid() == unsafe { libc::geteuid() }
+        {
             // This read is for the whole-profile refusal, including hidden
             // files. Only remove_dir can decide if the space is still empty.
-            Self::Directory
-                if entry.is_dir()
-                    && entry.uid() == unsafe { libc::geteuid() }
-                    && std::fs::read_dir(destination)
-                        .is_ok_and(|mut items| items.next().is_none()) =>
-            {
+            if std::fs::read_dir(destination).is_ok_and(|mut items| items.next().is_none()) {
                 return Ok(SharedEntry::EmptyDirectory(FileGeneration::from(&entry)));
             }
+            // An overlapping launch may already be publishing the link.
+            // The provider's shared contents are not private account data.
+            let Some(current) = observed_entry(destination)? else {
+                return Ok(SharedEntry::Missing);
+            };
+            entry = current;
+        }
+        let matches = match self {
             Self::Directory if entry.is_symlink() => {
                 std::fs::read_link(destination).map_err(|error| {
                     typed_error(
@@ -121,10 +136,24 @@ impl Link {
             _ => return Ok(SharedEntry::Blocked("credential_overlay_wrong_type")),
         };
         Ok(if matches {
-            SharedEntry::Shared
+            SharedEntry::Shared(PublishedPath::from_metadata(
+                destination.to_path_buf(),
+                &entry,
+            ))
         } else {
             SharedEntry::Blocked("credential_overlay_wrong_target")
         })
+    }
+}
+
+fn observed_entry(path: &Path) -> Result<Option<std::fs::Metadata>, String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(entry) => Ok(Some(entry)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(typed_error(
+            "credential_overlay_io",
+            format!("inspect shared entry: {error}"),
+        )),
     }
 }
 
@@ -134,7 +163,7 @@ enum SharedEntry {
     /// An owned directory the provider left empty at a reviewed link.
     EmptyDirectory(FileGeneration),
     /// The shared link is in place, published now or before.
-    Shared,
+    Shared(PublishedPath),
     /// A populated or untrusted directory, separate history or foreign link
     /// blocks the entire overlay. Only an empty owned directory can give way
     /// to a shared directory link. Carries the refusal code.
@@ -150,9 +179,10 @@ struct PendingLink {
 impl PendingLink {
     fn publish(
         &self,
+        source: &Path,
         destination: &Path,
         transaction: &mut OverlayTransaction,
-        create: impl FnOnce() -> std::io::Result<()>,
+        create: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
     ) -> Result<(), String> {
         if let Some(original) = self.empty_directory {
             let unchanged = std::fs::symlink_metadata(destination).is_ok_and(|current| {
@@ -172,13 +202,24 @@ impl PendingLink {
                 mode: original.mode & 0o7777,
             });
         }
-        create().map_err(|error| {
+        create(source, destination).map_err(|error| {
             typed_error(
                 "credential_overlay_io",
                 format!("create shared link: {error}"),
             )
         })?;
-        transaction.record_created(PublishedPath::observe(destination.to_path_buf())?);
+        // Keep the identity that passed the link check. Rollback must never
+        // take ownership of an unrelated entry at this path.
+        let published = match self.link.inspect(source, destination)? {
+            SharedEntry::Shared(path) if path.is_current() => path,
+            _ => {
+                return Err(blocked_error(
+                    "credential_overlay_wrong_target",
+                    &[folder(self.name)],
+                ));
+            }
+        };
+        transaction.record_created(published);
         sync_parent_directory(destination)?;
         Ok(())
     }
@@ -264,7 +305,7 @@ impl SharedEntries {
         let empty_directory = match link.inspect(&canonical.join(name), &account.join(name))? {
             SharedEntry::Missing => None,
             SharedEntry::EmptyDirectory(original) => Some(original),
-            SharedEntry::Shared => return Ok(()),
+            SharedEntry::Shared(_) => return Ok(()),
             SharedEntry::Blocked(code) => {
                 self.block(name, code);
                 return Ok(());
@@ -301,9 +342,8 @@ impl SharedEntries {
             let source = canonical.join(entry.name);
             let destination = account.join(entry.name);
             require_canonical_entry(&source, matches!(entry.link, Link::Directory))?;
-            entry.publish(&destination, transaction, || match entry.link {
-                Link::Directory => std::os::unix::fs::symlink(&source, &destination),
-                Link::AppendFile => std::fs::hard_link(&source, &destination),
+            entry.publish(&source, &destination, transaction, |source, destination| {
+                entry.link.create(source, destination)
             })?;
             fault.after_mutation()?;
         }
