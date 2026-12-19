@@ -4,6 +4,7 @@ import { backendRequestFailure, isBackendRequestError } from "./backend-request-
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { sendChatInput } from "./chat-input.mjs";
 import { sendTrackedChatInput } from "./chat-input-tracking.mjs";
+import { toClientCommand } from "./client-outbox-send.mjs";
 import { listedChatConversation, qualifiedAgentName } from "./client-registry.mjs";
 import {
   agentRuntimeChatBinding, agentRuntimeSourceUnavailableReason, agentRuntimeTerminalSession, agentRuntimeWakeTarget,
@@ -35,7 +36,8 @@ import { collectSessionQuery } from "./session-query.mjs";
 //   dormant is woken first, through the backend's runtime wake the app uses
 //   too (wakeAgentRuntime).
 // - a terminal Agent takes it in the Session the backend binds it to now.
-// - anything else is an exact managed Session, written to as before.
+// - anything else is an exact managed Session, written to as before. When the
+//   backend knows no Agent by it, a failed Session lookup says so too.
 // A tracked message to a Chat agent the app lists goes the same way, through
 // the backend the list places it on (sendThroughBackend).
 
@@ -51,9 +53,10 @@ export const ambiguousSendTarget = (ambiguity) =>
   new SendFailure("dure_send_target_ambiguous", ambiguousSelectionText(ambiguity, "Nothing was sent."));
 
 /** The Agent a Run name, project/name, Agent ID or Run operation ID names,
- * with its runtime observation and the name of its project, or null when the
- * backend has no such Agent or cannot look one up and the target may still
- * be a Session. A project/name names no Session, so there nothing is sent. */
+ * with its runtime observation and the name of its project. When the target
+ * may still be a Session: `{ notFound }`, the backend's own sentence that it
+ * has no such Agent, or `{}` when it cannot look one up. A project/name names
+ * no Session, so there nothing is sent. */
 async function namedAgent(target, scope, environment, retry) {
   let resolved;
   try {
@@ -66,7 +69,7 @@ async function namedAgent(target, scope, environment, retry) {
   }
   const { run, agent, error } = resolved;
   if (error?.code === "run_not_found" || CAPABILITY_MISSING.has(error?.code)) {
-    if (isDureDomainIdV1(target)) return null;
+    if (isDureDomainIdV1(target)) return error.code === "run_not_found" ? { notFound: error.message } : {};
     throw new SendFailure("dure_send_target_not_found", isBackendRequestError(error)
       ? `${backendRequestFailure(error).message}. Nothing was sent.`
       : `${error.message ?? `The backend cannot find ${target} (${error.code}).`} Nothing was sent.`);
@@ -79,6 +82,13 @@ async function namedAgent(target, scope, environment, retry) {
   const project = await agentProjectName(scope, selected, observation);
   return { agentId: selected.agentId, name: selected.name ?? selected.agentId, ...(project ? { project } : {}),
     observation };
+}
+
+/** `notFound`, and the send that reaches `target` when it is an agent on a
+ * computer that uses this backend, which the backend cannot know. */
+function notAgent(notFound, target, scope) {
+  const command = toClientCommand(target, scope);
+  return command ? `${notFound} If it runs on a computer that uses this backend, use ${command} instead.` : notFound;
 }
 
 /** The Agent whose Chat runtime runs in Session `target`, as the backend's
@@ -130,10 +140,12 @@ function inputTarget({ agentId, observation, ...named }, backend) {
  * send` reaches it, or the target itself as an exact Session; or
  * `{ refusal }` when nothing may be sent. A Chat agent is `chat: true` and
  * takes text, tracked or not, through its conversation, however it was named;
- * a terminal Agent has the `runtimeBinding` Session it runs in. On a machine
- * without a backend there is no Agent to find, so the target is an exact
- * Session as before. A backend that cannot be used now, such as one still
- * starting, cannot say whether the target is the Session a Chat agent's
+ * a terminal Agent has the `runtimeBinding` Session it runs in. An exact
+ * Session the backend knows no Agent by has `notAgent`, which says so and how
+ * an agent on a computer is reached, for a lookup that does not show the
+ * Session either. On a machine without a backend there is no Agent to find,
+ * so the target is an exact Session as before. A backend that cannot be used
+ * now, such as one still starting, cannot say whether the target is the Session a Chat agent's
  * runtime runs in, whose terminal never feeds its conversation: nothing is
  * sent, and the refusal says to retry (#1893).
  */
@@ -149,9 +161,11 @@ export async function findUnlistedTarget(target, { workspace, backendSpecified }
     // A send that named its backend names it again in what it suggests.
     const retry = (agentId) => ["send", ...(backendSpecified ? ["--backend", backend.profile.id] : []), agentId];
     const named = await namedAgent(target, scope, environment, retry);
-    if (named) return { agent: inputTarget(named, backend) };
+    if (named.agentId) return { agent: inputTarget(named, backend) };
     const chatAgentId = await chatRuntimeAgent(target, workspace, scope);
-    return { agent: chatAgentId ? { id: chatAgentId, name: chatAgentId, chat: true } : target };
+    if (chatAgentId) return { agent: { id: chatAgentId, name: chatAgentId, chat: true } };
+    if (!named.notFound) return { agent: target };
+    return { agent: target, notAgent: notAgent(named.notFound, target, { backend, environment }) };
   } catch (error) {
     if (error instanceof SendFailure) return { refusal: error };
     throw error;

@@ -16,6 +16,7 @@
  */
 import { BackendTransportError, backendTransportErrorReport, performBackendProfileRequest } from "./backend-transport.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
+import { dureCommandLine } from "./dure-command-line.mjs";
 import { requireSendBackend } from "./send-backend-refusal.mjs";
 import { SendFailure } from "./send-failure.mjs";
 
@@ -84,6 +85,17 @@ export function extractToClient(args) {
   return { toClient, clientId, remaining };
 }
 
+const keepsMessagesForComputers = (backend) =>
+  backend.profile.expected?.capabilities?.includes(CLIENT_OUTBOX_CAPABILITY) === true;
+
+/** The command that leaves a message for agent `name` on a computer that uses
+ * `backend`, or null where it cannot work: outside an agent, on a backend that
+ * keeps no such messages, or for what is no agent's name there. */
+export function toClientCommand(name, { backend, environment = process.env }) {
+  return callerClaim(environment) && AGENT.test(name) && keepsMessagesForComputers(backend)
+    ? dureCommandLine(["send", "--to-client", name]) : null;
+}
+
 function refusal(message, code) {
   return new SendFailure(code, `${message} Nothing was sent.`);
 }
@@ -141,7 +153,7 @@ export async function sendToClient({
     throw refusal("dure send --to-client runs inside an agent of this backend, which the message comes from.", "dure_send_to_client_no_sender");
   }
   requireSendBackend(backend);
-  if (!backend.profile.expected?.capabilities?.includes(CLIENT_OUTBOX_CAPABILITY)) {
+  if (!keepsMessagesForComputers(backend)) {
     throw refusal("This host's backend can't leave messages for a computer. Update Dure on this host.", "dure_send_to_client_unsupported");
   }
   try {

@@ -2,6 +2,7 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { resolveLocalManagedInputBinding } from "../cli/lib/exact-session-input.mjs";
 import { hmuxSession, runSessionCli, writeRegistry } from "./lib/dure-session-test-fixture.mjs";
 
 const roots = [];
@@ -171,6 +172,14 @@ describe("exact managed Session send without a client registry", () => {
       expect(f.calls().some((args) => args.includes("command-input"))).toBe(false);
     },
   );
+  it("says a target its backend knows no Agent by is neither, instead of blaming a busy Host", async () => {
+    const f = fixture(hmuxSession(), {}, { shows: [null, null, null] });
+    const lookup = resolveLocalManagedInputBinding({ sessionId: "mac-lead", hmuxCommand: f.hmux, channel: "stable",
+      notAgent: "No Agent on backend local matches mac-lead." });
+    await expect(lookup).rejects.toMatchObject({ code: "target_unavailable", message:
+      "No Agent on backend local matches mac-lead. Looking up mac-lead as a Session ID failed too (hmux_session_query_failed " +
+      "after 3 attempts), which a busy Host can also cause. Input was not sent." });
+  });
   it("names an unanswered Host probe without calling the Session exited", () => {
     const f = fixture(hmuxSession(1, { health: "unprobed", effectiveLifecycle: "unprobed" }));
     const result = runSessionCli(f.root, f.hmux, ["send", "session-1", "hello", "--workspace", "workspace-1"]);

@@ -918,7 +918,7 @@ async function sendExactSession(sessionId, text, opts) {
   try {
     binding = await resolveLocalManagedInputBinding({
       hmuxCommand: hmuxCommand(), sessionId, workspaceId: opts.workspace,
-      channel: APP_CHANNEL,
+      channel: APP_CHANNEL, notAgent: opts.notAgent,
       ...(opts.deadlineMs === undefined ? {} : { deadlineMs: Number(opts.deadlineMs) }),
     });
   } catch (error) { throw sendTargetUnavailable(error.message); }
@@ -4273,7 +4273,7 @@ async function main() {
       sendTracked: async (agent, text, opts, backend) => {
         const { sendTrackedMessage } = await import("./lib/tracked-message.mjs");
         const binding = typeof agent === "string" ? null : agent.runtimeBinding;
-        return sendTrackedMessage({ sessionId: typeof agent === "string" ? agent : binding?.sessionId, workspaceId: opts.workspace ?? binding?.workspaceId }, text, { backend, hmuxCommand: hmuxCommand(), title: opts.messageTitle, sender: opts.messageSender });
+        return sendTrackedMessage({ sessionId: typeof agent === "string" ? agent : binding?.sessionId, workspaceId: opts.workspace ?? binding?.workspaceId }, text, { backend, hmuxCommand: hmuxCommand(), title: opts.messageTitle, sender: opts.messageSender, notAgent: opts.notAgent });
       },
       sendDelivery: async (agent, backend) => (await import("./lib/send-delivery.mjs"))
         .sendTargetDelivery({ target: agent, backend }),

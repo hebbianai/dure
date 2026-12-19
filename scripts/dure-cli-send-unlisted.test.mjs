@@ -6,6 +6,7 @@ import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { LocalBackendError } from "../cli/lib/local-backend-error.mjs";
 import { readMessageTracking } from "../cli/lib/tracked-message.mjs";
 import { parseOpts } from "../cli/lib/cli-options.mjs";
+import { CLIENT_OUTBOX_CAPABILITY } from "../cli/lib/client-outbox-send.mjs";
 import { runSendCommand } from "../cli/lib/send-command.mjs";
 import { findUnlistedTarget, sendThroughBackend } from "../cli/lib/send-unlisted-target.mjs";
 import { SHOW, SLEEP, refusal, runOf, runtimeOf, sendBackend, sessionRow } from "./fixtures/send-backend.mjs";
@@ -763,6 +764,39 @@ describe("dure send to an Agent its backend found", () => {
     expect(c.failures).toEqual([expect.stringContaining("delivery is uncertain and was not retried. Read what became " +
       `of it with dure wait --message ${JSON.stringify(path.join(environment.DURE_HOME, "message-receipts", kept))} ` +
       "--timeout 0 --json, and do not resend.")]);
+  });
+
+  describe("to a target that names no Agent there", () => {
+    const missing = { [SHOW]: refusal("hmux_session_query_failed") };
+    const noAgent = "No Run record, managed Agent ID or bound Session on backend local matches mac-lead. List live " +
+      "Sessions with dure ls --alive, or select the backend that runs it with --backend.";
+    /** What the Session lookup of `mac-lead` is told its backend said. */
+    async function told(args = [], { environment = { DURE_AGENT_ID: "agent-chat" }, capabilities = [], answers } = {}) {
+      const f = headless({ answers: { ...missing, ...answers } });
+      f.backend.profile.expected.capabilities.push(...capabilities);
+      const c = await command(["mac-lead", ...args, "hello"], { f, environment });
+      const [call] = [...c.sendExactSession.mock.calls, ...c.sendTracked.mock.calls];
+      expect(call[0]).toBe("mac-lead");
+      return call[2].notAgent;
+    }
+
+    it.each([["", []], [" of a tracked message", ["--track"]]])(
+      "tells the Session lookup%s what the backend said, and how a computer's agent is reached", async (_case, track) => {
+        expect(await told(track, { capabilities: [CLIENT_OUTBOX_CAPABILITY] })).toBe(
+          `${noAgent} If it runs on a computer that uses this backend, use dure send --to-client mac-lead instead.`);
+      });
+
+    it.each([
+      ["outside an agent, which --to-client sends from", { environment: {}, capabilities: [CLIENT_OUTBOX_CAPABILITY] }],
+      ["on a backend that keeps no messages for a computer", {}],
+    ])("names no --to-client %s", async (_case, scope) => {
+      expect(await told([], scope)).toBe(noAgent);
+    });
+
+    it("says nothing of an Agent when the backend cannot look one up", async () => {
+      expect(await told([], { answers: {
+        "agent_spawn.list": new BackendTransportError("backend_transport_capability_missing") } })).toBeUndefined();
+    });
   });
 
   it("refuses --workspace that is not the one the Agent runs in", async () => {
