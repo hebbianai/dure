@@ -25,8 +25,8 @@ import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilit
 import {
 	backendRemoval,
 	backendRemovalRefusal,
-	folderInHome,
 	dismissKeptBackendNote,
+	folderInHome,
 	forgetNotBegunRemoval,
 	removalFreesBytes,
 	useBackendRemovalStore,
@@ -71,6 +71,9 @@ function plan(changes: {
 			worktrees: { uncommitted: [], unread: [] },
 			data: { path: "/home/a/.dure" },
 			releases: { inUse: ["0.2.144"], untold: [], changed: [] },
+			skills: false,
+			lingering: true,
+			settingsCopies: ["~/.codex/config.toml.before-dure-2026-12-19"],
 		},
 	};
 }
@@ -134,7 +137,14 @@ describe("a backend's removal plan", () => {
 	});
 });
 
-const NOTHING_STAYS = { inUse: [], untold: [], changed: [], misplaced: [] };
+const NOTHING_STAYS = {
+	inUse: [],
+	untold: [],
+	changed: [],
+	misplaced: [],
+	lingering: false,
+	settingsCopies: [],
+};
 const SERVICE: RemovalLoss = {
 	what: "service",
 	command: "dure backend update build",
@@ -244,9 +254,7 @@ describe("a removal", () => {
 		expect(notBegun()).toEqual({ why: "busy", detail: "why" });
 		expect(runOf()).toMatchObject({ phase: "stopped", stage: "phones" });
 		// Once its files go there is no backend left to keep.
-		await run(
-			failed({ step: "files", reason: "backend_remove_files_left" }),
-		);
+		await run(failed({ step: "files", reason: "backend_remove_files_left" }));
 		expect(runOf()).toMatchObject({ stage: "files", goesOn: false, lost: [] });
 		expect(notBegun()).toBeUndefined();
 	});
@@ -272,7 +280,13 @@ describe("a removal", () => {
 			keptPath: "/home/a/.dure",
 			untoldPhones: [],
 			maybeUntoldPhones: ["Pixel"],
-			stays: { ...NOTHING_STAYS, inUse: ["0.2.144"] },
+			// As the plan said, since the server's own report was lost.
+			stays: {
+				...NOTHING_STAYS,
+				inUse: ["0.2.144"],
+				lingering: true,
+				settingsCopies: ["~/.codex/config.toml.before-dure-2026-12-19"],
+			},
 			profilesLeft: ["build"],
 		});
 		// What couldn't be deleted there isn't through because its command is gone.
@@ -385,7 +399,10 @@ describe("a removal", () => {
 				?.runs;
 		await run(failed({ step: "service", lost: [SERVICE] }));
 		await vi.waitFor(() =>
-			expect(kept()?.build).toMatchObject({ phase: "stopped", lost: [SERVICE] }),
+			expect(kept()?.build).toMatchObject({
+				phase: "stopped",
+				lost: [SERVICE],
+			}),
 		);
 		const stored = localStorage.getItem("dure-backend-removals") as string;
 		useBackendRemovalStore.setState({ runs: {} });
@@ -400,7 +417,9 @@ describe("a removal", () => {
 			"dure-backend-removals",
 			JSON.stringify({
 				version: 1,
-				state: { runs: { a: { phase: "done" }, b: null, c: { phase: "kept" } } },
+				state: {
+					runs: { a: { phase: "done" }, b: null, c: { phase: "kept" } },
+				},
 			}),
 		);
 		await useBackendRemovalStore.persist.rehydrate();

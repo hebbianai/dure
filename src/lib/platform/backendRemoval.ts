@@ -363,7 +363,12 @@ async function remove(
 		hostId,
 		keptPath: plan.keeps.data?.path ?? null,
 		phones: plan.stops.phones ?? [],
-		stays: { ...plan.keeps.releases, misplaced: [] },
+		stays: {
+			...plan.keeps.releases,
+			misplaced: [],
+			lingering: plan.keeps.lingering,
+			settingsCopies: plan.keeps.settingsCopies,
+		},
 	};
 	// A step can arrive after the answer; the removal has ended by then.
 	let ended = false;

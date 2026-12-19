@@ -1124,10 +1124,11 @@ describe("BackendsPage with SSH Hosts", () => {
 				worktrees: { uncommitted: [], unread: [] },
 				data: { path: "/home/dure/.dure" },
 				releases: { inUse: [], untold: [], changed: [] },
+				skills: false, lingering: false, settingsCopies: [],
 			},
 			profilesHere: ["build"],
 		};
-		const NOTHING_STAYS = { inUse: [], untold: [], changed: [], misplaced: [] };
+		const NOTHING_STAYS = { inUse: [], untold: [], changed: [], misplaced: [], lingering: false, settingsCopies: [], };
 		const press = async (name: string) => {
 			fireEvent.click(screen.getByRole("button", { name }));
 			await act(async () => {});
@@ -1189,6 +1190,8 @@ describe("BackendsPage with SSH Hosts", () => {
 					untold: ["0.2.130"],
 					changed: ["0.2.118"],
 					misplaced: ["/home/dure/.local/share/hebbian-ide-cli/.aside.0.2.9.1"],
+					lingering: true,
+					settingsCopies: ["~/.codex/config.toml.before-dure-2026-12-19"],
 				},
 				profilesLeft: [],
 			});
@@ -1202,6 +1205,8 @@ describe("BackendsPage with SSH Hosts", () => {
 			);
 			expect(said).toContain("show it as unreachable until you remove it there: Pixel.");
 			expect(said).toContain("Still in use there, so it stays: Dure 0.2.144.");
+			expect(said).toContain("Your settings as they were before Dure changed them are still there: ~/.codex/config.toml.before-dure-2026-12-19.");
+			expect(said).toContain("(lingering is on). To turn that off, run this on the server:loginctl disable-linger");
 			expect(said).toContain("Dure can't tell whether something there still uses it, so it stays: Dure 0.2.130.");
 			expect(said).toContain("Changed since Dure installed it, so it stays: Dure 0.2.118.");
 			expect(said).toContain("once that has ended: /home/dure/.local/share/hebbian-ide-cli/.aside.0.2.9.1.");
@@ -1340,7 +1345,7 @@ describe("BackendsPage with SSH Hosts", () => {
 			expect(said()).not.toContain("Stopped halfway");
 			// The backend goes on, so it can be removed or kept like any other.
 			expect(said()).toContain("Remove backend…");
-			expect(said()).toContain("A removal of this backend stopped halfway.");
+			expect(said()).toContain("An earlier removal of this backend stopped halfway.");
 			expect(said()).toContain("dure integration install");
 			await press("Hide this");
 			expect(said()).not.toContain("dure integration install");

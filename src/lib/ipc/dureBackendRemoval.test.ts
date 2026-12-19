@@ -69,6 +69,9 @@ const REPORT = {
 			{ name: "0.2.118+c", bytes: 1, uses: [], changed: true },
 			{ name: "0.2.130+d", bytes: 1, uses: [{ use: "untold", by: [] }], changed: false },
 		],
+		skills: true,
+		lingering: true,
+		settingsCopies: ["~/.codex/config.toml.before-dure-2026-12-19"],
 	},
 	token: "mxtvhe6w-0a1b",
 };
@@ -106,6 +109,9 @@ describe("a removal's plan", () => {
 						untold: ["0.2.130"],
 						changed: ["0.2.118"],
 					},
+					skills: true,
+					lingering: true,
+					settingsCopies: ["~/.codex/config.toml.before-dure-2026-12-19"],
 				},
 			},
 		});
@@ -180,6 +186,8 @@ describe("carrying it out", () => {
 					],
 					changedReleases: ["0.2.118+c"],
 					misplaced: ["/home/a/.local/x"],
+					lingering: true,
+					settingsCopies: ["~/.codex/config.toml.before-dure-2026-12-19"],
 				},
 				untoldPhones: ["Pixel"],
 				profilesLeft: ["build-2"],
@@ -196,6 +204,8 @@ describe("carrying it out", () => {
 				untold: ["0.2.130"],
 				changed: ["0.2.118"],
 				misplaced: ["/home/a/.local/x"],
+				lingering: true,
+				settingsCopies: ["~/.codex/config.toml.before-dure-2026-12-19"],
 			},
 			profilesLeft: ["build-2"],
 		});

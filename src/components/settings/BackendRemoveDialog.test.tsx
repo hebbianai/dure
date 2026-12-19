@@ -5,6 +5,7 @@ import {
 	render,
 	screen,
 	waitFor,
+	within,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -78,6 +79,9 @@ const read = (
 			worktrees,
 			data: { path: PATH },
 			releases: { inUse: [], untold: [], changed: [] },
+			skills: false,
+			lingering: false,
+			settingsCopies: [],
 		},
 		...more,
 	},
@@ -152,7 +156,9 @@ describe("the dialog that removes a backend", () => {
 		expect(rows[1]).toContain("API review");
 		expect(rows[2]).toContain("Codex");
 		expect(rows[2]).toContain(t("settings.backends.remove.agents.maybe"));
-		expect(screen.queryByRole("button", { name: t(CONFIRM, { host: "build-box" }) })).toBeNull();
+		expect(
+			screen.queryByRole("button", { name: t(CONFIRM, { host: "build-box" }) }),
+		).toBeNull();
 		fireEvent.click(button("settings.backends.remove.tryAgain"));
 		await waitFor(() => expect(button(CONFIRM).disabled).toBe(false));
 		expect(readPlan).toHaveBeenCalledTimes(2);
@@ -198,7 +204,9 @@ describe("the dialog that removes a backend", () => {
 	it("says everything that goes: there, in the agents' settings, and each profile here", async () => {
 		const say = (key: string, values?: Record<string, string>) =>
 			t(`settings.backends.remove.removes.${key}`, values);
-		open([read({}, undefined, undefined, { profilesHere: ["build", "build-2"] })]);
+		open([
+			read({}, undefined, undefined, { profilesHere: ["build", "build-2"] }),
+		]);
 		await waitFor(() => expect(button(CONFIRM).disabled).toBe(false));
 		expect(goes()).toBe(
 			say("text", {
@@ -246,7 +254,9 @@ describe("the dialog that removes a backend", () => {
 		await screen.findByText(t("settings.backends.remove.refused.forgotten"));
 		expect(button("common.close").disabled).toBe(false);
 		expect(
-			screen.queryByRole("button", { name: t("settings.backends.remove.tryAgain") }),
+			screen.queryByRole("button", {
+				name: t("settings.backends.remove.tryAgain"),
+			}),
 		).toBeNull();
 	});
 
@@ -284,6 +294,45 @@ describe("the dialog that removes a backend", () => {
 		);
 	});
 
+	it("shows up to eight worktrees, and the first six of more with a button for the rest", async () => {
+		const many = (count: number) =>
+			Array.from({ length: count }, (_, index) => `/srv/w${index + 1}`);
+		const shown = (which: string) =>
+			[...kept().querySelectorAll(`[data-worktrees-kept=${which}] li`)].map(
+				(folder) => folder.textContent,
+			);
+		open([read({}, undefined, { uncommitted: many(9), unread: many(8) })]);
+		await waitFor(() => expect(button(CONFIRM).disabled).toBe(false));
+		expect(shown("uncommitted")).toEqual(many(6));
+		expect(shown("unread")).toEqual(many(8));
+		fireEvent.click(
+			screen.getByRole("button", {
+				name: t("settings.backends.remove.keep.more", { count: 3 }),
+			}),
+		);
+		expect(shown("uncommitted")).toEqual(many(9));
+		expect(within(kept()).queryByRole("button")).toBeNull();
+	});
+
+	it("names the skills there, which only a command takes out that goes too", async () => {
+		const skills = t("settings.backends.remove.keep.skills");
+		const plain = read();
+		if (plain.kind !== "plan") throw new Error("no plan");
+		const { plan } = plain;
+		open([
+			{
+				kind: "plan",
+				plan: { ...plan, keeps: { ...plan.keeps, skills: true } },
+			},
+		]);
+		await waitFor(() => expect(button(CONFIRM).disabled).toBe(false));
+		expect(kept().textContent).toContain(skills);
+		cleanup();
+		open([plain]);
+		await waitFor(() => expect(button(CONFIRM).disabled).toBe(false));
+		expect(kept().textContent).not.toContain(skills);
+	});
+
 	it("says that nothing stays in Dure where the server is no Host here", async () => {
 		open([read()]);
 		await waitFor(() => expect(button(CONFIRM).disabled).toBe(false));
@@ -295,7 +344,11 @@ describe("the dialog that removes a backend", () => {
 				profileId="build"
 				hostId={undefined}
 				version={null}
-				removal={{ readPlan: async () => read(), remove: vi.fn(), forget: vi.fn() }}
+				removal={{
+					readPlan: async () => read(),
+					remove: vi.fn(),
+					forget: vi.fn(),
+				}}
 				agentName={() => undefined}
 				onUpdate={() => {}}
 				onForget={() => {}}
@@ -327,7 +380,9 @@ describe("the dialog that removes a backend", () => {
 				t("settings.backends.remove.unreachable.text", { host: "build-box" }),
 			),
 		);
-		expect(screen.queryByRole("button", { name: t(CONFIRM, { host: "build-box" }) })).toBeNull();
+		expect(
+			screen.queryByRole("button", { name: t(CONFIRM, { host: "build-box" }) }),
+		).toBeNull();
 		fireEvent.click(button("settings.backends.forget.action"));
 		expect(onForget).toHaveBeenCalledOnce();
 		fireEvent.click(button("settings.backends.remove.tryAgain"));
@@ -350,7 +405,9 @@ describe("the dialog that removes a backend", () => {
 				}),
 			),
 		);
-		expect(screen.queryByRole("button", { name: t(CONFIRM, { host: "build-box" }) })).toBeNull();
+		expect(
+			screen.queryByRole("button", { name: t(CONFIRM, { host: "build-box" }) }),
+		).toBeNull();
 		expect(button("common.close").disabled).toBe(false);
 	});
 

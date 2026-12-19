@@ -465,6 +465,23 @@ describe.skipIf(process.platform === "win32")("a removal, from the plan to the l
     expect(readlinkSync(there.at(enabled))).toBe("../dure-backend.service");
   });
 
+  it("names the copy of Codex's settings that it makes itself where an older Dure made none", async () => {
+    const { there, computer } = pair();
+    const copies = () => readdirSync(there.at(".codex")).filter((name) => name.includes(".before-dure-"));
+    for (const name of copies()) rmSync(there.at(join(".codex", name)));
+    const asItWas = readFileSync(there.at(".codex/config.toml"), "utf8");
+    expect(asItWas).toContain("dure-orchestration");
+    expect((await computer.plan()).keeps.settingsCopies).toEqual([]);
+
+    const report = await computer.again();
+
+    expect(report.keeps.settingsCopies).toEqual(copies().map((name) => `~/.codex/${name}`));
+    expect(copies()).toHaveLength(1);
+    expect(readFileSync(there.at(join(".codex", copies()[0])), "utf8")).toBe(asItWas);
+    expect(formatBackendRemoved(report)).toContain(
+      `Your settings as they were before Dure changed them stay in ~/.codex/${copies()[0]}.`);
+  });
+
   it.each(["the removal", "the finishing script", "a person"])("is through when %s took the last folder and only its record is left", async (who) => {
     const { there, computer, heal } = pair({ cut: inOwn("after") });
     await computer.again().catch(() => {});

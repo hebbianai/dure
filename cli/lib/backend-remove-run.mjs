@@ -226,6 +226,8 @@ export async function removeBackend(
     keeps: {
       data: plan.keeps.data && plan.keeps.data.path,
       lingering: plan.keeps.lingering,
+      /** The ones the plan named, and one that the removal made. */
+      settingsCopies: [...new Set([...plan.keeps.settingsCopies, ...texts(report?.settingsCopies)])],
       releases: report === null
         // Nothing there could say more of them than the plan did.
         ? plan.keeps.releases.map(({ name, uses }) => ({ name, folder: null, uses }))
@@ -259,6 +261,9 @@ export function formatBackendRemoved({ destination, removed, profilesLeft, keeps
         folder === null ? `its folder in ${inHome(INSTALL_ROOT)} once nothing does` : `${folder} once that has ended`}.`),
     ...keeps.changedReleases.map((name) => `Dure ${name} stays: its files changed since Dure installed it.`),
     ...keeps.misplaced.map((path) => `${path} stays: something there uses it. Delete it once that has ended.`),
+    ...(keeps.settingsCopies.length > 0
+      ? [`Your settings as they were before Dure changed them stay in ${keeps.settingsCopies.join(", ")}.`]
+      : []),
     ...(keeps.lingering
       ? ["Your programs there keep running after you sign out (lingering). To turn that off there: loginctl disable-linger"]
       : []),

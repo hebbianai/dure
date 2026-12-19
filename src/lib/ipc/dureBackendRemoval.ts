@@ -71,7 +71,11 @@ export interface BackendRemovalPlan {
 			readonly unread: readonly string[];
 		} | null;
 		readonly data: { readonly path: string } | null;
-		readonly releases: Omit<BackendRemovalStays, "misplaced">;
+		readonly releases: KeptReleases;
+		/** Some that only a command takes out which goes with the backend. */
+		readonly skills: boolean;
+		readonly lingering: boolean;
+		readonly settingsCopies: readonly string[];
 	};
 	/** This computer's profiles for that server, which go with it. */
 	readonly profilesHere: readonly string[];
@@ -94,17 +98,24 @@ export interface RemovalLoss {
 	readonly there: boolean;
 }
 
-/** What of Dure's a removal leaves on the server besides sign-ins and
- * history. */
-export interface BackendRemovalStays {
+/** The releases a removal leaves on the server, by why. */
+interface KeptReleases {
 	/** The releases that something there still uses. */
 	readonly inUse: readonly string[];
 	/** The ones of which nobody can say whether something uses them. */
 	readonly untold: readonly string[];
 	/** The ones whose files changed since Dure installed them. */
 	readonly changed: readonly string[];
+}
+
+/** What a removal leaves on the server besides sign-ins and history. */
+export interface BackendRemovalStays extends KeptReleases {
 	/** The folders of releases out of their place that something still uses. */
 	readonly misplaced: readonly string[];
+	/** Whether the account's programs there go on after it logs out. */
+	readonly lingering: boolean;
+	/** The person's settings from before Dure changed them, by file. */
+	readonly settingsCopies: readonly string[];
 }
 
 export type BackendRemovalOutcome =
@@ -175,7 +186,7 @@ function agent(value: unknown): RemovalAgent | null {
 
 /** The releases that stay, by why: their files changed, nobody can say what
  * uses them, or something does. */
-function staying(value: unknown): Omit<BackendRemovalStays, "misplaced"> {
+function staying(value: unknown): KeptReleases {
 	const stays = { inUse: [], untold: [], changed: [] } as {
 		[Why in "inUse" | "untold" | "changed"]: string[];
 	};
@@ -247,7 +258,17 @@ export function backendRemovalPlanOf(
 			worktrees: uncommitted && unread ? { uncommitted, unread } : null,
 			data: kept === null ? null : { path: kept },
 			releases: staying(keeps.releases),
+			skills: keeps.skills === true,
+			...leftAsTheyAre(keeps),
 		},
+	};
+}
+
+/** What isn't Dure's alone, so no removal touches it. */
+function leftAsTheyAre(keeps: ReturnType<typeof record>) {
+	return {
+		lingering: keeps?.lingering === true,
+		settingsCopies: texts(keeps?.settingsCopies) ?? [],
 	};
 }
 
@@ -321,6 +342,7 @@ export async function removeDureBackend(
 				...staying(keeps?.releases),
 				changed: (texts(keeps?.changedReleases) ?? []).map(versionOf),
 				misplaced: texts(keeps?.misplaced) ?? [],
+				...leftAsTheyAre(keeps),
 			},
 			profilesLeft: texts(report?.profilesLeft) ?? [],
 		};

@@ -33,7 +33,8 @@
 // `remove-ended` the other ways one ends, `remove-left` a profile that its
 // removal couldn't take out here; `remove-long` asks about a server with a long
 // name, and `remove-staying` names releases that stay; `remove-worktrees` has many
-// worktrees with uncommitted work, and in `remove-unlooked` nobody could look
+// worktrees with uncommitted work, `remove-many` more than it shows at once and
+// skills, `remove-many-agents` many agents to stop, and in `remove-unlooked` nobody could look
 // for any; `agents-gone` is the Work list
 // with agents on a backend that is gone and on one that can't be reached.
 import { createRoot } from "react-dom/client";
@@ -248,6 +249,7 @@ const plan = (changes: {
 	linked?: readonly string[];
 	continues?: boolean;
 	staying?: readonly string[];
+	skills?: boolean;
 }): BackendRemovalPlanRead => ({
 	kind: "plan",
 	plan: {
@@ -276,6 +278,9 @@ const plan = (changes: {
 					: changes.worktrees,
 			data: { path: "/home/dure/.dure" },
 			releases: { inUse: changes.staying ?? [], untold: [], changed: [] },
+			skills: changes.skills === true,
+			lingering: false,
+			settingsCopies: [],
 		},
 	},
 });
@@ -323,6 +328,28 @@ const PLANS: Record<string, BackendRemovalPlanRead> = {
 				),
 			],
 			unread: ["/srv/shared/design-system"],
+		},
+	}),
+	"remove-many": plan({
+		skills: true,
+		worktrees: {
+			uncommitted: [
+				"/home/dure/work/shop",
+				...["cart-totals", "search-index", "login", "payment-provider-fallback-for-expired-cards", "faster-images", "tax-rates", "invoices", "gift-cards", "refunds", "stock-levels"].map(
+					(name) => `${SHOP}/${name}`,
+				),
+			],
+			unread: ["/srv/shared/design-system"],
+		},
+	}),
+	"remove-many-agents": plan({
+		refusal: { code: "backend_remove_agents_running", message: "agents are running there, or may be. Stop them first" },
+		stops: {
+			agents: Array.from({ length: 14 }, (_, index) => ({
+				...REMOVAL_AGENTS[index % 3],
+				sessionId: `s-${index}`,
+				name: `Agent ${index + 1}`,
+			})),
 		},
 	}),
 	"remove-unlooked": plan({ worktrees: null }),
@@ -646,11 +673,19 @@ function seed() {
 			],
 		});
 		if (stages) {
+			const NOTHING_STAYS = {
+				inUse: [],
+				untold: [],
+				changed: [],
+				misplaced: [],
+				lingering: false,
+				settingsCopies: [],
+			};
 			const confirmed = {
 				hostId: undefined,
 				keptPath: "/home/dure/.dure",
 				phones: [],
-				stays: { inUse: [], untold: [], changed: [], misplaced: [] },
+				stays: NOTHING_STAYS,
 			};
 			const done = {
 				phase: "done",
@@ -659,6 +694,7 @@ function seed() {
 				untoldPhones: ["Mina's iPhone"],
 				maybeUntoldPhones: [],
 				stays: {
+					...NOTHING_STAYS,
 					untold: ["0.2.112"],
 					inUse: ["0.2.118"],
 					changed: ["0.2.109"],
@@ -676,7 +712,7 @@ function seed() {
 								...done,
 								hostId: gpu.id,
 								untoldPhones: [],
-								stays: { inUse: [], untold: [], changed: [], misplaced: [] },
+								stays: NOTHING_STAYS,
 								profilesLeft: ["gpu-rig"],
 							},
 						}
@@ -704,7 +740,11 @@ function seed() {
 								...done,
 								untoldPhones: [],
 								maybeUntoldPhones: scene === "remove-ended" ? ["Studio iPad"] : [],
-								stays: { inUse: [], untold: [], changed: [], misplaced: [] },
+								stays: {
+									...NOTHING_STAYS,
+									lingering: true,
+									settingsCopies: ["~/.codex/config.toml.before-dure-2026-12-19"],
+								},
 							},
 						}
 					: {

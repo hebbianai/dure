@@ -45,6 +45,8 @@ const SERVER = "inline-block max-w-full whitespace-normal wrap-anywhere";
 /** On the server, what shows a backend that a removal told to stop and that
  * hung, with the way to end it. */
 const PREVIOUS_COMMAND = "dure backend previous";
+/** The two that the sentence about skills names. */
+const SKILL_COMMANDS = ["dure skills install", "dure skills remove"];
 
 /** Asks before removing the Dure backend `profileId` from the server called
  * `name`: what the person loses and keeps, and what stays there for them to
@@ -408,6 +410,15 @@ function PlanAndConfirm({
 						)}
 						<Part label={t("settings.backends.remove.keep.label")}>
 							<WorktreesKept worktrees={plan.keeps.worktrees} kept={kept} />
+							{plan.keeps.skills && (
+								<p className="text-foreground" data-skills-kept>
+									<KeepWhole
+										text={t("settings.backends.remove.keep.skills")}
+										name={SKILL_COMMANDS}
+										className={FOLDER}
+									/>
+								</p>
+							)}
 							<p>
 								{t("settings.backends.remove.keep.text")}
 								{/* Without a Host here, nothing of it stays in Dure. */}
@@ -511,7 +522,7 @@ function RunningAgents({
 		<ul
 			aria-label={t("settings.backends.remove.agents.label")}
 			data-running-agents={agents.length}
-			className="-mx-1 flex max-h-44 flex-col gap-1.5 overflow-y-auto px-1"
+			className="flex flex-col gap-1.5"
 		>
 			{agents.map((agent) => {
 				const provider =
@@ -584,19 +595,50 @@ function WorktreesKept({
 					className="flex flex-col gap-1 text-foreground"
 					data-worktrees-kept={which}
 				>
-					{/* The number says how many there are when the list scrolls. */}
 					{t(KEPT_LABELS[which][worktrees[which].length === 1 ? 0 : 1], {
 						count: worktrees[which].length,
 					})}
-					<ul className="flex max-h-24 flex-col gap-0.5 overflow-y-auto font-mono text-xs text-muted-foreground">
-						{worktrees[which].map((folder) => (
-							<li key={folder} className="wrap-anywhere">
-								{folderInHome(folder, kept)}
-							</li>
-						))}
-					</ul>
+					<Folders folders={worktrees[which]} kept={kept} />
 				</div>
 			),
+	);
+}
+
+/** The most folders shown at once, and how many are when there are more. */
+const FOLDERS_AT_ONCE = 8;
+const FIRST_FOLDERS = 6;
+
+/** Every folder, or the first ones with the number of the rest, which opens
+ * them in place. */
+function Folders({
+	folders,
+	kept,
+}: {
+	folders: readonly string[];
+	kept: string | undefined;
+}) {
+	const [all, setAll] = useState(folders.length <= FOLDERS_AT_ONCE);
+	return (
+		<>
+			<ul className="flex flex-col gap-0.5 font-mono text-xs text-muted-foreground">
+				{(all ? folders : folders.slice(0, FIRST_FOLDERS)).map((folder) => (
+					<li key={folder} className="wrap-anywhere">
+						{folderInHome(folder, kept)}
+					</li>
+				))}
+			</ul>
+			{!all && (
+				<button
+					type="button"
+					className="self-start text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground"
+					onClick={() => setAll(true)}
+				>
+					{t("settings.backends.remove.keep.more", {
+						count: folders.length - FIRST_FOLDERS,
+					})}
+				</button>
+			)}
+		</>
 	);
 }
 

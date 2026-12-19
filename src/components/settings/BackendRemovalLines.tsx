@@ -17,6 +17,9 @@ import {
 /** On the server, what shows an older backend in the way, and what to do. */
 const PREVIOUS_COMMAND = "dure backend previous";
 
+/** On the server, what ends the account's programs when it logs out again. */
+const LINGERING_OFF = "loginctl disable-linger";
+
 type ShownRun = Exclude<BackendRemovalRun, { phase: "kept" }>;
 
 /** Where the removal of a backend stands, in the row's words. */
@@ -64,6 +67,8 @@ function stayingLines({
 }: Extract<BackendRemovalRun, { phase: "done" }>): readonly {
 	readonly what: string;
 	readonly text: string;
+	/** One to run on the server. */
+	readonly command?: string;
 }[] {
 	const say = (what: string, name: string, all: readonly string[]) =>
 		all.length === 0
@@ -83,6 +88,16 @@ function stayingLines({
 		...say("untold", "releases", stays.untold),
 		...say("changed", "releases", stays.changed),
 		...say("misplaced", "folders", stays.misplaced),
+		...say("settingsCopies", "files", stays.settingsCopies),
+		...(stays.lingering
+			? [
+					{
+						what: "lingering",
+						text: t("settings.backends.remove.done.lingering"),
+						command: LINGERING_OFF,
+					},
+				]
+			: []),
 		...say("profiles", "profiles", profilesLeft),
 	];
 }
@@ -124,13 +139,14 @@ export function RemovalLines({ run }: { run: ShownRun }) {
 		<>
 			<StepLine step={removalLine(run)} />
 			{run.phase === "done" &&
-				stayingLines(run).map(({ what, text }) => (
+				stayingLines(run).map(({ what, text, command }) => (
 					<span
 						key={what}
-						className="text-xs text-muted-foreground wrap-anywhere"
+						className="flex flex-col gap-1.5 text-xs text-muted-foreground wrap-anywhere"
 						data-stays={what}
 					>
 						{text}
+						{command && <CopyableCommand command={command} wrap />}
 					</span>
 				))}
 			{run.phase === "stopped" && run.lost.length > 0 && (
