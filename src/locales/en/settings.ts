@@ -147,6 +147,7 @@ export const settingsEnglishTranslations = {
 	"settings.backends.next.jumpHost.unclear": "Couldn't reach the server through the jump hosts in your SSH config. Dure can't tell whether one of them or the server itself stopped the connection. The app asks again in a few minutes.",
 	"settings.backends.next.replaced": "A new backend runs on its host now, for example after an update from another computer. Pin it again to use it here.",
 	"settings.backends.next.notPinned": "Dure no longer trusts a key for this server, so this backend won't connect. Accept the server's key on its Host, then pin the backend again.",
+	"settings.backends.next.keyWentWith": "Its key went with {host}, which was removed. Accept the server's key on its Host, then pin the backend again.",
 	"settings.backends.updatedElsewhere": "Updated elsewhere to {version} · {when}",
 	"settings.backends.next.replacedCheck.otherInstall": "A different install of Dure runs on its host now, so it wasn't pinned again by itself. If you trust it, pin it again.",
 	"settings.backends.next.replacedCheck.olderRelease": "Its host now runs an older Dure release than the one pinned here, so it wasn't pinned again by itself. If you trust it, pin it again.",

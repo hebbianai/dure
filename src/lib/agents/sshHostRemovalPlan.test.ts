@@ -7,7 +7,7 @@ import {
 } from "@/lib/agents/sshHostRemovalPlan";
 import { removeDureBackendProfile } from "@/lib/ipc/dureBackendActions";
 import type { ClientLinkConsentsV1 } from "@/lib/ipc/dureClientLinkConsents";
-import { useStoppedMessagesStore } from "@/lib/settings/stoppedMessages";
+import { useRemovedHostsStore } from "@/lib/settings/removedHosts";
 import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
 import { useStore } from "@/store";
 import type { SshHostConfig } from "@/types";
@@ -50,7 +50,7 @@ const profile = (id: string, hostId?: string) =>
 
 afterEach(() => {
 	useStore.setState({ sshHosts: [] });
-	useStoppedMessagesStore.setState({ hosts: {} });
+	useRemovedHostsStore.setState({ messages: {}, keys: {} });
 	catalog.profiles = [];
 });
 
@@ -135,7 +135,7 @@ describe("the messages that stop when a Host is removed", () => {
 		vi.mocked(removeDureBackendProfile).mockResolvedValue({ kind: "done", version: null });
 		expect(await messagesStoppedWithHost("ssh-build")).toBeUndefined();
 		await forgetSshHostBackendProfile(planSshHostRemoval("ssh-build"));
-		expect(useStoppedMessagesStore.getState().hosts).toEqual({});
+		expect(useRemovedHostsStore.getState().messages).toEqual({});
 	});
 
 	it("are said on the other Hosts' rows once it is removed, and only when it was the one they were on through", async () => {
@@ -154,7 +154,7 @@ describe("the messages that stop when a Host is removed", () => {
 					: { kind, code: "backend_profiles_remove_failed", message: "" },
 			);
 			await forgetSshHostBackendProfile(planSshHostRemoval(hostId));
-			return useStoppedMessagesStore.getState().hosts;
+			return useRemovedHostsStore.getState().messages;
 		};
 		expect(await remove("ssh-build-2", "done")).toEqual({});
 		// Still there: nothing stopped.

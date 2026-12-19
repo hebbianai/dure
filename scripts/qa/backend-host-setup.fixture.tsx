@@ -21,7 +21,8 @@
 // `gone` has build-box's server answer without Dure on it, a
 // profile of no Host whose backend is gone too, and gpu-rig's server give no
 // answer. `pins-one` has build-box's profile pin
-// no host key (#2232), `pins-many` three such profiles (one Pin again…
+// no host key (#2232), with `&removed` since another Host there was removed,
+// `pins-many` three such profiles (one Pin again…
 // waiting on the key card, one the CLI refused, one linked to no Host), and
 // `pins-card` the corner's key card Pin again… waits on. `jump-hosts` has one
 // backend for each way a jump host stops the route to it (#2458), and one
@@ -40,7 +41,7 @@ import {
 	useBackendActionStore,
 } from "@/lib/platform/backendActions";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
-import { noteMessagesStopped } from "@/lib/settings/stoppedMessages";
+import { noteKeyRemoved, noteMessagesStopped } from "@/lib/settings/removedHosts";
 import type { BackendFailedCheck } from "@/lib/platform/backendReleaseWatch";
 import type { BackendStatus } from "@/lib/platform/backendStatus";
 import { useStore } from "@/store";
@@ -501,6 +502,8 @@ function seed() {
 			stopsAtLogout: { [lab.id]: true },
 		});
 	if (scene.startsWith("confirm-")) askBackendSetup(lab.id);
+	if (scene === "pins-one" && query.has("removed"))
+		noteKeyRemoved({ ...build, name: "build-box-2" });
 	if (scene === "shared-stopped") {
 		noteMessagesStopped(["build-box-2"], build.name);
 		useStore.setState({ sshHosts: [TWIN, gpu] });

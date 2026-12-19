@@ -58,6 +58,11 @@ vi.mock("@/lib/agents/sshHostRemovalPlan", async (original) => ({
   sshHostHasBackendProfile: async (hostId: string) => backendHosts.has(hostId),
   messagesStoppedWithHost: async () => messagesStopFor.hosts,
 }));
+const hostRemoval = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock("@/lib/agents/resourceLifecycle", async (original) => ({
+  ...(await original<typeof import("@/lib/agents/resourceLifecycle")>()),
+  executeSshHostRemoval: hostRemoval,
+}));
 vi.mock("@/lib/ssh/sshConfigAliasRoute", async (original) => ({
   ...(await original<typeof import("@/lib/ssh/sshConfigAliasRoute")>()),
   resolveSshConfigAlias: mocks.routeCheck,
@@ -67,6 +72,7 @@ vi.mock("@/lib/ssh/sshConfigAliasRoute", async (original) => ({
 import { AddSshHostDialog } from "@/components/ssh/SshHostDialogs";
 import { SshPane } from "@/components/ssh/SshPane";
 import { t } from "@/lib/i18n";
+import { useRemovedHostsStore } from "@/lib/settings/removedHosts";
 import { updateSshHostCredentialsDurably } from "@/lib/ssh/sshCredentialLifecycle";
 import {
   SSH_CONFIG_HOST_DRAG_TYPE,
@@ -415,6 +421,38 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
     expect(await removal("me@web.example.com:2222")).toBe(
       "'Web' 호스트를 제거할까요? 원격 폴더와 워크트리는 삭제하지 않습니다.",
     );
+  });
+
+  it("keeps which Host a server's key went with, once the removal is done", async () => {
+    const at = (id: string, name: string): SshHostConfig =>
+      ({ id, name, host: "db.example.com", port: 22, user: "me", auth: "auto" });
+    useStore.setState({ sshHosts: [at("host-db", "Database")] });
+    mocks.sshDureAcceptedKeys.mockResolvedValue([
+      {
+        name: "db.example.com",
+        keyType: "ssh-ed25519",
+        fingerprint: "SHA256:5ZcI7dQfNeD8KkWnI0Rr8yFQ4b6U1Tq2sL3mVx9oPaE",
+        via: "fingerprint",
+        at: "2026-12-14T10:00:00Z",
+        hostId: "host-db",
+        pinnedByProfiles: [],
+      },
+    ]);
+    render(<SshPane />);
+    const remove = async () => {
+      const row = await waitFor(() =>
+        document.querySelector<HTMLElement>('[data-ssh-host="me@db.example.com:22"]')!,
+      );
+      fireEvent.contextMenu(row);
+      fireEvent.click(await screen.findByRole("menuitem", { name: "호스트 제거" }));
+      const confirm = within(await screen.findByRole("alertdialog"));
+      await act(async () => fireEvent.click(confirm.getByRole("button", { name: t("ssh.removeHost.confirmLabel") })));
+    };
+    hostRemoval.mockRejectedValueOnce(new Error("busy"));
+    await remove();
+    expect(useRemovedHostsStore.getState().keys).toEqual({});
+    await remove();
+    expect(useRemovedHostsStore.getState().keys).toEqual({ "db.example.com:22": "Database" });
   });
 
   it.each([

@@ -144,6 +144,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.next.jumpHost.unclear": "Não foi possível chegar ao servidor pelos hosts de salto da sua configuração de SSH. O Dure não consegue saber se um deles ou o próprio servidor interrompeu a conexão. O aplicativo verifica de novo em alguns minutos.",
 	"settings.backends.next.replaced": "Um backend novo roda no host dele agora, por exemplo depois de uma atualização feita de outro computador. Fixe-o de novo para usá-lo aqui.",
 	"settings.backends.next.notPinned": "O Dure não confia mais em nenhuma chave deste servidor, então este backend não se conecta. Aceite a chave do servidor no host dele e depois fixe o backend de novo.",
+	"settings.backends.next.keyWentWith": "A chave dele foi embora com {host}, que foi removido. Aceite a chave do servidor no host dele e depois fixe o backend de novo.",
 	"settings.backends.updatedElsewhere": "Atualizado em outro lugar para {version} · {when}",
 	"settings.backends.next.replacedCheck.otherInstall": "Outra instalação do Dure roda no host dele agora, então ele não foi fixado de novo sozinho. Se você confia nele, fixe-o de novo.",
 	"settings.backends.next.replacedCheck.olderRelease": "O host dele agora roda uma versão do Dure mais antiga que a fixada aqui, então ele não foi fixado de novo sozinho. Se você confia nele, fixe-o de novo.",

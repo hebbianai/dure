@@ -16,7 +16,7 @@ import { messagesOnFor } from "@/lib/settings/backendRelays";
 import {
 	forgetMessagesStopped,
 	noteMessagesStopped,
-} from "@/lib/settings/stoppedMessages";
+} from "@/lib/settings/removedHosts";
 import { classifyTerminalPaneHost } from "@/lib/terminal/paneHostIdentity";
 import { desktopLayoutSnapshot } from "@/lib/workspace/desktop/desktopLifecycle";
 import {

@@ -62,6 +62,7 @@ import {
   sshHostRemovalSessionCount,
   type SshHostRemovalPlan,
 } from "@/lib/agents/sshHostRemovalPlan";
+import { noteKeyRemoved } from "@/lib/settings/removedHosts";
 import { PaneEmptyState } from "@/components/common/PaneEmptyState";
 import {
   ContextMenu,
@@ -462,6 +463,7 @@ export function SshPane() {
                     setRemovingHost(true);
                     try {
                       await executeSshHostRemoval(plan);
+                      if (acceptedKeys.has(h.id)) noteKeyRemoved(h);
                       const left = await forgetSshHostBackendProfile(plan);
                       if (left)
                         await messageDialog(

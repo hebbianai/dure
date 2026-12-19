@@ -144,6 +144,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.next.jumpHost.unclear": "SSH 설정의 점프 호스트를 거쳐 서버에 연결하지 못했습니다. 점프 호스트와 서버 중 어디에서 막혔는지 알 수 없고, 몇 분 뒤 다시 확인합니다.",
 	"settings.backends.next.replaced": "이제 그 호스트에서 새 백엔드가 실행 중입니다. 다른 컴퓨터에서 업데이트한 경우가 그렇습니다. 여기서 쓰려면 다시 고정하세요.",
 	"settings.backends.next.notPinned": "Dure가 이 서버의 키를 더 이상 신뢰하지 않아 이 백엔드에 연결하지 않습니다. 호스트에서 서버의 키를 수락한 뒤 백엔드를 다시 고정하세요.",
+	"settings.backends.next.keyWentWith": "이 서버의 키는 {host} 호스트를 제거할 때 함께 사라졌습니다. 호스트에서 서버의 키를 수락한 뒤 백엔드를 다시 고정하세요.",
 	"settings.backends.updatedElsewhere": "다른 곳에서 {version} 버전으로 업데이트됨 · {when}",
 	"settings.backends.next.replacedCheck.otherInstall": "이제 그 호스트에서 다른 Dure 설치본이 실행 중이라 저절로 다시 고정하지 않았습니다. 신뢰한다면 다시 고정하세요.",
 	"settings.backends.next.replacedCheck.olderRelease": "이제 그 호스트에서 여기서 고정한 것보다 오래된 Dure 릴리스가 실행 중이라 저절로 다시 고정하지 않았습니다. 신뢰한다면 다시 고정하세요.",

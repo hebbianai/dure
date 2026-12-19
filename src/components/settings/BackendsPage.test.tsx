@@ -24,6 +24,7 @@ import {
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import type { BackendStatus } from "@/lib/platform/backendStatus";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
+import { forgetKeyRemoved, noteKeyRemoved } from "@/lib/settings/removedHosts";
 import { useStore } from "@/store";
 import type { SshHostConfig } from "@/types";
 import { BackendsPage } from "./BackendsPage";
@@ -608,6 +609,20 @@ describe("BackendsPage with SSH Hosts", () => {
 		hostId: build.id,
 	};
 	const fingerprint = `SHA256:${"b".repeat(43)}`;
+
+	it("says which Host a server's key went with, when that one was removed", async () => {
+		noteKeyRemoved({ name: "Build box 2", host: remote.host.toUpperCase(), port: 22 });
+		await showRead([pinned()], [keyless], [build]);
+		const said = () => row("build")?.textContent;
+		// Another port is another server.
+		expect(said()).toContain("Dure no longer trusts a key for this server");
+		act(() => noteKeyRemoved({ name: "Build box 2", host: remote.host.toUpperCase(), port: remote.port }));
+		expect(said()).toContain(
+			"Its key went with Build box 2, which was removed. Accept the server's key on its Host, then pin the backend again.",
+		);
+		act(() => forgetKeyRemoved(remote));
+		expect(said()).toContain("Dure no longer trusts a key for this server");
+	});
 
 	it("pins a backend that pins no host key again once the person accepts its Host's key on the card", async () => {
 		let answer: (value: "accepted" | "declined") => void = () => {};

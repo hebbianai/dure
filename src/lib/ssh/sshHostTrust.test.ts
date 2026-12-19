@@ -63,6 +63,21 @@ const host: SshHostConfig = {
 	followsSshConfig: true,
 };
 
+describe("what went with a removed Host", () => {
+	it("is over once a key is accepted for its address, and not by any other answer", async () => {
+		const { noteKeyRemoved, useRemovedHostsStore } = await import("@/lib/settings/removedHosts");
+		noteKeyRemoved({ ...host, name: "VM 2" });
+		for (const [answer, accept] of [[{ outcome: "declined" }, false], [{ outcome: "stale" }, true]] as const) {
+			backend.answer.mockResolvedValueOnce(answer);
+			await answerSshHostKeyAsk(host, "SHA256:x", accept);
+			expect(useRemovedHostsStore.getState().keys).toEqual({ "vm.example.test:2222": "VM 2" });
+		}
+		backend.answer.mockResolvedValueOnce({ outcome: "accepted", at: "2026-12-19T00:00:00Z" });
+		await answerSshHostKeyAsk(host, "SHA256:x", true);
+		expect(useRemovedHostsStore.getState().keys).toEqual({});
+	});
+});
+
 describe("taking back a Host's keys", () => {
 	beforeEach(() => backend.forget.mockClear());
 

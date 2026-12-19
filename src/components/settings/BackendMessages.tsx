@@ -23,8 +23,8 @@ import type { BackendStatus } from "@/lib/platform/backendStatus";
 import { messagesOnFor } from "@/lib/settings/backendRelays";
 import {
 	forgetMessagesStopped,
-	useStoppedMessagesStore,
-} from "@/lib/settings/stoppedMessages";
+	useRemovedHostsStore,
+} from "@/lib/settings/removedHosts";
 import { momentLabel } from "@/lib/ui/moment";
 
 /** How often the page reads the consents again while it is open, for the
@@ -133,8 +133,8 @@ export function BackendMessages({
 	const [asking, setAsking] = useState(false);
 	const [turningOff, setTurningOff] = useState(false);
 	const [error, setError] = useState<string>();
-	const stoppedWith = useStoppedMessagesStore(
-		(state) => state.hosts[backend.profileId],
+	const stoppedWith = useRemovedHostsStore(
+		(state) => state.messages[backend.profileId],
 	);
 	// What a change did to this backend's other consents.
 	const [notice, setNotice] = useState<string>();

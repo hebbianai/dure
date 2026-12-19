@@ -144,6 +144,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.next.jumpHost.unclear": "SSH 設定の踏み台ホストを経由してサーバーに接続できませんでした。踏み台ホストとサーバーのどちらで止まったかは特定できません。数分後にもう一度確認します。",
 	"settings.backends.next.replaced": "ホストでは新しいバックエンドが動いています。たとえば別のコンピューターから更新した場合です。ここで使うには固定し直してください。",
 	"settings.backends.next.notPinned": "Dure はこのサーバーの鍵をもう信頼していないため、このバックエンドには接続しません。ホストでサーバーの鍵を受け入れてから、バックエンドを固定し直してください。",
+	"settings.backends.next.keyWentWith": "このサーバーの鍵は、{host} を削除したときに一緒になくなりました。ホストでサーバーの鍵を受け入れてから、バックエンドを固定し直してください。",
 	"settings.backends.updatedElsewhere": "別の場所で {version} に更新 · {when}",
 	"settings.backends.next.replacedCheck.otherInstall": "ホストでは別の Dure のインストールが動いているため、自動では固定し直しませんでした。信頼できる場合は固定し直してください。",
 	"settings.backends.next.replacedCheck.olderRelease": "ホストでは、ここで固定したものより古い Dure リリースが動いているため、自動では固定し直しませんでした。信頼できる場合は固定し直してください。",

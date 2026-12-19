@@ -144,6 +144,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.next.jumpHost.unclear": "无法通过 SSH 配置中的跳板机连接到服务器。Dure 无法判断连接是在某台跳板机还是在服务器处中断的。应用几分钟后会再次检查。",
 	"settings.backends.next.replaced": "它的主机上现在运行着新的后端，例如在另一台计算机上更新之后。要在这里使用，请重新固定。",
 	"settings.backends.next.notPinned": "Dure 不再信任这台服务器的密钥，因此不会连接这个后端。请在它的主机上接受服务器的密钥，然后重新固定后端。",
+	"settings.backends.next.keyWentWith": "这台服务器的密钥已随移除的 {host} 一起失效。请在它的主机上接受服务器的密钥，然后重新固定后端。",
 	"settings.backends.updatedElsewhere": "已在别处更新到 {version} · {when}",
 	"settings.backends.next.replacedCheck.otherInstall": "它的主机上现在运行着另一个 Dure 安装，因此没有自动重新固定。如果你信任它，请重新固定。",
 	"settings.backends.next.replacedCheck.olderRelease": "它的主机上现在运行的 Dure 版本比这里固定的旧，因此没有自动重新固定。如果你信任它，请重新固定。",

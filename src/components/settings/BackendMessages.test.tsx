@@ -23,8 +23,8 @@ import {
 import type { BackendStatus } from "@/lib/platform/backendStatus";
 import {
 	noteMessagesStopped,
-	useStoppedMessagesStore,
-} from "@/lib/settings/stoppedMessages";
+	useRemovedHostsStore,
+} from "@/lib/settings/removedHosts";
 import {
 	BackendMessages,
 	type ClientLinkConsentsRead,
@@ -228,7 +228,7 @@ describe("BackendMessages", () => {
 		);
 		const { result } = renderHook(() => useClientLinkConsents());
 		await waitFor(() => expect(result.current.read.kind).toBe("read"));
-		expect(useStoppedMessagesStore.getState().hosts).toEqual({});
+		expect(useRemovedHostsStore.getState().messages).toEqual({});
 		show(consents("presence"));
 		expect(line()).toContain(t("settings.backends.messages.off"));
 		expect(line()).not.toContain("Build LAN");
