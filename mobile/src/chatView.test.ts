@@ -754,6 +754,15 @@ describe("the chat view", () => {
     expect(attention?.textContent).not.toContain(t("chat.attention.asking"));
     controller?.observe(runtime({ revision: "2", attention: "input_required", attentionId: "attention-7" }));
     expect(attention?.textContent).toContain(t("chat.attention.asking"));
+    controller?.observe(
+      runtime({
+        revision: "3",
+        attention: "input_required",
+        attentionId: "attention-8",
+        inputReason: "terminal_dialog",
+      }),
+    );
+    expect(attention?.textContent).toContain(t("chat.attention.dialog"));
   });
 
   it("sends after a turn that ended on a provider error, and still says the agent reported it", async () => {

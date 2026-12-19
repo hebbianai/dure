@@ -38,6 +38,16 @@ describe("parseHeldPrompts", () => {
 		});
 	});
 
+	it("reads whether an Enter opened what holds them, and nothing else as that", () => {
+		const held = { count: 2, sinceUnixMs: since };
+		expect(parseHeldPrompts({ ...held, openedByEnter: true })).toEqual({
+			...held,
+			openedByEnter: true,
+		});
+		for (const openedByEnter of [false, "true", 1, null])
+			expect(parseHeldPrompts({ ...held, openedByEnter })).toEqual(held);
+	});
+
 	it("keeps the count and drops senders a newer or broken Host sent malformed", () => {
 		const one = (sender: Record<string, unknown>) => [sender];
 		for (const senders of [

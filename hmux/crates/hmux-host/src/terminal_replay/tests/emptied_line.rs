@@ -51,7 +51,7 @@ pub(super) fn after_a_turn() -> TerminalReplay {
 }
 
 /// An arrow, Page Up or another key whose effect the Host cannot count.
-fn presses_uncounted_key(replay: &mut TerminalReplay) {
+pub(super) fn presses_uncounted_key(replay: &mut TerminalReplay) {
     replay
         .record_controller_draft_edit(
             ControllerDraftEdit::InsertedUncounted,

@@ -240,7 +240,7 @@ The fields that matter, under `session.` in `inspect` and `sessions[].` in `ls`:
 | `runtime.agentRuntimeState.progress` | may say `progress_unconfirmed` after five quiet minutes of thinking: attention, not failure |
 | `idleSinceMs` | when a waiting worker went quiet (Unix ms); null while it works, needs input, or the Host cannot say |
 | `processLoad` | `{cpuPercent, processCount, windowMs}`: what the worker's process tree used over the Host's last few seconds (`CPU`, `PROCS` in the table); 100 is one busy core. Null until measured |
-| `heldPrompts` | `{count, sinceMs}` while unsent text at the worker's prompt holds messages back, such as your inbox wakes: it is not idle and reads nothing until that text is sent or cleared (`HELD` in the table) |
+| `heldPrompts` | `{count, sinceMs}` while unsent text at the worker's prompt holds messages back, such as your inbox wakes: it is not idle and reads nothing until that text is sent or cleared (`HELD` in the table). With `openedByEnter: true`, what a person's Enter opened there (such as a `/status` panel) holds them until it is closed |
 | `failure` | a Host-reported failure code, when there is one |
 | `cwd` | must be the worker's worktree |
 
@@ -317,7 +317,7 @@ the tracking issue still shows that item as in progress.
   A chat worker has no Session (no `summary.sessionId`): send to its Agent ID
   instead, `dure send AGENT_ID "…"`.
   Then `dure wait` again. `hmux_input_draft_pending` means a person is typing
-  in that terminal or the worker shows them a question, approval or dialog: retry
+  in that terminal, or it shows them a question, approval, dialog or a list they opened: retry
   later without `--ignore-draft`. If the worker exited,
   `dure runs resume work-123 --confirm-restart --json` brings the conversation
   back; then send the message. Two rounds without a green run: leave the pull
@@ -358,7 +358,9 @@ the tracking issue still shows that item as in progress.
   `hmux_input_draft_pending` and kept nowhere: retry it later as above, or
   send it with `--track` so it is delivered once the text is gone. Ask the
   user to send or clear that text in its terminal; Dure and you never do it
-  for them.
+  for them. Where `heldPrompts` has `openedByEnter: true`, no text is unsent
+  (the child Message's outcome is `dialog_open`): ask the user to close what is
+  open in the worker's terminal.
 - **Worker's turn failed** (`attention: error`, such as the provider's API
   being unreachable, a rate limit or a server error). The provider does not
   retry that turn. Read the screen; once the cause has passed, send one

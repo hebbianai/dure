@@ -290,13 +290,14 @@ impl InputAdmission {
     /// Names why an agent prompt was not written. A message from another
     /// agent that waits out the provider's limit says so
     /// (`SessionHost::holds_agent_prompt`); only a sender that declared the
-    /// hold gets that reason. An unsubmitted draft refuses a prompt to an
-    /// existing conversation: say so, so the sender learns the agent reads
-    /// its inbox once that input is submitted rather than that the provider
-    /// runtime changed, and count the prompt among those the draft holds
-    /// back. Returns the projection to publish when that count changed. A
-    /// fresh prompt keeps its own reason: any earlier write has used its
-    /// one-shot authority.
+    /// hold gets that reason. Unsent text refuses a prompt to an existing
+    /// conversation: say so, so the sender learns the agent reads its inbox
+    /// once that text is submitted rather than that the provider runtime
+    /// changed. A prompt the person's input holds back, that text or what
+    /// their Enter opened, is counted among the held ones
+    /// (`SessionHost::hold_agent_prompt`). Returns the projection to publish
+    /// when that count changed. A fresh prompt keeps its own reason: any
+    /// earlier write has used its one-shot authority.
     #[cfg(feature = "terminal-state-stream")]
     pub(crate) fn agent_prompt_refusal(
         &self,
@@ -317,10 +318,14 @@ impl InputAdmission {
                 prompt.target,
                 hmux_host::terminal_replay::AgentPromptTarget::ExistingConversation { .. }
             )
-            || !matches!(host.has_unsubmitted_controller_draft(fence), Ok(true))
         {
             return (reason, None);
         }
+        let reason = if matches!(host.unsent_text_holds_prompts(fence), Ok(true)) {
+            OperationReceiptReason::UnsubmittedDraft
+        } else {
+            reason
+        };
         // The refusal stands even if the presentation cannot be republished.
         let held = host
             .hold_agent_prompt(
@@ -332,17 +337,18 @@ impl InputAdmission {
             )
             .ok()
             .flatten();
-        (OperationReceiptReason::UnsubmittedDraft, held)
+        (reason, held)
     }
 
     /// Why this admission refuses before its first byte, read under the
     /// serialized PTY writer: a draft-guarded write finds a person's
     /// unsubmitted draft (unless it goes over the draft), or an open question,
     /// approval prompt or dialog that its text would answer, a first-run
-    /// question or a brief on its way, an attention response finds its attention
-    /// answered or replaced, or a draft resolution finds a different draft,
-    /// one the Host can no longer count or read, or keys a dialog would
-    /// take; an admitted draft resolution acts on the text the person saw
+    /// question, an Enter of theirs that may have opened something or a brief on
+    /// its way, an attention response finds its attention answered or replaced,
+    /// or a draft resolution finds a different draft, one the Host can no
+    /// longer count or read, or keys a dialog would take; an admitted draft
+    /// resolution acts on the text the person saw
     /// (`SessionHost::admit_draft_resolution`). Agent prompts recheck their
     /// own authority.
     /// An open prompt refuses with the draft's reason: either way the

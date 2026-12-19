@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use super::agent_runtime::{ControllerDraft, ControllerDraftEdit, ProgramStatusRead, SubmitWrite};
-use super::line_reading::{CursorRow, LineAnchor, PromptFrame};
+use super::line_reading::{CursorRow, LineAnchor};
 use super::{DraftText, TerminalReplay, TerminalReplayError};
 use crate::local_protocol::{
     AgentRuntimeLifecycle, AgentRuntimeStateProjection, HeldDraftProjection,
@@ -46,9 +46,13 @@ impl TerminalReplay {
     /// key. It shows
     /// something to recognize, Send would submit it (it does not end in a
     /// backslash, which some line editors take as a newline), and Clear
-    /// stays a bounded write. Otherwise Dure offers only Open: the person
+    /// stays a bounded write. What their Enter may have opened would take
+    /// those keys itself. Otherwise Dure offers only Open: the person
     /// sends or clears it in the terminal.
     fn resolvable_draft(&self) -> Option<&DraftText> {
+        if self.person_enter_holds_keys() {
+            return None;
+        }
         let text = match &self.unsubmitted_controller_draft {
             ControllerDraft::Counted(text) if !self.draft_unfollowed_key => text,
             ControllerDraft::Uncounted { .. } => self.line_view.reading()?,
@@ -95,16 +99,17 @@ impl TerminalReplay {
     }
 
     /// An Enter reached the line, before the submit empties the draft. Returns
-    /// the prompt it was pressed at, if a rule closes it there.
+    /// where that line started, if the Host knows.
     ///
     /// A line that left an empty prompt with its Enter, whether that write
     /// carried its text or there was none, starts where the cursor stands.
-    pub(super) fn enter_reached_line(&mut self, write: SubmitWrite) -> Option<PromptFrame> {
+    pub(super) fn enter_reached_line(&mut self, write: SubmitWrite) -> Option<LineAnchor> {
         let left_empty_prompt = self.unsubmitted_controller_draft.is_empty();
         let start = left_empty_prompt.then(|| self.line_anchor_now()).flatten();
         let ordinary = write == SubmitWrite::OrdinaryEnter;
         if left_empty_prompt && ordinary {
-            return self.line_view.submitted_nothing(start);
+            self.line_view.submitted_nothing();
+            return start;
         }
         let cleared = ordinary
             && self
@@ -123,14 +128,13 @@ impl TerminalReplay {
     pub(super) fn cursor_row(&self) -> Result<CursorRow, TerminalReplayError> {
         let (row, column) = self.terminal.cursor_position();
         let (rows, _) = self.terminal.size();
-        let below = row.checked_add(1).filter(|below| *below < rows);
+        let cells_of = |row: Option<u16>| row.map(|row| self.terminal.row_cells(row)).transpose();
         Ok(CursorRow {
             row,
             column,
+            above: cells_of(row.checked_sub(1))?,
             cells: self.terminal.row_cells(row)?,
-            below: below
-                .map(|below| self.terminal.row_cells(below))
-                .transpose()?,
+            below: cells_of(row.checked_add(1).filter(|below| *below < rows))?,
         })
     }
 
@@ -198,11 +202,10 @@ impl TerminalReplay {
         }
     }
 
-    /// The line is empty, so the draft ends and the prompts it held are
-    /// released to their senders' retries.
+    /// The line is empty, so the draft ends. The next publication releases the
+    /// prompts it held (`release_unheld_prompts`).
     fn end_draft_the_screen_shows_gone(&mut self) {
         self.change_controller_draft(ControllerDraft::Empty);
-        self.held_agent_prompts.release();
     }
 
     /// Right reached the line. Where the line editor draws faint text after

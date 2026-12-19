@@ -1464,10 +1464,11 @@ impl TerminalSurfaceAttachment {
     /// person's unsubmitted draft (`dure send --ignore-draft`): its text joins
     /// that draft and its submit sends both. It still waits, up to
     /// `draft_wait`, while an open question or approval prompt, a dialog the
-    /// program reports, a first-run question or a brief on its way holds the
-    /// keys, and refuses with nothing written when that does not clear. A Host
-    /// or relay without writes over the draft receives ordinary input, as such
-    /// a send did before them; the receipt reports `draft_guarded() == false`.
+    /// program reports, a first-run question, what the person's last Enter may
+    /// have opened or a brief on its way holds the keys, and refuses with
+    /// nothing written when that does not clear. A Host or relay without writes
+    /// over the draft receives ordinary input, as such a send did before them;
+    /// the receipt reports `draft_guarded() == false`.
     pub fn send_over_draft_command_input_confirmed(
         &mut self,
         text: String,
@@ -2576,9 +2577,10 @@ fn split_guarded_submit(keys: &[KeyInputIntent]) -> (&[KeyInputIntent], bool) {
 /// A draft refusal is a definite not-written outcome with its own stable
 /// code, so the sender can retry after the person submits. A Host also
 /// refuses this way while the provider shows an open question or approval
-/// prompt, or the program reports a dialog of its own open; the message
-/// names them all, since the wire reason cannot tell them apart and an older
-/// Host only knows the draft.
+/// prompt, the program reports a dialog of its own open, or what the person's
+/// last Enter opened may still be on screen; the message names them all,
+/// since the wire reason cannot tell them apart and an older Host only knows
+/// the draft.
 fn require_written_draft_guarded_input(receipt: InputReceipt) -> Result<InputReceipt, ClientError> {
     let draft_pending = matches!(
         receipt.outcome.as_ref(),
@@ -2588,8 +2590,9 @@ fn require_written_draft_guarded_input(receipt: InputReceipt) -> Result<InputRec
     if draft_pending {
         return Err(ClientError::transport(
             "hmux_input_draft_pending",
-            "the target terminal is waiting for its user: unsubmitted typed input, or an open \
-             question or approval prompt or other dialog; nothing was written",
+            "the target terminal is waiting for its user: unsubmitted typed input, an open \
+             question or approval prompt or other dialog, or what their last Enter may have \
+             opened; nothing was written",
         ));
     }
     require_written_input(receipt)

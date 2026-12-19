@@ -1,4 +1,4 @@
-use super::line_reading::PromptFrame;
+use super::line_reading::{LineAnchor, PromptFrame};
 use super::terminal_dialog::SignInConfirmation;
 use super::{
     DEFAULT_WORKING_TTL_MS, DraftText, ReportArrival, TerminalReplay, TerminalReplayError,
@@ -657,16 +657,14 @@ impl TerminalReplay {
         self.program_status.key_reached_program();
         match self.key_the_dialog_takes(&edit, read) {
             Some(DialogKey::MayAnswer) => {
-                self.line_view.submitted_nothing(None);
+                self.line_view.submitted_nothing();
                 return self.fold_controller_submit(SubmittedInput::DialogAnswer, None, None, read);
             }
             Some(DialogKey::Chooses) => return Ok(None),
             None => {}
         }
         self.apply_controller_draft_edit(edit, read);
-        let released =
-            self.unsubmitted_controller_draft.is_empty() && self.held_agent_prompts.release();
-        if !released && !self.held_agent_prompts.holds_any() {
+        if !self.held_agent_prompts.holds_any() {
             return Ok(None);
         }
         self.republish_presentation(Instant::now())
@@ -756,6 +754,13 @@ impl TerminalReplay {
         self.pending_controller_input != PendingControllerInput::None
     }
 
+    /// Whether input of the person's keeps an agent prompt from going in: it
+    /// is still pending, or what their last Enter opened may stand where the
+    /// prompt was (`person_enter`).
+    pub(super) fn person_input_holds_prompt(&self) -> bool {
+        self.has_pending_controller_input() || self.person_enter_holds_keys()
+    }
+
     /// Whether draft-capable input reached the PTY after its last submit
     /// without every counted character being erased again. Line editors may
     /// erase text without echoing it, so input the Host cannot count
@@ -767,7 +772,7 @@ impl TerminalReplay {
     }
 
     /// Republishes the agent projection after a fact from the terminal side
-    /// changed: the program's own status, the prompts unsent input holds, a
+    /// changed: the program's own status, the prompts the person's input holds, a
     /// person-wait the Host raises (see `person_wait`) coming due or ending,
     /// or whether a raised approval's or question's dialog takes an answer
     /// from outside the terminal (`answerable`). Only those and the ordering
@@ -780,11 +785,12 @@ impl TerminalReplay {
         &mut self,
         now: Instant,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
+        self.release_unheld_prompts();
         let Some(current) = &self.agent_runtime_state else {
             return Ok(None);
         };
         let program_status = self.program_status_projection(current.lifecycle);
-        let held_prompts = self.held_prompts_projection(current.lifecycle);
+        let held_prompts = self.held_prompts_projection(current.lifecycle, now);
         let wait_changes = self.raised_wait_changes(now);
         if current.program_status == program_status
             && current.held_prompts == held_prompts
@@ -855,13 +861,16 @@ impl TerminalReplay {
     /// keys still go to it (`has_open_provider_prompt`), a dialog holds them
     /// (`terminal_dialog_open`), a first-run question the provider shows
     /// before it says anything may be on screen (`first_run_prompt_may_show`),
-    /// or the brief they started the agent with is still on its way
-    /// (`fresh_prompt_on_its_way`). A write over their draft still waits for
-    /// this: an Enter would answer for them or go before their brief.
+    /// what their last Enter opened may stand where the prompt was
+    /// (`person_enter_holds_keys`), or the brief they started the agent with is
+    /// still on its way (`fresh_prompt_on_its_way`). A write over their draft
+    /// still waits for this: an Enter would answer for them or go before their
+    /// brief.
     pub(super) fn keys_held_for_person_at(&self, now: Instant) -> bool {
         self.has_open_provider_prompt()
             || self.terminal_dialog_open()
             || self.first_run_prompt_may_show()
+            || self.person_enter_holds_keys()
             || self.fresh_prompt_on_its_way(now)
     }
 
@@ -1185,13 +1194,13 @@ impl TerminalReplay {
         self.fold_controller_submit(submitted, pressed_at, Some(write), read)
     }
 
-    /// Folds input that answered a dialog or submitted the line, an Enter
-    /// among it having been `pressed_at` a prompt the Host could tell, and
-    /// the `write` that carried it, if a submit did.
+    /// Folds input that answered a dialog or submitted the line, which
+    /// started at `pressed_at` if the Host could tell, and the `write` that
+    /// carried it, if a submit did.
     fn fold_controller_submit(
         &mut self,
         submitted: SubmittedInput,
-        pressed_at: Option<PromptFrame>,
+        pressed_at: Option<LineAnchor>,
         write: Option<SubmitWrite>,
         read: ProgramStatusRead,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
@@ -1225,12 +1234,14 @@ impl TerminalReplay {
         // published below with anything else the submit changed.
         self.held_agent_prompts.release();
         self.interrupt_requested = false;
+        self.note_person_enter(pressed_at.as_ref(), write, provider_reports_turns);
         if provider_reports_turns {
             self.remember_submit_over_turn(submitted);
             if submitted == SubmittedInput::Prompt {
                 self.note_prompt_queued();
             }
-            self.note_program_at_submit(pressed_at, write, now);
+            let prompt = pressed_at.as_ref().and_then(PromptFrame::around);
+            self.note_program_at_submit(prompt, write, now);
             self.pending_controller_input = self.pending_controller_input.submitted(submitted);
             // Publishes the prompts it released or the dialog wait it ended.
             return self.republish_presentation(now);
@@ -1343,6 +1354,7 @@ impl TerminalReplay {
                 } else {
                     self.change_controller_draft(ControllerDraft::Empty);
                     self.pending_controller_input = PendingControllerInput::None;
+                    self.person_enter = None;
                 }
             }
         }
@@ -1354,5 +1366,6 @@ impl TerminalReplay {
             }
         }
         self.acknowledge_controller_submit(InputAcknowledgement::ProviderReport);
+        self.person_enter_hears_provider();
     }
 }

@@ -80,11 +80,12 @@ impl RowCell {
 }
 
 /// The cursor, the cells of its row one per column, and the cells of the
-/// row below it, if there is one.
+/// rows above and below it, if there are any.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct CursorRow {
     pub row: u16,
     pub column: u16,
+    pub above: Option<Vec<RowCell>>,
     pub cells: Vec<RowCell>,
     pub below: Option<Vec<RowCell>>,
 }
@@ -100,40 +101,63 @@ pub(super) struct LineAnchor {
     row: u16,
     column: u16,
     prefix: Vec<RowCell>,
+    /// The rule right above a line that has no marker, as Pi draws its
+    /// prompt: only between that and the rule below can such a line be told.
+    rule_above: Option<RowCell>,
     below: Option<Vec<RowCell>>,
 }
 
 impl LineAnchor {
-    /// The line that starts at the cursor of `screen`, when something is
-    /// drawn left of the cursor to tell its first row from any other.
+    /// The line that starts at the cursor of `screen`, when something tells
+    /// its first row from any other: a marker left of the cursor, or else a
+    /// rule right above and one below.
     #[must_use]
     pub(super) fn at(screen: &CursorRow) -> Option<Self> {
         let prefix = screen.cells.get(..usize::from(screen.column))?.to_vec();
-        prefix.iter().any(|cell| !cell.is_blank()).then(|| Self {
+        let rule_above = if prefix.iter().all(RowCell::is_blank) {
+            Some(screen.rule_above_line()?.clone())
+        } else {
+            None
+        };
+        Some(Self {
             row: screen.row,
             column: screen.column,
             prefix,
+            rule_above,
             below: screen.below.clone(),
         })
+    }
+
+    /// The same start on the cursor's row of `screen`, for a line whose
+    /// prompt may stand on another row now. `CursorRow::line_from` checks
+    /// what surrounds it.
+    fn on_row_of(&self, screen: &CursorRow) -> Self {
+        Self {
+            row: screen.row,
+            ..self.clone()
+        }
     }
 }
 
 /// How a program draws the prompt its lines are typed at, on whichever row:
-/// the marker left of the line, and below it a rule, one character drawn
-/// across the whole row. A line's second row would stand where the rule
-/// does, so a row between the two is the whole line.
+/// the marker left of the line, or a rule above it where there is none, and
+/// below it a rule, one character drawn across the whole row. A line's second
+/// row would stand where the rule does, so a row between the two is the whole
+/// line.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct PromptFrame {
     marker: Vec<RowCell>,
+    rule_above: Option<RowCell>,
     rule: RowCell,
 }
 
 impl PromptFrame {
     /// The frame around a line that started at `anchor`, if a rule closed it.
-    fn around(anchor: &LineAnchor) -> Option<Self> {
+    pub(super) fn around(anchor: &LineAnchor) -> Option<Self> {
         let rule = drawn_rule(anchor.below.as_deref()?)?.clone();
         Some(Self {
             marker: anchor.prefix.clone(),
+            rule_above: anchor.rule_above.clone(),
             rule,
         })
     }
@@ -146,6 +170,7 @@ impl PromptFrame {
             row: screen.row,
             column: u16::try_from(self.marker.len()).unwrap_or(u16::MAX),
             prefix: self.marker.clone(),
+            rule_above: self.rule_above.clone(),
             below: Some(below.clone()),
         })
     }
@@ -157,7 +182,21 @@ fn drawn_rule(row: &[RowCell]) -> Option<&RowCell> {
     row.iter().all(|cell| cell == first).then_some(first)
 }
 
+/// What is drawn in `row`, up to the last of it: nothing where the screen has
+/// no such row.
+fn drawn(row: Option<&Vec<RowCell>>) -> &[RowCell] {
+    let cells = row.map_or(&[][..], Vec::as_slice);
+    let end = cells.iter().rposition(|cell| !cell.is_blank());
+    &cells[..end.map_or(0, |last| last + 1)]
+}
+
 impl CursorRow {
+    /// The rule right above the cursor's row, if another stands right below.
+    fn rule_above_line(&self) -> Option<&RowCell> {
+        drawn_rule(self.below.as_deref()?)?;
+        drawn_rule(self.above.as_deref()?)
+    }
+
     /// The cells from the cursor to the end of the row.
     fn after_cursor(&self) -> &[RowCell] {
         self.cells
@@ -184,7 +223,8 @@ impl CursorRow {
     /// The person's line, read from `anchor` to the cursor, when this
     /// screen shows all of it: the cursor stands on the anchor's row, at or
     /// after it and short of its last column; the prompt marker before the
-    /// anchor and the row below are as they were when the line started;
+    /// anchor, or the rule above where there is none, and the row below are as
+    /// they were when the line started;
     /// nothing faint stands before the cursor; and after the cursor there
     /// are only blanks or faint text. `None` when the screen cannot show
     /// that, such as a line of more than one row or a cursor moved back
@@ -196,7 +236,8 @@ impl CursorRow {
         if self.row != anchor.row
             || usize::from(self.column) + 1 >= self.cells.len()
             || self.cells.get(..usize::from(anchor.column)) != Some(anchor.prefix.as_slice())
-            || self.below != anchor.below
+            || (anchor.rule_above.is_some() && self.rule_above_line() != anchor.rule_above.as_ref())
+            || drawn(self.below.as_ref()) != drawn(anchor.below.as_ref())
         {
             return None;
         }
@@ -226,6 +267,25 @@ impl CursorRow {
     }
 }
 
+/// Looks at the screen, one per periodic tick, that all saw the same thing.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(super) struct SteadyLooks {
+    since: Option<Instant>,
+}
+
+impl SteadyLooks {
+    /// Counts one look at `now`, which saw it or not. Returns whether every
+    /// look for `settle` did.
+    pub(super) fn seen_for(&mut self, saw: bool, settle: Duration, now: Instant) -> bool {
+        if !saw {
+            self.since = None;
+            return false;
+        }
+        let since = *self.since.get_or_insert(now);
+        now.saturating_duration_since(since) >= settle
+    }
+}
+
 /// What the Host sees of the person's unsent line: where it starts, when
 /// the last key reached it, and the text read there once the program had
 /// `LINE_SETTLE` to draw that key. The prompt the lines are typed at outlives
@@ -242,9 +302,9 @@ pub(super) struct LineView {
     /// that reads empty may be from before it. Other keys, and an Enter on
     /// an empty line, may draw nothing at all.
     text_undrawn: bool,
-    /// Since when every look at the line read it empty, from the first one
-    /// after the screen showed what was typed.
-    empty_since: Option<Instant>,
+    /// The looks that read the line empty, from the first one after the
+    /// screen showed what was typed.
+    empty_looks: SteadyLooks,
     /// The card that offered the last key as a choice, which it may have
     /// answered instead of reaching the line (`choice_keys`).
     offering_card: Option<OfferingCard>,
@@ -281,27 +341,36 @@ impl LineView {
     /// An Enter submitted the line, which started at `start` if it left an
     /// empty prompt with that Enter. Its text is on the screen until the
     /// program draws again, unless the screen showed the line `cleared`
-    /// (`shows_empty`). Returns the prompt it was pressed at, if a rule closes
-    /// it there.
+    /// (`shows_empty`). Returns where the line started, if the Host knows.
     pub(super) fn submitted(
         &mut self,
         start: Option<LineAnchor>,
         cleared: bool,
-    ) -> Option<PromptFrame> {
+    ) -> Option<LineAnchor> {
         self.prompt.submitted = start.or_else(|| self.anchor.take());
         self.text_undrawn |= !cleared;
-        self.empty_since = None;
-        self.prompt.submitted.as_ref().and_then(PromptFrame::around)
+        self.empty_looks = SteadyLooks::default();
+        self.prompt.submitted.clone()
     }
 
-    /// An Enter at `start`, or a key a dialog took as its answer, submitted no
-    /// text the Host knows of. A turn that follows proves no prompt: text the
-    /// Host stopped following may stand before the cursor. Returns the prompt
-    /// an Enter was pressed at, if a rule closes it there.
-    pub(super) fn submitted_nothing(&mut self, start: Option<LineAnchor>) -> Option<PromptFrame> {
+    /// An Enter, or a key a dialog took as its answer, submitted no text the
+    /// Host knows of. A turn that follows proves no prompt: text the Host
+    /// stopped following may stand before the cursor.
+    pub(super) fn submitted_nothing(&mut self) {
         self.prompt.submitted = None;
-        self.empty_since = None;
-        start.as_ref().and_then(PromptFrame::around)
+        self.empty_looks = SteadyLooks::default();
+    }
+
+    /// The agent exited, and what runs next in its terminal has a prompt of
+    /// its own.
+    pub(super) fn agent_exited(&mut self) {
+        self.prompt = KnownPrompt::default();
+    }
+
+    /// Whether a turn showed the Host the program's prompt.
+    #[must_use]
+    pub(super) fn knows_prompt(&self) -> bool {
+        self.prompt.frame.is_some()
     }
 
     /// The provider reports a turn the last submitted line started.
@@ -324,7 +393,7 @@ impl LineView {
         self.last_key = Some(now);
         self.drew_since_key = false;
         self.text_undrawn |= inserts;
-        self.empty_since = None;
+        self.empty_looks = SteadyLooks::default();
         self.offering_card = None;
         self.forget_reading()
     }
@@ -413,34 +482,42 @@ impl LineView {
         screen.line_from(&frame.anchor_on(screen)?)
     }
 
-    /// Counts one look at `line`, read at `now`. Returns whether every look
-    /// for `settle` read it empty. Only looks taken once the screen shows
-    /// what the last key did (`shown`) count: a program that stalled may
-    /// draw a frame from before the key first, and needs the whole wait
-    /// from there to draw the rest.
-    fn reads_empty_for(
-        &mut self,
-        line: Option<DraftText>,
-        shown: bool,
-        settle: Duration,
-        now: Instant,
-    ) -> bool {
-        let reads_empty = line.is_some_and(|text| text.chars() == 0);
-        if !(shown && reads_empty) {
-            self.empty_since = None;
-            return false;
+    /// Where a line starts at the program's prompt on `screen` after an Enter
+    /// whose own line started at `pressed_at`: at the prompt a rule closes, or
+    /// else wherever what surrounded that start stands now, which
+    /// `CursorRow::line_from` checks. `None` too until the screen shows all
+    /// the text typed or submitted so far, as it may still be from before it.
+    #[must_use]
+    pub(super) fn line_start_after_enter(
+        &self,
+        screen: &CursorRow,
+        pressed_at: Option<&LineAnchor>,
+    ) -> Option<LineAnchor> {
+        if self.text_undrawn {
+            return None;
         }
-        let since = *self.empty_since.get_or_insert(now);
-        now.saturating_duration_since(since) >= settle
+        let closed = pressed_at.and_then(PromptFrame::around);
+        match self.prompt.frame.as_ref().or(closed.as_ref()) {
+            Some(frame) => frame.anchor_on(screen),
+            None => Some(pressed_at?.on_row_of(screen)),
+        }
+    }
+
+    /// The person's line stands at `start`: the keys since it was last empty
+    /// began in what their Enter had opened, where no line starts.
+    pub(super) fn line_starts_at(&mut self, start: LineAnchor) {
+        self.anchor = Some(start);
     }
 
     /// Looks at the line at `now` for text the Host counted there, or a key
     /// a card offered that may be on its way there. Returns whether it is
     /// gone: each look for `COUNTED_TEXT_GONE` read the line empty, counting
-    /// from the first after the program drew since the last key.
+    /// from the first after the program drew since the last key. A program
+    /// that stalled may draw a frame from before the key first, and needs the
+    /// whole wait from there to draw the rest.
     pub(super) fn counted_text_gone(&mut self, row: &CursorRow, now: Instant) -> bool {
-        let line = self.line_on(row);
-        self.reads_empty_for(line, self.drew_since_key, COUNTED_TEXT_GONE, now)
+        let empty = self.drew_since_key && self.line_on(row).is_some_and(|text| text.chars() == 0);
+        self.empty_looks.seen_for(empty, COUNTED_TEXT_GONE, now)
     }
 
     /// Looks at `row` at `now` for the program's prompt after an Enter: the
@@ -454,8 +531,12 @@ impl LineView {
         pressed_at: Option<&PromptFrame>,
         now: Instant,
     ) -> bool {
-        let line = self.prompt_line_on(row, pressed_at);
-        self.reads_empty_for(line, !self.text_undrawn, TURNLESS_SUBMIT_SETTLE, now)
+        let empty = !self.text_undrawn
+            && self
+                .prompt_line_on(row, pressed_at)
+                .is_some_and(|text| text.chars() == 0);
+        self.empty_looks
+            .seen_for(empty, TURNLESS_SUBMIT_SETTLE, now)
     }
 
     /// The text the line showed once the program had drawn the last key, if
@@ -505,6 +586,7 @@ mod tests {
         CursorRow {
             row: 4,
             column: u16::try_from(cursor.expect("a cursor")).unwrap(),
+            above: None,
             cells,
             below: Some(vec![RowCell::Blank; width]),
         }
@@ -605,6 +687,28 @@ mod tests {
             row("你x|", 40).line_from(&wide).map(|text| text.preview()),
             Some("x".into())
         );
+    }
+
+    #[test]
+    fn a_line_without_a_marker_is_known_between_two_rules() {
+        let between = |drawn: &str, above: &str, below: &str| CursorRow {
+            above: Some(cells(above, 40).0),
+            below: Some(cells(below, 40).0),
+            ..row(drawn, 40)
+        };
+        let rule = "─".repeat(40);
+        let anchor = LineAnchor::at(&between("|", &rule, &rule)).expect("the rules mark it");
+        assert_eq!(LineAnchor::at(&between("|", &rule, "")), None);
+        assert_eq!(LineAnchor::at(&between("|", "", &rule)), None);
+
+        let read = |shown: CursorRow| shown.line_from(&anchor).map(|text| text.preview());
+        assert_eq!(
+            read(between("ship it|", &rule, &rule)),
+            Some("ship it".into())
+        );
+        // The second row of a longer line, and a list's last row.
+        assert_eq!(read(between("then tag v1|", "ship it", &rule)), None);
+        assert_eq!(read(between("then tag v1|", "ship it", "")), None);
     }
 
     #[test]

@@ -1496,14 +1496,16 @@ that nothing reached the terminal. Direct input is never automatically retried.
 `hmux_input_draft_pending` is different: it is a definite non-write because the
 terminal is the person's right now. They have unsubmitted input there, or the
 agent shows a question, approval prompt or other dialog only they should answer, or
-it has not taken the brief it was started with yet. Only their
+it has not taken the brief it was started with yet, or they pressed Enter and what
+that opened, such as a `/model` list, may still be on screen. Only their
 Enter clears a draft; erased text does not. A prompt clears when the agent moves
-past it. Retry later or send a `--track` message. `--ignore-draft` writes over
+past it, and their Enter once the agent starts new work or Dure sees its prompt again.
+Retry later or send a `--track` message. `--ignore-draft` writes over
 the person's draft, and its Enter sends that draft with your text, so use it
 only when the user asks. A current local session still holds it for a question,
-approval prompt, dialog or brief; through the Dure app (SSH agents,
-`--idempotency-key`, `--window-label`) or to an older session it goes as typed,
-with a stderr warning, and answers what is open.
+approval prompt, dialog, the person's Enter or a brief; through the Dure app
+(SSH agents, `--idempotency-key`, `--window-label`) or to an older session it
+goes as typed, with a stderr warning, and answers what is open.
 A target whose runtime predates the guard receives ordinary input with a stderr
 warning; restarting that session enables the guard. `dure enter` waits for the
 same guard before its Enter, and text sent with `--no-enter` counts as a draft
