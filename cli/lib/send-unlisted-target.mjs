@@ -17,7 +17,7 @@ import {
 } from "./run-agent-selection.mjs";
 import { refusalLabel } from "./runtime-source-busy.mjs";
 import { hasNoSendBackend, requireSendBackend } from "./send-backend-refusal.mjs";
-import { SendFailure, invalidSendArguments, sendTargetUnavailable } from "./send-failure.mjs";
+import { SendFailure, invalidSendArguments, requireChatInputKey, sendTargetUnavailable } from "./send-failure.mjs";
 import { sessionChatAgent } from "./session-chat-runtime.mjs";
 
 // `dure send` to a target the app's Agent list does not name: any target on a
@@ -36,7 +36,7 @@ import { sessionChatAgent } from "./session-chat-runtime.mjs";
 //   too (wakeAgentRuntime).
 // - a terminal Agent takes it in the Session the backend binds it to now.
 // - anything else is an exact managed Session, written to as before.
-// A tracked message to a Chat agent the app lists goes the same way, through
+// A submitted message to a Chat agent the app lists goes the same way, through
 // the backend the list places it on (sendThroughBackend).
 
 const unreadable = (target, error) => new SendFailure("dure_send_target_unreadable",
@@ -200,6 +200,7 @@ async function sendToChatAgent(agent, text, opts, { environment, ...scope }) {
   const conversation = { agentId: agent.id, text,
     expectedInteractionSessionId: listedChatConversation(agent)?.interactionSessionId, ...scope };
   try {
+    if (opts.idempotencyKey !== undefined) requireChatInputKey(opts.idempotencyKey);
     requireSendBackend(scope.backend);
     const wake = agent.dormant ? await wakeForInput(agent, scope) : {};
     if (wake.refusal) return { refusal: wake.refusal };
@@ -214,7 +215,7 @@ async function sendToChatAgent(agent, text, opts, { environment, ...scope }) {
 }
 
 /**
- * Sends `text` to what findUnlistedTarget found, or a tracked message to a
+ * Sends `text` to what findUnlistedTarget found, or a submitted message to a
  * Chat agent the app lists: `{ agent, input }` for the receipt, or
  * `{ refusal }` when a Chat agent's message was not sent or its outcome is
  * unknown. Terminal input goes through `sendExactSession`, which reports its

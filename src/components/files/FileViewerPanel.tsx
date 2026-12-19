@@ -300,8 +300,17 @@ function FileBody({
       </div>
     );
   }
-  if (file.kind === "pdf" && mediaSource) {
-    return <PdfFileBody file={file} />;
+  if (file.kind === "pdf") {
+    return (
+      <div className="flex h-full flex-col">
+        <PdfFileBody file={file} />
+        {local ? (
+          <div className="flex shrink-0 justify-center py-1">
+            <OpenExternallyButton path={file.path} paneId={paneId} />
+          </div>
+        ) : null}
+      </div>
+    );
   }
   if (file.kind === "binary") {
     return (

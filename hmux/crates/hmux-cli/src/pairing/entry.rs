@@ -240,6 +240,52 @@ fn escape_option_value(value: &str) -> String {
     escaped
 }
 
+/// The forced command an `authorized_keys` line binds its key to, read as
+/// sshd reads it: the `command="…"` among the options before the key, with
+/// `\"` taken as a quote. `None` for a line that binds none — blank, a
+/// comment, a key without that option — and for one sshd would refuse.
+pub(crate) fn forced_command_of(line: &str) -> Option<String> {
+    let mut rest = line.trim_start();
+    if rest.starts_with('#') {
+        return None;
+    }
+    loop {
+        let name_ends = rest
+            .find(|character: char| {
+                character == '=' || character == ',' || character.is_whitespace()
+            })
+            .unwrap_or(rest.len());
+        let (name, after_name) = rest.split_at(name_ends);
+        let (value, after) = match after_name.strip_prefix("=\"") {
+            Some(quoted) => quoted_value(quoted)?,
+            None => (String::new(), after_name),
+        };
+        if name.eq_ignore_ascii_case("command") {
+            return Some(value);
+        }
+        // No comma: the options ended here, or there were none and this was
+        // the key's type.
+        rest = after.strip_prefix(',')?;
+    }
+}
+
+/// A quoted option value up to its closing quote, and what follows that.
+fn quoted_value(text: &str) -> Option<(String, &str)> {
+    let mut value = String::new();
+    let mut characters = text.char_indices().peekable();
+    while let Some((at, character)) = characters.next() {
+        match character {
+            '"' => return Some((value, &text[at + 1..])),
+            '\\' if characters.peek().is_some_and(|(_, next)| *next == '"') => {
+                value.push('"');
+                characters.next();
+            }
+            character => value.push(character),
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -388,5 +434,51 @@ mod tests {
         let key = PhonePublicKey::parse(&sample_public_key()).unwrap();
         let entry = AuthorizedKeyEntry::build(&key, DEFAULT_FORCED_COMMAND, "device-1").unwrap();
         assert!(!entry.line().contains("phone@desk"));
+    }
+
+    /// Every line pairing writes reads back as the command it was built from.
+    #[test]
+    fn the_forced_command_of_a_line_pairing_wrote_reads_back_as_written() {
+        let key = PhonePublicKey::parse(&sample_public_key()).unwrap();
+        for forced in [
+            hmux_client::gateway_invocation::pairing_invocation(false, false),
+            hmux_client::gateway_invocation::pairing_invocation(true, true),
+            "say \"hi\" there".to_string(),
+        ] {
+            let entry = AuthorizedKeyEntry::build(&key, &forced, "device-1").unwrap();
+            assert_eq!(forced_command_of(entry.line()), Some(forced));
+        }
+    }
+
+    #[test]
+    fn a_line_without_a_forced_command_binds_none() {
+        let key = sample_public_key();
+        for line in [
+            String::new(),
+            "   ".to_string(),
+            format!("# command=\"hmux mobile-gateway\" {key}"),
+            key.clone(),
+            format!("restrict,environment=\"A=b\" {key}"),
+            format!("restrict {key} command=\"in the comment\""),
+            // An unterminated value is a line sshd refuses.
+            format!("command=\"hmux mobile-gateway {key}"),
+        ] {
+            assert_eq!(forced_command_of(&line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn a_forced_command_is_found_among_options_as_sshd_finds_it() {
+        let key = sample_public_key();
+        for (line, command) in [
+            (format!("restrict,command=\"a, b\" {key}"), "a, b"),
+            (
+                format!("from=\"10.0.0.1\",COMMAND=\"x\",restrict {key}"),
+                "x",
+            ),
+            (format!("  command=\"q\\\"q\" {key}"), "q\"q"),
+        ] {
+            assert_eq!(forced_command_of(&line).as_deref(), Some(command), "{line}");
+        }
     }
 }

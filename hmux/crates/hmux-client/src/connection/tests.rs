@@ -947,6 +947,7 @@ fn viewport_seed_record() -> terminal_state_protocol::TerminalStateRecord {
                 rows_from_tail: Some(0),
                 input_output_timing: None,
                 find: None,
+                content_reduced: false,
             },
         ))),
     }

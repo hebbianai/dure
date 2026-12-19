@@ -167,7 +167,7 @@ fn claude_conversation<'a>(
 /// Refuses an idle-only transition of a live Chat source its provider's host
 /// reports busy, with the reason a Terminal source gives. A host that cannot
 /// say admits the transition, and its idle-only stop still refuses busy work.
-pub(super) async fn refuse_busy_structured_source(
+pub(crate) async fn refuse_busy_structured_source(
     state: &ServiceState,
     source: &AgentRuntimeSelectionV1,
     binding: &AgentInteractionBindingV1,

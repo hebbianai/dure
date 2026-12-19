@@ -241,7 +241,7 @@ pub(crate) async fn wake(
 pub(crate) async fn wake_for_queued_input(
     state: &ServiceState,
     transition: AgentRuntimeTransitionRecordV1,
-) -> Result<AgentRuntimeTransitionRecordV1, String> {
+) -> Result<AgentRuntimeTransitionRecordV1, crate::BackendDispatchError> {
     let Some(conversation) = transition.dormant_conversation() else {
         return Ok(transition);
     };
@@ -274,13 +274,21 @@ pub(crate) async fn wake_for_queued_input(
 
 /// Records in `current`'s journal, at `expected_journal_revision`, that
 /// `wake_operation_id` wakes its dormant runtime. The journal refuses a
-/// runtime that is no longer that dormant one.
+/// runtime that is no longer that dormant one. A Chat whose provider this host
+/// does not have now stays asleep: once woken, it could not be stopped until
+/// its provider started.
 async fn authorize_wake_locked(
     state: &ServiceState,
     current: &AgentRuntimeTransitionRecordV1,
     expected_journal_revision: i64,
     wake_operation_id: OperationIdV1,
-) -> Result<AgentRuntimeTransitionEffectAuthorizationV1, String> {
+) -> Result<AgentRuntimeTransitionEffectAuthorizationV1, crate::BackendDispatchError> {
+    if current.dormant_conversation().is_some() {
+        state
+            .structured_runtimes
+            .new_session_availability(&current.intent.source.provider_id)
+            .map_err(crate::structured_provider_runtime_error)?;
+    }
     state
         .store
         .authorize_agent_runtime_transition_wake(&AgentRuntimeTransitionWakeRequestV1 {
@@ -291,5 +299,5 @@ async fn authorize_wake_locked(
             woken_at_ms: clock_at_least(current.updated_at_ms)?,
         })
         .await
-        .map_err(store_error)
+        .map_err(|error| store_error(error).into())
 }

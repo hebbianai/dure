@@ -819,6 +819,7 @@ mod tests {
             rows_from_tail: Some(0),
             input_output_timing: None,
             find: None,
+            content_reduced: false,
         }
     }
 
@@ -1373,7 +1374,9 @@ mod tests {
                     .text
                     .starts_with("0000x")
             );
-            (style.foreground.is_some(), style.hyperlink_index == 1)
+            let (color, link) = (style.foreground.is_some(), style.hyperlink_index == 1);
+            assert_eq!(frame.content_reduced, !(color && link));
+            (color, link)
         };
         // (its color is there, its link is there)
         assert_eq!(detail(&sent(3_000, 500, 1, true)), (true, true));

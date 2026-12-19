@@ -2161,7 +2161,6 @@ mod tests {
         );
         let codex = ProviderIdV1::new("codex").unwrap();
         preparer.prepare(&codex, &account).unwrap();
-        std::fs::write(account.join("config.toml"), "model = 'own'\n").unwrap();
         let _ = backend_log::take_recorded();
 
         let chmod = |change: &str| {
@@ -2172,10 +2171,11 @@ mod tests {
                 .status();
             assert!(done.unwrap().success());
         };
+        // Another model is something to write, and nothing the account must have.
+        std::fs::write(&shared, "model = 'second'\n").unwrap();
         chmod("+a");
         let launches = [(); 2].map(|()| preparer.prepare(&codex, &account).is_ok());
-        // With another home the account would miss something.
-        std::fs::write(&shared, "model = 'second'\n").unwrap();
+        std::fs::write(&shared, "sandbox_mode = 'read-only'\n").unwrap();
         let refused = preparer.prepare(&codex, &account).err();
         chmod("-a");
         assert_eq!(launches, [true, true]);
@@ -2187,7 +2187,7 @@ mod tests {
         );
         assert_eq!(
             std::fs::read_to_string(account.join("config.toml")).unwrap(),
-            "model = 'own'\n"
+            "model = 'first'\n"
         );
         let expected = event::account_settings_not_written(
             Some(AccountProvider::Codex),

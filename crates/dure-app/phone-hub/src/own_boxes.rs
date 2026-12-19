@@ -27,9 +27,9 @@ use crate::layout::RemoteHost;
 use crate::roundtrip::ROUND_TRIP_DEADLINE;
 use hmux_client::transport::TransportInterrupt;
 use hmux_ssh_transport::{
-    AcceptedKeys, CatalogError, HostKeyPolicy, NotLocated, OpenSsh, SavedAlias, SavedHost,
-    SshAuthentication, SshEndpoint, SshExecConfig, SshExecDialer, SshRoute, StillWanted, Untrusted,
-    end_connections, host_key_algorithms_for, list_sessions_over_ssh,
+    AcceptedKeys, CatalogError, GatewayLogin, HostKeyPolicy, NotLocated, OpenSsh, SavedAlias,
+    SavedHost, SshAuthentication, SshEndpoint, SshExecConfig, SshExecDialer, SshRoute, StillWanted,
+    Untrusted, end_connections, host_key_algorithms_for, list_sessions_over_ssh,
     list_sessions_with_facts_over_ssh,
 };
 use std::collections::HashMap;
@@ -311,7 +311,11 @@ impl OwnBoxes {
             BoxLogin::Key(address) => self.ssh.config(address, true),
             BoxLogin::Auto(address) => self.ssh.config(address, false),
             BoxLogin::Password => Err(Unreached::Password),
-        }?;
+        }?
+        // Everything the hub opens here is for a phone, and says so: there, as
+        // on this computer, the phone starts, ends and types into nothing by
+        // request.
+        .opened_for(GatewayLogin::Phone);
         let (known, id, asked) = (Arc::clone(&self.known), host.id.clone(), asked.clone());
         let still =
             move || asked.says_so() && reaching() && known.access(&id).as_ref() == Some(&access);
@@ -322,6 +326,22 @@ impl OwnBoxes {
         }
         config.still_wanted = StillWanted::new(still);
         Ok(config)
+    }
+
+    /// How to open `host`'s gateway for a phone, watching or, if `writable`,
+    /// typing.
+    fn gateway_config(
+        &self,
+        host: &RemoteHost,
+        writable: bool,
+        asked: &StillAsked,
+    ) -> Result<SshExecConfig, Unreached> {
+        let config = self.config(host, asked)?;
+        Ok(if writable {
+            config.with_controller_gateway()
+        } else {
+            config
+        })
     }
 }
 
@@ -358,12 +378,9 @@ impl RemoteBoxes for OwnBoxes {
     ) -> Result<RemoteGateway, String> {
         // No longer than the phone waits for it.
         let until = Instant::now() + ROUND_TRIP_DEADLINE;
-        let config = self.config(host, asked).map_err(|why| why.to_string())?;
-        let config = if writable {
-            config.with_controller_gateway()
-        } else {
-            config
-        };
+        let config = self
+            .gateway_config(host, writable, asked)
+            .map_err(|why| why.to_string())?;
         let accepted = config.host_key.accepted().clone();
         let ssh = SshExecDialer::open_halves_before(config, until).map_err(|error| {
             Unreached::failed(error.code(), accepted.fingerprint().is_some()).to_string()

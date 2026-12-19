@@ -34,6 +34,13 @@ export function invalidSendArguments(message) {
   return new SendFailure("dure_send_invalid_arguments", message);
 }
 
+/** A Chat input key must also be valid for the app's input broker. */
+export function requireChatInputKey(idempotencyKey) {
+  if (typeof idempotencyKey !== "string" || !/^[A-Za-z0-9_.-]{1,128}$/.test(idempotencyKey)) {
+    throw invalidSendArguments("--idempotency-key must contain 1–128 letters, digits, dots, underscores or hyphens.");
+  }
+}
+
 /** A send to a target that cannot take input the way it was sent now. */
 export function sendTargetUnavailable(message) {
   return new SendFailure("dure_send_target_unavailable", message);

@@ -383,8 +383,21 @@ fn gateway_request_output(
     gateway_request_output_with_environment(discovery_root, request, &[])
 }
 
+/// One request to a gateway opened as the person's own login, as Dure opens
+/// it.
 fn gateway_request_output_with_environment(
     discovery_root: &std::path::Path,
+    request: serde_json::Value,
+    environment: &[(&str, &Path)],
+) -> std::process::Output {
+    gateway_request_output_as(discovery_root, Some("person"), request, environment)
+}
+
+/// One request to a gateway whose `--login` says `login`, or that has no
+/// `--login`.
+fn gateway_request_output_as(
+    discovery_root: &std::path::Path,
+    login: Option<&str>,
     request: serde_json::Value,
     environment: &[(&str, &Path)],
 ) -> std::process::Output {
@@ -395,6 +408,7 @@ fn gateway_request_output_with_environment(
         .arg("mobile-gateway")
         .arg("--role")
         .arg("controller")
+        .args(login.map(|login| ["--login", login]).into_iter().flatten())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -886,6 +900,100 @@ fn gateway_v7_uses_requested_cwd_without_replacing_remote_home_startup() {
         "the requested cwd replaced the remote HOME startup authority"
     );
     assert_eq!(created.session_id, "standalone_gatewaycwd01");
+}
+
+/// Asks a gateway opened with `login` and `environment` to start a session,
+/// type into one and end one, and checks it did none of it, answering each
+/// with a refusal `refused` accepts.
+fn a_hub_phone_changes_nothing(
+    login: Option<&str>,
+    environment: &[(&str, &Path)],
+    refused: impl Fn(&serde_json::Value) -> bool,
+) {
+    let fixture = Fixture::start_with_provider(ANSWERING_PROVIDER);
+    let create = serde_json::json!({
+        "gateway_request_version": 2,
+        "request": {
+            "create_standalone": {
+                "request_id": "hub-phone-create",
+                "target_session_id": "standalone_hubphone01",
+                "launch_owner_proof": "hub-phone-proof",
+                "session_name": "hub-phone",
+                "bridge_nonce": "hub-phone-nonce",
+                "initial_rows": 24,
+                "initial_columns": 80,
+                "command_intercepts": [{"command": "codex", "provider_id": "codex"}],
+                "retirement_policy": null
+            }
+        }
+    });
+    let typed = fixture.session_input_request("hub-phone-input", b"from-phone\n");
+    let end = serde_json::json!({
+        "gateway_request_version": 3,
+        "request": {
+            "abandon_unpresented_creation": {
+                "request_id": "hub-phone-end",
+                "session_id": fixture.descriptor.session_id,
+                "workspace_id": fixture.descriptor.workspace_id,
+                "launch_owner_proof": fixture.launch_owner_proof
+            }
+        }
+    });
+    for request in [create, typed, end] {
+        let output =
+            gateway_request_output_as(&fixture.discovery_root, login, request.clone(), environment);
+        let documents = catalog_documents(&output.stdout);
+        assert_eq!(
+            documents[0]["body"]["payload"]["code"], "authorization_denied",
+            "{request}: {}",
+            documents[0]
+        );
+        assert!(
+            refused(&documents[0]["body"]["payload"]),
+            "{}",
+            documents[0]
+        );
+    }
+    assert_eq!(
+        probe_local_session_exact(&fixture.catalog, &fixture.descriptor),
+        SessionProbeStatus::Healthy
+    );
+    let snapshot = fixture.session.read_screen(None).unwrap();
+    assert!(!contains_bytes(&snapshot.repaint_bytes, b"from-phone"));
+    assert!(
+        LocalSessionCatalog::new(&fixture.discovery_root)
+            .find(&SessionSelector::new("standalone_hubphone01", None))
+            .is_err()
+    );
+}
+
+/// This computer's phone hub opens its own gateway for a phone with
+/// `--login phone`. Such a gateway starts, ends and types into nothing by
+/// request, also in an account where no phone key is bound.
+#[test]
+fn a_gateway_the_phone_hub_opens_for_a_phone_changes_no_session_by_request() {
+    let home = tempfile::tempdir().unwrap();
+    a_hub_phone_changes_nothing(Some("phone"), &[("HOME", home.path())], |_| true);
+}
+
+/// An older app's phone hub says no `--login`: it sets
+/// `SSH_ORIGINAL_COMMAND` for its gateway, by which the gateway it was built
+/// with refuses. A newer gateway it runs refuses the same, also in an account
+/// where no phone key is bound, and says to update.
+#[test]
+fn a_gateway_an_older_phone_hub_opens_changes_no_session_by_request() {
+    let home = tempfile::tempdir().unwrap();
+    // What an older app's hub sets for the gateway it opens.
+    let older_hub = Path::new("dure-hub");
+    a_hub_phone_changes_nothing(
+        None,
+        &[("HOME", home.path()), ("SSH_ORIGINAL_COMMAND", older_hub)],
+        |refusal| {
+            refusal["message"]
+                .as_str()
+                .is_some_and(|message| message.ends_with("Update Dure"))
+        },
+    );
 }
 
 #[test]

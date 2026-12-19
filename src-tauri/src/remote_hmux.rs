@@ -17,6 +17,7 @@ use hmux_client::{
     TerminalEnvironment, TerminalSurfaceAccess, MANAGED_STOP_CONVERSATION_FENCE_REQUEST_VERSION,
 };
 use hmux_ssh_transport::{
+    GatewayLogin,
     abandon_unpresented_creation_over_ssh, attach_agent_prompt_over_ssh,
     attach_terminal_surface_over_ssh,
     list_sessions_over_ssh, list_sessions_with_facts_over_ssh,
@@ -823,7 +824,7 @@ pub(crate) async fn remote_hmux_catalog(
 ) -> Result<RemoteHmuxCatalogReceipt, String> {
     let host_id = request.host_id.clone();
     let (sessions, _) = tauri::async_runtime::spawn_blocking(move || {
-        list_remote_sessions(&request, CATALOG_TIMEOUT)
+        list_remote_sessions(&request, GatewayLogin::Person, CATALOG_TIMEOUT)
     })
     .await
     .map_err(|error| format!("remote_hmux_catalog_task_failed: {error}"))??;
@@ -864,21 +865,23 @@ pub(crate) async fn remote_hmux_provision(
     })
 }
 
-/// The sessions of the box `target` names, and the pinned key its host was
-/// accepted with on the connection that listed them.
+/// The sessions of the box `target` names, listed by a gateway opened for
+/// `login`, and the pinned key its host was accepted with on the connection
+/// that listed them.
 fn list_remote_sessions(
     target: &RemoteHmuxTargetRequest,
+    login: GatewayLogin,
     within: Duration,
 ) -> Result<(Vec<RemoteCatalogSession>, Option<String>), String> {
     let started = Instant::now();
     let remaining = || within.saturating_sub(started.elapsed());
-    let config = build_config(target)?;
+    let config = build_config(target)?.opened_for(login);
     let mut accepted = config.host_key.accepted().clone();
     // The compatibility config (a second key-file read) is built only for a
     // box whose gateway predates the facts protocol.
     let listed = match list_sessions_with_facts_over_ssh(config, remaining()) {
         Err(error) if error.is_unsupported_protocol_version() => {
-            let config = build_config(target)?;
+            let config = build_config(target)?.opened_for(login);
             accepted = config.host_key.accepted().clone();
             list_sessions_over_ssh(config, remaining())
         }
@@ -897,8 +900,11 @@ pub(crate) fn hub_remote_catalog(
 ) -> Result<(Vec<RemoteCatalogSession>, Option<HostMachine>), String> {
     let until = Instant::now() + within;
     let target = hub_remote_target(host)?;
-    let (sessions, accepted) =
-        list_remote_sessions(&target, until.saturating_duration_since(Instant::now()))?;
+    let (sessions, accepted) = list_remote_sessions(
+        &target,
+        GatewayLogin::Phone,
+        until.saturating_duration_since(Instant::now()),
+    )?;
     Ok((sessions, accepted.map(|key| target.account(key))))
 }
 
@@ -916,7 +922,7 @@ pub(crate) fn hub_remote_source_control(
     workspace_id: String,
     want: SourceControlWant,
 ) -> Result<SourceControlDocument, String> {
-    let config = build_config(&hub_remote_target(host)?)?;
+    let config = hub_config(host)?;
     source_control_status_over_ssh(
         config,
         SourceControlStatusRequest {
@@ -952,7 +958,7 @@ pub(crate) fn hub_remote_file_diff(
     path: String,
     commit: Option<String>,
 ) -> Result<FileDiffDocument, String> {
-    let config = build_config(&hub_remote_target(host)?)?;
+    let config = hub_config(host)?;
     file_diff_over_ssh(
         config,
         SourceControlFileDiffRequest {
@@ -971,12 +977,30 @@ pub(crate) fn hub_remote_gateway_config(
     host: &dure_phone_hub::layout::RemoteHost,
     writable: bool,
 ) -> Result<SshExecConfig, String> {
-    let config = build_config(&hub_remote_target(host)?)?;
+    let config = hub_config(host)?;
     Ok(if writable {
         config.with_controller_gateway()
     } else {
         config
     })
+}
+
+/// What this app's phone hub opens on `host` for a phone ([`hub_config_from`]).
+fn hub_config(host: &dure_phone_hub::layout::RemoteHost) -> Result<SshExecConfig, String> {
+    hub_config_from(&hub_remote_target(host)?, &SshLocal::of_user())
+}
+
+/// What this app's phone hub opens on `target` for a phone, with the OpenSSH
+/// client `local` trusts and follows: the person's own login, with a gateway
+/// command line that says it is opened for a phone. A Host's Hmux that knows
+/// how then lets the phone start, end and type into no session by request
+/// there, as this computer's own gateway does; an older one gets the plain
+/// line, as before.
+pub(crate) fn hub_config_from(
+    target: &RemoteHmuxTargetRequest,
+    local: &SshLocal,
+) -> Result<SshExecConfig, String> {
+    Ok(build_config_from(target, local)?.opened_for(GatewayLogin::Phone))
 }
 
 pub(crate) fn hub_remote_target(
@@ -2051,7 +2075,10 @@ pub(crate) fn build_config_from(
     let host_key = HostKeyPolicy::pinned(pins.iter().cloned())
         .of_types(known_types)
         .enrolled_with(local.openssh.clone());
-    let mut config = SshExecConfig::new(endpoint, request.user.clone(), authentication, host_key);
+    // This app's own connections are the person's. What its phone hub opens
+    // for a phone says so instead (`hub_config`).
+    let mut config = SshExecConfig::new(endpoint, request.user.clone(), authentication, host_key)
+        .opened_for(GatewayLogin::Person);
     config.route = route;
     Ok(config)
 }
