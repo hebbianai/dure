@@ -5,7 +5,11 @@
 //! new connection is first tried with one of them alone, and the server that
 //! answers on it has proved that one. One that doesn't is tried with all the
 //! profile pins, as every connection was before. A host key is checked before
-//! anybody signs in, so a key that isn't the server's costs no login.
+//! anybody signs in there, so a key that isn't the server's costs no login.
+//!
+//! Over a route it costs one at the jump host, which each new connection signs in
+//! to first. There only the first pinned key is tried, and once it missed, none
+//! for the rest of the app's run: the server stays without a proof.
 //!
 //! A proof is kept for this run of the app alone, and ends with what it was
 //! made with: the pinned keys, the address, the user and the port. A
@@ -33,6 +37,13 @@ pub(crate) struct ProvenServer {
 /// answered without.
 type Missed = BTreeMap<String, (SelectedProfile, usize)>;
 
+/// Whether each connection to `selected` first signs in somewhere else, or runs a
+/// command of the person's own: it follows an SSH config alias's route.
+fn goes_over_a_route(selected: &SelectedProfile) -> bool {
+    let references = selected.ssh_references.as_ref();
+    references.is_some_and(|references| references.ssh_config_alias.is_some())
+}
+
 #[derive(Default)]
 pub(super) struct ProvenServers {
     proven: watch::Sender<BTreeMap<String, ProvenServer>>,
@@ -57,8 +68,9 @@ impl ProvenServers {
             proven.retain(|id, server| stands(id, &server.selected));
             proven.len() != before
         });
-        self.missed()
-            .retain(|id, (made_with, _)| stands(id, made_with));
+        self.missed().retain(|id, (made_with, _)| {
+            stands(id, made_with) || goes_over_a_route(made_with) && profile_ids.contains(id)
+        });
     }
 
     /// The key to try a new connection with: the one the server proved, or the
@@ -73,6 +85,9 @@ impl ProvenServers {
             .missed()
             .get(&selected.profile.id)
             .map_or(0, |(_, missed)| *missed);
+        if missed > 0 && goes_over_a_route(selected) {
+            return None;
+        }
         pinned_keys_of(selected)
             .ok()?
             .into_iter()
@@ -212,6 +227,96 @@ mod tests {
         ask(&state, home.path()).await.unwrap();
         assert_eq!(tried(home.path()), [FIRST, SECOND]);
         assert_eq!(proven(&state), None);
+        state.close().await;
+    }
+
+    /// The same server behind a jump host. Its `ssh` runs the route command as the
+    /// real one does, and that writes down each login at the jump host.
+    fn behind_a_jump_host(root: &Path, held: &str) -> DureBackendTransportState {
+        let mut state = server(root, held, &both());
+        let written = |name: &str, value: serde_json::Value| {
+            write_owner_file(&root.join(name), value.to_string().as_bytes(), false);
+        };
+        written(
+            "backend-ssh-references.json",
+            json!({
+                "schemaVersion": 1,
+                "kind": "dure.backend_ssh_references",
+                "references": [{
+                    "reference": "known-hosts-profile:remote",
+                    "kind": "known_hosts_file",
+                    "path": root.join("known-hosts"),
+                }],
+            }),
+        );
+        written(
+            "backend-ssh-routes.json",
+            json!({
+                "schemaVersion": 1,
+                "kind": "dure.backend_ssh_routes",
+                "routes": [{ "profileId": "remote", "sshConfigAlias": "build-box" }],
+            }),
+        );
+        let hmux = root.join("hmux");
+        let script = format!(
+            "#!/bin/sh\n\
+             [ \"$1\" = capabilities ] && exec echo '{{\"capabilities\":[\"ssh_route_stdio_v1\"]}}'\n\
+             echo login >> '{}'\n",
+            root.join("logins").display()
+        );
+        write_owner_file(&hmux, script.as_bytes(), true);
+        let ssh = root.join("ssh-fixture");
+        let over_it = "#!/bin/sh\nfor word in \"$@\"; do case \"$word\" in\n\
+                       ProxyCommand=*) sh -c \"${word#ProxyCommand=}\" ;;\nesac; done\n";
+        let script = std::fs::read_to_string(&ssh).unwrap();
+        std::fs::write(&ssh, script.replacen("#!/bin/sh\n", over_it, 1)).unwrap();
+        state.config.ssh_reference_profile_override = None;
+        state.config.known_hosts_override = None;
+        state.config.route_command = Some(hmux);
+        state
+    }
+
+    /// The logins at the jump host since the last look.
+    fn logins(root: &Path) -> usize {
+        let all = std::fs::read_to_string(root.join("logins")).unwrap_or_default();
+        let _ = std::fs::remove_file(root.join("logins"));
+        all.lines().count()
+    }
+
+    /// Each connection signs in at the jump host once, as it did before, also
+    /// after it ended.
+    #[tokio::test]
+    async fn a_proof_behind_a_jump_host_costs_no_login_there() {
+        let home = home();
+        let state = behind_a_jump_host(home.path(), FIRST);
+        for _ in 0..3 {
+            ask(&state, home.path()).await.unwrap();
+            assert_eq!(
+                (logins(home.path()), tried(home.path())),
+                (1, vec![FIRST.into()])
+            );
+            assert_eq!(proven(&state).as_deref(), Some(FIRST));
+            state.close().await;
+        }
+    }
+
+    /// A server there that doesn't hold the first pinned key costs one login more,
+    /// once while the app runs, whatever becomes of its pins meanwhile.
+    #[tokio::test]
+    async fn a_key_that_missed_behind_a_jump_host_costs_one_login_and_no_more() {
+        let home = home();
+        let state = behind_a_jump_host(home.path(), SECOND);
+        ask(&state, home.path()).await.unwrap();
+        assert_eq!(logins(home.path()), 2);
+        assert_eq!(tried(home.path()), [FIRST, FIRST, SECOND]);
+        for _ in 0..2 * TRIES_OF_A_KEY {
+            state.close().await;
+            pin(home.path(), &both());
+            ask(&state, home.path()).await.unwrap();
+            assert_eq!(logins(home.path()), 1);
+            assert_eq!(tried(home.path()), [FIRST, SECOND]);
+            assert_eq!(proven(&state), None);
+        }
         state.close().await;
     }
 
