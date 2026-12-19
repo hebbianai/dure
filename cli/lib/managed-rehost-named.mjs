@@ -3,7 +3,7 @@ import { dureCommandLine } from "./dure-command-line.mjs";
 import { collectManagedRehostCommand } from "./managed-rehost-command.mjs";
 import {
   BACKEND_RECOVERY, collectManagedRehostPreview, formatManagedRecoveryCommands, formatNameCandidates,
-  formatRecoveryOutcome, managedRehostFinishCommand, restartNowLine,
+  formatRecoveryOutcome, managedRehostFinishCommand, restartNowLines,
 } from "./managed-rehost-preview.mjs";
 import { collectManagedRehostPublication } from "./managed-rehost-publication.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
@@ -285,7 +285,7 @@ export async function runManagedRehostNamed(opts, registryPath, resolveBackend, 
       ? [`Publication is unconfirmed: ${report.publicationError.remoteCode ?? report.publicationError.code}. Retry publication only; the native rehost already completed.`]
       : []),
     // The backend answered that nothing started; its request would only replay that.
-    ...(report.state === "failed" ? [] : report.state === "refused" ? [restartNowLine(report.continuation)]
+    ...(report.state === "failed" ? [] : report.state === "refused" ? restartNowLines(report.continuation)
       : formatManagedRecoveryCommands(report.continuation)),
   ].join("\n");
   (report.ok || report.state === "running" ? process.stdout : process.stderr).write(`${output}\n`);

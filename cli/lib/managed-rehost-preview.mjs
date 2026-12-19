@@ -289,14 +289,19 @@ export async function collectManagedRehostPreview({
     // the native start restarts it now.
     const start = ["runtime", "hibernate", agentId, "--expected-revision", String(revision), "--wake-after-stop",
       "--backend", backend.profile.id, "--json"];
+    const now = [sourceSessionId, "--workspace", sourceWorkspaceId, "--operation-id", randomUUID()];
     return {
       ...base, ok: true, state: "preview", backendExecution: "not_requested",
       agentId, backend: report.backend, observation,
       continuation: {
         kind: "runtime_update", expectedSourceRevision: revision, start, retry: [...start],
         status: ["runtime", "get", agentId, "--backend", backend.profile.id, "--json"],
-        restartNow: ["hmux", "rehost", "start", sourceSessionId, "--workspace", sourceWorkspaceId,
-          "--operation-id", randomUUID(), "--confirm-restart", "--json"],
+        // Hmux's restart, and the publication that names its new session.
+        restartNow: {
+          start: ["hmux", "rehost", "start", ...now, "--confirm-restart", "--json"],
+          publish: ["hmux", "rehost", "publish", agentId, "--from-session", ...now,
+            "--backend", backend.profile.id, "--json"],
+        },
       },
     };
   }
@@ -390,10 +395,12 @@ export function recoveryGuidance(continuation) {
     : undefined;
 }
 
-/** The native start a restart between turns leaves for whoever means to
- * restart the Agent now. */
-export const restartNowLine = (continuation) =>
-  `Restart now, stopping its current step: ${dureCommandLine(continuation.restartNow)}`;
+/** What a restart between turns leaves for whoever means to restart the
+ * Agent now: Hmux's restart, then its publication. */
+export const restartNowLines = ({ restartNow }) => [
+  `Restart now, stopping its current step: ${dureCommandLine(restartNow.start)}`,
+  `Then publish its new session: ${dureCommandLine(restartNow.publish)}`,
+];
 
 const RETAIN_ATTEMPT = "Retain these exact commands for this attempt; another name request proposes a different operation.";
 
@@ -408,7 +415,7 @@ export function formatManagedRecoveryCommands(continuation) {
     ...(continuation.finish ? [`Finish: ${dureCommandLine(continuation.finish)}`] : []),
     // A held operation's start is its retry; print it once.
     ...(held ? [] : [`${backend?.label ?? "Start"}: ${dureCommandLine(continuation.start)}`]),
-    ...(continuation.restartNow ? [restartNowLine(continuation)] : []),
+    ...(continuation.restartNow ? restartNowLines(continuation) : []),
     `Status: ${dureCommandLine(continuation.status)}`,
     `Retry the original request after inspection: ${dureCommandLine(continuation.retry)}`,
     ...(continuation.publish ? [`Publish: ${dureCommandLine(continuation.publish)}`] : []),
