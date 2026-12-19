@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { Fragment, type ReactNode, useMemo, useState } from "react";
 import { ProviderGlyph } from "@/components/agents/ProviderLogo";
+import { AccountNameEditor } from "@/components/settings/AccountNameEditor";
 import { PageTitle } from "@/components/settings/PageTitle";
 import { SettingsSection } from "@/components/settings/SettingsSection";
 import { useAccountsPageState } from "@/components/settings/useAccountsPageState";
@@ -42,7 +43,7 @@ import { useRecentUsage } from "@/components/usage/useRecentUsage";
 import { accountsWithoutAgentRuns } from "@/lib/agents/accountAgentRuns";
 import { appAccountReadings } from "@/lib/agents/agentAccountChoices";
 import { preflightAccountProfileCreation } from "@/lib/agents/accountProfilePreflight";
-import { accountNameRefusal, accountNameTaken, renameAccount } from "@/lib/agents/accountRename";
+import { accountNameRefusal, accountNameTaken } from "@/lib/agents/accountRename";
 import { useAvailableProviders } from "@/lib/agents/agentInstalls";
 import { useBackendLoginRegistries } from "@/lib/agents/backendLoginRegistry";
 import type { CredentialProfileRecovery } from "@/lib/agents/credentialSwitchRecovery";
@@ -498,7 +499,6 @@ export function AccountsPage({
 	} | null>(null);
 	const [submitting, setSubmitting] = useState(false);
 	const [renaming, setRenaming] = useState<string | null>(null);
-	const [renameDraft, setRenameDraft] = useState("");
 	/** Account id awaiting in-place removal confirmation (SOUL §6). */
 	const [confirmingRemoveId, setConfirmingRemoveId] = useState<string | null>(
 		null,
@@ -547,24 +547,6 @@ export function AccountsPage({
 		signedIn: account && readings.get(account.id)?.signedIn,
 		onSignIn: () => signIn(provider, name, account),
 	});
-
-	// This computer's backend keeps the name (#2659); a refusal says why.
-	const commitRename = () => {
-		const account = accounts.find((entry) => entry.id === renaming);
-		const name = renameDraft.trim();
-		setRenaming(null);
-		if (!account || !name) return;
-		const { provider } = account;
-		void renameAccount(account.id, name).then((outcome) =>
-			setError((current) =>
-				outcome !== "renamed"
-					? { provider, message: accountNameRefusal(provider, name, outcome) }
-					: current?.provider === provider
-						? null
-						: current,
-			),
-		);
-	};
 
 	const add = async (provider: Provider) => {
 		const name = draft.trim();
@@ -783,21 +765,10 @@ export function AccountsPage({
 													}
 													editor={
 														renaming === a.id ? (
-															<Input
-																autoFocus
-																value={renameDraft}
-																onChange={(e) => setRenameDraft(e.target.value)}
-																onClick={(e) => e.stopPropagation()}
-																onBlur={commitRename}
-																onKeyDown={(e) => {
-																	if (e.key === "Enter") commitRename();
-																	if (e.key === "Escape") {
-																		// 위로 새면 설정 모달 자체가 닫힌다
-																		e.stopPropagation();
-																		setRenaming(null);
-																	}
-																}}
-																className="h-5 rounded-md px-1.5 py-0 text-sm"
+															<AccountNameEditor
+																account={a}
+																onClose={() => setRenaming(null)}
+																setError={setError}
 															/>
 														) : undefined
 													}
@@ -838,12 +809,7 @@ export function AccountsPage({
 																	{t("settings.storage.revealInFolder")}
 																</DropdownMenuItem>
 																<DropdownMenuSeparator />
-																<DropdownMenuItem
-																	onSelect={() => {
-																		setRenameDraft(a.name);
-																		setRenaming(a.id);
-																	}}
-																>
+																<DropdownMenuItem onSelect={() => setRenaming(a.id)}>
 																	<PenLine />
 																	{t("settings.accounts.rename")}
 																</DropdownMenuItem>
