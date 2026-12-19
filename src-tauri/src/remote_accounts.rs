@@ -420,7 +420,8 @@ list_settings() {
   esac
 }
 
-# The lines of "$1" that are not in "$2".
+# The lines of "$1" that are not in "$2". Settings go through pipes only, never
+# into a command's arguments, which other users of the host can read.
 missing_from() {
   { printf '%s\n' "$2"; printf '\002\n'; printf '%s\n' "$1"; } | LC_ALL=C awk '
     $0 == "\002" { rest = 1; next }
