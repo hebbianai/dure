@@ -1,4 +1,5 @@
 import { backendReleaseCurrency, observeBackendRelease } from "./backend-release.mjs";
+import { runBoundedCommand } from "./bounded-command.mjs";
 import { readRecoveryWaits } from "./recovery-waits.mjs";
 import { asksBackendForAgents, readBackendProjection } from "./session-backend-projection.mjs";
 import { attachChatRuntimes } from "./session-chat-runtime.mjs";
@@ -6,10 +7,12 @@ import { collectAliveSessionQuery, collectLiveFirstSessionQuery } from "./sessio
 import { namingProjection } from "./session-naming.mjs";
 import { DEFAULT_SESSION_QUERY_DEADLINE_MS } from "./session-query.mjs";
 import { attachFolderQuestions } from "./session-folder-question.mjs";
+import { installedHostBuild, sessionHostBuild } from "./session-host-build.mjs";
 
 // What `dure ls` and `dure inspect` collect: the session census, plus what the
-// backend that owns a listing reports beside it, each read once for the whole
-// listing and alongside it, within its deadline.
+// backend that owns a listing reports beside it and the build this machine's
+// Hmux installs, each read once for the whole listing and alongside it, within
+// its deadline.
 
 /** The collector for one query. --alive (`alive`) filters every page of the
  * census; a plain listing puts every live Session of the census first. A Hmux
@@ -18,21 +21,36 @@ import { attachFolderQuestions } from "./session-folder-question.mjs";
  * (recordedLocalBackend), so listing still never starts a service. */
 export function sessionQueryCollector({ alive = false, localBackend = null, clientVersion }) {
   return withBackendRelease(
-    withRecoveryWaits(
-      withFolderQuestions(
-        withBackendProjections(
-          withChatRuntimes(
-            alive ? collectAliveSessionQuery : collectLiveFirstSessionQuery,
+    withInstalledHostBuild(
+      withRecoveryWaits(
+        withFolderQuestions(
+          withBackendProjections(
+            withChatRuntimes(
+              alive ? collectAliveSessionQuery : collectLiveFirstSessionQuery,
+              { localBackend },
+            ),
             { localBackend },
           ),
           { localBackend },
         ),
         { localBackend },
       ),
-      { localBackend },
     ),
     { clientVersion, localBackend },
   );
+}
+
+const ROW_REPORTS = new Set(["dure.sessions.list", "dure.sessions.show"]);
+
+/** `report` with its rows replaced by `map(rows)`: every row of a listing,
+ * the one row of a show. Any other report is returned as it is. */
+async function mapReportSessions(report, map) {
+  if (report.kind === "dure.sessions.list") {
+    return { ...report, sessions: await map(report.sessions) };
+  }
+  return report.kind === "dure.sessions.show"
+    ? { ...report, session: (await map([report.session]))[0] }
+    : report;
 }
 
 /** Each row's Agents whose recovery continues them by itself after a usage
@@ -58,12 +76,7 @@ export function withRecoveryWaits(collect, {
       recoveryWaits: waits && waits.filter((wait) =>
         namingProjection(session).agents.some((agent) => agent.id === wait.agentId)),
     });
-    if (report.kind === "dure.sessions.list") {
-      return { ...report, sessions: report.sessions.map(attach) };
-    }
-    return report.kind === "dure.sessions.show"
-      ? { ...report, session: attach(report.session) }
-      : report;
+    return mapReportSessions(report, (sessions) => sessions.map(attach));
   };
 }
 
@@ -92,12 +105,7 @@ export function withBackendProjections(collect, {
         ? await readProjection(backend, session, options)
         : null,
     });
-    if (report.kind === "dure.sessions.list") {
-      return { ...report, sessions: await Promise.all(report.sessions.map(attach)) };
-    }
-    return report.kind === "dure.sessions.show"
-      ? { ...report, session: await attach(report.session) }
-      : report;
+    return mapReportSessions(report, (sessions) => Promise.all(sessions.map(attach)));
   };
 }
 
@@ -113,12 +121,7 @@ export function withFolderQuestions(collect, { localBackend = null, attach = att
       deadlineMs: query.deadlineMs ?? DEFAULT_SESSION_QUERY_DEADLINE_MS,
       signal: query.signal,
     };
-    if (report.kind === "dure.sessions.list") {
-      return { ...report, sessions: await attach(report.sessions, backend, options) };
-    }
-    return report.kind === "dure.sessions.show"
-      ? { ...report, session: (await attach([report.session], backend, options))[0] }
-      : report;
+    return mapReportSessions(report, (sessions) => attach(sessions, backend, options));
   };
 }
 
@@ -140,12 +143,50 @@ export function withChatRuntimes(collect, {
       requestBackend: query.requestBackend,
       signal: query.signal,
     };
-    if (report.kind === "dure.sessions.list") {
-      return { ...report, sessions: await attach(report.sessions, localBackend, options) };
+    return mapReportSessions(report, (sessions) => attach(sessions, localBackend, options));
+  };
+}
+
+const HMUX_MANIFEST_OUTPUT_BYTES = 64 * 1024;
+
+/** The build this machine's Hmux starts new Hosts from, as its manifest names
+ * it, or null when it cannot say within the deadline. */
+async function readInstalledHostBuild({ hmuxCommand, deadlineMs, signal }) {
+  const result = await runBoundedCommand([hmuxCommand, "capabilities", "--json"], {
+    timeoutMs: deadlineMs,
+    maxCaptureBytes: HMUX_MANIFEST_OUTPUT_BYTES,
+    signal,
+  });
+  if (result.kind !== "success") return null;
+  try {
+    return installedHostBuild(JSON.parse(result.stdout || ""));
+  } catch {
+    return null;
+  }
+}
+
+/** Each row of a Hmux listing of this machine says whether its Host runs
+ * the build this Hmux starts new Hosts from (#2694), read once the listing
+ * answered, within what is left of its deadline. A refused query runs nothing
+ * more, and a listing through a backend leaves it unknown: a backend does not
+ * say which build it installs. */
+export function withInstalledHostBuild(collect, { read = readInstalledHostBuild } = {}) {
+  return async (query) => {
+    const startedAt = Date.now();
+    const report = await collect(query);
+    const remainingMs = (query.deadlineMs ?? DEFAULT_SESSION_QUERY_DEADLINE_MS) - (Date.now() - startedAt);
+    if (!ROW_REPORTS.has(report.kind) || report.source?.kind !== "local_hmux" || remainingMs <= 0) {
+      return report;
     }
-    return report.kind === "dure.sessions.show"
-      ? { ...report, session: (await attach([report.session], localBackend, options))[0] }
-      : report;
+    const installedId = await read({
+      hmuxCommand: query.hmuxCommand ?? "hmux",
+      deadlineMs: remainingMs,
+      signal: query.signal,
+    });
+    return mapReportSessions(report, (sessions) => sessions.map((session) => ({
+      ...session,
+      hostBuild: sessionHostBuild(session.hostBuild?.id, installedId),
+    })));
   };
 }
 

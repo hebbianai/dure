@@ -1925,3 +1925,107 @@ describe("dure ls shows what a Chat runtime's Agent is doing (#1791)", () => {
     expect(failed).toEqual(sessions);
   });
 });
+
+describe("dure ls and dure inspect say which Dure each session's Host runs (#2694)", () => {
+  const INSTALLED = "0.2.149+ee732dded90f";
+  const OLDER = "0.2.136+f384a6bb3981";
+
+  it("lists each Host's version and marks the live ones off the installed build", () => {
+    const root = temporaryRoot();
+    const hmux = installHmuxStub(root, [
+      hmuxSession(1, { host_build_version: OLDER }),
+      hmuxSession(2, { host_build_version: INSTALLED }),
+    ], { installedBuildId: INSTALLED });
+
+    const json = runSessionCli(root, hmux, ["ls", "--json"]);
+    const table = runSessionCli(root, hmux, ["ls"]);
+
+    expect(json.status, `${json.stdout}\n${json.stderr}`).toBe(0);
+    expect(JSON.parse(json.stdout).sessions.map((session) => [session.sessionId, session.hostBuild]))
+      .toEqual([
+        ["session-1", {
+          id: OLDER, version: "0.2.136", installedId: INSTALLED, installedVersion: "0.2.149", state: "older",
+        }],
+        ["session-2", {
+          id: INSTALLED, version: "0.2.149", installedId: INSTALLED, installedVersion: "0.2.149", state: "current",
+        }],
+      ]);
+    expect(table.status, `${table.stdout}\n${table.stderr}`).toBe(0);
+    const [header, ...rest] = table.stdout.trim().split("\n");
+    const host = header.split("\t").indexOf("HOST");
+    expect(rowOf(table.stdout, "session-1")[host]).toBe("0.2.136 (older)");
+    expect(rowOf(table.stdout, "session-2")[host]).toBe("0.2.149");
+    expect(rest).toContain(
+      "1 live session runs a Host other than the installed Dure 0.2.149 (HOST). " +
+        "A Host keeps the build it started with, and its bugs, until its session moves to a new Host. " +
+        "Preview moving an agent: dure hmux rehost --name <project/agent>",
+    );
+  });
+
+  it("says nothing more when every live Host runs the installed build", () => {
+    const root = temporaryRoot();
+    const hmux = installHmuxStub(root, [
+      hmuxSession(1, { host_build_version: INSTALLED }),
+      // An exited session keeps no Host to move.
+      hmuxSession(2, {
+        host_build_version: OLDER, lifecycle: "exited", manifestLifecycle: "exited",
+        effectiveLifecycle: "exited", health: "exited", providerConversationIdentity: null,
+      }),
+    ], { installedBuildId: INSTALLED });
+
+    const table = runSessionCli(root, hmux, ["ls"]);
+
+    expect(table.status, `${table.stdout}\n${table.stderr}`).toBe(0);
+    expect(table.stdout).not.toContain("live session");
+  });
+
+  it.each([["inspect"], ["sessions", "show"]])("names the Agent to move through %j", (...command) => {
+    const root = temporaryRoot();
+    const hmux = installHmuxStub(root, hmuxSession(1, { host_build_version: OLDER }), {
+      installedBuildId: INSTALLED,
+    });
+    writeRegistry(root, [{ ...localAgent("worker"), project: "dure" }]);
+
+    const json = runSessionCli(root, hmux, [...command, "session-1", "--workspace", "workspace-1", "--json"]);
+    const text = runSessionCli(root, hmux, [...command, "session-1", "--workspace", "workspace-1"]);
+
+    expect(json.status, `${json.stdout}\n${json.stderr}`).toBe(0);
+    expect(JSON.parse(json.stdout).session.hostBuild).toMatchObject({
+      version: "0.2.136", installedVersion: "0.2.149", state: "older",
+    });
+    expect(text.status, `${text.stdout}\n${text.stderr}`).toBe(0);
+    expect(text.stdout).toContain("\t0.2.136 (older)\t");
+    expect(text.stdout).toMatch(
+      /\n1 live session runs a Host other than the installed Dure 0\.2\.149 \(HOST\)\. .* Preview moving an agent: dure hmux rehost --name dure\/worker\n/,
+    );
+  });
+
+  it("still inspects a session when Hmux does not name its installed build", () => {
+    const root = temporaryRoot();
+    const hmux = installHmuxStub(root, hmuxSession(1, { host_build_version: OLDER }));
+
+    const json = runSessionCli(root, hmux, ["inspect", "session-1", "--workspace", "workspace-1", "--json"]);
+
+    expect(json.status, `${json.stdout}\n${json.stderr}`).toBe(0);
+    expect(JSON.parse(json.stdout).session.hostBuild).toMatchObject({
+      version: "0.2.136", installedId: null, state: "unknown",
+    });
+  });
+
+  it("gives a backend's rows their Host version without guessing which build it installs", () => {
+    const root = temporaryRoot();
+    const hmux = installHmuxStub(root, { error: "must not execute" }, { status: 77 });
+    const remote = installRemoteBackendFixture(root, [hmuxSession(1, { host_build_version: OLDER })]);
+    const environment = remoteEnvironment(root, remote);
+
+    const json = runSessionCli(root, hmux, ["ls", "--backend", "remote-build", "--json"], environment);
+    const table = runSessionCli(root, hmux, ["ls", "--backend", "remote-build"], environment);
+
+    expect(json.status, `${json.stdout}\n${json.stderr}`).toBe(0);
+    expect(JSON.parse(json.stdout).sessions[0].hostBuild).toMatchObject({ version: "0.2.136", state: "unknown" });
+    expect(table.status, `${table.stdout}\n${table.stderr}`).toBe(0);
+    const host = table.stdout.split("\n")[0].split("\t").indexOf("HOST");
+    expect(rowOf(table.stdout, "session-1")[host]).toBe("0.2.136");
+    expect(table.stdout).not.toContain("live session");
+  });
+});
