@@ -343,6 +343,8 @@ fn the_profile_id_is_one_token() {
         (BackendAction::Update, ["backend", "update"]),
         (BackendAction::Repin, ["backend", "repin"]),
         (BackendAction::Remove, ["profiles", "remove"]),
+        (BackendAction::RemovalPlan, ["backend", "remove"]),
+        (BackendAction::RemoveBackend, ["backend", "remove"]),
     ] {
         assert_eq!(
             command_of(action, "vm-1", None).unwrap().arguments(),
@@ -594,5 +596,91 @@ fn a_removal_answers_once_the_profile_is_out_and_keeps_a_refusal_code() {
         .unwrap_err()
         .code,
         "backend_update_failed"
+    );
+}
+
+const REMOVAL_PLAN: &str = r#"{"schemaVersion":1,"apiVersion":"dure.backend-remove/v1","kind":"dure.backend.remove.plan","profileId":"vm-1","refusal":null,"token":"mxtvhe6w-0a1b"}"#;
+
+#[test]
+fn a_removals_plan_comes_whole_also_when_it_says_that_the_backend_cant_be_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let plan = |stdout: &str, code| {
+        whole_report(
+            BackendAction::RemovalPlan,
+            &fake_cli(dir.path(), "", stdout, code),
+            |_| {},
+        )
+    };
+    assert_eq!(plan(REMOVAL_PLAN, 0).unwrap()["token"], "mxtvhe6w-0a1b");
+    let refused = REMOVAL_PLAN.replace(
+        r#""refusal":null"#,
+        r#""refusal":{"code":"backend_remove_team_hosted","message":"that backend hosts a team"}"#,
+    );
+    assert_eq!(
+        plan(&refused, 1).unwrap()["refusal"]["code"],
+        "backend_remove_team_hosted"
+    );
+    // One that says nothing against it and still failed is no plan.
+    assert_eq!(
+        plan(REMOVAL_PLAN, 1).unwrap_err().code,
+        "backend_update_failed"
+    );
+    // It reads only, so it runs beside another action on the profile.
+    assert!(!BackendAction::RemovalPlan.claims());
+    assert!(BackendAction::RemoveBackend.claims());
+}
+
+#[test]
+fn a_backends_removal_reports_its_steps_and_how_far_it_got() {
+    let dir = tempfile::tempdir().unwrap();
+    let line = |kind: &str, stage: &str| {
+        format!("{{\"schemaVersion\":1,\"kind\":\"{kind}\",\"stage\":\"{stage}\"}}\n")
+    };
+    let steps = [
+        line("dure.backend.remove.progress", "settings"),
+        // An install's stage, and a step this app doesn't know.
+        line("dure.backend.install.progress", "download"),
+        line("dure.backend.remove.progress", "later"),
+        line("dure.backend.remove.progress", "backend"),
+    ]
+    .concat();
+    let run = |stdout: &str, code| {
+        let mut stages = Vec::new();
+        let answer = whole_report(
+            BackendAction::RemoveBackend,
+            &fake_cli(dir.path(), &steps, stdout, code),
+            |stage| stages.push(stage.stage),
+        );
+        (stages, answer)
+    };
+    let done = r#"{"schemaVersion":1,"apiVersion":"dure.backend-remove/v1","kind":"dure.backend.remove.done","profileId":"vm-1","untoldPhones":["Pixel"]}"#;
+    let (stages, answer) = run(done, 0);
+    assert_eq!(stages, ["settings", "backend"]);
+    assert_eq!(answer.unwrap()["untoldPhones"][0], "Pixel");
+
+    let stopped = r#"{"schemaVersion":1,"apiVersion":"dure.backend-remove/v1","kind":"dure.backend.remove.error","error":{"code":"backend_remove_stopped","message":"it stopped","step":"phones","lost":[{"what":"service","command":"dure backend update vm-1"},{"what":"settings","command":"dure integration install --global","there":true},{"what":"phones"},{"what":"odd","command":"two\nlines"}]}}"#;
+    let error = run(stopped, 2).1.unwrap_err();
+    assert_eq!(error.code, "backend_remove_stopped");
+    let removal = error.removal.unwrap();
+    assert_eq!(removal.step, Some("phones"));
+    assert_eq!(
+        removal
+            .lost
+            .iter()
+            .map(|part| (part.what.as_str(), part.command.as_deref(), part.there))
+            .collect::<Vec<_>>(),
+        [
+            ("service", Some("dure backend update vm-1"), false),
+            ("settings", Some("dure integration install --global"), true),
+            ("phones", None, false),
+        ]
+    );
+
+    // Refused before its first step: nothing has changed there.
+    let refused = r#"{"schemaVersion":1,"apiVersion":"dure.backend-remove/v1","kind":"dure.backend.remove.error","error":{"code":"backend_remove_refused","message":"no","reason":"backend_remove_older_in_way"}}"#;
+    let removal = run(refused, 2).1.unwrap_err().removal.unwrap();
+    assert_eq!(
+        (removal.step, removal.reason.as_deref()),
+        (None, Some("backend_remove_older_in_way"))
     );
 }

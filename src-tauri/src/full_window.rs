@@ -180,6 +180,8 @@ pub(crate) const FULL_WINDOW_COMMANDS: &[&str] = &[
     "dure_backend_pin_again",
     "dure_backend_repin_if_updated",
     "dure_backend_profile_remove",
+    "dure_backend_removal_plan",
+    "dure_backend_remove",
     "telemetry_set_choice",
     "notification_request_authorization",
     "notification_open_settings",
