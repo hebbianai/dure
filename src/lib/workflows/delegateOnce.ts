@@ -11,6 +11,7 @@ import {
 } from "@/lib/ipc/dureBackendRoute";
 import type { DelegateOnceReceiptV1 } from "@/lib/ipc/dureWorkflow";
 import { positiveInteger, asRecord as record } from "@/lib/payloadGuards";
+import { inDurableTurn } from "@/lib/persistence/durableWriteCoordinator";
 import {
 	type Agent,
 	type HmuxManagedStopFenceV1,
@@ -435,10 +436,10 @@ export function eligibleExistingDelegateTargets(
 	});
 }
 
-export function beginDelegateOnceIntent(
+export const beginDelegateOnceIntent = inDurableTurn(STORAGE_KEY, (
 	input: NewDelegateOnceIntent,
-	storage = browserStorage(),
-): DelegateOnceIntentV1 {
+	storage: DelegateOnceIntentStorage | undefined = browserStorage(),
+): DelegateOnceIntentV1 => {
 	const intents = loadIntents(storage);
 	const pending = intents.find(
 		(intent) => intent.coordinator.agentId === input.coordinator.id,
@@ -514,13 +515,13 @@ export function beginDelegateOnceIntent(
 	}
 	saveIntents([...intents, intent], storage);
 	return intent;
-}
+});
 
-export function recordExistingDelegateTargetContext(
+export const recordExistingDelegateTargetContext = inDurableTurn(STORAGE_KEY, (
 	intent: DelegateOnceIntentV1,
 	context: ExistingDelegateTargetContextV1,
-	storage = browserStorage(),
-): DelegateOnceIntentV1 {
+	storage: DelegateOnceIntentStorage | undefined = browserStorage(),
+): DelegateOnceIntentV1 => {
 	if (!intent.target || !targetContext(context)) {
 		throw new Error(
 			t("workflows.delegation.existingAgentDispatchContextInvalid"),
@@ -552,13 +553,13 @@ export function recordExistingDelegateTargetContext(
 		storage,
 	);
 	return updated;
-}
+});
 
-export function recordDelegateOnceBinding(
+export const recordDelegateOnceBinding = inDurableTurn(STORAGE_KEY, (
 	intent: DelegateOnceIntentV1,
 	bindingGeneration: number,
-	storage = browserStorage(),
-): DelegateOnceIntentV1 {
+	storage: DelegateOnceIntentStorage | undefined = browserStorage(),
+): DelegateOnceIntentV1 => {
 	if (!positiveInteger(bindingGeneration)) {
 		throw new Error(t("workflows.delegation.bindingGenerationInvalid"));
 	}
@@ -585,13 +586,13 @@ export function recordDelegateOnceBinding(
 		storage,
 	);
 	return updated;
-}
+});
 
-export function recordDelegateOnceRouteAuthority(
+export const recordDelegateOnceRouteAuthority = inDurableTurn(STORAGE_KEY, (
 	intent: DelegateOnceIntentV1,
 	authority: DureBackendRouteAuthorityV1,
-	storage = browserStorage(),
-): DelegateOnceIntentV1 {
+	storage: DelegateOnceIntentStorage | undefined = browserStorage(),
+): DelegateOnceIntentV1 => {
 	const parsed = parseDureBackendRouteAuthority(authority);
 	if (parsed?.profileId !== "local") {
 		throw new Error(t("workflows.delegation.storedRequestInvalidFormat"));
@@ -620,12 +621,12 @@ export function recordDelegateOnceRouteAuthority(
 		storage,
 	);
 	return updated;
-}
+});
 
-export function completeDelegateOnceIntent(
+export const completeDelegateOnceIntent = inDurableTurn(STORAGE_KEY, (
 	idempotencyKey: string,
-	storage = browserStorage(),
-): void {
+	storage: DelegateOnceIntentStorage | undefined = browserStorage(),
+): void => {
 	const intents = loadIntents(storage);
 	if (!intents.some((intent) => intent.idempotencyKey === idempotencyKey)) {
 		throw new Error(t("workflows.delegation.completeRequestNotFound"));
@@ -634,7 +635,7 @@ export function completeDelegateOnceIntent(
 		intents.filter((intent) => intent.idempotencyKey !== idempotencyKey),
 		storage,
 	);
-}
+});
 
 function sameDispatchAgent(left: Agent, right: Agent): boolean {
 	const leftBinding = left.runtimeBinding;

@@ -5,7 +5,7 @@
  */
 
 import { Server } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
 	CopyFailureDetailsButton,
 	FailureDetailsPanel,
@@ -19,8 +19,11 @@ import type {
 } from "@/components/settings/useServerPhones";
 import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
+import { saidGone } from "@/lib/platform/backendStatus";
 import {
 	type PhoneServer,
+	phonesOf,
 	refusalDetails,
 	serverRowCopy,
 } from "@/lib/settings/serverPhones";
@@ -77,7 +80,14 @@ function ServerRow({
 	onRemove: (device: ServerPhone) => void;
 }) {
 	const { name } = server;
-	const copy = serverRowCopy(read);
+	const gone = useBackendCompatibilityStore(saidGone(server.profileId));
+	const copy = serverRowCopy(read, gone);
+	// Dure is there again: what was read before doesn't hold.
+	const wasGone = useRef(gone);
+	useEffect(() => {
+		if (wasGone.current && !gone) onRetry();
+		wasGone.current = gone;
+	}, [gone, onRetry]);
 	const offers = {
 		pair: onPair && { label: t("settings.mobile.servers.pairAction"), run: onPair },
 		retry: { label: t("common.retry"), run: onRetry },
@@ -160,12 +170,6 @@ function ServerRow({
 }
 
 type ServerPhone = ReturnType<typeof phonesOf>[number];
-
-/** The phones a row lists: those the server named, or the last it named. */
-function phonesOf(read: ServerPhonesRow["read"]) {
-	if (read.kind !== "read") return read.known;
-	return read.phones.state === "on" ? read.phones.devices : [];
-}
 
 /** A failure in words, with what the server or the connection said of it. */
 function Failure({ text, details }: { text: React.ReactNode; details: string }) {

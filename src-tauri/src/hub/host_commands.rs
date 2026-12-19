@@ -45,7 +45,9 @@ pub async fn hub_host_pairing_offer(
             "" => DEFAULT_RELAY_ENDPOINT.to_owned(),
             endpoint => endpoint.to_owned(),
         },
-        drawn_by: own_certificate(&app).await?,
+        drawn_by: own_certificate(&app)
+            .await
+            .map_err(|why| HostHubFailure::new("host_hub_computer_not_ready", why))?,
         profile_id,
     };
     let machine = app
@@ -61,17 +63,13 @@ pub async fn hub_host_pairing_offer(
 /// This computer's own hub, by its certificate; none while it has no
 /// identity. A phone paired here says by it who it is here, and removing it
 /// here finds it on the Host only so. So without an answer no code is drawn.
-async fn own_certificate(app: &tauri::AppHandle) -> Result<Option<String>, HostHubFailure> {
+pub(super) async fn own_certificate(app: &tauri::AppHandle) -> Result<Option<String>, String> {
     let asked = app.clone();
-    let read = async {
-        host::task(app)?
-            .inside(move |route| async move {
-                phones::certificate(&phones::AppHubs(&asked), route).await
-            })
-            .await
-    };
-    read.await
-        .map_err(|why: String| HostHubFailure::new("host_hub_computer_not_ready", why))
+    host::task(app)?
+        .inside(move |route| async move {
+            phones::certificate(&phones::AppHubs(&asked), route).await
+        })
+        .await
 }
 
 /// Take back the code drawn for `device_id` on that Host, unless a phone has

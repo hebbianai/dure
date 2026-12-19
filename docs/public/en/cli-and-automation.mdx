@@ -195,6 +195,10 @@ An agent there sends with `dure send --to-client <agent> <text>`, naming your ag
 
 Results of the Runs your agents started there arrive the same way. Your computer accepts a result only for a Run it recorded starting with `dure run --backend <ID>`, and only from that Run's agent. It gives the result only to the agent that started the Run, never to another agent with its name. When several results of one Run wait, only the latest is delivered. Results don't use up an agent's messages: each of your agents gets at most 20 results at once, then one every 5 seconds and 500 a day. Withdrawing consent also forgets the Runs your computer recorded for that backend.
 
+Messages are on or off for a backend, not for one of its profiles. If you added one server as two SSH hosts and both profiles pin the same host keys, turn messages on through either one: each message arrives once, a Run started through either profile reports back, and `off` on either turns them off. If you remove the profile you turned them on through, they stop, and you can turn them on through the other one.
+
+Your computer tells servers apart by the SSH host keys their profiles pin. A server copied from another together with its host keys can look like the same backend: messages may arrive from only one of them, and `off` on one turns off both. Give the copy its own SSH host keys and add its profile again.
+
 The message names how your agent answers: `dure send --backend <ID> <agent-id> <text>`. That sends it the way `dure send --track` does, to the remote agent's durable inbox or a Chat agent's conversation, and introduces your agent to that backend. There the message names your agent as `<Agent ID> on client <computer ID>`, which `dure send --to-client <Agent ID> --client <computer ID>` answers.
 
 An agent there that one of yours started with `dure run --backend <ID>` leaves its messages for your computer without naming it, and `dure send --to-client --parent <text>` reaches the agent of yours that started it, by its Agent ID.

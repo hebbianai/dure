@@ -500,6 +500,10 @@ impl PreparedControlPlane {
 /// Serves this process as the hub and keeps its durable run record.
 pub async fn serve(options: ServeOptions, launch: HubLaunch) -> Result<(), ControlPlaneError> {
     let backend_root = options.home.join("backend");
+    // Before anything else, so that a crash while preparing leaves its line.
+    // The very first start has no folder for it yet.
+    let logging = crate::backend_log::install(&backend_root);
+    let _flush_at_end = crate::backend_log::FlushAtEnd;
     let prepared = prepare_with_agent_conversation_runtimes(
         options,
         Arc::new(agent_conversation_api::AgentConversationRuntimeRegistry::default()),
@@ -510,6 +514,10 @@ pub async fn serve(options: ServeOptions, launch: HubLaunch) -> Result<(), Contr
     if let Err(error) = crate::slow_statement_log::install(&backend_root) {
         eprintln!("Dure slow-statement log is off: {error}");
     }
+    if let Err(error) = logging.or_else(|_| crate::backend_log::install(&backend_root)) {
+        eprintln!("Dure backend log is off: {error}");
+    }
+    crate::backend_log::runs_as(&prepared.runtime.state.descriptor.generation);
     // What a Dure process that ended left of its backend connections.
     let _ = std::thread::Builder::new()
         .name("ssh-folders".into())
@@ -840,6 +848,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
         remote_inboxes: Arc::new(crate::client_link::SshInboxes {
             config: profile_dialing,
         }),
+        agent_mutes: crate::agent_mute::AgentMutes::new(Arc::clone(&store)),
         store,
         credential_profiles,
         structured_runtimes,

@@ -512,14 +512,17 @@ describe("hmux IPC", () => {
     tauri.invoke.mockResolvedValue({ revoked: false, failures: [] });
 
     await hubDeviceRevoke("phone-1");
-    await hubDeviceRevoke("phone-1", true);
+    const server = { profileId: "box", name: "Build box", holds: true };
+    await hubDeviceRevoke("phone-1", true, [server]);
 
     expect(tauri.invoke).toHaveBeenNthCalledWith(1, "hub_device_revoke", {
       deviceId: "phone-1",
+      servers: [],
       forgetUnreachable: false,
     });
     expect(tauri.invoke).toHaveBeenNthCalledWith(2, "hub_device_revoke", {
       deviceId: "phone-1",
+      servers: [server],
       forgetUnreachable: true,
     });
   });
