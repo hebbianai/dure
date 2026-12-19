@@ -356,6 +356,43 @@ describe("runQuickDispatch", () => {
 		expect(outcome(deps)).toEqual({ done: 1, failed: 0 });
 	});
 
+	it("follows a start of 35 minutes to its end", async () => {
+		const deps = makeDeps();
+		let minutes = 0;
+		deps.nowMs = () => minutes * 60_000;
+		deps.runCanonical.mockImplementation(async () => {
+			minutes += 3;
+			if (minutes < 35) throw goesOn();
+			return {};
+		});
+
+		await runQuickDispatch(intent, deps as never);
+
+		expect(outcome(deps)).toEqual({ done: 1, failed: 0 });
+		expect(minutes).toBe(36);
+	});
+
+	it("ends a start that has gone on for 40 minutes, counted from the request", async () => {
+		const deps = makeDeps();
+		// The app was opened again in the meantime.
+		let minutes = 36;
+		deps.nowMs = () => minutes * 60_000;
+		deps.runCanonical.mockImplementation(async () => {
+			minutes += 3;
+			throw goesOn();
+		});
+
+		await runQuickDispatch(intent, deps as never);
+
+		expect(deps.runCanonical).toHaveBeenCalledTimes(2);
+		expect(deps.fail).toHaveBeenCalledWith("qd_1", {
+			code: "quick_dispatch_start_timed_out",
+			message: t("agents.quickDispatch.startTimedOut", { minutes: 40 }),
+			atMs: 42 * 60_000,
+		});
+		expect(outcome(deps)).toEqual({ done: 0, failed: 1 });
+	});
+
 	it("still bounds the failures of a start that went on in between", async () => {
 		const deps = makeDeps();
 		const lost = Object.assign(new Error("lost"), { details: { retry: "same_intent" } });
