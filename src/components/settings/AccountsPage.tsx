@@ -751,8 +751,7 @@ export function AccountsPage({
 																return;
 															}
 															removeAccount(a.id);
-															// The login and its folder stay; the name goes (#2659).
-															if (!PROVIDERS[provider].accountsThroughDure) void forgetAccountName(a);
+															void forgetAccountName(a, registry);
 														}}
 														onCancel={() => setConfirmingRemoveId(null)}
 													/>

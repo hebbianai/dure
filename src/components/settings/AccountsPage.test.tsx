@@ -18,7 +18,9 @@ const {
 	const addPanel = vi.fn();
 	return {
 		addPanel,
-		forgetAccountNameMock: vi.fn(async (_account: { id: string; provider: string }) => {}),
+		forgetAccountNameMock: vi.fn(
+			async (_account: { id: string; provider: string }, _snapshots?: unknown) => {},
+		),
 		renameAccountMock: vi.fn(
 			async (_id: string, _name: string): Promise<"renamed" | "taken" | "failed"> =>
 				"renamed",
@@ -785,6 +787,8 @@ describe("AccountsPage account rows", () => {
 		useStore.setState({
 			accounts: [{ id: "acc-work", provider: "claude", name: "Office", dir: "/tmp/claude-work" }],
 		});
+		const registry = [{ providerId: "claude", agentRan: null, profiles: [] }];
+		useRegisteredAccountSyncMock.mockReturnValue(registry);
 		render(<AccountsPage onClose={() => {}} />);
 		const [menu] = screen.getAllByTitle(t("settings.accounts.actionsMenu"));
 		fireEvent.pointerDown(menu, { button: 0, ctrlKey: false });
@@ -798,6 +802,7 @@ describe("AccountsPage account rows", () => {
 		expect(useStore.getState().accounts).toEqual([]);
 		expect(forgetAccountNameMock).toHaveBeenCalledWith(
 			expect.objectContaining({ id: "acc-work", provider: "claude" }),
+			registry,
 		);
 	});
 

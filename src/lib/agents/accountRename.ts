@@ -1,4 +1,6 @@
 import { providerAccountDirectoryName } from "@/lib/agents/providers";
+import { loginLeavesWithAccount } from "@/lib/agents/registeredLoginAccounts";
+import type { RecoveryProfile } from "@/lib/agents/accountRecoveryContract";
 import {
 	DureBackendRequestError,
 	dureBackendCapabilityMissing,
@@ -7,9 +9,9 @@ import {
 import {
 	ACCOUNT_NAME_CAPABILITY,
 	clearDureProviderCredentialProfileName,
-	registerDureProviderCredentialProfile,
 	renameDureProviderCredentialProfile,
-} from "@/lib/ipc/dureProviderCredentialProfile";
+} from "@/lib/ipc/dureAccountNames";
+import { registerDureProviderCredentialProfile } from "@/lib/ipc/dureProviderCredentialProfile";
 import { t } from "@/lib/i18n";
 import { useStore } from "@/store";
 import { type AccountProfile, PROVIDERS, type Provider } from "@/types";
@@ -113,12 +115,18 @@ export async function renameAccount(
  * Forgets the name this computer's backend keeps for an account the app no
  * longer lists (#2659): `--account NAME` then selects nothing, and another
  * account of the provider may take the name. The login stays registered and
- * its folder stays. Best effort: a backend that never registered the
- * account, keeps no names or did not answer keeps what it had.
+ * its folder stays. A login the next sync lists again under another ID keeps
+ * its name (`snapshots`, the registry last read). A provider whose accounts
+ * sign in through Dure removes the registration with the folder, and the
+ * name with it. Best effort: a backend that never registered the account,
+ * keeps no names or did not answer keeps what it had.
  */
 export async function forgetAccountName(
 	account: Pick<AccountProfile, "id" | "provider">,
+	snapshots?: readonly { providerId: string; profiles: readonly RecoveryProfile[] }[],
 ): Promise<void> {
+	if (PROVIDERS[account.provider].accountsThroughDure) return;
+	if (!loginLeavesWithAccount(account, snapshots)) return;
 	await clearDureProviderCredentialProfileName({
 		providerId: account.provider,
 		referenceId: account.id,

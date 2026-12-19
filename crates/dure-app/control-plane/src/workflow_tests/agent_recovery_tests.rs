@@ -892,6 +892,23 @@ async fn a_login_keeps_the_name_a_person_gave_it_for_every_client() {
         refused["error"]["code"], "provider_credential_profile_unregistered",
         "{refused}"
     );
+    for body in [
+        json!({ "schemaVersion": 2, "providerId": "codex", "referenceId": "home" }),
+        json!({ "schemaVersion": 1, "providerId": "codex", "referenceId": "home", "name": "x" }),
+    ] {
+        let refused = request_over_test_connection(
+            Arc::clone(&state),
+            "provider_credential_profile.clear_name",
+            "provider_credential_profile.clear_name.v1",
+            body,
+        )
+        .await;
+        assert_eq!(
+            refused["error"]["code"], "provider_credential_profile_request_invalid",
+            "{refused}"
+        );
+    }
+    assert_eq!(get().await["names"][0]["name"], "office");
 }
 
 /// `provider_recovery.get` serves what this host observes about each
