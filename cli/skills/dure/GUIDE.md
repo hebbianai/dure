@@ -284,6 +284,8 @@ quotes the answer's first paragraph (about 500 bytes). When there is more,
 terminal child, from the conversation for a chat child, also after the child
 stopped. Every Message names the child's Agent and Run and how to read it
 (`dure read` for a terminal child, `dure transcript AGENT_ID` for a chat child).
+One that waits for an approval or an answer says who can give it: `dure send`
+doesn't. What a headless Run can do about approvals is below, after how it opens.
 Read it with the installed dure-orchestration tools. Each outcome is sent once,
 also across a backend restart. Only a parent whose managed Session is still
 running and enrolled in the inbox receives Messages; a parent that restarted
@@ -390,6 +392,37 @@ failure never replays or stops a successful Run: `dure run` exits 3 with
 start it again. Exit 2 is reserved for a backend failure before any receipt
 confirmed a Run. Use `dure runs open <agent-id> --space <space-id>` after
 correcting client state.
+
+A headless Run asks for approvals as any other does, and waits until a person
+answers. `dure transcript <agent-id>` ends with what a chat agent waits for. A
+person answers it in the Dure app, on a computer or phone connected to that
+backend; no `dure` command does. A `dure send` joins the running turn or waits for
+the next one, and the request stays open. So tell the user what is asked, and go
+on with other work. A terminal agent is answered in its terminal, or with
+`dure send-keys … --ignore-draft` when the user asks you to.
+
+When nobody can answer, the user chooses at launch what the Run does without
+asking. Ask them; don't widen it yourself:
+
+- `--permission-override require_approvals`: none of the provider's usual
+  approvals is skipped.
+- `--permission-override auto_edit`: edits in its work folder are approved; the
+  provider still asks for what its own rules hold back.
+- `--permission-override bypass_approvals`: approval prompts are skipped. This may
+  also turn the provider's sandbox off; for Codex it does.
+
+A provider that doesn't have the mode refuses the Run. Without the option the Run
+uses the backend's default for that provider (`dure provider-defaults get`). A
+person can change the mode later in the app, which restarts the agent on the same
+conversation; without the app, stop it and start the work in a new Run.
+
+A Codex agent that asks even before `ls` or `git rev-parse` runs on a host where
+Codex can't start its sandbox, so every command in it fails. Ubuntu 24.04 is one
+until its AppArmor allows the sandbox. `codex sandbox -- true` (with Codex
+0.128, `codex sandbox linux -- true`) fails on such a host, often with a `bwrap`
+error. Setting the host up needs the user: see
+[Codex's sandbox page](https://learn.chatgpt.com/docs/sandboxing). `auto_edit`
+alone doesn't help there, since it uses the same sandbox.
 
 Bare `dure spawn` is a deprecated compatibility entry point to the same path;
 `spawn preview`, `spawn apply`, and `spawn status` remain the low-level durable
