@@ -135,6 +135,7 @@ fn every_window_people_use_fits_with_full_color_emoji_and_history() {
 
                 assert_eq!(frame.canonical_columns, u32::from(columns));
                 assert_eq!(frame.rows.len(), usize::from(rows));
+                assert!(!frame.content_reduced, "{columns}x{rows} is shown whole");
                 assert!(memory <= CAPTURE_BYTES, "{columns}x{rows}: {memory}");
                 let shown = texts(frame);
                 // The cursor's own row is empty, and an emoji fills two cells.
@@ -174,6 +175,7 @@ fn a_screen_with_a_different_long_link_in_every_cell_keeps_all_its_text() {
     assert!(shown.iter().all(|text| *text == "x"));
     let links = &frame.tables.as_ref().unwrap().hyperlinks;
     assert!(!links.is_empty(), "the first links still work");
+    assert!(frame.content_reduced);
     assert!(links.iter().map(|link| link.uri.len()).sum::<usize>() <= PROJECTED_LINK_BYTES);
     assert!(memory < CAPTURE_BYTES / 4, "{memory}");
     assert!(sent_bytes(&record) < MAX_VIEWPORT_FRAME_BYTES);
@@ -224,6 +226,12 @@ fn a_picture_with_more_colors_than_a_frame_holds_is_still_shown() {
         .filter(|cell| cell.style_index != 0)
         .count();
     assert!(colored > 60_000, "{colored} cells kept their colors");
+    assert!(frame.content_reduced);
+
+    // It describes the frame that is sent, so a screen that fits is whole again.
+    ingest(&mut replay, "\x1b[0m\x1b[2J\x1b[Hdone");
+    let (_, record) = view(&mut replay, &mut projection).unwrap();
+    assert!(!self::frame(&record).content_reduced);
 }
 
 #[test]

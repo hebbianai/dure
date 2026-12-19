@@ -72,6 +72,7 @@ pub struct ProjectedTables {
     texts: Vec<Arc<str>>,
     styles: Vec<LinkedStyle>,
     links: Vec<Arc<str>>,
+    reduced: bool,
 }
 
 /// A style and the link its cells open, which a frame also keeps together.
@@ -108,6 +109,14 @@ impl ProjectedTables {
     #[must_use]
     pub fn link(&self, cell: &ProjectedCell) -> &str {
         &self.links[self.styles[cell.style_index()].link as usize]
+    }
+
+    /// Whether a limit of these tables left something out. A part that isn't
+    /// valid, such as a link that is no text, doesn't count: nothing can show
+    /// that.
+    #[must_use]
+    pub fn reduced(&self) -> bool {
+        self.reduced
     }
 
     #[must_use]
@@ -150,6 +159,7 @@ impl Default for ProjectedTablesBuilder {
                 texts: vec![Arc::clone(&empty)],
                 styles: vec![LinkedStyle::default()],
                 links: vec![empty],
+                reduced: false,
             },
             ascii: [UNSET; ASCII],
             replacement: UNSET,
@@ -221,6 +231,7 @@ impl ProjectedTablesBuilder {
             || first_character_end.is_some()
                 && self.long_text_bytes + text.len() > PROJECTED_LONG_TEXT_BYTES
         {
+            self.tables.reduced = true;
             return match first_character_end {
                 Some(end) => self.text(&text[..end]),
                 None => self.replacement(),
@@ -261,6 +272,7 @@ impl ProjectedTablesBuilder {
             None if self.tables.links.len() >= MAX_LINKS
                 || self.link_bytes + address.len() > PROJECTED_LINK_BYTES =>
             {
+                self.tables.reduced = true;
                 return 0;
             }
             None => {
@@ -285,6 +297,7 @@ impl ProjectedTablesBuilder {
             Some(index) => *index,
             // The last place is for hidden text, the first for all other.
             None if self.tables.styles.len() >= MAX_STYLES - 1 => {
+                self.tables.reduced = true;
                 let hidden = LinkedStyle {
                     style: ProjectedStyle {
                         flags: style.style.flags & PROJECTED_INVISIBLE,
@@ -362,6 +375,7 @@ mod tests {
             ),
             (3, 2, 2)
         );
+        assert!(!tables.reduced());
     }
 
     #[test]
@@ -392,6 +406,7 @@ mod tests {
             .count();
         assert_eq!(linked, PROJECTED_LINK_BYTES / address(0).len());
         assert_eq!(tables.link(&cells[0]), address(0));
+        assert!(tables.reduced());
     }
 
     #[test]
@@ -409,6 +424,7 @@ mod tests {
         assert_eq!(whole, PROJECTED_LONG_TEXT_BYTES / marked(0, 500).len());
         assert_eq!(tables.text(&cells[0]), marked(0, 500));
         assert_eq!(tables.text(&cells[1_999]), "e");
+        assert!(tables.reduced());
     }
 
     #[test]
@@ -439,6 +455,7 @@ mod tests {
         assert_eq!(tables.text(&cells[0]), "一");
         assert_eq!(again, cells[0]);
         assert_eq!(tables.text(cells.last().unwrap()), REPLACEMENT);
+        assert!(tables.reduced());
     }
 
     #[test]
@@ -462,6 +479,7 @@ mod tests {
         assert_eq!(tables.style_count(), MAX_STYLES);
         assert_eq!(tables.style(&hidden).flags, PROJECTED_INVISIBLE);
         assert_eq!(*tables.style(&shown), ProjectedStyle::default());
+        assert!(tables.reduced());
     }
 
     #[test]

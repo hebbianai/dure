@@ -90,9 +90,11 @@ pub(super) fn structured_viewport_rows(
     let rows = tables.anchored_rows(rows, logical_anchor)?;
     let cells_visited = rows.iter().map(|row| row.cells.len()).sum();
     let chunks_visited = usize::from(!rows.is_empty());
+    let (tables, content_reduced) = tables.finish();
     Ok(BoundedViewportRows {
         rows,
-        tables: tables.finish(),
+        tables,
+        content_reduced,
         visited_rows,
         has_more_before,
         has_more_after,
@@ -163,9 +165,11 @@ pub(super) fn native_history_viewport_rows(
         });
     }
     let visited_rows = rows.len();
+    let (tables, content_reduced) = tables.finish();
     Ok(BoundedViewportRows {
         rows,
-        tables: tables.finish(),
+        tables,
+        content_reduced,
         visited_rows,
         has_more_before: projection.has_more_before,
         has_more_after: projection.has_more_after,
@@ -329,8 +333,9 @@ impl<'a> TableBuilder<'a> {
         index
     }
 
-    fn finish(self) -> TerminalTables {
-        self.tables.finish()
+    fn finish(self) -> (TerminalTables, bool) {
+        let (tables, reduced) = self.tables.finish();
+        (tables, reduced || self.source.reduced())
     }
 }
 
@@ -466,7 +471,9 @@ mod tests {
     ) -> (Vec<TerminalRow>, TerminalTables) {
         let mut tables = TableBuilder::new(source);
         let rows = tables.anchored_rows(rows, FIRST_LINE).unwrap();
-        (rows, tables.finish())
+        let (tables, reduced) = tables.finish();
+        assert!(!reduced);
+        (rows, tables)
     }
 
     fn emphasized() -> ProjectedStyle {

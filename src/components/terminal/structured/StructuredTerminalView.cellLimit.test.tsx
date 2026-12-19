@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-import { act, waitFor } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { useTerminalContentNote } from "@/lib/terminal/presentation/terminalContentNote";
 import {
 	closedRecord,
 	resizeAppliedReceiptRecord,
@@ -200,6 +201,22 @@ it("stops coming back to a view that keeps closing for its size", async () => {
 	);
 	await flushFrames();
 	expect(mocks.attach).toHaveBeenCalledTimes(3);
+});
+
+it("notes frames that leave out colors or links", async () => {
+	const records = installAttachMock();
+	const view = renderTerminalView();
+	sizeStructuredHost(view, 800, 400);
+	await waitFor(() => expect(mocks.attach).toHaveBeenCalledOnce());
+	const note = renderHook(() => useTerminalContentNote("pane-a"));
+	await deliverViewportFrame(records[0], {
+		texts: ["a picture", ...Array(19).fill("")],
+		contentReduced: true,
+	});
+	expect(note.result.current).toBe(false);
+	await waitFor(() => expect(note.result.current).toBe(true), {
+		timeout: 3_000,
+	});
 });
 
 it("comes back as often as closes for the size are far apart", () => {

@@ -1,6 +1,7 @@
 import { useCallback, useRef } from "react";
 import type { InputReceipt } from "@/contracts/terminalStateProtocol";
 import type { HeldDraft } from "@/lib/agents/heldPrompts";
+import { observeTerminalContent } from "@/lib/terminal/presentation/terminalContentNote";
 import type {
 	StructuredTerminalViewportFrameReceipt,
 } from "./structuredTerminalViewportTransportContract";
@@ -15,6 +16,7 @@ type ViewportFrameObserver = (
 /** Fan out transport receipts without making transport depend on UI consumers. */
 export function useStructuredTerminalReceiptObservers(
 	publishPaneHealth: StructuredTerminalPaneHealthPublisher,
+	surfaceId: string,
 ) {
 	const inputReceiptObserverRef = useRef<InputReceiptObserver>(undefined);
 	const textInputReceiptObserverRef = useRef<InputReceiptObserver>(undefined);
@@ -35,13 +37,14 @@ export function useStructuredTerminalReceiptObservers(
 	const onViewportFrameReceived = useCallback(
 		(receipt: StructuredTerminalViewportFrameReceipt) => {
 			inputLatencyFrameObserverRef.current?.(receipt);
+			observeTerminalContent(surfaceId, receipt.contentReduced);
 			publishPaneHealth({
 				kind: "frame_received",
 				terminalEpoch: receipt.terminalEpoch,
 				sequence: receipt.throughOutputSeq.toString(),
 			});
 		},
-		[publishPaneHealth],
+		[publishPaneHealth, surfaceId],
 	);
 
 	return {

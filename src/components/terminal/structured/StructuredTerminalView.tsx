@@ -228,7 +228,7 @@ export function StructuredTerminalView({
 		onInputReceipt,
 		onViewportFrameReceived,
 		onHeldDraft,
-	} = useStructuredTerminalReceiptObservers(publishPaneHealth);
+	} = useStructuredTerminalReceiptObservers(publishPaneHealth, surfaceId);
 	const onLargeViewReturnPrepared = useCallback(() => {
 		terminalProbe?.onLargeViewReturnPrepared?.();
 	}, [terminalProbe]);

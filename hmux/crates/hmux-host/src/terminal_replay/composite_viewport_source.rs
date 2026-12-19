@@ -452,8 +452,10 @@ fn merge_viewport_rows(
             TerminalReplayError::ColdHistoryProjectionBudgetExceeded,
         ));
     }
+    let (tables, reduced) = tables.tables.finish();
     Ok(BoundedViewportRows {
         visited_rows,
+        content_reduced: reduced || cold.content_reduced || hot.content_reduced,
         has_more_before: cold.has_more_before,
         has_more_after: hot.has_more_after,
         color_overrides: hot.color_overrides,
@@ -473,7 +475,7 @@ fn merge_viewport_rows(
                 .saturating_add(hot.work.cells_visited),
         },
         rows,
-        tables: tables.tables.finish(),
+        tables,
     })
 }
 
