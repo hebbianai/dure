@@ -204,6 +204,14 @@ pub(super) fn account_of(home: &Path, consent: &ClientLinkConsentV1) -> Result<V
     Ok(account)
 }
 
+/// The other profiles that messages are on or off for together with
+/// `profile_id`, as [`backend_of`] says it of the catalog now.
+pub(super) fn also_for(home: &Path, profile_id: &str) -> Vec<String> {
+    let mut backend = backend_of(home, profile_id, &[]);
+    backend.retain(|other| other != profile_id);
+    backend
+}
+
 /// `profile_id` and every other profile that may reach its backend, for
 /// turning messages off there: what is turned off on one is off on all.
 /// - Every profile that expects the same generation, whatever it pins, and

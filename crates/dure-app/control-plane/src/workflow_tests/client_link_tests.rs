@@ -258,12 +258,14 @@ async fn a_terminal_gives_consent_that_holds_for_where_the_profile_points() {
     let list = listed(&state).await;
     assert_eq!(list["asks"], "terminal");
     assert_eq!(list["consents"][0]["holds"], true);
+    assert_eq!(list["consents"][0]["alsoFor"], json!([]));
 
     // The pinned host key changes: the consent no longer holds.
     std::fs::write(&paths["__KNOWN_HOSTS_A__"], b"another-host-key\n").unwrap();
     let list = listed(&state).await;
     assert_eq!(list["consents"][0]["holds"], false);
     assert_eq!(list["consents"][0]["lapsed"], "moved");
+    assert!(list["consents"][0].get("alsoFor").is_none());
     pin_keys(&state, "remote-a", HOST, &[HOST_KEY]);
     assert_eq!(listed(&state).await["consents"][0]["holds"], true);
 
@@ -2600,8 +2602,9 @@ async fn a_mac_asks_for_a_relay_at_its_prompt_naming_both_servers() {
 
 /// One backend's messages are on or off, whichever of its profiles consent
 /// was given for: a second consent is refused, at a terminal or at the prompt,
-/// and turned off on any of them they are off. Two that were on before this
-/// rule both hold, and are withdrawn together, on either.
+/// and turned off on any of them they are off. Each answer names the others.
+/// Two that were on before this rule both hold, and are withdrawn together,
+/// on either.
 #[tokio::test]
 async fn a_second_profile_of_one_backend_is_refused_consent_until_the_first_is_withdrawn() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
@@ -2627,10 +2630,12 @@ async fn a_second_profile_of_one_backend_is_refused_consent_until_the_first_is_w
             vec![local(), remote_profile("remote-a", false), second],
         );
         give(&state, put("remote-a", Some(HOST))).await.unwrap();
-        assert_eq!(
-            refused(give(&state, put("remote-b", Some(host))).await),
-            "client_link_consent_same_backend"
-        );
+        let refusal =
+            backend_error_body(give(&state, put("remote-b", Some(host))).await.unwrap_err());
+        assert_eq!(refusal["code"], "client_link_consent_same_backend");
+        assert_eq!(refusal["details"]["throughProfileId"], "remote-a");
+        let list = listed(&state).await;
+        assert_eq!(list["consents"][0]["alsoFor"], json!(["remote-b"]));
         // Its own scope can change.
         give(&state, put("remote-a", Some(HOST))).await.unwrap();
         link_request(&state, "client_link.consent.remove", remove("remote-a"))
@@ -2646,6 +2651,7 @@ async fn a_second_profile_of_one_backend_is_refused_consent_until_the_first_is_w
             .await
             .unwrap();
         assert_eq!(off["removed"], true);
+        assert_eq!(off["alsoFor"], json!(["remote-b"]));
         assert!(!holds(&state, "remote-b").await);
     }
 

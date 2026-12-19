@@ -873,6 +873,16 @@ fn one_server_added_as_two_hosts_is_one_backend() {
             lab.consent_to(&other, host, "any").unwrap_err(),
             "client_link_consent_same_backend"
         );
+        // It says which profiles its consent is for beside its own.
+        let kept = ask(
+            &lab.computer,
+            "client_link.consents",
+            &["client_link.v1"],
+            json!({ "schemaVersion": 1 }),
+        )
+        .unwrap();
+        let hosts: Vec<String> = (1..=n).map(|n| format!("{OTHER}-{n}")).collect();
+        assert_eq!(kept["consents"][0]["alsoFor"], json!(hosts), "{kept}");
 
         let before = lab.delivered_messages().len();
         let message = send(&lab.remote, RECIPIENT, "the build is green");
