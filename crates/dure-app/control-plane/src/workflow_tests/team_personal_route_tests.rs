@@ -16,7 +16,7 @@ use super::child_result_delivery_tests::{manage_coordinator, parent_message};
 use super::team_personal_tests::{add, client, command, notes, switch};
 use super::*;
 use crate::phone_hub::personal_route::{
-    AgentTurns, Passed, Route, TurnReader, hand_only, mention_ids, pass,
+    AgentTurns, Passed, Route, Runtimes, TurnReader, hand_only, mention_ids, pass,
 };
 use crate::team::{Opened, Planned};
 
@@ -523,6 +523,16 @@ async fn a_removed_agent_lets_go_of_what_claimed_its_turn() {
         }
     );
     assert_eq!(mentioned.busy().await, Vec::<String>::new());
+}
+
+/// The backend's own reader takes an agent it keeps no record of as
+/// removed, whatever its runtime's last records say.
+#[tokio::test]
+async fn an_agent_without_a_record_reads_as_removed() {
+    let mentioned = Mentioned::start().await;
+    let gone = AgentIdV1::new("agent-never-here").unwrap();
+    let turns = Runtimes.read(&mentioned.state, &gone).await;
+    assert_eq!(turns, AgentTurns::Removed);
 }
 
 /// Two agents whose turns can't be told have the oldest 64 waiting

@@ -102,8 +102,11 @@ async fn read_runtime(
     state: &ServiceState,
     agent: &AgentIdV1,
 ) -> Result<AgentTurns, BackendDispatchError> {
+    // Whatever its runtime's last records say.
+    if removed(state, agent).await? {
+        return Ok(AgentTurns::Removed);
+    }
     Ok(match child_runtime(state, agent).await? {
-        ChildRuntime::Gone if removed(state, agent).await? => AgentTurns::Removed,
         ChildRuntime::Stopped { .. } | ChildRuntime::Gone => AgentTurns::Ended,
         ChildRuntime::Changing => match read_from(&state.store, agent).await {
             Ok(AgentRuntimeObservedV1::Transitioning { transition, .. })
