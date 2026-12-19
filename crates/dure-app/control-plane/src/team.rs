@@ -35,5 +35,7 @@ pub(crate) use attested::SignedCommand;
 pub(crate) use gate::Gate;
 pub(crate) use home::TeamHome;
 pub(crate) use host::{Listed, State, TeamHost, TeamHostError};
-pub(crate) use personal::{Decided, Opened, PersonalError, PersonalWorkspace, Who};
+pub(crate) use personal::{
+    Decided, Mention, Opened, PersonalError, PersonalWorkspace, Planned, Who,
+};
 pub(crate) use ports::system_clock;
