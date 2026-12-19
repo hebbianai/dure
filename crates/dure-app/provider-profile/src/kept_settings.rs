@@ -14,7 +14,7 @@
 use super::{
     DiskFault, FaultInjection, OverlayTransaction, WriteFailure, WriteStep,
     atomic_replace_regular_file, is_managed_notify,
-    own_settings::{self, Rules, digests},
+    own_settings::{self, Merged, Rules, digests},
     read_settings_file,
 };
 use chrono::{DateTime, NaiveDateTime, TimeDelta, Utc};
@@ -131,17 +131,15 @@ impl SettingsFile {
             .map_or_else(|| unread(content), |document| digests(&document))
     }
 
-    /// What the account's file gets from the home's and its own, and what the
-    /// home's file has as [`digests`], none when nobody can tell.
-    fn merge(&self, home: &[u8], account: &[u8], last: Option<&Value>) -> (Vec<u8>, Option<Value>) {
-        let Some(rules) = self.rules else {
-            return (home.to_vec(), Some(self.digests(home)));
-        };
-        if self.is_toml() {
-            rules.merge_content::<toml::Value>(home, account, last)
-        } else {
-            rules.merge_content::<Value>(home, account, last)
-        }
+    /// What the account's file gets from the home's and its own.
+    fn merge(&self, home: &[u8], account: &[u8], last: Option<&Value>) -> Merged {
+        self.rules.map_or(Merged::Homes, |rules| {
+            if self.is_toml() {
+                rules.merge_content::<toml::Value>(home, account, last)
+            } else {
+                rules.merge_content::<Value>(home, account, last)
+            }
+        })
     }
 
     /// Whether the account's content has every limit that [`Self::merge`] would
@@ -292,15 +290,39 @@ impl<'a> SettingsKeeper<'a> {
         }
     }
 
-    /// What the account's `name` gets from the home's file and its own.
-    pub(super) fn merge(&mut self, name: &str, home: &[u8], account: &[u8]) -> Vec<u8> {
+    /// What the account's `name` gets from the home's file and its own. An
+    /// error when the home's is one the provider can't read either: without it
+    /// the account's limits are not known.
+    pub(super) fn merge(
+        &mut self,
+        name: &str,
+        home: &[u8],
+        account: &[u8],
+    ) -> Result<Vec<u8>, String> {
         let Some(file) = self.files.iter().find(|file| file.name == name) else {
-            return home.to_vec();
+            return Ok(home.to_vec());
         };
-        let (content, home) = file.merge(home, account, self.recorded.settings.get(name));
-        self.merged_from
-            .extend(home.map(|home| (name.to_string(), home)));
-        content
+        let last = self.recorded.settings.get(name);
+        let (content, from) = match file.merge(home, account, last) {
+            Merged::From(content, from) => (content, from),
+            Merged::Unreadable if file.is_toml() => {
+                return Err(super::typed_error(
+                    "credential_overlay_home_unreadable",
+                    format!(
+                        "{name} in the provider's own folder has a mistake in it, and the \
+                         account's limits come from there. Correct it and start again."
+                    ),
+                ));
+            }
+            Merged::Homes | Merged::Unreadable => (home.to_vec(), file.digests(home)),
+        };
+        // A launch that ends before [`Self::finish`] must not leave a record of
+        // what the home had before this.
+        if last != Some(&from) {
+            let _ = std::fs::remove_file(self.directory.join(RECORD_FILE));
+        }
+        self.merged_from.insert(name.to_string(), from);
+        Ok(content)
     }
 
     /// Whether two contents of `name` hold the same settings.
@@ -322,9 +344,9 @@ impl<'a> SettingsKeeper<'a> {
             .is_some_and(|home| home.iter().all(recorded))
     }
 
-    /// Whether the account, as its files are, has every limit this launch would
-    /// give it. Where nobody can tell a limit, the home's file must be the one
-    /// the last launch wrote from. In doubt it has not.
+    /// Whether the account, as its files are, allows nothing beyond what this
+    /// launch would give it. Where nobody can tell a limit, the home's file
+    /// must be the one the last launch wrote from. In doubt it allows more.
     pub(super) fn has_every_limit(&self) -> bool {
         let Some(home) = &self.home else {
             return false;
@@ -337,13 +359,17 @@ impl<'a> SettingsKeeper<'a> {
                     let (content, _) = read_settings_file(&folder.join(file.name)).ok()??;
                     Some(content)
                 };
-                self.recorded.home.get(file.name) == Some(whole)
-                    || read(self.canonical).zip(read(self.directory)).is_some_and(
-                        |(home, account)| {
-                            let last = self.recorded.settings.get(file.name);
-                            file.has_every_limit(&home, &account, last)
-                        },
-                    )
+                if file.rules.is_none() {
+                    return self.recorded.home.get(file.name) == Some(whole);
+                }
+                // The account's own value can be a looser one, so its file is
+                // looked at whatever the home has.
+                read(self.canonical)
+                    .zip(read(self.directory))
+                    .is_some_and(|(home, account)| {
+                        let last = self.recorded.settings.get(file.name);
+                        file.has_every_limit(&home, &account, last)
+                    })
             })
     }
 
@@ -368,13 +394,9 @@ impl<'a> SettingsKeeper<'a> {
         let mut lost = &current - &next;
         let recorded = self.recorded.settings.get(name);
         let from_home = recorded.map(single_settings);
-        // A launch that ends before [`Self::finish`] must not leave a record of
-        // what the home had before this.
-        let is_out_of_date = match self.merged_from.get(name) {
-            Some(home) => recorded != Some(home),
-            None => from_home.as_ref().is_some_and(|it| !it.is_subset(&next)),
-        };
-        if is_out_of_date || !self.is_home_unchanged() {
+        // As in [`Self::merge`].
+        let is_missing = from_home.as_ref().is_some_and(|it| !it.is_subset(&next));
+        if file.rules.is_none() && (is_missing || !self.is_home_unchanged()) {
             let _ = std::fs::remove_file(self.directory.join(RECORD_FILE));
         }
         if let Some(from_home) = &from_home {
@@ -459,7 +481,8 @@ impl<'a> SettingsKeeper<'a> {
 
     /// Saves `record`, unless the account has it already. An old one could
     /// pass a person's setting off as the home's, so one that can't be saved
-    /// is removed. Without a record the next launch only keeps more.
+    /// is removed. Without a record the next launch keeps more copies, and
+    /// takes the home's value of every setting that both have.
     fn record(&self, record: &Record) {
         let path = self.directory.join(RECORD_FILE);
         if *record == read_record(&path) {

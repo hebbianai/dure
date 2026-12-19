@@ -221,23 +221,51 @@ fn a_looser_limit_of_the_account_goes_and_is_kept() {
     }
 }
 
-/// A slip in the home's file must not cost an account what it has.
+/// With a mistake in the home's file nobody knows its limits, and Codex starts
+/// with none of them either. The account loses nothing by it.
 #[test]
-fn an_account_keeps_its_file_while_the_homes_cannot_be_read() {
+fn an_account_waits_for_a_mistake_in_the_homes_file() {
     let account = Account::new("codex");
     let (shared, own) = (account.shared("config.toml"), account.own("config.toml"));
     std::fs::write(&shared, "model = 'fixture'\n").unwrap();
     account.launch();
     save(&own, &server());
-    std::fs::write(&shared, "model = [broken").unwrap();
-    for _ in 0..2 {
-        account.launch();
-        assert!(has(&own, "model = 'fixture'\n") && has(&own, &server()));
-    }
+    let before = account.files();
+    std::fs::write(&shared, format!("{}\nmodel = [broken", server())).unwrap();
+    let refusal = account
+        .launch_with(FaultInjection::default(), None)
+        .unwrap_err();
+    assert!(
+        refusal.starts_with("credential_overlay_home_unreadable: config.toml "),
+        "{refusal}"
+    );
+    assert!(!refusal.contains(TOKEN) && !refusal.contains("demo"));
+    assert_eq!(account.files(), before);
+
     std::fs::write(&shared, "model = 'next'\n").unwrap();
     account.launch();
     assert!(has(&own, "model = 'next'\n") && has(&own, &server()));
     assert!(account.kept("config.toml").is_empty());
+}
+
+/// Codex starts without hooks it can't read, so the account gets that file as
+/// it did before, and its own is kept.
+#[test]
+fn a_mistake_in_the_homes_hooks_stops_no_launch() {
+    let account = Account::new("codex");
+    std::fs::write(account.shared("hooks.json"), r#"{"hooks":{}}"#).unwrap();
+    account.launch();
+    let own = r#"{"hooks":{"Stop":[1]}}"#;
+    std::fs::write(account.own("hooks.json"), own).unwrap();
+    std::fs::write(account.shared("hooks.json"), "{broken").unwrap();
+    account.launch();
+    let kept = account.kept("hooks.json");
+    assert_eq!(std::fs::read_to_string(&kept[0]).unwrap(), own);
+    let fixed = r#"{"hooks":{"Stop":[2]}}"#;
+    std::fs::write(account.shared("hooks.json"), fixed).unwrap();
+    account.launch();
+    let launched = std::fs::read_to_string(account.own("hooks.json")).unwrap();
+    assert_eq!(launched, fixed);
 }
 
 /// Nobody removed anything in an account whose file is gone.
@@ -280,17 +308,22 @@ fn a_change_in_the_home_during_a_launch_is_followed_by_the_next_one() {
 /// the home's new value is not taken for a person's change in the account.
 #[test]
 fn an_account_follows_the_home_after_a_launch_that_was_cut_off() {
-    let account = Account::new("codex");
-    let folders = [account.shared(""), account.own("")];
-    let shared = account.shared("config.toml");
-    std::fs::write(&shared, "model = 'first'\n").unwrap();
-    account.launch_without_notify();
-    std::fs::write(&shared, "model = 'second'\n").unwrap();
-    let (transaction, _) = write_config(&account, folders.each_ref().map(|it| &**it));
-    std::mem::forget(transaction);
-    std::fs::write(&shared, "model = 'third'\n").unwrap();
-    account.launch();
-    assert!(has(&account.own("config.toml"), "model = 'third'\n"));
+    for has_no_file in [false, true] {
+        let account = Account::new("codex");
+        let folders = [account.shared(""), account.own("")];
+        let (shared, own) = (account.shared("config.toml"), account.own("config.toml"));
+        std::fs::write(&shared, "model = 'first'\n").unwrap();
+        account.launch_without_notify();
+        std::fs::write(&shared, "model = 'second'\n").unwrap();
+        if has_no_file {
+            std::fs::remove_file(&own).unwrap();
+        }
+        let (transaction, _) = write_config(&account, folders.each_ref().map(|it| &**it));
+        std::mem::forget(transaction);
+        std::fs::write(&shared, "model = 'third'\n").unwrap();
+        account.launch();
+        assert!(has(&own, "model = 'third'\n"), "{has_no_file}");
+    }
 }
 
 #[test]
@@ -601,15 +634,20 @@ fn a_file_that_does_not_parse_is_kept_whole() {
 
 #[test]
 fn a_file_dure_cannot_read_is_kept_and_does_not_stop_the_launch() {
-    let account = Account::new("claude");
-    let own = account.own("settings.json");
-    std::fs::write(account.shared("settings.json"), r#"{"a":1}"#).unwrap();
-    account.launch();
-    std::fs::write(&own, r#"{"a":2}"#).unwrap();
-    std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o000)).unwrap();
-    account.launch();
-    assert_eq!(account.kept("settings.json").len(), 1);
-    assert_eq!(std::fs::read_to_string(&own).unwrap(), r#"{"a":1}"#);
+    for (provider, name) in [("claude", "settings.json"), ("codex", "hooks.json")] {
+        let account = Account::new(provider);
+        let own = account.own(name);
+        std::fs::write(account.shared(name), r#"{"a":1}"#).unwrap();
+        account.launch();
+        std::fs::write(&own, r#"{"a":2}"#).unwrap();
+        std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o000)).unwrap();
+        for home in [r#"{"a":1}"#, r#"{"a":3}"#] {
+            std::fs::write(account.shared(name), home).unwrap();
+            account.launch();
+            assert_eq!(account.kept(name).len(), 1, "{name}");
+            assert_eq!(std::fs::read_to_string(&own).unwrap(), home, "{name}");
+        }
+    }
 }
 
 /// Writes the account's `config.toml` as a launch does, up to the point where
@@ -726,16 +764,17 @@ fn a_damaged_record_keeps_more_and_never_stops_a_launch() {
     assert_eq!(account.kept("config.toml").len(), 1);
 }
 
-/// With an unchanged home an account misses nothing. The person's files stay as
-/// they were, byte for byte, and the launch goes on.
+/// The person's files stay as they were, byte for byte, and the launch goes on
+/// where the account allows nothing it shouldn't.
 #[test]
 fn a_launch_starts_with_the_accounts_files_when_they_cannot_be_written_or_kept() {
     for (provider, name, shared, own) in [
         (
             "codex",
             "config.toml",
-            "sandbox_mode = 'read-only'\n",
-            LOOSE,
+            "model = 'home'\n",
+            // It can't stay, and it is no limit.
+            "model = 'home'\nnotify = ['/mine']\n",
         ),
         ("claude", "settings.json", r#"{"a":1}"#, r#"{"a":2}"#),
     ] {
@@ -774,69 +813,78 @@ fn a_launch_starts_with_the_accounts_files_when_they_cannot_be_written_or_kept()
     }
 }
 
-/// An account that can't be given a limit of the home doesn't start. Where Dure
-/// can't tell a limit, any change counts as one, and so does not knowing.
+/// An account that allows something the home doesn't, and can't be given the
+/// home's limit, doesn't start. Where Dure can't tell a limit, any change counts
+/// as one, and so does not knowing.
 #[test]
 fn an_account_that_cannot_get_a_limit_of_the_home_does_not_start() {
     const TRUSTED: &str = "[projects.'/fixture']\ntrust_level = 'trusted'\n";
-    let codex = |settings: &str| format!("{settings}{TRUSTED}");
-    // What the home has then, what happened to the record, and whether the
-    // account starts.
-    let keep: fn(&Path) = |_| {};
-    let remove: fn(&Path) = |record| std::fs::remove_file(record).unwrap();
-    let damage: fn(&Path) = |record| std::fs::write(record, "{}").unwrap();
+    let codex =
+        |model: &str, mode: &str| format!("model = '{model}'\nsandbox_mode = '{mode}'\n{TRUSTED}");
+    let first = codex("home", "workspace-write");
+    let claude = |permissions: &str| format!(r#"{{"permissions":{permissions}}}"#);
+    let read = claude(r#"{"allow":["Read"]}"#);
+    type Change = fn(&Path);
+    let nothing: Change = |_| {};
+    let remove: Change = |record| std::fs::remove_file(record).unwrap();
+    let damage: Change = |record| std::fs::write(record, "{}").unwrap();
+    // What the home has then, what somebody changed in the account, what
+    // happened to the record, and whether the account starts.
     for (provider, name, shared, cases) in [
         (
             "codex",
             "config.toml",
-            codex("model = 'home'\n"),
+            first.clone(),
             vec![
+                (codex("home", "read-only"), None, nothing, false),
+                (codex("home", "danger-full-access"), None, nothing, true),
+                // It takes a folder's trust back.
+                (first.replace(TRUSTED, ""), None, nothing, false),
+                (codex("next", "workspace-write"), None, nothing, true),
+                (first.clone(), None, remove, true),
+                (first.clone(), None, damage, true),
+                (codex("home", "read-only"), None, damage, false),
+                // With an unchanged home, a limit loosened in the account.
+                (first.clone(), Some(LOOSE), nothing, false),
                 (
-                    codex("model = 'home'\nsandbox_mode = 'read-only'\n"),
-                    keep,
+                    first.clone(),
+                    Some("sandbox_mode = 'read-only'\n"),
+                    nothing,
+                    true,
+                ),
+                (
+                    first.clone(),
+                    Some("approval_policy = 'never'\n"),
+                    nothing,
                     false,
                 ),
-                // It takes a folder's trust back.
-                ("model = 'home'\n".into(), keep, false),
-                (codex("model = 'next'\n"), keep, true),
-                (codex(""), keep, true),
-                (codex("model = 'home'\n"), remove, true),
-                (codex("model = 'home'\n"), damage, true),
-                (codex("sandbox_mode = 'read-only'\n"), damage, false),
-                ("model = [broken".into(), keep, false),
             ],
         ),
         (
             "claude",
             "settings.json",
-            r#"{"permissions":{"allow":["Read"]}}"#.into(),
+            read.clone(),
             vec![
-                (r#"{"permissions":{"deny":["Bash"]}}"#.into(), keep, false),
-                (r#"{"permissions":{}}"#.into(), keep, false),
-                (
-                    r#"{"permissions":{"allow":["Read"]}}"#.into(),
-                    remove,
-                    false,
-                ),
-                (
-                    r#"{"permissions":{"allow":["Read"]}}"#.into(),
-                    damage,
-                    false,
-                ),
-                (r#"{"permissions":{"allow":["Read"]}}"#.into(), keep, true),
+                (claude(r#"{"deny":["Bash"]}"#), None, nothing, false),
+                (claude("{}"), None, nothing, false),
+                (read.clone(), None, remove, false),
+                (read.clone(), None, damage, false),
+                (read, None, nothing, true),
             ],
         ),
     ] {
-        for (home, change_record, starts) in cases {
+        for (home, own, change_record, starts) in cases {
             let account = Account::new(provider);
-            let record = account.own(kept_settings::RECORD_FILE);
+            let (record, path) = (account.own(kept_settings::RECORD_FILE), account.own(name));
             std::fs::write(account.shared(name), &shared).unwrap();
             account.launch();
             change_record(&record);
             std::fs::write(account.shared(name), &home).unwrap();
+            if let Some(own) = own {
+                save(&path, own);
+            }
             // Something to write, whatever the home has.
-            std::fs::set_permissions(account.own(name), std::fs::Permissions::from_mode(0o640))
-                .unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
             let files = || {
                 let mut files = account.files();
                 files.remove(&record);
@@ -848,16 +896,26 @@ fn an_account_that_cannot_get_a_limit_of_the_home_does_not_start() {
                 ..FaultInjection::default()
             };
             match account.launch_with(fault, None) {
-                Ok(unrefreshed) => assert!(starts && unrefreshed.is_some(), "{home}"),
+                Ok(unrefreshed) => {
+                    assert!(starts && unrefreshed.is_some(), "{home} {own:?}");
+                }
                 Err(refusal) => assert!(
                     !starts
                         && refusal
                             .starts_with("credential_overlay_unwritable: write the new file: ")
                         && refusal.contains("may have changed"),
-                    "{home}: {refusal}"
+                    "{home} {own:?}: {refusal}"
                 ),
             }
-            assert_eq!(files(), before, "{home}");
+            assert_eq!(files(), before, "{home} {own:?}");
+
+            // Once there is room it starts, with the home's limits.
+            account.launch_without_notify();
+            if own.is_none() {
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), home);
+            } else {
+                assert_eq!(has(&path, &home), !starts, "{own:?}");
+            }
         }
     }
 }
@@ -912,7 +970,7 @@ fn a_folder_that_cannot_be_written_refuses_the_refresh_and_changes_nothing() {
     let account = Account::new("codex");
     std::fs::write(account.shared("config.toml"), "model = 'home'\n").unwrap();
     account.launch();
-    std::fs::write(account.own("config.toml"), LOOSE).unwrap();
+    save(&account.own("config.toml"), "notify = ['/mine']\n");
     let before = account.files();
     let folder = account.own("");
     // A launch opens the folder's own mode again, so only its refresh runs here.
@@ -985,7 +1043,7 @@ fn dure_says_once_that_an_account_started_with_its_old_files() {
     std::fs::write(account.shared("config.toml"), "model = 'home'\n").unwrap();
     let own = account.own("config.toml");
     // Something that can't stay, so there is something to write.
-    let change = |name: &str| save(&own, &format!("default_permissions = '{name}'\n"));
+    let change = |name: &str| save(&own, &format!("notify = ['/{name}']\n"));
     let refused = || {
         let fault = FaultInjection {
             disk: DiskFault(Some(WriteStep::Publish)),
@@ -1005,8 +1063,8 @@ fn dure_says_once_that_an_account_started_with_its_old_files() {
 /// The next launch then keeps more, instead of trusting an old record.
 #[test]
 fn a_record_that_cannot_be_saved_is_removed_and_stops_nothing() {
-    let account = Account::new("codex");
-    std::fs::write(account.shared("config.toml"), "model = 'home'\n").unwrap();
+    let account = Account::new("claude");
+    std::fs::write(account.shared("settings.json"), r#"{"a":1}"#).unwrap();
     account.launch();
     let record = account.own(kept_settings::RECORD_FILE);
     let elsewhere = account.own("elsewhere");

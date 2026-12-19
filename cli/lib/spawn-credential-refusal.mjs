@@ -1,8 +1,11 @@
 // What `dure run` says when the backend refused to start an agent because of
 // its account, and what to do: the login of a provider that keeps it in the
-// account's folder, or settings files that can't be written. The backend names
-// no file.
+// account's folder, settings files that can't be written, or a mistake in the
+// provider's own. The backend names no folder.
 const ACCOUNT_REFUSALS = {
+  credential_overlay_home_unreadable: "The provider's own settings file has a mistake in it, for example " +
+    "~/.codex/config.toml, and the account's limits come from there. The provider names the line when you run it " +
+    "in your regular terminal. Correct it and run the command again.",
   credential_overlay_unwritable: "Dure couldn't write the account's settings files. The disk may be full, or Dure " +
     "may not write in the account's folder. The settings in the provider's own folder may have changed since the " +
     "account last started, so it doesn't start without them. Run the command again once Dure can write the files.",

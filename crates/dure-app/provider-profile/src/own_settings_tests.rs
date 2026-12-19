@@ -103,11 +103,26 @@ fn one_change_in_the_account_holds_nothing_else_back() {
     );
 }
 
+/// An empty table is there because somebody wrote it.
+#[test]
+fn an_empty_table_stays_where_one_was_written() {
+    for table in [
+        "[features]",
+        "[mcp_servers.demo]\ncommand = \"a\"\n\n[mcp_servers.demo.env]",
+    ] {
+        assert_eq!(one(None, table, ""), table);
+        assert_eq!(one(Some(""), table, table), table);
+    }
+}
+
 /// Every limit: (its place, strictest to loosest).
 const LIMITS: &[(&str, &[&str])] = &[
+    ("approval_policy", &["\"untrusted\"", "\"on-request\""]),
+    ("allow_symlinked_codex_home", &["false", "true"]),
+    ("apps.mail.tools.send.enabled", &["false", "true"]),
     (
-        "approval_policy",
-        &["\"untrusted\"", "\"on-request\"", "\"never\""],
+        "apps.mail.links.one.approvals_reviewer",
+        &["\"user\"", "\"auto_review\""],
     ),
     ("approvals_reviewer", &["\"user\"", "\"auto_review\""]),
     (
@@ -229,7 +244,31 @@ fn a_limit_without_an_order_is_always_the_homes() {
         ("sandbox_workspace_write.unknown", "1", "2"),
         ("features.guardian_approval", "true", "false"),
         ("features.network_proxy.enabled", "true", "false"),
+        (
+            "mcp_servers.demo.default_tools_approval_mode",
+            "\"auto\"",
+            "\"writes\"",
+        ),
+        ("approval_policy", "\"on-request\"", "\"never\""),
+        ("hooks.PermissionRequest", "[1]", "[2]"),
+        ("features.browser_use_full_cdp_access", "true", "false"),
+        ("features.use_legacy_landlock", "true", "false"),
+        ("features.prefer_mxc", "true", "false"),
+        ("features.tool_call_mcp_elicitation", "true", "false"),
+        ("profiles.work.features.guardian_approval", "true", "false"),
+        (
+            "profiles.work.windows.sandbox",
+            "\"elevated\"",
+            "\"unelevated\"",
+        ),
         ("windows.sandbox", "\"elevated\"", "\"unelevated\""),
+        ("profile", "\"work\"", "\"loose\""),
+        ("computer_use.default_app_access", "\"allow\"", "\"deny\""),
+        (
+            "browser_use.default_origin_policy.uploads",
+            "\"allow\"",
+            "\"deny\"",
+        ),
     ] {
         for (home, account) in [(one_value, another), (another, one_value)] {
             let home = limited(limit, Some(home));
@@ -244,10 +283,7 @@ fn a_limit_without_an_order_is_always_the_homes() {
                 );
                 assert_eq!(
                     merged(last, &none, &account),
-                    {
-                        let follows = merged(None, &none, &none);
-                        follows
-                    },
+                    merged(None, &none, &none),
                     "{limit}"
                 );
             }
@@ -336,15 +372,30 @@ fn dures_own_server_follows_every_update() {
     }
 }
 
-/// A name a person chose can be that of a limit and still is none.
+/// What the home allows its own server says nothing of another one that the
+/// account has under that name. What it forbids does.
 #[test]
-fn a_chosen_name_is_no_limit() {
+fn an_approval_in_the_home_is_not_for_another_server_of_the_account() {
+    let mode = |mode: &str| format!("default_tools_approval_mode = \"{mode}\"\n");
+    for (home_mode, wanted) in [("approve", String::new()), ("prompt", mode("prompt"))] {
+        let home = format!("{OLD}{}", mode(home_mode));
+        assert_eq!(
+            one(Some(&home), &home, OTHER),
+            format!("{OTHER}{wanted}").trim()
+        );
+    }
+}
+
+/// A name somebody chose can be that of a limit, or of a table of such names,
+/// and changes nothing.
+#[test]
+fn a_chosen_name_says_nothing() {
     let server = |name: &str| {
         format!(
             "[mcp_servers.{name}]\ncommand = \"a\"\n\n[mcp_servers.{name}.env]\npermissions = \"mine\"\n"
         )
     };
-    for name in ["demo", "permissions", "sandbox_mode"] {
+    for name in ["demo", "permissions", "sandbox_mode", "tools", "env"] {
         assert_eq!(one(Some(""), "", &server(name)), server(name).trim());
         let changed = server(name).replace("mine", "theirs");
         assert_eq!(
@@ -352,8 +403,64 @@ fn a_chosen_name_is_no_limit() {
             changed.trim()
         );
     }
-    let project = "[projects.approval_policy]\ntrust_level = \"trusted\"\n";
-    assert_eq!(one(Some(""), "", project), project.trim());
+    for kept in [
+        "[projects.approval_policy]\ntrust_level = \"trusted\"\n",
+        "[agents.auto_review]\ndescription = \"mine\"\n",
+        "[shell_environment_policy.set]\npermissions = \"mine\"\n",
+    ] {
+        assert_eq!(one(Some(""), "", kept), kept.trim());
+    }
+    for (loosened, left) in [
+        (
+            "[mcp_servers.demo]\ncommand = \"a\"\n[mcp_servers.demo.tools.projects]\napproval_mode = \"approve\"\n",
+            "[mcp_servers.demo]\ncommand = \"a\"",
+        ),
+        (
+            "[mcp_servers.tools]\ncommand = \"a\"\ndefault_tools_approval_mode = \"approve\"\n",
+            "[mcp_servers.tools]\ncommand = \"a\"",
+        ),
+        (
+            "[profiles.apps]\nmodel = \"a\"\napproval_policy = \"never\"\n",
+            "[profiles.apps]\nmodel = \"a\"",
+        ),
+    ] {
+        assert_eq!(one(Some(""), "", loosened), left);
+    }
+}
+
+/// Codex refuses a file with both of these, or with half of one.
+#[test]
+fn a_mix_codex_refuses_is_never_written() {
+    let account = "[shell_environment_policy]\nexclude = [\"A\"]\n";
+    let home = "[shell_environment_policy.filters]\nA = \"exclude\"\n";
+    assert_eq!(one(Some(""), home, account), account.trim());
+
+    let exporter = |token: &str| {
+        format!(
+            "[otel.exporter.otlp-http]\nendpoint = \"a\"\n\n[otel.exporter.otlp-http.headers]\ntoken = \"{token}\"\n"
+        )
+    };
+    let (last, account) = (exporter("1"), exporter("2"));
+    assert_eq!(one(Some(&last), "", &account), account.trim());
+}
+
+/// Codex refuses a file that names a provider or a profile it doesn't have.
+#[test]
+fn what_a_setting_names_comes_along() {
+    let provider = "[model_providers.mine]\nname = \"a\"\n";
+    let chosen = format!("model_provider = \"mine\"\n\n{provider}");
+    // Chosen in the account, then gone from the home.
+    assert_eq!(one(Some(provider), "", &chosen), chosen.trim());
+    // Chosen in the home, gone from the account.
+    assert_eq!(one(Some(&chosen), &chosen, ""), "");
+    let only_chosen = "model_provider = \"mine\"\n";
+    assert_eq!(one(Some(&chosen), &chosen, only_chosen), chosen.trim());
+
+    let profile = "profile = \"work\"\n\n[profiles.work]\nmodel = \"a\"\n";
+    assert_eq!(
+        one(Some(profile), profile, "profile = \"work\"\n"),
+        profile.trim()
+    );
 }
 
 #[test]

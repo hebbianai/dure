@@ -1699,8 +1699,8 @@ fn starts_as_it_is(canonical: &Path, account_directory: &Path, policy: &OverlayP
 /// Writes the account's spawn-synced files again from the provider's home and
 /// keeps each one a person would lose a setting with. All of it or nothing: a
 /// failure puts back every file as it was. [`WriteFailure::Disk`] means that
-/// the account can start with them all the same: it has every limit this would
-/// have given it.
+/// the account can start with them all the same: it allows nothing beyond what
+/// this would have given it.
 fn refresh_spawn_files(
     home: &Path,
     canonical: &Path,
@@ -1728,8 +1728,14 @@ fn refresh_spawn_files(
             if !canonical_entry_exists(&source)? {
                 continue;
             }
-            if policy.canonical_directory_name == ".codex" && *name == "hooks.json" {
-                let paths = [source, account_directory.join(name)];
+            let own = account_directory.join(name);
+            let is_merged = policy.canonical_directory_name == ".codex" && *name == "hooks.json";
+            if is_merged && read_settings_file(&own).is_err() {
+                // It is replaced below, as if the account had none.
+                let home = read_settings_file(&source)?;
+                keeper.merge(name, home.as_ref().map_or(&[], |(content, _)| content), &[])?;
+            } else if is_merged {
+                let paths = [source, own];
                 sync_merged_settings(name, paths, &mut transaction, &mut keeper, fault, |_, _| {
                     None
                 })?;
@@ -1846,30 +1852,56 @@ fn sync_codex_overlay_config(
     )
 }
 
+/// How often a file is merged again that changed meanwhile.
+const MERGES: usize = 3;
+
 /// Writes a settings file of the account from the provider's home, the first of
 /// the two paths, and from what was changed in the account, the second. `compose`
 /// is shown that and the account's present file, and returns what Dure adds.
 fn sync_merged_settings(
     name: &str,
-    [canonical_path, path]: [PathBuf; 2],
+    paths: [PathBuf; 2],
     transaction: &mut OverlayTransaction,
     keeper: &mut SettingsKeeper,
     fault: &mut FaultInjection,
-    compose: impl FnOnce(&[u8], &[u8]) -> Option<Vec<u8>>,
+    compose: impl Fn(&[u8], &[u8]) -> Option<Vec<u8>>,
 ) -> Result<bool, WriteFailure> {
-    let canonical = read_settings_file(&canonical_path)?;
-    let previous = read_settings_file(&path)?;
+    let mut merge = || merge_settings(name, &paths, transaction, keeper, fault, &compose);
+    let mut merged = merge();
+    for _ in 1..MERGES {
+        match &merged {
+            Err(WriteFailure::Refused(error)) if error.starts_with(CHANGED_MEANWHILE) => {
+                merged = merge();
+            }
+            _ => break,
+        }
+    }
+    merged
+}
+
+const CHANGED_MEANWHILE: &str = "credential_overlay_source_changed";
+
+fn merge_settings(
+    name: &str,
+    [canonical_path, path]: &[PathBuf; 2],
+    transaction: &mut OverlayTransaction,
+    keeper: &mut SettingsKeeper,
+    fault: &mut FaultInjection,
+    compose: &impl Fn(&[u8], &[u8]) -> Option<Vec<u8>>,
+) -> Result<bool, WriteFailure> {
+    let canonical = read_settings_file(canonical_path)?;
+    let previous = read_settings_file(path)?;
     let current = previous
         .as_ref()
         .map_or(&[][..], |(content, _)| content.as_slice());
-    let source = canonical.as_ref().map_or_else(
-        || current.to_vec(),
-        |(content, _)| keeper.merge(name, content, current),
-    );
+    let source = match &canonical {
+        Some((content, _)) => keeper.merge(name, content, current)?,
+        None => current.to_vec(),
+    };
     let next = compose(&source, current).unwrap_or(source);
     let unchanged = keeper.is_same(name, &next, current);
     let validate_sources = || {
-        for (path, snapshot) in [(&canonical_path, &canonical), (&path, &previous)] {
+        for (path, snapshot) in [(canonical_path, &canonical), (path, &previous)] {
             let observed = match std::fs::symlink_metadata(path) {
                 Ok(metadata) => Some(FileGeneration::from(&metadata)),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -1877,7 +1909,7 @@ fn sync_merged_settings(
             };
             if observed != snapshot.as_ref().map(|(_, generation)| *generation) {
                 return Err(typed_error(
-                    "credential_overlay_source_changed",
+                    CHANGED_MEANWHILE,
                     format!("{name} changed during preparation"),
                 ));
             }
@@ -1894,7 +1926,7 @@ fn sync_merged_settings(
         return Ok(false);
     }
     atomic_replace_keeping(
-        &path,
+        path,
         transaction,
         fault,
         |file| {

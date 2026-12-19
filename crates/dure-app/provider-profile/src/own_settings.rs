@@ -16,6 +16,7 @@
 
 use serde::Serialize;
 use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::kept_settings::digest;
 
@@ -26,6 +27,7 @@ pub(super) trait Document: Clone + PartialEq + Serialize {
     /// The entries of a table, none for any other value.
     fn entries(&self) -> Option<Vec<(&String, &Self)>>;
     fn table(entries: Vec<(String, Self)>) -> Self;
+    fn text(&self) -> Option<String>;
 
     fn entry(&self, name: &str) -> Option<&Self> {
         let entries = self.entries()?;
@@ -51,6 +53,10 @@ impl Document for toml::Value {
     fn table(entries: Vec<(String, Self)>) -> Self {
         Self::Table(entries.into_iter().collect())
     }
+
+    fn text(&self) -> Option<String> {
+        self.as_str().map(String::from)
+    }
 }
 
 impl Document for Value {
@@ -68,6 +74,10 @@ impl Document for Value {
 
     fn table(entries: Vec<(String, Self)>) -> Self {
         Self::Object(entries.into_iter().collect())
+    }
+
+    fn text(&self) -> Option<String> {
+        self.as_str().map(String::from)
     }
 }
 
@@ -90,25 +100,39 @@ fn digests_at(place: &mut Vec<String>, value: &impl Document) -> Value {
     Value::Object(entries.collect())
 }
 
+/// A place in a file, as the names down to a setting. `*` stands for any one.
+type Pattern = &'static [&'static str];
+
 /// What one file's settings are.
 pub(super) struct Rules {
-    /// Settings that are one value as a whole. `*` stands for a name a person
-    /// chose.
-    pub(super) whole: &'static [&'static [&'static str]],
-    /// The one of them that Dure writes and that names a program of its
-    /// release. Each of its settings is decided alone, so it follows every
-    /// update, and it goes when the home's goes.
-    pub(super) dures: &'static [&'static str],
-    /// The tables whose entries' names a person chose.
-    pub(super) named: &'static [&'static str],
-    pub(super) limits: &'static [(&'static str, Limit)],
-    /// More limits, by their place.
-    pub(super) limit_at: fn(&[String]) -> Option<Limit>,
+    /// Settings that are one value as a whole.
+    whole: &'static [Pattern],
+    /// Tables whose names somebody chose, so a name there says nothing.
+    chosen: &'static [Pattern],
+    /// Limits by their name, at every level that has them.
+    limits: &'static [(&'static str, Limit)],
+    /// Limits by their place.
+    limits_at: &'static [(Pattern, Limit)],
+    /// Words in the name of a feature that is a limit.
+    limiting_features: &'static [&'static str],
+    /// A server Dure writes itself, which names a program of its release. Each
+    /// of its settings is decided alone, so it follows every update, and it
+    /// goes when the home's goes.
+    dures: Pattern,
+    /// Settings that name an entry of a table. A file without it is refused.
+    references: &'static [Reference],
+}
+
+struct Reference {
+    setting: &'static str,
+    table: &'static str,
+    /// Whether the account's entry serves where the home has none.
+    accounts: bool,
 }
 
 /// How to tell the stricter one of two values of a limit.
 #[derive(Clone, Copy)]
-pub(super) enum Limit {
+enum Limit {
     /// Not known. The home's value counts.
     Unordered,
     /// The strictest first; those in one group are alike. Unset is none of
@@ -116,7 +140,7 @@ pub(super) enum Limit {
     Ordered(&'static [&'static [&'static str]]),
     /// The switch is strict in this position.
     Switch(bool),
-    /// A list of what is allowed: one that holds only some of the other's.
+    /// A list of what is allowed: one that holds nothing beyond the other's.
     Allowed,
     /// A folder's trust: a home's `untrusted` counts, any other answer is the
     /// account's own.
@@ -126,7 +150,9 @@ pub(super) enum Limit {
 }
 
 impl Limit {
-    fn is_stricter(self, account: &Value, home: Option<&Value>) -> bool {
+    /// Whether `value` is stricter than `other`, where none is a setting that
+    /// isn't there.
+    fn is_stricter(self, value: &Value, other: Option<&Value>) -> bool {
         match self {
             Self::Unordered | Self::Trust | Self::Dures => false,
             Self::Ordered(groups) => {
@@ -134,28 +160,100 @@ impl Limit {
                     let value = value.as_str()?;
                     groups.iter().position(|group| group.contains(&value))
                 };
-                match (rank(account), home) {
-                    (Some(account), Some(home)) => rank(home).is_some_and(|home| account < home),
-                    (account, None) => account == Some(0),
+                match (rank(value), other) {
+                    (Some(value), Some(other)) => rank(other).is_some_and(|other| value < other),
+                    (value, None) => value == Some(0),
                     (None, _) => false,
                 }
             }
             Self::Switch(strict) => {
-                account.as_bool() == Some(strict)
-                    && home.is_none_or(|home| home.as_bool() == Some(!strict))
+                value.as_bool() == Some(strict)
+                    && other.is_none_or(|other| other.as_bool() == Some(!strict))
             }
             Self::Allowed => {
-                let Some((account, home)) = account.as_array().zip(home.and_then(Value::as_array))
-                else {
-                    return false;
-                };
-                account.len() < home.len() && account.iter().all(|entry| home.contains(entry))
+                let lists = value.as_array().zip(other.and_then(Value::as_array));
+                lists.is_some_and(|(value, other)| value.iter().all(|it| other.contains(it)))
             }
         }
     }
+
+    /// Whether `value` allows more than a setting that isn't there.
+    fn is_loose(self, value: &Value) -> bool {
+        match self {
+            Self::Unordered | Self::Trust | Self::Dures => false,
+            Self::Ordered(groups) => value
+                .as_str()
+                .is_some_and(|value| groups[1..].iter().any(|group| group.contains(&value))),
+            Self::Switch(strict) => value.as_bool() == Some(!strict),
+            Self::Allowed => value.as_array().is_some_and(|list| !list.is_empty()),
+        }
+    }
+
+    /// Whether an account with `has` allows nothing beyond `due`.
+    fn is_met(self, has: Option<&Value>, due: Option<&Value>) -> bool {
+        has == due
+            || match (self, has) {
+                (Self::Dures, _) => true,
+                (Self::Trust, Some(has)) => has == "untrusted",
+                (Self::Trust, None) => due.is_some_and(|due| due != "untrusted"),
+                (_, Some(has)) => self.is_stricter(has, due),
+                (_, None) => due.is_some_and(|due| self.is_loose(due)),
+            }
+    }
 }
 
+/// Where a setting is: its names, and below them the digests of names.
 #[derive(Clone, Copy)]
+struct Place<'a> {
+    names: &'a [String],
+    digests: &'a [String],
+}
+
+impl<'a> Place<'a> {
+    fn of(names: &'a [String]) -> Self {
+        let digests = &[];
+        Self { names, digests }
+    }
+
+    fn len(&self) -> usize {
+        self.names.len() + self.digests.len()
+    }
+
+    fn has(&self, at: usize, known: &str) -> bool {
+        known == "*"
+            || match at.checked_sub(self.names.len()) {
+                None => self.names[at] == known,
+                Some(at) => self.digests[at] == digest(known.as_bytes()),
+            }
+    }
+
+    /// A profile holds the same settings as the file.
+    fn start(&self) -> usize {
+        if self.len() > 2 && self.has(0, "profiles") {
+            2
+        } else {
+            0
+        }
+    }
+
+    fn is(&self, pattern: Pattern) -> bool {
+        let start = self.start();
+        self.len() == start + pattern.len()
+            && (0..pattern.len()).all(|at| self.has(start + at, pattern[at]))
+    }
+
+    fn table(&self) -> Option<Self> {
+        let (mut names, mut digests) = (self.names, self.digests);
+        if let Some((_, above)) = digests.split_last() {
+            digests = above;
+        } else {
+            names = names.split_last()?.1;
+        }
+        Some(Self { names, digests })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
 enum Side {
     Home,
     Account,
@@ -165,42 +263,48 @@ enum Side {
 /// knows. Inner none: it had no such setting.
 type Last<'a> = Option<Option<&'a Value>>;
 
+/// The content the account's file gets.
+pub(super) enum Merged {
+    /// With what the home's file has, as [`digests`].
+    From(Vec<u8>, Value),
+    /// The account has no file that can be read, so it gets the home's.
+    Homes,
+    /// The home's file can't be read.
+    Unreadable,
+}
+
 impl Rules {
-    /// The content the account's file gets, and what the home's file has as
-    /// [`digests`]; none when that can't be read.
     pub(super) fn merge_content<D: Document>(
         &self,
         home: &[u8],
         account: &[u8],
         last: Option<&Value>,
-    ) -> (Vec<u8>, Option<Value>) {
+    ) -> Merged {
         let read = |content| D::read(std::str::from_utf8(content).ok()?);
         // An account without a file has removed nothing.
-        let account_document = read(account).filter(|_| !account.is_empty());
-        let Some(home_document) = read(home) else {
-            // A slip in the home's file must not cost the account its own.
-            let content = account_document.map_or(home, |_| account);
-            return (content.to_vec(), None);
+        let Some(account_document) = read(account).filter(|_| !account.is_empty()) else {
+            return Merged::Homes;
         };
-        let content = account_document.and_then(|account_document| {
-            let merged = self.merge(&home_document, &account_document, last);
-            // As a person or the provider wrote it, wherever that is possible.
-            if merged == home_document {
-                None
-            } else if merged == account_document {
-                Some(account.to_vec())
-            } else {
-                merged.write().map(String::into_bytes)
-            }
-        });
-        (
+        let Some(home_document) = read(home) else {
+            return Merged::Unreadable;
+        };
+        let merged = self.merge(&home_document, &account_document, last);
+        // As a person or the provider wrote it, wherever that is possible.
+        let content = if merged == home_document {
+            None
+        } else if merged == account_document {
+            Some(account.to_vec())
+        } else {
+            merged.write().map(String::into_bytes)
+        };
+        Merged::From(
             content.unwrap_or_else(|| home.to_vec()),
-            Some(digests(&home_document)),
+            digests(&home_document),
         )
     }
 
-    /// Whether the account's content has every limit it would get. In doubt it
-    /// has not.
+    /// Whether the account's content allows nothing beyond what it would get.
+    /// In doubt it does.
     pub(super) fn has_every_limit<D: Document>(
         &self,
         home: &[u8],
@@ -208,47 +312,67 @@ impl Rules {
         last: Option<&Value>,
     ) -> bool {
         let read = |content| D::read(std::str::from_utf8(content).ok()?);
-        read(home)
-            .zip(read(account))
-            .is_some_and(|(home, account)| {
-                let merged = self.merge(&home, &account, last);
-                self.limits_in(&mut Vec::new(), &merged)
-                    == self.limits_in(&mut Vec::new(), &account)
-            })
+        let Some((home, account)) = read(home).zip(read(account)) else {
+            return false;
+        };
+        let limits = |document: &D| {
+            let mut limits = BTreeMap::new();
+            self.limits_in(&mut Vec::new(), document, &mut limits);
+            limits
+        };
+        let (due, has) = (limits(&self.merge(&home, &account, last)), limits(&account));
+        let places: BTreeSet<_> = due.keys().chain(has.keys()).collect();
+        places.into_iter().all(|place| {
+            let limit = self.limit(Place::of(place));
+            limit.is_some_and(|limit| limit.is_met(has.get(place), due.get(place)))
+        })
     }
 
-    /// Every limit in `value` with its place.
-    fn limits_in<'a, D: Document>(
+    /// Puts every limit in `value` into `limits`, by its place.
+    fn limits_in<D: Document>(
         &self,
         place: &mut Vec<String>,
-        value: &'a D,
-    ) -> Vec<(Vec<String>, &'a D)> {
-        match self.limit(place) {
-            Some(Limit::Dures) => return Vec::new(),
-            Some(_) => return vec![(place.clone(), value)],
-            None => {}
+        value: &D,
+        limits: &mut BTreeMap<Vec<String>, Value>,
+    ) {
+        if self.limit(Place::of(place)).is_some() {
+            let value = serde_json::to_value(value).unwrap_or_default();
+            limits.insert(place.clone(), value);
+            return;
         }
-        let mut limits = Vec::new();
         for (name, value) in value.entries().unwrap_or_default() {
             place.push(name.clone());
-            limits.extend(self.limits_in(place, value));
+            self.limits_in(place, value, limits);
             place.pop();
         }
-        limits.sort_by(|(one, _), (other, _)| one.cmp(other));
-        limits
     }
 
     /// What the account gets. `last` is the home at the last launch, when that
     /// is known.
     pub(super) fn merge<D: Document>(&self, home: &D, account: &D, last: Option<&Value>) -> D {
-        self.merge_at(
-            &mut Vec::new(),
-            Some(home),
-            Some(account),
-            last.map(Some),
-            None,
-        )
-        .unwrap_or_else(|| D::table(Vec::new()))
+        let place = &mut Vec::new();
+        let merged = self
+            .merge_at(place, Some(home), Some(account), last.map(Some), None)
+            .unwrap_or_else(|| D::table(Vec::new()));
+        self.references.iter().fold(merged, |merged, reference| {
+            let profiles = merged.entry("profiles").and_then(Document::entries);
+            let holders = profiles.unwrap_or_default().into_iter().map(|(_, it)| it);
+            let named: Vec<String> = holders
+                .chain([&merged])
+                .filter_map(|holder| holder.entry(reference.setting)?.text())
+                .collect();
+            named.into_iter().fold(merged, |merged, name| {
+                let entry = |document: &D| document.entry(reference.table)?.entry(&name).cloned();
+                if entry(&merged).is_some() {
+                    return merged;
+                }
+                let accounts = || entry(account).filter(|_| reference.accounts);
+                match entry(home).or_else(accounts) {
+                    Some(value) => with_entry(&merged, reference.table, name, value),
+                    None => merged,
+                }
+            })
+        })
     }
 
     fn merge_at<D: Document>(
@@ -263,12 +387,20 @@ impl Rules {
             Side::Home => home,
             Side::Account => account,
         };
-        if let Some(limit) = self.limit(place) {
+        if let Some(limit) = self.limit(Place::of(place)) {
             let of = |value: Option<&D>| value.and_then(|value| serde_json::to_value(value).ok());
             let (home_value, account_value) = (of(home), of(account));
             if matches!(limit, Limit::Trust) {
                 let untrusted = home_value.is_some_and(|value| value == "untrusted");
                 return if untrusted { home } else { own(place) }.cloned();
+            }
+            // What the home allows its own server is no answer for another one
+            // the account has under that name.
+            let is_for_another = side == Some(Side::Account)
+                && account.is_none()
+                && home_value.as_ref().is_some_and(|home| limit.is_loose(home));
+            if is_for_another {
+                return None;
             }
             let changed = last
                 .is_some_and(|last| account.map(|value| digests_at(place, value)).as_ref() != last);
@@ -277,7 +409,7 @@ impl Rules {
             return if changed && stricter { account } else { home }.cloned();
         }
 
-        let is_dures = !place.is_empty() && place.iter().eq(self.dures);
+        let is_dures = !self.dures.is_empty() && Place::of(place).is(self.dures);
         if is_dures && home.is_none() && last.flatten().is_some() {
             return None;
         }
@@ -324,15 +456,15 @@ impl Rules {
             merged.extend(value.map(|value| (name.clone(), value)));
         }
         // An empty table stands only where somebody wrote one.
-        let stands = match side {
-            Some(Side::Home) => home.is_some(),
-            Some(Side::Account) => account.is_some(),
-            None => {
-                let entries = home.and_then(Document::entries);
-                entries.is_some_and(|entries| entries.is_empty())
-            }
+        let written = if side == Some(Side::Account) {
+            account
+        } else {
+            home
         };
-        (stands || !merged.is_empty()).then(|| D::table(merged))
+        let was_empty = written
+            .and_then(Document::entries)
+            .is_some_and(|entries| entries.is_empty());
+        (was_empty || !merged.is_empty()).then(|| D::table(merged))
     }
 
     /// Whose value counts for a setting that is the account's own. While nobody
@@ -353,9 +485,8 @@ impl Rules {
             };
         };
         let account = account.map(|value| digests_at(&mut place.to_vec(), value));
-        let named = place.last().is_some_and(|table| self.is_named(table));
         let without_limits =
-            |value: Option<&Value>| value.and_then(|value| self.without_limits(value, named));
+            |value: Option<&Value>| self.without_limits(place, &mut Vec::new(), value?);
         if without_limits(account.as_ref()) == without_limits(last) {
             Side::Home
         } else {
@@ -363,84 +494,142 @@ impl Rules {
         }
     }
 
-    /// `digests` without the limits in it, none when nothing else is there.
-    /// `named` says that a person chose the names in it.
-    fn without_limits(&self, digests: &Value, named: bool) -> Option<Value> {
+    /// The [`digests`] at `names` and `below` without the limits in them, none
+    /// when nothing else is there.
+    fn without_limits(
+        &self,
+        names: &[String],
+        below: &mut Vec<String>,
+        digests: &Value,
+    ) -> Option<Value> {
         let Value::Object(entries) = digests else {
             return Some(digests.clone());
         };
-        let is = |known: &str, name: &String| digest(known.as_bytes()) == *name;
-        let is_limit =
-            |name: &String| !named && self.limits.iter().any(|(limit, _)| is(limit, name));
-        let entries: serde_json::Map<_, _> = entries
-            .iter()
-            .filter(|(name, _)| !is_limit(name))
-            .filter_map(|(name, value)| {
-                let named = self.named.iter().any(|table| is(table, name));
-                Some((name.clone(), self.without_limits(value, named)?))
-            })
-            .collect();
-        (!entries.is_empty()).then_some(Value::Object(entries))
-    }
-
-    fn is_named(&self, table: &str) -> bool {
-        self.named.contains(&table)
+        let mut others = serde_json::Map::new();
+        for (name, value) in entries {
+            below.push(name.clone());
+            let place = Place {
+                names,
+                digests: below,
+            };
+            let value = match self.limit(place) {
+                Some(_) => None,
+                None => self.without_limits(names, below, value),
+            };
+            below.pop();
+            others.extend(value.map(|value| (name.clone(), value)));
+        }
+        (!others.is_empty()).then_some(Value::Object(others))
     }
 
     fn is_whole(&self, place: &[String]) -> bool {
-        self.whole.iter().any(|whole| {
-            whole.len() == place.len()
-                && whole
-                    .iter()
-                    .zip(place)
-                    .all(|(name, at)| *name == "*" || name == at)
-        })
+        self.whole.iter().any(|whole| Place::of(place).is(whole))
     }
 
-    fn limit(&self, place: &[String]) -> Option<Limit> {
-        if let Some(limit) = (self.limit_at)(place) {
-            return Some(limit);
+    fn limit(&self, place: Place) -> Option<Limit> {
+        let mut at = self.limits_at.iter();
+        if let Some((_, limit)) = at.find(|(pattern, _)| place.is(pattern)) {
+            return Some(*limit);
         }
-        let (name, tables) = place.split_last()?;
-        // A name a person chose says nothing, such as a server's.
-        if tables.last().is_some_and(|table| self.is_named(table)) {
+        let table = place.table()?;
+        if self.chosen.iter().any(|chosen| table.is(chosen)) {
             return None;
         }
-        self.limits
-            .iter()
-            .find_map(|(limit, order)| (limit == name).then_some(*order))
+        if table.is(&["features"])
+            && let Some(name) = place.names.last().filter(|_| place.digests.is_empty())
+            && self.limiting_features.iter().any(|it| name.contains(it))
+        {
+            return Some(Limit::Unordered);
+        }
+        let mut limits = self.limits.iter();
+        limits.find_map(|(name, limit)| place.has(place.len() - 1, name).then_some(*limit))
     }
+}
+
+/// `document` with `value` as the entry `name` of its `table`.
+fn with_entry<D: Document>(document: &D, table: &str, name: String, value: D) -> D {
+    let entries = |document: &D| -> Vec<(String, D)> {
+        let entries = document.entries().unwrap_or_default().into_iter();
+        entries
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect()
+    };
+    let mut tables = entries(document);
+    let mut inside = document.entry(table).map(entries).unwrap_or_default();
+    inside.push((name, value));
+    tables.retain(|(name, _)| name != table);
+    tables.push((table.to_string(), D::table(inside)));
+    D::table(tables)
 }
 
 const APPROVAL_MODES: Limit = Limit::Ordered(&[&["prompt"], &["auto", "writes"], &["approve"]]);
 
-/// Codex's `config.toml`. Codex has the same limits at several levels: for
-/// everything, in a profile, for a server, an app or one of their tools.
+/// Codex's `config.toml`.
 pub(super) const CODEX_CONFIG: Rules = Rules {
     whole: &[
         &["mcp_servers", "*"],
         &["model_providers", "*"],
         &["marketplaces", "*"],
+        // Codex refuses a mix of two kinds of these, or half of one.
+        &["agents", "*"],
+        &["experimental_thread_store"],
+        &["features", "*"],
+        &["mcp_enterprise_managed_auth"],
+        &["otel", "exporter"],
+        &["otel", "metrics_exporter"],
+        &["otel", "trace_exporter"],
+        &["shell_environment_policy"],
+        &["tui", "presets", "*"],
+        &["tui", "status_line_provider"],
     ],
-    dures: &["mcp_servers", "dure-orchestration"],
-    named: &[
-        "mcp_servers",
-        "model_providers",
-        "marketplaces",
-        "projects",
-        "profiles",
-        "plugins",
-        "apps",
-        "tools",
-        "links",
-        "env",
-        "http_headers",
-        "env_http_headers",
+    chosen: &[
+        &["agents"],
+        &["apps"],
+        &["apps", "*", "links"],
+        &["apps", "*", "tools"],
+        &["hooks", "state"],
+        &["marketplaces"],
+        &["mcp_servers"],
+        &["mcp_servers", "*", "env"],
+        &["mcp_servers", "*", "env_http_headers"],
+        &["mcp_servers", "*", "http_headers"],
+        &["mcp_servers", "*", "tools"],
+        &["model_providers"],
+        &["model_providers", "*", "env_http_headers"],
+        &["model_providers", "*", "http_headers"],
+        &["model_providers", "*", "query_params"],
+        &["notice", "external_config_migration_prompts", "projects"],
+        &["notice", "model_migrations"],
+        &["otel", "*", "*", "headers"],
+        &["otel", "span_attributes"],
+        &["otel", "tracestate"],
+        &["otel", "tracestate", "*"],
+        &["plugins"],
+        &["plugins", "*", "apps"],
+        &["plugins", "*", "apps", "*", "links"],
+        &["plugins", "*", "apps", "*", "tools"],
+        &["plugins", "*", "mcp_servers"],
+        &["plugins", "*", "mcp_servers", "*", "tools"],
+        &["profiles"],
+        &["projects"],
+        &["responses_api_metadata"],
+        &["shell_environment_policy", "filters"],
+        &["shell_environment_policy", "set"],
+        &["tui", "default_cloud_environments"],
+        &["tui", "default_cloud_environments", "*"],
+        &["tui", "default_hosts"],
+        &["tui", "default_hosts", "*"],
+        &["tui", "model_availability_nux"],
+        &["tui", "presets"],
     ],
+    // Codex has these for everything, in a profile, for a server, for an app,
+    // for one of its links and for a single tool.
     limits: &[
+        // Both others can let a command out of the sandbox, one by asking
+        // whoever reviews, one by having none.
         (
             "approval_policy",
-            Limit::Ordered(&[&["untrusted"], &["on-request"], &["never"]]),
+            Limit::Ordered(&[&["untrusted"], &["on-request", "never"]]),
         ),
         (
             "approvals_reviewer",
@@ -458,10 +647,7 @@ pub(super) const CODEX_CONFIG: Rules = Rules {
                 &["danger-full-access"],
             ]),
         ),
-        ("network_access", Limit::Switch(false)),
-        ("writable_roots", Limit::Allowed),
-        ("exclude_slash_tmp", Limit::Switch(true)),
-        ("exclude_tmpdir_env_var", Limit::Switch(true)),
+        ("allow_symlinked_codex_home", Limit::Switch(false)),
         ("default_permissions", Limit::Unordered),
         ("permissions", Limit::Unordered),
         ("auto_review", Limit::Unordered),
@@ -469,44 +655,78 @@ pub(super) const CODEX_CONFIG: Rules = Rules {
         ("hide_full_access_warning", Limit::Switch(false)),
         ("hide_world_writable_warning", Limit::Switch(false)),
     ],
-    limit_at: codex_limit_at,
+    limits_at: &[
+        (&["projects", "*", "trust_level"], Limit::Trust),
+        (&["notify"], Limit::Dures),
+        (
+            &["sandbox_workspace_write", "network_access"],
+            Limit::Switch(false),
+        ),
+        (
+            &["sandbox_workspace_write", "writable_roots"],
+            Limit::Allowed,
+        ),
+        (
+            &["sandbox_workspace_write", "exclude_slash_tmp"],
+            Limit::Switch(true),
+        ),
+        (
+            &["sandbox_workspace_write", "exclude_tmpdir_env_var"],
+            Limit::Switch(true),
+        ),
+        (&["sandbox_workspace_write", "*"], Limit::Unordered),
+        (&["windows"], Limit::Unordered),
+        // It can choose a looser one of the home's profiles.
+        (&["profile"], Limit::Unordered),
+        // Which apps and sites Codex may use, and what for.
+        (&["computer_use"], Limit::Unordered),
+        (&["browser_use"], Limit::Unordered),
+        (
+            &["apps", "*", "tools", "*", "enabled"],
+            Limit::Switch(false),
+        ),
+        (
+            &["plugins", "*", "apps", "*", "tools", "*", "enabled"],
+            Limit::Switch(false),
+        ),
+        ANSWERING_HOOKS,
+    ],
+    limiting_features: &[
+        "approval",
+        "elicitation",
+        "full_cdp",
+        "guardian",
+        "landlock",
+        "mxc",
+        "network_proxy",
+        "permission",
+        "sandbox",
+    ],
+    dures: &["mcp_servers", "dure-orchestration"],
+    references: &[
+        Reference {
+            setting: "model_provider",
+            table: "model_providers",
+            accounts: true,
+        },
+        Reference {
+            setting: "profile",
+            table: "profiles",
+            accounts: false,
+        },
+    ],
 };
+
+/// Programs that can answer Codex's question in a person's place.
+const ANSWERING_HOOKS: (Pattern, Limit) = (&["hooks", "PermissionRequest"], Limit::Unordered);
 
 /// Codex's `hooks.json`: each event's list is one value.
 pub(super) const CODEX_HOOKS: Rules = Rules {
     whole: &[],
-    dures: &[],
-    named: &[],
+    chosen: &[],
     limits: &[],
-    limit_at: |_| None,
+    limits_at: &[ANSWERING_HOOKS],
+    limiting_features: &[],
+    dures: &[],
+    references: &[],
 };
-
-fn codex_limit_at(place: &[String]) -> Option<Limit> {
-    let place: Vec<_> = place.iter().map(String::as_str).collect();
-    match place[..] {
-        ["projects", _, "trust_level"] => Some(Limit::Trust),
-        // Dure puts its own program there at each launch.
-        ["notify"] => Some(Limit::Dures),
-        // Any other setting of the sandbox, and how it is set up on Windows.
-        ["sandbox_workspace_write", name] | ["profiles", _, "sandbox_workspace_write", name]
-            if !CODEX_CONFIG.limits.iter().any(|(limit, _)| *limit == name) =>
-        {
-            Some(Limit::Unordered)
-        }
-        ["windows"] | ["profiles", _, "windows"] => Some(Limit::Unordered),
-        ["features", name] | ["profiles", _, "features", name] => {
-            let about = [
-                "approval",
-                "guardian",
-                "network_proxy",
-                "permission",
-                "sandbox",
-            ];
-            about
-                .iter()
-                .any(|about| name.contains(about))
-                .then_some(Limit::Unordered)
-        }
-        _ => None,
-    }
-}
