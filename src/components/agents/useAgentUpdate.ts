@@ -10,6 +10,7 @@ import {
 	getAgentUpdateRun,
 	subscribeAgentUpdateRun,
 } from "@/lib/agents/agentUpdateRun";
+import { t } from "@/lib/i18n";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { useStore } from "@/store";
 
@@ -25,6 +26,24 @@ export function useInstalledDureVersion(): string | null {
 	return useBackendCompatibilityStore((state) =>
 		state.localBackend?.kind === "current" ? state.localBackend.version : null,
 	);
+}
+
+/** What `agentId`'s pane says while Update agents restarts it: from the end
+ * of its old session until the restart is answered, in place of saying that
+ * it ended. Before the backend stops it the agent runs as it was, and one
+ * the backend refuses never ends, so neither shows it. */
+export function useAgentUpdatingLine(agentId: string): string | null {
+	const toVersion = useSyncExternalStore(
+		subscribeAgentUpdateRun,
+		() =>
+			getAgentUpdateRun().rows.find(
+				(row) => row.agentId === agentId && row.state.kind === "updating",
+			)?.toVersion ?? null,
+	);
+	const ended = useStore((state) => state.agentActivity[agentId] === "exited");
+	return toVersion !== null && ended
+		? t("agents.update.paneUpdating", { version: toVersion })
+		: null;
 }
 
 /** This computer's terminal agents whose Host runs an older Dure than the

@@ -756,6 +756,7 @@ export const agents: Record<string, string> = {
 	"agents.update.waitLine": "기다리는 에이전트는 Dure가 열려 있는 동안 쉬는 때에 업데이트됩니다. 그때까지는 지금처럼 계속 실행됩니다.",
 	"agents.update.doneLine": "이제 모두 Dure {version} 버전으로 실행됩니다.",
 	"agents.update.cannotRestart": "Dure가 이 에이전트를 다시 시작할 수 없습니다.",
+	"agents.update.paneUpdating": "{version} 버전으로 업데이트하는 중…",
 	"agents.update.stoppedLine": "{name} 에이전트에서 업데이트가 멈췄습니다. 다른 에이전트는 지금처럼 계속 실행됩니다.",
 	"agents.update.changing": "이 에이전트의 다른 변경이 끝나길 기다립니다",
 	"agents.update.settings.title": "에이전트",

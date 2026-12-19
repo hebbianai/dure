@@ -757,6 +757,7 @@ export const agents: Record<string, string> = {
 	"agents.update.waitLine": "等待中的代理会在 Dure 打开期间、空闲时更新。在此之前它们照常运行。",
 	"agents.update.doneLine": "现在它们都在运行 Dure {version}。",
 	"agents.update.cannotRestart": "Dure 无法重启这个代理。",
+	"agents.update.paneUpdating": "正在更新到 {version}…",
 	"agents.update.stoppedLine": "更新在 {name} 处停止。其他代理照常继续运行。",
 	"agents.update.changing": "等待这个代理的另一项更改完成",
 	"agents.update.settings.title": "代理",
