@@ -91,6 +91,9 @@ const HOST_ADDRESS =
  * and `..` are resolved. A link opens files of the agent's own computer. */
 const NETWORK_SHARE = /^(?:\\|\/\/)|\/\\/;
 
+/** A folder, which the file viewer has nothing to show of. */
+const FOLDER = /[\\/]$/;
+
 /** Whether the last name in `path` ends in an extension. */
 export function hasFileExtension(path: string): boolean {
 	return FILE_EXTENSION.test(path);
@@ -109,6 +112,7 @@ export function fileLocationFromHref(href: string): FileLocation | null {
 	const path = located ? located[1] : reference;
 	if (
 		!path ||
+		FOLDER.test(path) ||
 		NETWORK_SHARE.test(path) ||
 		HOST_ADDRESS.test(path) ||
 		(URL_SCHEME.test(path) && !WINDOWS_DRIVE.test(path)) ||

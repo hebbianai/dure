@@ -157,9 +157,9 @@ describe("files an agent links in Chat", () => {
 			</WorkspaceRuntimeProvider>,
 		);
 		expect(screen.getByText("report")).toBeTruthy();
-		expect(
-			screen.getAllByRole("button").map((button) => button.textContent),
-		).toEqual(["docs"]);
+		expect(screen.getAllByRole("button")).toEqual([
+			screen.getByRole("button", { name: "docs" }),
+		]);
 	});
 
 	it("keeps web links, and makes no link of other schemes", () => {

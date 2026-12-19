@@ -132,6 +132,10 @@ describe("files a Markdown link names", () => {
 		"tel:5551234",
 		"javascript:alert(1)",
 		"vscode://file/repo/a.ts:12",
+		// A folder has nothing to show in the file viewer.
+		"/srv/acme/out/",
+		"out/",
+		"C:%5Cdata%5C",
 		"127.0.0.1:3000",
 		"127.0.0.1:3000/health",
 		"example.com:8080",

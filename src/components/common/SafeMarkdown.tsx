@@ -1,5 +1,12 @@
-import { ExternalLink, File } from "lucide-react";
-import { type CSSProperties, memo, type ReactNode, useMemo } from "react";
+import { ExternalLink, File, type LucideIcon } from "lucide-react";
+import {
+	type CSSProperties,
+	memo,
+	type ReactNode,
+	useId,
+	useMemo,
+	useRef,
+} from "react";
 import Markdown, {
 	type Components,
 	defaultUrlTransform,
@@ -9,7 +16,6 @@ import remarkGfm from "remark-gfm";
 import { MarkdownCodeBlock } from "@/components/common/MarkdownCodeBlock";
 import { MarkdownList } from "@/components/common/MarkdownList";
 import { RemoteImagePlaceholder } from "@/components/common/RemoteImagePlaceholder";
-import { Button } from "@/components/ui/button";
 import { messageLang } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
@@ -33,25 +39,51 @@ function containsImageNode(value: unknown): boolean {
 const writtenLinkTarget: UrlTransform = (url, key) =>
 	key === "href" ? url : defaultUrlTransform(url);
 
+/** The pointer's travel, in pixels, that makes a press a text selection. */
+const SELECTING = 3;
+
+/** A link in the text. Its words are plain inline text: a long path breaks
+ * like the rest of its sentence, and a person can select it to copy it, which
+ * browsers don't allow from inside a control. The icon after the last word is
+ * the control, named by the words, so the keyboard opens the link too. */
 function MarkdownLink({
+	icon: Icon,
 	onOpen,
 	children,
 }: {
+	icon: LucideIcon;
 	onOpen: () => void;
 	children: ReactNode;
 }) {
+	const words = useId();
+	const press = useRef({ x: 0, y: 0 });
 	return (
-		<Button
-			type="button"
-			variant="link"
-			size="xs"
-			// The text's own size: a link reads as part of its sentence,
-			// and a long address wraps inside its column like the text.
-			className="h-auto max-w-full whitespace-normal p-0 text-left align-baseline text-[length:inherit] [overflow-wrap:anywhere]"
-			onClick={onOpen}
+		// The button's own click, also from the keyboard, arrives here as well.
+		<span
+			className="cursor-pointer rounded-sm font-medium text-primary underline-offset-4 box-decoration-clone [overflow-wrap:anywhere] hover:underline has-focus-visible:ring-2 has-focus-visible:ring-ring/50"
+			onMouseDown={(event) => {
+				press.current = { x: event.clientX, y: event.clientY };
+			}}
+			onClick={(event) => {
+				const { x, y } = press.current;
+				const byPointer = event.detail > 0;
+				const travel = Math.hypot(event.clientX - x, event.clientY - y);
+				if (!byPointer || travel <= SELECTING) onOpen();
+			}}
 		>
-			{children}
-		</Button>
+			<span id={words}>{children}</span>
+			{/* The word joiner keeps the icon on the last word's line; as
+			    generated content, it stays out of what is copied. */}
+			<span className="whitespace-nowrap before:content-['\2060']">
+				<button
+					type="button"
+					aria-labelledby={words}
+					className="ml-1 inline outline-none"
+				>
+					<Icon className="inline size-3 align-[-0.2em]" />
+				</button>
+			</span>
+		</span>
 	);
 }
 
@@ -86,9 +118,11 @@ export const SafeMarkdown = memo(function SafeMarkdown({
 				if (!href || containsImageNode(node)) return <span>{children}</span>;
 				if (/^https?:\/\//i.test(href)) {
 					return onOpenExternal ? (
-						<MarkdownLink onOpen={() => onOpenExternal(href)}>
+						<MarkdownLink
+							icon={ExternalLink}
+							onOpen={() => onOpenExternal(href)}
+						>
 							{children}
-							<ExternalLink className="size-3" />
 						</MarkdownLink>
 					) : (
 						<span>{children}</span>
@@ -96,9 +130,8 @@ export const SafeMarkdown = memo(function SafeMarkdown({
 				}
 				const openFile = fileLinks?.(href);
 				return openFile ? (
-					<MarkdownLink onOpen={openFile}>
+					<MarkdownLink icon={File} onOpen={openFile}>
 						{children}
-						<File className="size-3" />
 					</MarkdownLink>
 				) : (
 					<span>{children}</span>
