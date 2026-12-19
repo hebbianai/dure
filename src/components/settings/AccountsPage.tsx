@@ -40,8 +40,10 @@ import { Titled } from "@/components/ui/tooltip";
 import { useOnShown } from "@/components/usage/useOnShown";
 import { useRecentUsage } from "@/components/usage/useRecentUsage";
 import { accountsWithoutAgentRuns } from "@/lib/agents/accountAgentRuns";
+import { appAccountReadings } from "@/lib/agents/agentAccountChoices";
 import { preflightAccountProfileCreation } from "@/lib/agents/accountProfilePreflight";
 import { useAvailableProviders } from "@/lib/agents/agentInstalls";
+import { useBackendLoginRegistries } from "@/lib/agents/backendLoginRegistry";
 import type { CredentialProfileRecovery } from "@/lib/agents/credentialSwitchRecovery";
 import { useLoginIdentity } from "@/lib/agents/loginIdentity";
 import {
@@ -55,10 +57,7 @@ import {
 	supportsAccounts,
 } from "@/lib/agents/providers";
 import { useRegisteredAccountSync } from "@/lib/agents/registeredAccountSync";
-import {
-	accountLoginReadings,
-	registryKeeps,
-} from "@/lib/agents/registeredLoginAccounts";
+import { registryKeeps } from "@/lib/agents/registeredLoginAccounts";
 import { currentLang, t } from "@/lib/i18n";
 import { createAccountDir } from "@/lib/ipc";
 import { showToast } from "@/lib/toast";
@@ -442,16 +441,27 @@ export function AccountsPage({
 	} = useAccountsPageState();
 	const { u5, checkWhenBehind } = useRecentUsage(accounts);
 	useOnShown(() => void checkWhenBehind(CHECKED_PROVIDERS), "accounts");
-	// Opening the page lists the logins registered from the CLI too, and
-	// what the backend observed of each, as `dure accounts list` shows it.
-	const registry = useRegisteredAccountSync(true, { observeLogins: true });
+	// Opening the page lists the logins registered from the CLI too.
+	const registry = useRegisteredAccountSync();
 	const withoutAgentRuns = useMemo(
 		() => accountsWithoutAgentRuns(registry ?? [], accounts),
 		[registry, accounts],
 	);
+	// What this computer's backend observed of each login when the page
+	// opened, as `dure accounts list` and the Add agent dialog read it.
+	const loginProviders = useMemo(accountProviders, []);
+	const observed = useBackendLoginRegistries("local", loginProviders, {
+		open: true,
+		observe: true,
+	});
 	const readings = useMemo(
-		() => accountLoginReadings(registry ?? [], accounts),
-		[registry, accounts],
+		() =>
+			new Map(
+				[...observed].flatMap(([provider, logins]) => [
+					...appAccountReadings(provider, logins, accounts),
+				]),
+			),
+		[observed, accounts],
 	);
 	// 계정 분리를 지원하는 셋만 보여주면 설치해 둔 나머지 제공업체는 이 화면에
 	// 아예 없는 것처럼 보인다 — 어떤 로그인으로 도는지 여기서 확인할 수 없으니

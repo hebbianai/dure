@@ -270,44 +270,6 @@ export function accountChoices({
 }
 
 /**
- * What this computer's backend observed of each app account's login, by
- * account ID, from each provider's registry `snapshots` read with its
- * observation. An account is the login `accountChoices` merges it into; one
- * the backend has not registered, or whose provider's snapshot carries no
- * observation, has no reading.
- */
-export function accountLoginReadings(
-	snapshots: readonly {
-		providerId: string;
-		profiles: readonly RecoveryProfile[];
-		policy: RecoveryPolicy | null;
-		logins: ReadonlyMap<string, RegisteredLoginReading> | null;
-	}[],
-	accounts: readonly AccountProfile[],
-): ReadonlyMap<string, RegisteredLoginReading> {
-	const readings = new Map<string, RegisteredLoginReading>();
-	for (const { providerId, profiles, policy, logins } of snapshots) {
-		const own = accounts.filter((account) => account.provider === providerId);
-		const provider = own[0]?.provider;
-		if (!logins || !provider) continue;
-		const { choices, choiceOf } = accountChoices({
-			provider,
-			profiles,
-			policy,
-			accounts: own,
-			readings: logins,
-		});
-		for (const { id } of own) {
-			const reading = choices.find(
-				(choice) => choice.id === choiceOf(id),
-			)?.reading;
-			if (reading) readings.set(id, reading);
-		}
-	}
-	return readings;
-}
-
-/**
  * The execution profile that runs an agent on the login a backend
  * registered under `id`, as `dure run --account` does: that ID and the
  * login's current credential generation, so the backend launches exactly

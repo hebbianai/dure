@@ -12,11 +12,7 @@ vi.mock("@/lib/ipc/dureBackendProfiles", () => ({
 }));
 vi.mock("@/lib/ipc/dureAccountRecovery", () => ({
 	createAccountRecoveryClient: (profileId: string) => ({
-		get: (
-			provider: string,
-			_route: unknown,
-			{ observeLogins }: { observeLogins: boolean },
-		) => get(profileId, provider, observeLogins),
+		get: (provider: string) => get(profileId, provider),
 	}),
 }));
 vi.mock("@/lib/ipc/hmux", () => ({ appHomeInfo: appHome }));
@@ -69,7 +65,7 @@ it("lists the logins this computer's backend registered from the CLI", async () 
 	// Every account provider is asked on the local backend; one that cannot
 	// answer is left out.
 	expect(get.mock.calls).toEqual(
-		accountProviders().map((provider) => ["local", provider, false]),
+		accountProviders().map((provider) => ["local", provider]),
 	);
 	expect(snapshots.map(({ providerId }) => providerId)).toEqual(["claude"]);
 	expect(useStore.getState().accounts).toEqual([
@@ -113,17 +109,4 @@ it("reads again each time the list opens, and keeps the latest snapshots", async
 	);
 	expect(listProfiles).toHaveBeenCalledTimes(2);
 	expect(useStore.getState().accounts.map(({ id }) => id)).toEqual(["claude-cli"]);
-});
-
-it("asks the backend to observe each login when the list shows the readings", async () => {
-	get.mockImplementation(async (_backend: string, provider: string) =>
-		snapshot(provider, []),
-	);
-	const { result } = renderHook(() =>
-		useRegisteredAccountSync(true, { observeLogins: true }),
-	);
-	await waitFor(() => expect(result.current).toHaveLength(accountProviders().length));
-	expect(get.mock.calls).toEqual(
-		accountProviders().map((provider) => ["local", provider, true]),
-	);
 });

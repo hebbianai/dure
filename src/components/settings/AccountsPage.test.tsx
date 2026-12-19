@@ -9,6 +9,7 @@ const {
 	addPanel,
 	checkWhenBehindMock,
 	openCommandTerminalOn,
+	useBackendLoginRegistriesMock,
 	useRecentUsageMock,
 	useRegisteredAccountSyncMock,
 } = vi.hoisted(() => {
@@ -17,18 +18,16 @@ const {
 		addPanel,
 		checkWhenBehindMock: vi.fn(async (_providers: readonly string[]) => {}),
 		useRegisteredAccountSyncMock: vi.fn(
-			(
-				_active?: boolean,
-				_options?: { observeLogins?: boolean },
-			):
-				| {
-						providerId: string;
-						agentRan: unknown[] | null;
-						profiles?: unknown[];
-						policy?: null;
-						logins?: ReadonlyMap<string, unknown> | null;
-				  }[]
+			():
+				| { providerId: string; agentRan: unknown[] | null; profiles?: unknown[] }[]
 				| undefined => undefined,
+		),
+		useBackendLoginRegistriesMock: vi.fn(
+			(
+				_profileId: string,
+				_providers: readonly string[],
+				_options: { open: boolean; observe: boolean },
+			): ReadonlyMap<string, unknown> => new Map(),
 		),
 		useRecentUsageMock: vi.fn(() => ({
 			u5: null as UsageRecentReport | null,
@@ -68,6 +67,10 @@ vi.mock("@/components/usage/useRecentUsage", () => ({
 }));
 vi.mock("@/lib/agents/registeredAccountSync", () => ({
 	useRegisteredAccountSync: useRegisteredAccountSyncMock,
+}));
+vi.mock("@/lib/agents/backendLoginRegistry", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/agents/backendLoginRegistry")>()),
+	useBackendLoginRegistries: useBackendLoginRegistriesMock,
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ confirm: vi.fn(async () => false) }));
 vi.mock("@tauri-apps/plugin-opener", () => ({
@@ -147,6 +150,8 @@ afterEach(() => {
 	createAccountDirMock.mockResolvedValue("/tmp/claude-work");
 	useRegisteredAccountSyncMock.mockReset();
 	useRegisteredAccountSyncMock.mockReturnValue(undefined);
+	useBackendLoginRegistriesMock.mockReset();
+	useBackendLoginRegistriesMock.mockReturnValue(new Map());
 	useRecentUsageMock.mockReset();
 	useRecentUsageMock.mockReturnValue({
 		u5: null,
@@ -656,23 +661,29 @@ describe("AccountsPage sign-in state", () => {
 			referenceId,
 			credentialGeneration: `generation-${referenceId}`,
 		});
-		useRegisteredAccountSyncMock.mockReturnValue([
-			{
-				providerId: "codex",
-				agentRan: null,
-				policy: null,
-				profiles: [registered(refused.id), registered("acc-unchecked")],
-				// Nobody could check the other login: it says nothing either way.
-				logins: new Map([
-					[`generation-${refused.id}`, { signedIn: false, usage: null }],
-					["generation-acc-unchecked", { signedIn: null, usage: null }],
-				]),
-			},
-		]);
+		useBackendLoginRegistriesMock.mockReturnValue(
+			new Map([
+				[
+					"codex",
+					{
+						policy: null,
+						profiles: [registered(refused.id), registered("acc-unchecked")],
+						// Nobody could check the other login: it says nothing either way.
+						logins: new Map([
+							[`generation-${refused.id}`, { signedIn: false, usage: null }],
+							["generation-acc-unchecked", { signedIn: null, usage: null }],
+						]),
+					},
+				],
+			]),
+		);
 		render(<AccountsPage onClose={() => {}} />);
-		expect(useRegisteredAccountSyncMock).toHaveBeenCalledWith(true, {
-			observeLogins: true,
-		});
+		// This computer's backend observes every account provider's logins.
+		expect(useBackendLoginRegistriesMock).toHaveBeenCalledWith(
+			"local",
+			accountProviders(),
+			{ open: true, observe: true },
+		);
 		const signIn = await screen.findByRole("button", {
 			name: t("common.loginWithName", { name: "refused" }),
 		});
