@@ -192,28 +192,72 @@ fn an_agent_that_asks_twice_after_the_turn_ended() {
 }
 
 /// Two background agents ask at once, both before the turn ends. As the
-/// person answers the first, the program shows the second's dialog under its
-/// own name, with no report in between, and the person answers that too.
+/// person answers the first, the program shows the second's dialog, with no
+/// report in between, and the person answers that too.
+///
+/// Under its own name a key there is surely that dialog's. Under the same
+/// name, as when both ask for the same command, or for any long one, which
+/// Claude names only `permission prompt`, the program says nothing new: an
+/// arrow there may have recalled a prompt the Enter then sent, had the
+/// dialog closed already, and no turn reported in time says it did not. A
+/// digit there stands as typed text until the screen shows the line empty
+/// (`counted_text_gone`), which this fixture never draws.
 #[test]
 fn a_second_agents_dialog_that_follows_the_first_at_once() {
-    for answer in ANSWERS {
-        let case = format!("{answer:?}");
-        let mut replay = in_a_turn();
-        agents_tool_call(&mut replay, 2);
-        ask(&mut replay, 3);
-        agents_tool_call(&mut replay, 4);
-        ask(&mut replay, 5);
-        replay.ingest_output(&dialog_of(3)).unwrap();
-        replay
-            .apply_agent_state_report(event(6, turn_end()))
-            .unwrap();
-        Answer::Enter.press(&mut replay);
-        replay.ingest_output(&dialog_of(5)).unwrap();
-        answer.press(&mut replay);
-        let left = Instant::now();
-        replay.ingest_output_at(WORKING, left).unwrap();
-        assert_rests_beside_its_work(&mut replay, left, true, &case);
+    let same_name = [Answer::Enter, Answer::Escape, Answer::NextOption];
+    for (name, command, answers) in [
+        ("another name", 5, &ANSWERS[..]),
+        ("the same name", 3, &same_name[..]),
+    ] {
+        for answer in answers {
+            let case = format!("{name}, {answer:?}");
+            let mut replay = in_a_turn();
+            agents_tool_call(&mut replay, 2);
+            ask(&mut replay, 3);
+            agents_tool_call(&mut replay, 4);
+            ask_as(&mut replay, 5, command);
+            replay.ingest_output(&dialog_of(3)).unwrap();
+            replay
+                .apply_agent_state_report(event(6, turn_end()))
+                .unwrap();
+            Answer::Enter.press(&mut replay);
+            replay.ingest_output(&dialog_of(command)).unwrap();
+            answer.press(&mut replay);
+            let left = Instant::now();
+            replay.ingest_output_at(WORKING, left).unwrap();
+            assert_rests_beside_its_work(&mut replay, left, true, &case);
+        }
     }
+}
+
+/// A prompt the person types at the program's prompt once the dialog closed
+/// waits for its own report, however late, while the answer before it would
+/// have been settled.
+#[test]
+fn a_prompt_typed_after_the_answer_waits_for_its_report() {
+    let mut replay = asked_by_an_agent_that_outlives_the_turn(TurnEnd::InOrder);
+    Answer::Enter.press(&mut replay);
+    let left = Instant::now();
+    replay.ingest_output_at(WORKING, left).unwrap();
+    replay.record_controller_key_input();
+    replay
+        .record_controller_draft_edit(
+            ControllerDraftEdit::inserted("Say hi."),
+            ProgramStatusRead::Settled,
+        )
+        .unwrap();
+    replay
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
+        .unwrap();
+    replay
+        .expire_agent_runtime_state(left + 3 * REPORT_DELAY)
+        .unwrap();
+    assert!(replay.has_pending_controller_input());
+    assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
+    replay
+        .apply_agent_state_report(event(7, working()))
+        .unwrap();
+    assert!(!replay.has_pending_controller_input());
 }
 
 /// A question a background agent asks goes the same way as its approval.
