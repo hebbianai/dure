@@ -337,8 +337,12 @@ mod tests {
         );
     }
 
-    /// A one-time job: a recurring one expires seven days after this
-    /// fixture's fixed date, by the reader's clock.
+    /// 2100-01-01, in Unix milliseconds.
+    const NOT_DUE_YET: u64 = 4_102_444_800_000;
+
+    /// A one-time job, due long after the reader's clock: a recurring job,
+    /// or a one-time job that never fired, is given up a week after this
+    /// fixture's fixed date.
     fn cron_job(lines: &mut Vec<String>, at: u64, job: &str, schedule: &str) {
         let call = format!("tool-{job}");
         lines.push(
@@ -353,7 +357,7 @@ mod tests {
             json!({"type": "user", "timestamp": iso(at + 10), "message": {"role": "user",
                 "content": [{"type": "tool_result", "tool_use_id": call, "content": "ok"}]},
                 "toolUseResult": {"id": job, "humanSchedule": schedule, "recurring": false,
-                    "durable": false, "nextFireAt": at + 60_000}})
+                    "durable": false, "nextFireAt": NOT_DUE_YET}})
             .to_string(),
         );
     }

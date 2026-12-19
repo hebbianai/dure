@@ -635,6 +635,66 @@ fn a_one_shot_cron_job_ends_when_it_fires() {
     assert_eq!(ids(scheduled(&s, None, T0 + 61_000)), ["6933d91e"]);
 }
 
+/// A turn begins with a prompt: a person's, or a fired job's, which an SDK
+/// session writes as a meta prompt.
+fn prompt(session: &mut Session, at: u64, fired: bool) {
+    let content = if fired {
+        json!("Check the deploy secret-prompt")
+    } else {
+        json!([{"type":"text","text":"Go on"}])
+    };
+    session.push(json!({"type":"user","timestamp":iso(at),"isMeta":fired,"message":{"role":"user","content":content}}));
+}
+
+/// In an SDK session, Claude Code (2.1.346) records no fire for a one-time
+/// job; the job's own turn, begun at its time, says it fired. Before, the job
+/// was pending for good, and kept a scheduled Chat from hibernating.
+#[test]
+fn a_one_shot_job_is_over_once_a_turn_began_at_its_time() {
+    let mut s = Session::new();
+    // Due a minute after it was created.
+    cron(&mut s, T0, "tu-once", "d6a2387a", "7 12 26 10 *", false);
+    assert_eq!(scheduled(&s, None, T0 + 61_000).len(), 1);
+    prompt(&mut s, T0 + 60_100, true);
+    assert!(scheduled(&s, None, T0 + 61_000).is_empty());
+}
+
+/// Claude fires a job only once it is idle: a turn that began before the
+/// job's time and runs past it leaves the job pending, its tool calls and
+/// results included, until the job's own turn begins.
+#[test]
+fn a_one_shot_job_stays_pending_while_a_turn_runs_past_its_time() {
+    let mut s = Session::new();
+    cron(&mut s, T0, "tu-once", "d6a2387a", "7 12 26 10 *", false);
+    prompt(&mut s, T0 + 30_000, false);
+    s.tool_use(
+        T0 + 70_000,
+        "tu-read",
+        "Read",
+        json!({"file_path":"/tmp/a"}),
+    )
+    .tool_result(T0 + 80_000, "tu-read", json!({"type":"text"}));
+    assert_eq!(scheduled(&s, None, T0 + 600_000).len(), 1);
+    prompt(&mut s, T0 + 610_000, true);
+    assert!(scheduled(&s, None, T0 + 611_000).is_empty());
+}
+
+/// A computer that slept past a job's time wakes with the job not fired
+/// yet: it stays pending, and only a job as old as a recurring one lives is
+/// given up without its turn.
+#[test]
+fn a_one_shot_job_stays_pending_past_its_time_until_it_fires_or_is_a_week_old() {
+    let mut s = Session::new();
+    cron(&mut s, T0, "tu-once", "d6a2387a", "7 12 26 10 *", false);
+    let due = T0 + 60_000;
+    assert_eq!(scheduled(&s, None, due + 8 * 60 * 60 * 1_000).len(), 1);
+    assert_eq!(
+        scheduled(&s, None, due + RECURRING_SCHEDULED_PROMPT_LIFETIME_MS - 1).len(),
+        1
+    );
+    assert!(scheduled(&s, None, due + RECURRING_SCHEDULED_PROMPT_LIFETIME_MS).is_empty());
+}
+
 /// Resuming a conversation brings back its recurring jobs and the one-time
 /// jobs that were not due yet, with the same ids.
 #[test]

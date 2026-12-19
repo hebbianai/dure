@@ -227,9 +227,27 @@ impl Scheduled {
         }
     }
 
-    fn is_pending(&self, since_unix_ms: Option<u64>, now_unix_ms: u64) -> bool {
+    /// `last_turn_unix_ms` is when the newest turn in the conversation began.
+    fn is_pending(
+        &self,
+        since_unix_ms: Option<u64>,
+        now_unix_ms: u64,
+        last_turn_unix_ms: Option<u64>,
+    ) -> bool {
         if self.prompt.recurring {
             return self.until_unix_ms.is_none_or(|expiry| now_unix_ms < expiry);
+        }
+        // Claude fires a one-time job as a turn of its own, once it is idle
+        // at or after the job's time; in an SDK session (2.1.346) no record
+        // says it fired. A turn begun since then means it has. Without one it
+        // may still fire, after a turn that ran past its time or once the
+        // computer wakes, and only a job as old as a recurring one lives is
+        // given up.
+        if let Some(due) = self.until_unix_ms
+            && (last_turn_unix_ms.is_some_and(|began| began >= due)
+                || now_unix_ms >= due.saturating_add(RECURRING_SCHEDULED_PROMPT_LIFETIME_MS))
+        {
+            return false;
         }
         since_unix_ms.is_none_or(|since| {
             self.prompt.created_unix_ms >= since
@@ -277,6 +295,8 @@ struct Scan {
     finished: Vec<BackgroundWorkItem>,
     /// Each running monitor's latest event.
     events: HashMap<String, u64>,
+    /// When the newest turn began: a prompt, a person's or a fired job's.
+    last_turn: Option<u64>,
 }
 
 const MAX_SCANS: usize = 256;
@@ -375,6 +395,7 @@ impl Scan {
         // start or end background work or a scheduled prompt.
         if !(line.contains("\"tool_use\"")
             || line.contains("\"tool_result\"")
+            || line.contains("\"type\":\"user\"")
             || line.contains("task-notification")
             || line.contains("scheduled_task_fire")
             || line.contains("session_cron_carry"))
@@ -391,6 +412,18 @@ impl Scan {
         match record.get("type").and_then(Value::as_str) {
             Some("assistant") => collect_calls(&record, at, &mut self.calls, &mut self.ended),
             Some("user") => {
+                let content = record.pointer("/message/content");
+                let prompt = content.is_some_and(|content| {
+                    content.is_string()
+                        || content.as_array().is_some_and(|blocks| {
+                            !blocks.iter().any(|block| {
+                                block.get("type").and_then(Value::as_str) == Some("tool_result")
+                            })
+                        })
+                });
+                if prompt && let Some(at) = at {
+                    self.last_turn = Some(self.last_turn.map_or(at, |last| last.max(at)));
+                }
                 self.resolve_results(&record, at);
                 if let Some(text) = record.pointer("/message/content").and_then(Value::as_str) {
                     self.collect_notifications(text, at);
@@ -479,7 +512,7 @@ pub(crate) fn read_claude_scheduled_prompts_at(
     let mut pending = with_scan(conversation_file, limits, |scan| {
         scan.scheduled
             .iter()
-            .filter(|job| job.is_pending(since_unix_ms, now_unix_ms))
+            .filter(|job| job.is_pending(since_unix_ms, now_unix_ms, scan.last_turn))
             .map(|job| job.prompt.clone())
             .collect::<Vec<_>>()
     })
