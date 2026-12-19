@@ -56,7 +56,7 @@ const show = () =>
 it("lists an account's own servers folded, and copies the ticked ones", async () => {
 	copy.mockResolvedValue([
 		{ name: "linear", outcome: "copied" },
-		{ name: "sentry", outcome: "changed" },
+		{ name: "sentry", outcome: "not_written" },
 	]);
 	show();
 	await screen.findByText(t("settings.accounts.serversHereMany", { count: 2 }));
@@ -78,9 +78,15 @@ it("lists an account's own servers folded, and copies the ticked ones", async ()
 		t("agents.servers.notCopied", {
 			names: "sentry",
 			account: "Personal",
-			why: t("agents.servers.why.changed"),
+			why: t("agents.servers.why.notWritten"),
 		}),
 	);
+	// "Try it again" is one click, unless the server is another one by now.
+	const ticks = () =>
+		screen
+			.getAllByRole("checkbox", { hidden: true })
+			.map((box) => (box as HTMLInputElement).checked);
+	expect(ticks()).toEqual([false, true]);
 	expect(copy).toHaveBeenCalledWith(
 		{ provider: "codex", from: "work", to: "personal" },
 		[server("linear"), server("sentry")],

@@ -33,7 +33,9 @@ export function AccountServersRow({
 }) {
 	const { provider, id, dir } = account;
 	const [servers, setServers] = useState<readonly AccountServer[]>([]);
-	const [names, setNames] = useState<readonly string[]>([]);
+	// Each tick is for the server as it was shown: by name, its revision. What
+	// wasn't copied keeps its tick, unless it changed.
+	const [ticked, setTicked] = useState<ReadonlyMap<string, string>>(new Map());
 	const [copying, setCopying] = useState(false);
 	const [copied, setCopied] = useState<{
 		to: string;
@@ -56,7 +58,9 @@ export function AccountServersRow({
 	}, [provider, id, copies]);
 	if (servers.length === 0) return null;
 
-	const chosen = servers.filter((server) => names.includes(server.name));
+	const isTicked = ({ name, revision }: AccountServer) =>
+		ticked.get(name) === revision;
+	const chosen = servers.filter(isTicked);
 	const copyTo = async (to: AccountProfile) => {
 		setCopying(true);
 		const notCopied = await copyChosenServers({ provider, from: id }, to, chosen);
@@ -64,7 +68,7 @@ export function AccountServersRow({
 		const failed = new Set(notCopied.flatMap((it) => it.servers));
 		const done = chosen.filter((server) => !failed.has(server.name));
 		setCopied({ to: to.name, names: serverNames(done), notCopied });
-		setNames([]);
+		setTicked(new Map([...ticked].filter(([name]) => failed.has(name))));
 		setCopies((count) => count + 1);
 	};
 	const file = serversFile(provider);
@@ -93,19 +97,18 @@ export function AccountServersRow({
 						<input
 							type="checkbox"
 							className="mt-0.5"
-							checked={names.includes(server.name)}
+							checked={isTicked(server)}
 							disabled={copying}
-							onChange={(event) =>
-								setNames(
-									event.target.checked
-										? [...names, server.name]
-										: names.filter((name) => name !== server.name),
-								)
-							}
+							onChange={(event) => {
+								const next = new Map(ticked);
+								if (event.target.checked) next.set(server.name, server.revision);
+								else next.delete(server.name);
+								setTicked(next);
+							}}
 						/>
 						<AccountServerText
 							server={server}
-							chosen={names.includes(server.name)}
+							chosen={isTicked(server)}
 						/>
 					</label>
 				))}

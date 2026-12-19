@@ -16,7 +16,7 @@ export function AccountServerText({
 	const holds = serverHolds(server);
 	return (
 		<span className="flex min-w-0 flex-1 flex-col text-left">
-			<span className="truncate text-xs" title={drawnName(server.name)}>
+			<span className="text-xs break-words whitespace-normal">
 				{drawnName(server.name)}
 			</span>
 			<span className="text-meta break-words whitespace-normal text-muted-foreground">

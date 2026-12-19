@@ -419,7 +419,7 @@ export const agents: Record<string, string> = {
 	"agents.servers.stayMany": "서버 {count}개가 {account}에 남습니다",
 	"agents.servers.stayedOne": "서버 1개가 {account}에 남았습니다",
 	"agents.servers.stayedMany": "서버 {count}개가 {account}에 남았습니다",
-	"agents.servers.tickToCopy": "선택한 서버를 들어 있는 값과 함께 전환할 계정으로 복사합니다. 기본 계정에는 복사하지 않습니다.",
+	"agents.servers.tickToCopy": "선택한 서버를 그 안의 값과 함께, 전환할 계정으로 복사합니다. 기본 계정에는 복사하지 않습니다.",
 	"agents.servers.fromNextStart": "복사한 서버는 이 에이전트가 다음에 시작할 때부터 쓸 수 있습니다.",
 	"agents.servers.along": "함께 복사: {names}",
 	"agents.servers.withOneArgument": "{program}, 인수 1개",
