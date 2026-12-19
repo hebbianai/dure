@@ -61,7 +61,7 @@ import {
 	shellRelationNodeIndexOf,
 } from "@/lib/agents/relations/shellRelationNodes";
 import { presentedAgentDisplayState } from "@/lib/agents/agentStateModel";
-import { buildSidebarLayout, chatOwnedAgent } from "@/lib/hub/sidebarLayout";
+import { buildSidebarLayout, chatOwnedAgent, serverBoxes } from "@/lib/hub/sidebarLayout";
 import { pathBasename } from "@/lib/files/paths";
 import {
 	conversationPresentationRevision,
@@ -80,6 +80,7 @@ import {
 	resolveUnopenedAgentPresentation,
 	unopenedAgentConversation,
 } from "@/lib/spaces/unopenedAgentPresentation";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { isMainWindow } from "@/lib/workspace/window/windows";
 import { isPanePinned, panePinKey } from "@/lib/workspace/pane/panePin";
 import { useStore } from "@/store";
@@ -112,6 +113,7 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 	const accounts = useStore((state) => state.accounts);
 	const projects = useStore((state) => state.projects);
 	const sshHosts = useStore((state) => state.sshHosts);
+	const profiles = useBackendCompatibilityStore((state) => state.profiles);
 	const diffBadges = useDiffBadges(state => state.badges);
 	const gitStatuses = useStore((state) => state.gitStatuses);
 	const sessionTitle = useStore((state) => state.sessionTitle);
@@ -281,10 +283,16 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 		// 메인 창은 자기 `lastSent` 가 그대로라 다시 밀지 않는다 — 폰의 브랜치는
 		// 그 창을 닫을 때까지 안 돌아온다.
 		if (!isMainWindow()) return;
-		const layout = buildSidebarLayout(desktops, placed, unopened, sshHosts);
+		const layout = buildSidebarLayout(
+			desktops,
+			placed,
+			unopened,
+			sshHosts,
+			serverBoxes(profiles, sshHosts),
+		);
 		const encoded = JSON.stringify(layout);
 		if (encoded === lastSent.current) return;
 		lastSent.current = encoded;
 		send(layout);
-	}, [desktops, placed, unopened, sshHosts, send]);
+	}, [desktops, placed, unopened, sshHosts, profiles, send]);
 }

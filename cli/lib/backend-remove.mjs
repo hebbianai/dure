@@ -10,7 +10,12 @@
 
 import { backendProfileAddErrorReport, withPinnedProfileHost } from "./backend-profile-add.mjs";
 import { hostText } from "./backend-install-host.mjs";
-import { HOST_REMOVE_FACTS_SCRIPT, parseRemoveFacts } from "./backend-remove-host.mjs";
+import {
+  HOST_RELEASES_SCRIPT,
+  HOST_REMOVE_FACTS_SCRIPT,
+  parseInstalledReleases,
+  parseRemoveFacts,
+} from "./backend-remove-host.mjs";
 import { loadBackendProfiles, reachesSshDestination } from "./backend-profiles.mjs";
 import { describeSshFailure } from "./backend-ssh-dial.mjs";
 import { SSH_STDIN_SHELL } from "./backend-transport.mjs";
@@ -21,13 +26,16 @@ const API_VERSION = "dure.backend-remove/v1";
 // `du` over a large ~/.dure takes a while on a slow disk.
 const FACTS_DEADLINE_MS = 120_000;
 const MAX_FACTS_BYTES = 64 * 1024;
+// It reads every byte of every release there, and what runs on the server.
+const RELEASES_DEADLINE_MS = 120_000;
+const MAX_RELEASES_BYTES = 4 * 1024 * 1024;
 // As long as the session and schedule listings allow a request to take.
 const REQUEST_DEADLINE_MS = 10_000;
 const PHONE_HUB_CAPABILITY = "phone_hub.v1";
 
 const MESSAGES = Object.freeze({
   backend_remove_ssh_failed:
-    "that server can't be reached, so nothing there can be removed. Its backend and agents keep running",
+    "that server can't be reached, so nothing there was removed or changed",
   backend_remove_host_unreadable:
     "what Dure has on that server couldn't be read whole, so nothing can be planned. Try again",
   backend_remove_host_unsupported: "only a Linux server's backend can be removed this way",
@@ -79,6 +87,24 @@ async function readFacts(host) {
   const facts = parseRemoveFacts(exchange.stdout);
   if (facts === null) throw new BackendRemoveError("backend_remove_host_unreadable");
   return facts;
+}
+
+/** `facts` with the releases as the release in use there tells them, which is
+ * what a removal goes by. One from before it could leaves them as the script
+ * found them. */
+async function withReleases(facts, host) {
+  const none = { leftovers: [], keptReleases: [], listsReleases: true };
+  if (facts.system !== "Linux" || facts.releases.length === 0) return { ...facts, ...none };
+  const exchange = await host.run(SSH_STDIN_SHELL, Buffer.from(HOST_RELEASES_SCRIPT, "utf8"), {
+    deadlineMs: RELEASES_DEADLINE_MS,
+    maxResponseBytes: MAX_RELEASES_BYTES,
+  });
+  const told =
+    exchange?.kind === "success"
+      ? parseInstalledReleases(exchange.stdout)
+      : { unread: `the installed releases: ${describeSshFailure(exchange)}` };
+  if (told?.unread) return { ...facts, ...none, unread: [...facts.unread, told.unread] };
+  return { ...facts, ...none, ...told, listsReleases: told !== null };
 }
 
 /** The code the backend refused with, or the transport's own. */
@@ -213,7 +239,7 @@ function profilesHere(profile, environment) {
  */
 export function planBackendRemoval({ profileId }, { environment = process.env, ...given } = {}) {
   return withPinnedProfileHost({ profileId }, { environment, ...given }, async (host) => {
-    const facts = await readFacts(host);
+    const facts = await withReleases(await readFacts(host), host);
     const { state: backend, profile } = await askedBackend(host);
     const stops =
       backend === "answers"
@@ -230,6 +256,11 @@ export function planBackendRemoval({ profileId }, { environment = process.env, .
       stops,
       removes: {
         releases: facts.releases,
+        /** False where the release there is from before it could tell whether
+         * something still uses one, or its files changed. */
+        releasesChecked: facts.listsReleases,
+        /** What an earlier cleanup of releases left there. */
+        leftovers: facts.leftovers,
         chatRuntime: facts.chatRuntime,
         commands: facts.commands,
         service: facts.service,
@@ -240,6 +271,8 @@ export function planBackendRemoval({ profileId }, { environment = process.env, .
       keeps: {
         data: facts.data && { path: `${facts.home}/.dure`, bytes: facts.data.bytes },
         otherCommands: facts.otherCommands,
+        /** With what keeps each: the uses that go on, or files that changed. */
+        releases: facts.keptReleases,
         unknownReleases: facts.unknownReleases,
         serviceDropIn: facts.serviceDropIn,
         skills: facts.skills,
@@ -274,6 +307,18 @@ const counted = (list, one, many, label = (item) => item) =>
 const agentLabel = ({ sessionId, provider, cwd, stateKnown }) =>
   `${provider} ${cwd ? `in ${cwd}` : `session ${sessionId}`}${stateKnown ? "" : " (may have ended)"}`;
 
+const GOES_ON = Object.freeze({
+  command: "your own link leads to it",
+  own_settings: "your own entries in Claude's or Codex's settings name it",
+  project_settings: "a project's settings name it",
+});
+
+/** What goes on using a release without the backend, for a person. */
+const useText = ({ use, by }) =>
+  use === "session"
+    ? "a terminal there runs on it"
+    : `${GOES_ON[use] ?? "something there uses it"} (${by.join(", ")})`;
+
 function stopLines({ agents, schedules, phones }) {
   return [
     ...(agents === null
@@ -306,8 +351,15 @@ export function formatBackendRemovalPlan({ profileId, destination, refusal, stop
     ...section("What stops:", stopLines(stops)),
     ...section("Removed from the server:", [
       ...removes.releases.map(({ name, bytes }) => `Dure ${name} (${megabytes(bytes)})`),
+      ...removes.leftovers.map(({ name, bytes }) => `what an earlier cleanup left of Dure ${name} (${megabytes(bytes)})`),
+      ...(removes.releasesChecked
+        ? []
+        : ["  if nothing else there uses them: the Dure release there is too old to tell. dure backend update brings one that can"]),
+      ...(removes.releases.some(({ processes = 0 }) => processes > 0)
+        ? ["  a release that a program there still runs from by then stays until a later cleanup"]
+        : []),
       ...(removes.chatRuntime
-        ? [`the Claude chat runtime (${megabytes(removes.chatRuntime.bytes)}); a later install downloads it again`]
+        ? [`the Claude chat runtime (${megabytes(removes.chatRuntime.bytes)}); the next Claude chat there downloads it again`]
         : []),
       ...(removes.commands.length > 0 ? [`the ${removes.commands.length === 1 ? "command" : "commands"} ${removes.commands.join(", ")}`] : []),
       ...(removes.service ? ["the dure-backend service, which starts it when the server starts"] : []),
@@ -323,7 +375,8 @@ export function formatBackendRemovalPlan({ profileId, destination, refusal, stop
       ...(keeps.data
         ? [
             `${keeps.data.path} (${megabytes(keeps.data.bytes)}): sign-ins and history, with Slack and phone ` +
-              "credentials. Delete it yourself before you give the server to someone else",
+              "credentials and the key phones trust this server by. Delete it yourself before you give the server " +
+              "to someone else",
           ]
         : []),
       "your projects, worktrees and branches, and everything the agents wrote",
@@ -331,6 +384,10 @@ export function formatBackendRemovalPlan({ profileId, destination, refusal, stop
       ...(keeps.otherCommands.length > 0
         ? [`commands that aren't this install's: ${keeps.otherCommands.join(", ")}`]
         : []),
+      ...keeps.releases.map(
+        ({ name, bytes, uses, changed }) =>
+          `Dure ${name} (${megabytes(bytes)}): ${[...uses.map(useText), ...(changed ? ["its files changed since Dure installed it"] : [])].join(", and ")}`,
+      ),
       ...(keeps.unknownReleases.length > 0
         ? [`folders among the releases that Dure doesn't know: ${keeps.unknownReleases.join(", ")}`]
         : []),

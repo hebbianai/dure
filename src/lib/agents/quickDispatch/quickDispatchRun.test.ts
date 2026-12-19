@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "@/lib/i18n";
 import type { Project } from "@/types";
 import { supportsCanonicalAddAgentRun } from "@/lib/agents/addAgentCanonicalRun";
@@ -7,8 +7,7 @@ import type { QuickDispatchIntentV1 } from "@/lib/agents/quickDispatch/quickDisp
 import { MAX_QUICK_DISPATCH_PROMPT_BYTES } from "@/lib/agents/quickDispatch/quickDispatchPrompt";
 import type { QuickDispatchRunDependencies } from "@/lib/agents/quickDispatch/quickDispatchRun";
 import {
-	resetQuickDispatchResumeForTest,
-	resumeInterruptedQuickDispatchIntents,
+	followQuickDispatchIntents,
 	runQuickDispatch,
 } from "@/lib/agents/quickDispatch/quickDispatchRun";
 
@@ -44,6 +43,8 @@ function makeDeps() {
 	/** What a backend runs: the policy a prepared Run was made from. */
 	const runCanonical = vi.fn().mockResolvedValue({});
 	return {
+		inTurn: (_intentId: string, work: () => Promise<void>) => work(),
+		pending: (one: QuickDispatchIntentV1): QuickDispatchIntentV1 | undefined => one,
 		// Typed so a test can reassign it with real accounts or uiPrefs.
 		readState: (): ReturnType<QuickDispatchRunDependencies["readState"]> => ({
 			projects: [project],
@@ -72,7 +73,6 @@ function makeDeps() {
 			runCanonical(prepared.input, paneTarget),
 		claimStart: vi.fn((_intentId: string, starter: "backend" | "app") => starter),
 		runRemote: vi.fn().mockResolvedValue({ id: "remote-agent" }),
-		progress: vi.fn(),
 		complete: vi.fn(),
 		fail: vi.fn(),
 		nowMs: () => 42,
@@ -80,8 +80,9 @@ function makeDeps() {
 	};
 }
 
-function reportedStages(deps: { progress: ReturnType<typeof vi.fn> }) {
-	return deps.progress.mock.calls.map((call) => call[1]);
+/** The journal's two ends of a start: the agent is there, or it failed. */
+function outcome(deps: { complete: ReturnType<typeof vi.fn>; fail: ReturnType<typeof vi.fn> }) {
+	return { done: deps.complete.mock.calls.length, failed: deps.fail.mock.calls.length };
 }
 
 describe("runQuickDispatch", () => {
@@ -127,19 +128,10 @@ describe("runQuickDispatch", () => {
 		expect(deps.pin).toHaveBeenCalledWith(intent.intentId, expect.objectContaining({ resolvedSetupCommand: null }));
 	});
 
-	it("reports naming, spawning, then done for a fresh dispatch", async () => {
-		const deps = makeDeps();
-		await runQuickDispatch(intent, deps as never);
-		expect(reportedStages(deps)).toEqual(["spawning", "done"]);
-		expect(deps.progress.mock.calls[0][0]).toMatchObject({
-			intentId: "qd_1",
-		});
-	});
-
 	it("skips the naming stage when the name is already settled", async () => {
 		const deps = makeDeps();
 		await runQuickDispatch({ ...intent, typedName: "fix-x" }, deps as never);
-		expect(reportedStages(deps)).toEqual(["spawning", "done"]);
+		expect(outcome(deps)).toEqual({ done: 1, failed: 0 });
 		expect(deps.readRepoBranchState).not.toHaveBeenCalled();
 	});
 
@@ -173,12 +165,11 @@ describe("runQuickDispatch", () => {
 		);
 	});
 
-	it("reports failed when the canonical run rejects", async () => {
+	it("journals a failure when the canonical run rejects", async () => {
 		const deps = makeDeps();
 		deps.runCanonical.mockRejectedValue(new Error("boom"));
 		await runQuickDispatch(intent, deps as never);
-		const stages = reportedStages(deps);
-		expect(stages[stages.length - 1]).toBe("failed");
+		expect(outcome(deps)).toEqual({ done: 0, failed: 1 });
 	});
 
 	it("spawns without waiting for the AI name suggestion", async () => {
@@ -247,7 +238,7 @@ describe("runQuickDispatch", () => {
 		expect(deps.pin).toHaveBeenCalledWith(intent.intentId, expect.objectContaining({
 			resolvedName: "codex-1",
 		}));
-		expect(reportedStages(deps)).toEqual(["spawning", "done"]);
+		expect(outcome(deps)).toEqual({ done: 1, failed: 0 });
 	});
 
 	it("keeps the deterministic fallback when non-ASCII naming fails", async () => {
@@ -304,7 +295,7 @@ describe("runQuickDispatch", () => {
 			message: "structured_launch failed",
 			atMs: 42,
 		});
-		expect(reportedStages(deps)).toEqual(["spawning", "failed"]);
+		expect(outcome(deps)).toEqual({ done: 0, failed: 1 });
 	});
 
 	it("joins a run of the same dispatch that is still going", async () => {
@@ -314,7 +305,7 @@ describe("runQuickDispatch", () => {
 			runQuickDispatch(intent, deps as never),
 		]);
 		expect(deps.runCanonical).toHaveBeenCalledOnce();
-		expect(reportedStages(deps)).toEqual(["spawning", "done"]);
+		expect(outcome(deps)).toEqual({ done: 1, failed: 0 });
 
 		await runQuickDispatch(intent, deps as never);
 		expect(deps.runCanonical).toHaveBeenCalledTimes(2);
@@ -335,17 +326,125 @@ describe("runQuickDispatch", () => {
 		expect(deps.runCanonical).toHaveBeenCalledTimes(2);
 		expect(deps.fail).not.toHaveBeenCalled();
 		expect(deps.complete).toHaveBeenCalledWith("qd_1");
-		expect(reportedStages(deps)).toEqual(["spawning", "done"]);
+		expect(outcome(deps)).toEqual({ done: 1, failed: 0 });
 	});
 
-	it("a throwing progress reporter never fails the dispatch", async () => {
-		const deps = makeDeps();
-		deps.progress.mockImplementation(() => {
-			throw new Error("listener exploded");
+	/** The backend's answer to a request whose start goes on past its time. */
+	const goesOn = () =>
+		Object.assign(new Error("backend request deadline exceeded"), {
+			code: "backend_request_deadline_exceeded",
+			details: { retry: "same_intent" },
 		});
+
+	it("follows a start that goes on, however often one request ends before it", async () => {
+		const deps = makeDeps();
+		for (let asked = 0; asked < 9; asked += 1) deps.runCanonical.mockRejectedValueOnce(goesOn());
+
 		await runQuickDispatch(intent, deps as never);
-		expect(deps.complete).toHaveBeenCalledWith("qd_1");
-		expect(deps.fail).not.toHaveBeenCalled();
+
+		expect(deps.runCanonical).toHaveBeenCalledTimes(10);
+		expect(outcome(deps)).toEqual({ done: 1, failed: 0 });
+	});
+
+	it("follows one whose plan takes long, too", async () => {
+		const deps = makeDeps();
+		deps.prepareCanonical.mockRejectedValueOnce(
+			Object.assign(new Error("backend request deadline exceeded"), { code: "backend_request_deadline_exceeded" }),
+		);
+		await runQuickDispatch(intent, deps as never);
+		expect(outcome(deps)).toEqual({ done: 1, failed: 0 });
+	});
+
+	it("follows a start of 35 minutes to its end", async () => {
+		const deps = makeDeps();
+		let minutes = 0;
+		deps.nowMs = () => minutes * 60_000;
+		deps.runCanonical.mockImplementation(async () => {
+			minutes += 3;
+			if (minutes < 35) throw goesOn();
+			return {};
+		});
+
+		await runQuickDispatch(intent, deps as never);
+
+		expect(outcome(deps)).toEqual({ done: 1, failed: 0 });
+		expect(minutes).toBe(36);
+	});
+
+	it("ends a start that has gone on for 40 minutes, counted from the request", async () => {
+		const deps = makeDeps();
+		// The app was opened again in the meantime.
+		let minutes = 36;
+		deps.nowMs = () => minutes * 60_000;
+		deps.runCanonical.mockImplementation(async () => {
+			minutes += 3;
+			throw goesOn();
+		});
+
+		await runQuickDispatch(intent, deps as never);
+
+		expect(deps.runCanonical).toHaveBeenCalledTimes(2);
+		expect(deps.fail).toHaveBeenCalledWith("qd_1", {
+			code: "quick_dispatch_start_timed_out",
+			message: t("agents.quickDispatch.startTimedOut", { minutes: 40 }),
+			atMs: 42 * 60_000,
+		});
+		expect(outcome(deps)).toEqual({ done: 0, failed: 1 });
+	});
+
+	it("still bounds the failures of a start that went on in between", async () => {
+		const deps = makeDeps();
+		const lost = Object.assign(new Error("lost"), { details: { retry: "same_intent" } });
+		for (const answer of [goesOn(), lost, goesOn(), lost, goesOn()]) deps.runCanonical.mockRejectedValueOnce(answer);
+		deps.runCanonical.mockRejectedValue(lost);
+
+		await runQuickDispatch(intent, deps as never);
+
+		expect(deps.runCanonical).toHaveBeenCalledTimes(6);
+		expect(outcome(deps)).toEqual({ done: 0, failed: 1 });
+	});
+
+	it("ends at once when this computer's backend didn't come back, and says so", async () => {
+		const deps = makeDeps();
+		deps.runCanonical.mockRejectedValue(
+			Object.assign(new Error("Request failed."), {
+				code: "agent_run_outcome_unknown",
+				details: {
+					retry: "same_intent",
+					applyCode: "backend_transport_recovery_timeout",
+					statusCode: "backend_transport_recovery_timeout",
+				},
+			}),
+		);
+
+		await runQuickDispatch(intent, deps as never);
+
+		expect(deps.runCanonical).toHaveBeenCalledTimes(1);
+		expect(deps.fail).toHaveBeenCalledWith(
+			"qd_1",
+			expect.objectContaining({ message: t("agents.quickDispatch.unreachableHere") }),
+		);
+	});
+
+	it("says in numbers that there is no room for Claude's chat runtime", async () => {
+		const deps = makeDeps();
+		deps.runCanonical.mockRejectedValue(
+			Object.assign(new Error("The agent could not start — the structured_launch step failed."), {
+				code: "agent_run_stage_failed",
+				details: {
+					errorCode: "claude_conversation_runtime_no_room",
+					detail: "Claude's chat runtime needs 308 MB in this host's home, and 205 MB is free.",
+				},
+			}),
+		);
+
+		await runQuickDispatch(intent, deps as never);
+
+		expect(deps.fail).toHaveBeenCalledWith("qd_1", {
+			code: "claude_conversation_runtime_no_room",
+			message: t("agents.quickDispatch.claudeRoomHere", { needed: "308", free: "205" }),
+			atMs: 42,
+		});
 	});
 
 	it("passes the resolved pane target so the spawned agent's pane opens", async () => {
@@ -726,117 +825,128 @@ describe("runQuickDispatch", () => {
 	});
 });
 
-describe("resumeInterruptedQuickDispatchIntents", () => {
-	beforeEach(() => {
-		resetQuickDispatchResumeForTest();
-	});
-
-	function makeResumeDeps(intents: readonly QuickDispatchIntentV1[]) {
-		return {
-			readIntents: () => intents,
-			run: vi.fn().mockResolvedValue(undefined),
+describe("one window runs a start at a time", () => {
+	/** Turns as two windows share them. */
+	function sharedTurns() {
+		let last = Promise.resolve();
+		return (_intentId: string, work: () => Promise<void>) => {
+			last = last.then(work, work);
+			return last;
 		};
 	}
 
-	it("resumes a pending intent regardless of age", async () => {
-		const stale: QuickDispatchIntentV1 = {
-			...intent,
-			intentId: "qd_stale",
-			createdAtMs: 1,
-		};
-		const deps = makeResumeDeps([stale]);
-		await resumeInterruptedQuickDispatchIntents(deps as never);
-		expect(deps.run).toHaveBeenCalledWith(stale);
+	it("a start that another window brought to its end isn't run again", async () => {
+		const deps = makeDeps();
+		deps.pending = () => undefined;
+
+		await runQuickDispatch(intent, deps as never);
+
+		expect(deps.runCanonical).not.toHaveBeenCalled();
+		expect(outcome(deps)).toEqual({ done: 0, failed: 0 });
 	});
 
-	it("resumes a fresh pending intent by running it", async () => {
-		const fresh: QuickDispatchIntentV1 = {
-			...intent,
-			intentId: "qd_fresh",
-			createdAtMs: 2,
-		};
-		const deps = makeResumeDeps([fresh]);
-		await resumeInterruptedQuickDispatchIntents(deps as never);
-		expect(deps.run).toHaveBeenCalledWith(fresh);
+	it("goes on with what the journal has by its turn", async () => {
+		const deps = makeDeps();
+		deps.pending = (one) => ({ ...one, resolvedName: "from-the-other-window" });
+
+		await runQuickDispatch(intent, deps as never);
+
+		expect(deps.runCanonical).toHaveBeenCalledWith(
+			expect.objectContaining({ agentName: "from-the-other-window" }),
+			expect.anything(),
+		);
 	});
 
-	it("skips intents that are not pending", async () => {
-		const failed: QuickDispatchIntentV1 = {
-			...intent,
-			intentId: "qd_done",
-			state: "failed",
-			failure: { code: "quick_dispatch_failed", message: "boom", atMs: 0 },
-		};
-		const deps = makeResumeDeps([failed]);
-		await resumeInterruptedQuickDispatchIntents(deps as never);
-		expect(deps.run).not.toHaveBeenCalled();
-	});
-
-	it("resumes multiple pending intents sequentially, in order", async () => {
-		const first: QuickDispatchIntentV1 = { ...intent, intentId: "qd_a" };
-		const second: QuickDispatchIntentV1 = { ...intent, intentId: "qd_b" };
+	it("waits for its turn", async () => {
+		const turns = sharedTurns();
 		const order: string[] = [];
-		const deps = {
-			readIntents: () => [first, second],
-			run: vi.fn(async (i: QuickDispatchIntentV1) => {
-				order.push(i.intentId);
-			}),
-		};
-		await resumeInterruptedQuickDispatchIntents(deps as never);
-		expect(order).toEqual(["qd_a", "qd_b"]);
-	});
+		let end!: () => void;
+		const other = turns("qd_1", () => new Promise<void>((resolve) => { end = resolve; }).then(() => { order.push("other"); }));
+		const deps = { ...makeDeps(), inTurn: turns };
+		deps.runCanonical.mockImplementation(async () => {
+			order.push("this");
+			return {};
+		});
 
-	it("keeps resuming later intents when an earlier one's run rejects", async () => {
-		const first: QuickDispatchIntentV1 = { ...intent, intentId: "qd_a" };
-		const second: QuickDispatchIntentV1 = { ...intent, intentId: "qd_b" };
-		const seen: string[] = [];
-		const deps = {
-			readIntents: () => [first, second],
-			run: vi.fn(async (i: QuickDispatchIntentV1) => {
-				seen.push(i.intentId);
-				if (i.intentId === "qd_a") {
-					throw new Error("agent_spawn_idempotency_conflict");
-				}
-			}),
-		};
-		await expect(
-			resumeInterruptedQuickDispatchIntents(deps as never),
-		).resolves.toBeUndefined();
-		expect(seen).toEqual(["qd_a", "qd_b"]);
-	});
-
-	// F1 (Critical): React.StrictMode double-invokes the boot effect that
-	// calls this function. Without a once-per-boot guard, two concurrent
-	// resumes would each derive their own AI name for the same intent,
-	// producing two different idempotency keys and a double spawn.
-	it("runs at most once per boot even when called twice concurrently", async () => {
-		const fresh: QuickDispatchIntentV1 = {
-			...intent,
-			intentId: "qd_once",
-			createdAtMs: 2,
-		};
-		const deps = makeResumeDeps([fresh]);
-		await Promise.all([
-			resumeInterruptedQuickDispatchIntents(deps as never),
-			resumeInterruptedQuickDispatchIntents(deps as never),
-		]);
-		expect(deps.run).toHaveBeenCalledTimes(1);
-		expect(deps.run).toHaveBeenCalledWith(fresh);
-	});
-
-	it("runs at most once per boot across sequential calls too", async () => {
-		const fresh: QuickDispatchIntentV1 = {
-			...intent,
-			intentId: "qd_once_sequential",
-			createdAtMs: 3,
-		};
-		const deps = makeResumeDeps([fresh]);
-		await resumeInterruptedQuickDispatchIntents(deps as never);
-		await resumeInterruptedQuickDispatchIntents(deps as never);
-		expect(deps.run).toHaveBeenCalledTimes(1);
+		const run = runQuickDispatch(intent, deps as never);
+		await Promise.resolve();
+		expect(order).toEqual([]);
+		end();
+		await Promise.all([other, run]);
+		expect(order).toEqual(["other", "this"]);
 	});
 });
 
+describe("followQuickDispatchIntents", () => {
+	const pending = (id: string): QuickDispatchIntentV1 => ({ ...intent, intentId: id });
+	const failed: QuickDispatchIntentV1 = {
+		...pending("qd_failed"),
+		state: "failed",
+		failure: { code: "x", message: "x", atMs: 1 },
+	};
+	function follow(intents: QuickDispatchIntentV1[]) {
+		const listeners = new Set<() => void>();
+		const deps = {
+			readIntents: () => intents,
+			subscribe: (listener: () => void) => {
+				listeners.add(listener);
+				return () => listeners.delete(listener);
+			},
+			run: vi.fn(async (_intent: QuickDispatchIntentV1) => {}),
+		};
+		const stop = followQuickDispatchIntents(deps);
+		const ran = () => deps.run.mock.calls.map(([one]) => one.intentId);
+		const changed = () => {
+			for (const listener of listeners) listener();
+		};
+		return { deps, stop, ran, changed, listeners };
+	}
+	beforeEach(() => {
+		vi.useFakeTimers();
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	it("runs every start that was cut, all at once, and no failed one", () => {
+		expect(follow([pending("qd_a"), failed, pending("qd_b")]).ran()).toEqual(["qd_a", "qd_b"]);
+	});
+
+	it("keeps running the others when one rejects", async () => {
+		const said = vi.spyOn(console, "error").mockImplementation(() => {});
+		const intents = [pending("qd_a")];
+		const { deps, ran, changed } = follow(intents);
+		deps.run.mockRejectedValue(new Error("lost"));
+		intents.push(pending("qd_b"));
+		changed();
+		await vi.advanceTimersByTimeAsync(5_000);
+		expect(ran()).toEqual(["qd_a", "qd_a", "qd_b"]);
+		expect(said).toHaveBeenCalled();
+	});
+
+	it("leaves a new start to the window that wrote it, for five seconds", () => {
+		const intents: QuickDispatchIntentV1[] = [];
+		const { ran, changed } = follow(intents);
+		intents.push(pending("qd_new"));
+		changed();
+
+		vi.advanceTimersByTime(4_999);
+		expect(ran()).toEqual([]);
+		vi.advanceTimersByTime(1);
+		expect(ran()).toEqual(["qd_new"]);
+	});
+
+	it("ends", () => {
+		const intents: QuickDispatchIntentV1[] = [];
+		const { ran, changed, stop, listeners } = follow(intents);
+		intents.push(pending("qd_new"));
+		changed();
+		stop();
+		vi.advanceTimersByTime(60_000);
+		expect(ran()).toEqual([]);
+		expect(listeners.size).toBe(0);
+	});
+});
 
 describe("SSH dispatch pipeline", () => {
  const host = { id: "host-a", name: "Build", host: "build.test", user: "dev", port: 22, auth: "auto" as const };

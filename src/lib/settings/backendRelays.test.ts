@@ -126,6 +126,21 @@ describe("relayLinesOf", () => {
 		).toMatchObject({ passes: false, canTurnOnAgain: false });
 	});
 
+	it("shows a relay on every Host of its two backends", () => {
+		const read = consents({
+			consents: [
+				{ ...consent("build-box"), alsoFor: ["build-box-2"] },
+				{ ...consent("gpu-box"), alsoFor: ["gpu-box-2"] },
+			],
+			relays: [relay("build-box", "gpu-box")],
+		});
+		const sides = (profileId: string) =>
+			relayLinesOf(profileId, read).map(({ side }) => side);
+		expect(["build-box", "build-box-2"].map(sides)).toEqual([["from"], ["from"]]);
+		expect(["gpu-box", "gpu-box-2"].map(sides)).toEqual([["to"], ["to"]]);
+		expect(sides("ci-box")).toEqual([]);
+	});
+
 	it("shows none where this computer's backend passes no relays", () => {
 		expect(relayLinesOf("build-box", consents({ relays: null }))).toEqual([]);
 	});
@@ -156,6 +171,26 @@ describe("relayTargetsOf", () => {
 				backends,
 			),
 		).toEqual([]);
+	});
+
+	it("offers a backend once for all its Hosts, and never one to itself", () => {
+		const held = [
+			{ ...consent("build-box"), alsoFor: ["ci-box"] },
+			{ ...consent("ci-box"), alsoFor: ["build-box"] },
+			consent("gpu-box"),
+		];
+		const to = (profileId: string, relays: ClientLinkRelayViewV1[]) =>
+			relayTargetsOf(profileId, consents({ consents: held, relays }), backends).map(
+				(target) => target.profileId,
+			);
+		expect(to("build-box", [])).toEqual(["gpu-box"]);
+		expect(to("build-box", [relay("ci-box", "gpu-box")])).toEqual([]);
+		expect(to("gpu-box", [relay("gpu-box", "ci-box")])).toEqual([]);
+		// From the Host that messages are on through another of.
+		const through = [{ ...consent("build-box"), alsoFor: ["ci-box"] }, consent("gpu-box")];
+		expect(
+			relayTargetsOf("ci-box", consents({ consents: through }), backends),
+		).toEqual([{ profileId: "gpu-box", host: "gpu.example.test" }]);
 	});
 
 	it("offers none where this computer's backend passes no relays", () => {

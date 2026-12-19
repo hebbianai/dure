@@ -581,7 +581,10 @@ impl HubCatalog {
 
 /// [`HubCatalog::boxes`] as this build reads them: each box it can read and
 /// tell from another's account, in order, up to [`MOST_BOXES`].
-fn readable_boxes<'de, D>(deserializer: D) -> Result<Vec<HubBox>, D::Error>
+///
+/// # Errors
+/// When `deserializer` gives no JSON value.
+pub fn readable_boxes<'de, D>(deserializer: D) -> Result<Vec<HubBox>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {

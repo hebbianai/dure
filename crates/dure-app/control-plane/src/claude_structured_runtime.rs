@@ -154,6 +154,8 @@ pub enum ClaudeStructuredRuntimeErrorV1 {
     ManagedCreateRecoveryRequired,
     RelayReadinessFailed,
     HostAttachFailed,
+    /// The same, because the host has no room for Claude's chat runtime.
+    RuntimeNoRoom,
     HostAttachUncertain,
     HostAttachRecoveryRequired,
     RelayReadinessRecoveryRequired,
@@ -210,6 +212,7 @@ impl ClaudeStructuredRuntimeErrorV1 {
             }
             Self::RelayReadinessFailed => "claude_conversation_relay_readiness_failed",
             Self::HostAttachFailed => "claude_conversation_host_attach_failed",
+            Self::RuntimeNoRoom => "claude_conversation_runtime_no_room",
             Self::HostAttachUncertain => "claude_conversation_host_attach_failed",
             Self::HostAttachRecoveryRequired => "claude_conversation_host_attach_failed",
             Self::RelayReadinessRecoveryRequired => "claude_conversation_relay_readiness_failed",
@@ -1245,9 +1248,14 @@ where
             Err(error) => {
                 self.record_host_attach_failure(&cwd, &mut prepared, &error)
                     .await?;
+                let failure = if error.is_without_room() {
+                    ClaudeStructuredRuntimeErrorV1::RuntimeNoRoom
+                } else {
+                    ClaudeStructuredRuntimeErrorV1::HostAttachFailed
+                };
                 return Err(ClaudeStructuredReplacementFailureV1 {
                     detail: error.detail().map(str::to_owned),
-                    ..ClaudeStructuredRuntimeErrorV1::HostAttachFailed.into()
+                    ..failure.into()
                 });
             }
         };
@@ -2774,6 +2782,7 @@ fn replacement_failure_is_quiescent(error: ClaudeStructuredRuntimeErrorV1) -> bo
         ClaudeStructuredRuntimeErrorV1::CredentialUnavailable
             | ClaudeStructuredRuntimeErrorV1::CredentialStale
             | ClaudeStructuredRuntimeErrorV1::HostAttachFailed
+            | ClaudeStructuredRuntimeErrorV1::RuntimeNoRoom
             | ClaudeStructuredRuntimeErrorV1::RelayReadinessFailed
             | ClaudeStructuredRuntimeErrorV1::HostAttachRecoveryRequired
             | ClaudeStructuredRuntimeErrorV1::RelayReadinessRecoveryRequired

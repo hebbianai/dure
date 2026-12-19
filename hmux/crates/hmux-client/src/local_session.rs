@@ -312,66 +312,90 @@ impl LocalSession {
     /// the standalone CLI attach path. The receipt is not considered complete
     /// until the Host confirms that the provider PTY accepted the dimensions.
     pub fn send_resize(&self, rows: u16, columns: u16) -> Result<ResizeReceipt, ClientError> {
-        if rows == 0 || columns == 0 {
-            return Err(ClientError::transport(
-                "hmux_resize_invalid",
-                "Hmux terminal dimensions must be non-zero",
-            ));
-        }
+        require_dimensions(rows, columns)?;
         let deadline = Instant::now() + ONE_SHOT_RESIZE_TIMEOUT;
-        let mut connection = self.connect_with_options(
+        let mut connection = self.connect_resizer_before(deadline)?;
+        resize_before(&mut connection, rows, columns, deadline)
+    }
+
+    /// A writer that needs no view: the Host sends it the screen as text,
+    /// and the size the terminal has.
+    pub fn connect_resizer(&self) -> Result<LocalConnection, ClientError> {
+        self.connect_resizer_before(Instant::now() + ONE_SHOT_RESIZE_TIMEOUT)
+    }
+
+    fn connect_resizer_before(&self, deadline: Instant) -> Result<LocalConnection, ClientError> {
+        self.connect_with_options(
             ConnectionOptions::new(self.writable_attach_role(), None)
                 .with_initial_snapshot_profile(Some(ScreenSnapshotProfile::ViewportOnly))
                 .with_handshake_deadline(deadline),
-        )?;
-        let request_id = next_request_id("external_resize");
-        connection.writer().send_before(
-            FrameBody::Resize(Resize {
-                request_id: request_id.clone(),
-                controller_generation: connection.hello_ack().controller_generation,
-                rows,
-                columns,
-            }),
-            deadline,
-        )?;
-        loop {
-            match connection.read_body_before(deadline)? {
-                FrameBody::ResizeReceipt(receipt) if receipt.request_id == request_id => {
-                    match receipt.state {
-                        ResizeReceiptState::Accepted => continue,
-                        ResizeReceiptState::AppliedToTerminal => {
-                            let _ = connection.detach("send_resize_complete");
-                            return Ok(receipt);
-                        }
-                        ResizeReceiptState::Refused
-                        | ResizeReceiptState::Revoked
-                        | ResizeReceiptState::Failed => {
-                            return Err(ClientError::transport(
-                                "hmux_resize_refused",
-                                format!(
-                                    "Hmux resize was {:?} ({:?})",
-                                    receipt.state, receipt.reason
-                                ),
-                            ));
-                        }
+        )
+    }
+}
+
+fn require_dimensions(rows: u16, columns: u16) -> Result<(), ClientError> {
+    if rows == 0 || columns == 0 {
+        return Err(ClientError::transport(
+            "hmux_resize_invalid",
+            "Hmux terminal dimensions must be non-zero",
+        ));
+    }
+    Ok(())
+}
+
+/// Resizes the terminal over an attached writer, and detaches it once the Host
+/// confirms the size.
+pub(crate) fn resize_before(
+    connection: &mut LocalConnection,
+    rows: u16,
+    columns: u16,
+    deadline: Instant,
+) -> Result<ResizeReceipt, ClientError> {
+    require_dimensions(rows, columns)?;
+    let request_id = next_request_id("external_resize");
+    connection.writer().send_before(
+        FrameBody::Resize(Resize {
+            request_id: request_id.clone(),
+            controller_generation: connection.hello_ack().controller_generation,
+            rows,
+            columns,
+        }),
+        deadline,
+    )?;
+    loop {
+        match connection.read_body_before(deadline)? {
+            FrameBody::ResizeReceipt(receipt) if receipt.request_id == request_id => {
+                match receipt.state {
+                    ResizeReceiptState::Accepted => continue,
+                    ResizeReceiptState::AppliedToTerminal => {
+                        let _ = connection.detach("send_resize_complete");
+                        return Ok(receipt);
+                    }
+                    ResizeReceiptState::Refused
+                    | ResizeReceiptState::Revoked
+                    | ResizeReceiptState::Failed => {
+                        return Err(ClientError::transport(
+                            "hmux_resize_refused",
+                            format!("Hmux resize was {:?} ({:?})", receipt.state, receipt.reason),
+                        ));
                     }
                 }
-                FrameBody::ResizeReceipt(_) => {
-                    return Err(ClientError::transport(
-                        "hmux_resize_receipt_uncorrelated",
-                        "Hmux Host returned a resize receipt for another request",
-                    ));
-                }
-                FrameBody::OutputDelta(_) | FrameBody::ScreenSnapshot(_) => {}
-                FrameBody::Exit(_) => {
-                    return Err(ClientError::transport(
-                        "hmux_session_exited",
-                        "Hmux session exited before resize was applied",
-                    ));
-                }
-                FrameBody::Error(error) => return Err(host_refused(error)),
-                _ => {}
             }
+            FrameBody::ResizeReceipt(_) => {
+                return Err(ClientError::transport(
+                    "hmux_resize_receipt_uncorrelated",
+                    "Hmux Host returned a resize receipt for another request",
+                ));
+            }
+            FrameBody::OutputDelta(_) | FrameBody::ScreenSnapshot(_) => {}
+            FrameBody::Exit(_) => {
+                return Err(ClientError::transport(
+                    "hmux_session_exited",
+                    "Hmux session exited before resize was applied",
+                ));
+            }
+            FrameBody::Error(error) => return Err(host_refused(error)),
+            _ => {}
         }
     }
 }

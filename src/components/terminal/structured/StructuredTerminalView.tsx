@@ -491,6 +491,7 @@ export function StructuredTerminalView({
 		attachedGeometryPendingRef,
 		paintedPresentationRef,
 		sessionId,
+		surfaceId,
 	});
 	const commitGeometryRef = useRef(commitGeometry);
 	commitGeometryRef.current = commitGeometry;

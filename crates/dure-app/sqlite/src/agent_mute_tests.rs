@@ -88,6 +88,7 @@ async fn the_last_change_holds_and_a_repeated_one_changes_nothing() {
         );
     }
     // An Agent nobody set it for is not named, and another's is its own.
+    assert_eq!(store.agent_mutes().await.unwrap(), [mute("agent-a", true)]);
     assert_eq!(held(&store).await, [mute("agent-a", true)]);
     assert!(store.agent_mutes_of(&[]).await.unwrap().is_empty());
 }

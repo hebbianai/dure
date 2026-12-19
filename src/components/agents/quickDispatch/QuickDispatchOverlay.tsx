@@ -64,7 +64,6 @@ import {
 	completeQuickDispatchIntent,
 	newQuickDispatchIntentId,
 	type QuickDispatchIntentV1,
-	readQuickDispatchIntents,
 } from "@/lib/agents/quickDispatch/quickDispatchIntent";
 import { sanitizeAgentNameCandidate } from "@/lib/agents/quickDispatch/quickDispatchNaming";
 import {
@@ -72,7 +71,8 @@ import {
 	MAX_QUICK_DISPATCH_PROMPT_BYTES,
 	quickDispatchPromptByteLength,
 } from "@/lib/agents/quickDispatch/quickDispatchPrompt";
-import { runQuickDispatch } from "@/lib/agents/quickDispatch/quickDispatchRun";
+import { retryQuickDispatch, runQuickDispatch } from "@/lib/agents/quickDispatch/quickDispatchRun";
+import { useQuickDispatchIntents } from "@/lib/agents/quickDispatch/useQuickDispatchIntents";
 import { agentSpawnRuntime } from "@/lib/agents/agentSpawnRuntime";
 import { launchRuntimeVersion } from "@/lib/agents/providerModelRequirements";
 import { createPromptAttachmentSave } from "@/lib/agents/promptAttachmentSave";
@@ -104,14 +104,10 @@ export function QuickDispatchOverlay({
 	open,
 	prefill,
 	onClose,
-	onDispatched,
 }: {
 	open: boolean;
 	prefill?: QuickDispatchPrefill;
 	onClose: () => void;
-	/** Fires once the intent is durably journaled, right before the overlay
-	 *  closes — the launcher shows its confirmation pill from this. */
-	onDispatched?: () => void;
 }) {
 	const { projects, agents, focusCtx, defaultProvider, accounts, activeAccounts, sshHosts, quickCommands, defaultAgentPane, ensureProjectForPath } =
 		useQuickDispatch();
@@ -156,9 +152,7 @@ export function QuickDispatchOverlay({
 	const composerRef = useRef<HTMLTextAreaElement>(null);
 	const composerFocus = useRef<number | "preserve" | null>(null);
 	const [inlineError, setInlineError] = useState<string | null>(null);
-	const [journalIntents, setJournalIntents] = useState<QuickDispatchIntentV1[]>(
-		() => readQuickDispatchIntents(),
-	);
+	const { intents: journalIntents } = useQuickDispatchIntents();
 	const [retryingIntentId, setRetryingIntentId] = useState<string | null>(null);
 
 	const launchProjects = projects.filter((project) => project.kind === "local" || sshHosts.some((host) => host.id === project.sshHostId));
@@ -254,15 +248,15 @@ export function QuickDispatchOverlay({
 		} catch (cause) {
 			console.error("[quickDispatch] failed to dismiss intent", cause);
 		}
-		setJournalIntents(readQuickDispatchIntents());
 	};
 
 	const retryPending = async (intent: QuickDispatchIntentV1) => {
 		setRetryingIntentId(intent.intentId);
 		try {
-			await runQuickDispatch(intent);
+			await retryQuickDispatch(intent.intentId);
+		} catch (cause) {
+			console.error("[quickDispatch] failed to start the request again", cause);
 		} finally {
-			setJournalIntents(readQuickDispatchIntents());
 			setRetryingIntentId(null);
 		}
 	};
@@ -374,7 +368,6 @@ export function QuickDispatchOverlay({
 
 		// The request is saved now, so it runs, even if this dialog was closed
 		// while it was being saved. Another one may be open by then.
-		onDispatched?.();
 		if (submissionRef.current === submission) {
 			attachmentSave.clear();
 			onClose();

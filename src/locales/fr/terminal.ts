@@ -1,5 +1,7 @@
 export const terminal: Record<string, string> = {
 	"terminal.chrome.scrollToBottom": "Aller en bas",
+	"terminal.chrome.smallerThanPane":
+		"Ce volet est plus grand que ce que cette session peut afficher, donc le terminal apparaît plus petit. Le terminal est toujours en cours d’exécution et remplira le volet une fois la session redémarrée.",
 	"terminal.find.label": "Rechercher dans le terminal",
 	"terminal.find.placeholder": "Rechercher",
 	"terminal.find.older": "Résultat plus ancien",
