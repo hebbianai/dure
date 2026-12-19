@@ -6,6 +6,7 @@ use tokio::net::UnixListener;
 use tokio_tungstenite::{accept_async, tungstenite::Message};
 
 use super::*;
+use crate::hmux_session_inspection::AgentBusyReason;
 use crate::timeline_bridge_test_support::{
     ConversationService, conversation_fixture, newest_page, replace_runtime_during_a_turn,
     session_starts, told_activity, told_failure, turn_boundaries, turn_ends,
@@ -24,6 +25,8 @@ struct FakeSession {
     refuses: bool,
     /// Each prompt's status, by its client message ID.
     prompts: BTreeMap<String, &'static str>,
+    /// What the run waits on from the person, as Pi's `pendingUi` lists it.
+    pending_ui: Vec<Value>,
 }
 
 impl FakeSession {
@@ -64,7 +67,7 @@ impl FakeSession {
         Ok(match request["method"].as_str().unwrap() {
             "get_state" => json!({
                 "sessionId": SESSION, "sessionFile": transcript, "isStreaming": self.running,
-                "isCompacting": false, "pendingMessageCount": 0, "pendingPrompt": false, "pendingUi": [],
+                "isCompacting": false, "pendingMessageCount": 0, "pendingPrompt": false, "pendingUi": self.pending_ui,
                 "thinkingLevel": "off", "model": {"provider": "fixture", "id": "model"},
             }),
             "get_entries" => {
@@ -144,6 +147,35 @@ impl Drop for FakePi {
     fn drop(&mut self) {
         self.server.abort();
     }
+}
+
+/// Pi is busy when its idle drain would refuse: while it runs and while a
+/// request for the person waits, which names why. A prompt Pi refused, which
+/// no event settles, holds nothing back (#2662).
+#[tokio::test]
+async fn activity_is_busy_while_pi_runs_and_names_a_request_it_waits_on() {
+    let (_temporary, service, binding, pi, bridge) = attached().await;
+    let busy = || async {
+        bridge
+            .activity()
+            .await
+            .map(|activity| activity.busy_reason())
+    };
+
+    assert_eq!(busy().await, Some(None));
+    pi.session().running = true;
+    assert_eq!(busy().await, Some(Some(AgentBusyReason::Working)));
+    pi.session()
+        .pending_ui
+        .push(json!({"id": "ui-1", "method": "confirm"}));
+    assert_eq!(busy().await, Some(Some(AgentBusyReason::AttentionRequired)));
+    pi.session().running = false;
+    pi.session().pending_ui.clear();
+    assert_eq!(busy().await, Some(None));
+    pi.session().refuses = true;
+    send(&service, &binding, &bridge, 1).await.unwrap_err();
+    assert_eq!(busy().await, Some(None), "a prompt Pi refused");
+    assert!(bridge.begin_idle_drain().await, "the drain agrees");
 }
 
 /// A bridge attached to the fake Pi, as `attach` builds one.
