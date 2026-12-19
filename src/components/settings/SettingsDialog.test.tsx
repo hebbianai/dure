@@ -18,17 +18,22 @@ vi.mock("@/components/settings/GeneralPage", () => ({
 
 const space = vi.hoisted(() => ({
   says: undefined as { offered: boolean; link: boolean; hosted: number } | undefined,
+  personal: undefined as { offered: boolean; on: boolean } | undefined,
   look: vi.fn(),
+  lookPersonal: vi.fn(),
 }));
 vi.mock("@/lib/team/teamSpace", () => ({ teamSpace: { look: space.look } }));
+vi.mock("@/lib/team/personalSpace", () => ({ personalSpace: { look: space.lookPersonal } }));
 vi.mock("@/components/team/TeamSpaceRoot", () => ({
   useTeamSpace: () => space.says,
+  usePersonalSpace: () => space.personal,
   useChannelsTabShown: () => false,
 }));
 
 afterEach(() => {
   cleanup();
   space.says = undefined;
+  space.personal = undefined;
 });
 
 describe("SettingsDialog", () => {
@@ -98,9 +103,29 @@ describe("SettingsDialog", () => {
 
   it("asks for team chat's switch as it opens, since an offer from the CLI tells no window", () => {
     space.look.mockClear();
+    space.lookPersonal.mockClear();
     const { rerender } = render(<SettingsDialog onClose={vi.fn()} />);
     rerender(<SettingsDialog onClose={vi.fn()} />);
     expect(space.look).toHaveBeenCalledTimes(1);
+    // And the personal workspace's, which a backend may have begun to offer since.
+    expect(space.lookPersonal).toHaveBeenCalledTimes(1);
+  });
+
+  it("lists Workspaces where the backend has the personal workspace's switch, without team chat", () => {
+    const listed = () => screen.queryByRole("tab", { name: t("team.flows.settings.title") });
+    for (const on of [false, true]) {
+      space.personal = { offered: true, on };
+      render(<SettingsDialog onClose={vi.fn()} />);
+      expect(listed()).toBeTruthy();
+      cleanup();
+    }
+    // A backend from before it, or one that hasn't said yet: nothing to turn.
+    for (const personal of [{ offered: false, on: false }, undefined]) {
+      space.personal = personal;
+      render(<SettingsDialog onClose={vi.fn()} />);
+      expect(listed()).toBeNull();
+      cleanup();
+    }
   });
 
   it("lists Workspaces wherever team chat is offered, on or off, in Basic too", () => {

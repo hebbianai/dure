@@ -266,7 +266,7 @@ export function TeamComposer({
 						itemKey={(principal) => principal.id}
 						onChoose={choose}
 						renderItem={(principal) => {
-							const line = teamPrincipalLine(snapshot, principal);
+							const line = teamPrincipalLine(snapshot, principal, organization);
 							return (
 								<span className="flex min-w-0 flex-1 items-center gap-2">
 									<TeamAvatar principal={principal} size={16} />

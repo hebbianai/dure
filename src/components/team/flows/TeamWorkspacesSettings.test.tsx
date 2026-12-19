@@ -26,9 +26,15 @@ vi.mock("@/lib/ipc", () => ({ hubHostAct: vi.fn(async () => {}) }));
 const space = vi.hoisted(() => ({
 	says: undefined as { offered: boolean; link: boolean; hosted: number } | undefined,
 	turn: vi.fn(async (_on: boolean): Promise<unknown> => ({ taken: true })),
+	personal: undefined as { offered: boolean; on: boolean; unavailable?: boolean } | undefined,
+	turnPersonal: vi.fn(async (_on: boolean): Promise<unknown> => ({ taken: true })),
 }));
-vi.mock("@/components/team/TeamSpaceRoot", () => ({ useTeamSpace: () => space.says }));
+vi.mock("@/components/team/TeamSpaceRoot", () => ({
+	useTeamSpace: () => space.says,
+	usePersonalSpace: () => space.personal,
+}));
 vi.mock("@/lib/team/teamSpace", () => ({ teamSpace: { turn: space.turn } }));
+vi.mock("@/lib/team/personalSpace", () => ({ personalSpace: { turn: space.turnPersonal } }));
 
 const onClose = vi.fn();
 
@@ -37,6 +43,7 @@ afterEach(() => {
 	vi.clearAllMocks();
 	useTeamFlowsView.setState({ dialog: null, held: null });
 	space.says = undefined;
+	space.personal = undefined;
 });
 
 const TAKEN = { taken: true } as const;
@@ -635,5 +642,97 @@ describe("team chat's switch", () => {
 			t("team.flows.settings.freeze"),
 			t("team.flows.settings.delete"),
 		]);
+	});
+});
+
+describe("the personal workspace's switch", () => {
+	const toggle = () => screen.getByRole("switch", { name: t("team.personal.title") });
+
+	it("is there only where this computer's backend has one, and apart from team chat's", () => {
+		space.personal = { offered: false, on: false };
+		show();
+		expect(screen.queryByRole("switch", { name: t("team.personal.title") })).toBeNull();
+		expect(screen.getByText(t("team.flows.settings.description"))).toBeTruthy();
+		cleanup();
+
+		// Above team chat's, whose team workspaces then follow it; the page
+		// says it holds both.
+		space.says = { offered: true, link: false, hosted: 0 };
+		space.personal = { offered: true, on: true };
+		show();
+		const [first, second] = screen.getAllByRole("switch");
+		expect(first).toBe(toggle());
+		expect(second).toBe(screen.getByRole("switch", { name: t("team.space.title") }));
+		expect(screen.getByText(t("team.flows.settings.descriptionPersonal"))).toBeTruthy();
+		cleanup();
+
+		// Team chat is not offered here; the personal workspace needs none of it.
+		space.says = { offered: false, link: false, hosted: 0 };
+		space.personal = { offered: true, on: false };
+		render(
+			<TeamFlowsProvider source={null}>
+				<TeamWorkspacesSettings onClose={onClose} />
+			</TeamFlowsProvider>,
+		);
+		expect(toggle().getAttribute("aria-checked")).toBe("false");
+		expect(screen.getByText(t("team.personal.description"))).toBeTruthy();
+		expect(screen.queryByRole("switch", { name: t("team.space.title") })).toBeNull();
+	});
+
+	it("turns on and off with one press each: off keeps what is in it, so it asks nothing", async () => {
+		space.personal = { offered: true, on: false };
+		show();
+		await act(async () => {
+			fireEvent.click(toggle());
+		});
+		expect(space.turnPersonal).toHaveBeenCalledWith(true);
+		expect(space.turn).not.toHaveBeenCalled();
+		cleanup();
+
+		space.personal = { offered: true, on: true };
+		show();
+		await act(async () => {
+			fireEvent.click(toggle());
+		});
+		expect(space.turnPersonal).toHaveBeenLastCalledWith(false);
+		expect(screen.queryByRole("alertdialog")).toBeNull();
+	});
+
+	it("says it is off but not saved, and offers to save it again", async () => {
+		space.personal = { offered: true, on: true };
+		let answer: (outcome: unknown) => void = () => {};
+		space.turnPersonal.mockImplementationOnce(
+			() =>
+				new Promise((done) => {
+					answer = done;
+				}),
+		);
+		const page = () => (
+			<TeamFlowsProvider source={null}>
+				<TeamWorkspacesSettings onClose={onClose} />
+			</TeamFlowsProvider>
+		);
+		const { rerender } = render(page());
+		await act(async () => {
+			fireEvent.click(toggle());
+		});
+		// As the source has it before it answers: off all the same.
+		space.personal = { offered: true, on: false };
+		rerender(page());
+		await act(async () => {
+			answer({ taken: false, notice: { reason: "hosting.personal_switch_off" } });
+		});
+		expect(screen.getByRole("status").textContent).toContain(t("team.notice.personalSwitchOff"));
+		expect(toggle().getAttribute("aria-checked")).toBe("false");
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: t("common.retry") }));
+		});
+		expect(space.turnPersonal).toHaveBeenLastCalledWith(false);
+	});
+
+	it("says so where it is on and could not be opened", () => {
+		space.personal = { offered: true, on: true, unavailable: true };
+		show();
+		expect(screen.getByRole("status").textContent).toContain(t("team.notice.hostingStorage"));
 	});
 });
