@@ -841,6 +841,18 @@ export function backendHealthExitCode(report) {
   return 1;
 }
 
+/** The pressure is this whole computer's load, not how many sessions there are,
+ * so the line says so and names where each session's share is shown. Plain
+ * `dure ls` can list a server's sessions (DURE_BACKEND_PROFILE). */
+function computerLoad({ level, oneMinuteLoad, logicalCores }) {
+  if (oneMinuteLoad === null || logicalCores === null) return "unknown";
+  const cores = logicalCores === 1 ? "1 core" : `${logicalCores} cores`;
+  const measured = `${oneMinuteLoad.toFixed(1)} on ${cores}`;
+  return level === "normal"
+    ? `normal (${measured})`
+    : `${level} (${measured}; dure ls --backend local shows the CPU each session uses)`;
+}
+
 export function formatBackendStatus(report) {
   const sessions = report.sessionHosts.complete
     ? `${report.sessionHosts.active}/${report.sessionHosts.total} active`
@@ -860,6 +872,7 @@ export function formatBackendStatus(report) {
       ? [`  ${report.controlPlane.lastTypedError.message}`]
       : []),
     `  sessions: ${sessions}`,
+    `  computer load: ${computerLoad(report.resourcePressure)}`,
     ...(report.backendLog ? [`  log: ${report.backendLog}`] : []),
     `  duration: ${report.durationMs}ms`,
     `  reasons: ${report.reasonCodes.join(",") || "none"}`,
