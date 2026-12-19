@@ -5,7 +5,7 @@ import type {
 	ClientLinkRelayViewV1,
 } from "@/lib/ipc/dureClientLinkConsents";
 import {
-	messagesOnThroughOther,
+	messagesOnFor,
 	relayLinesOf,
 	relayTargetsOf,
 } from "@/lib/settings/backendRelays";
@@ -48,36 +48,31 @@ const backends = [
 	backend("ci-box", "ci.example.test"),
 ];
 
-describe("messagesOnThroughOther", () => {
-	const at = (profileId: string, host: string, port = 22) => ({
-		profileId,
-		remote: { host, port, user: "dev" },
-	});
-	const reached = [
-		{ profileId: "local", remote: null },
-		at("build-box", "build.example.test"),
-		at("build-box-2", "build.example.test"),
-		at("build-box-vm", "build.example.test", 2222),
-	];
-	const through = (profileId: string, held: ClientLinkConsentsV1["consents"]) =>
-		messagesOnThroughOther(profileId, consents({ consents: held }), reached);
+describe("messagesOnFor", () => {
+	const on = (profileId: string, held: Partial<ClientLinkConsentsV1>) => {
+		const { through, others } = messagesOnFor(profileId, consents(held));
+		return [through.map((consent) => consent.profileId), others];
+	};
+	const build = { ...consent("build-box"), alsoFor: ["build-box-2", "build-box-3"] };
 
-	it("names the profile that has one backend's messages on, for the other that reaches it", () => {
-		const on = [consent("build-box")];
-		expect(through("build-box-2", on)).toBe("build-box");
-		expect(through("build-box", on)).toBeUndefined();
-		// Another port is another server.
-		expect(through("build-box-vm", on)).toBeUndefined();
-		expect(through("local", on)).toBeUndefined();
+	it("says which consent is for a profile's backend, and every other profile of it", () => {
+		const one = { consents: [build, consent("gpu-box")] };
+		expect(on("build-box", one)).toEqual([["build-box"], ["build-box-2", "build-box-3"]]);
+		expect(on("build-box-2", one)).toEqual([["build-box"], ["build-box", "build-box-3"]]);
+		expect(on("gpu-box", one)).toEqual([["gpu-box"], []]);
+		expect(on("ci-box", one)).toEqual([[], []]);
+		// A backend that doesn't say.
+		expect(on("build-box-2", { consents: [consent("build-box")] })).toEqual([[], []]);
 	});
 
-	it("names none while neither's are on, or both are", () => {
-		expect(through("build-box-2", [])).toBeUndefined();
-		expect(through("build-box-2", [consent("build-box", false)])).toBeUndefined();
-		// Turned on for both at a terminal: each row can still turn its own off.
-		const both = [consent("build-box"), consent("build-box-2")];
-		expect(through("build-box", both)).toBeUndefined();
-		expect(through("build-box-2", both)).toBeUndefined();
+	it("says both where two hold, the profile's own first, and none while none can", () => {
+		const both = [build, { ...consent("build-box-2"), alsoFor: ["build-box", "build-box-3"] }];
+		expect(on("build-box-2", { consents: both })).toEqual([
+			["build-box-2", "build-box"],
+			["build-box", "build-box-3"],
+		]);
+		expect(on("build-box-3", { consents: both })[0]).toEqual(["build-box", "build-box-2"]);
+		expect(on("build-box-2", { consents: both, keyUsable: false })).toEqual([[], []]);
 	});
 });
 

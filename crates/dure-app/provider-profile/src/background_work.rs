@@ -202,6 +202,8 @@ struct Call {
     name: String,
     label: Option<String>,
     started: u64,
+    /// A cron job's prompt, as `prompt_key` knows it.
+    prompt: Option<u64>,
 }
 
 /// A scheduled prompt and when it stops being pending by itself: a recurring
@@ -210,11 +212,18 @@ struct Call {
 struct Scheduled {
     prompt: ScheduledPrompt,
     until_unix_ms: Option<u64>,
+    /// What the job's prompt is known by when it fires, if its record says.
+    fires_as: Option<u64>,
 }
 
 impl Scheduled {
     /// `max_age` and `due` are the job record's own, when it has them.
-    fn new(prompt: ScheduledPrompt, max_age: Option<u64>, due: Option<u64>) -> Self {
+    fn new(
+        prompt: ScheduledPrompt,
+        max_age: Option<u64>,
+        due: Option<u64>,
+        fires_as: Option<u64>,
+    ) -> Self {
         let until_unix_ms = if prompt.recurring {
             let max_age = max_age.unwrap_or(RECURRING_SCHEDULED_PROMPT_LIFETIME_MS);
             Some(prompt.created_unix_ms.saturating_add(max_age))
@@ -224,12 +233,25 @@ impl Scheduled {
         Self {
             prompt,
             until_unix_ms,
+            fires_as,
         }
     }
 
     fn is_pending(&self, since_unix_ms: Option<u64>, now_unix_ms: u64) -> bool {
         if self.prompt.recurring {
             return self.until_unix_ms.is_none_or(|expiry| now_unix_ms < expiry);
+        }
+        // A one-time job ends when it fires (see `Scan::fired`). One that
+        // has not may still: after a turn that ran past its time, or once
+        // the computer wakes. Only a job as old as a recurring one lives is
+        // given up, counted from its time, or from its creation when its
+        // time is not known.
+        let given_up_at = self
+            .until_unix_ms
+            .unwrap_or(self.prompt.created_unix_ms)
+            .saturating_add(RECURRING_SCHEDULED_PROMPT_LIFETIME_MS);
+        if now_unix_ms >= given_up_at {
+            return false;
         }
         since_unix_ms.is_none_or(|since| {
             self.prompt.created_unix_ms >= since
@@ -370,11 +392,36 @@ impl Scan {
             .retain(|known| !ended.contains_key(&known.prompt.id));
     }
 
+    /// A one-time job whose prompt came as a fire at `at` is over, if its
+    /// time had come or is not known (a job a compaction carried); of two
+    /// with the same prompt, the one due first fired.
+    /// A terminal session writes a fire record as well, which already ended
+    /// the job, so the job due later is left alone.
+    fn fired(&mut self, prompt: u64, at: u64) {
+        let fired = self
+            .scheduled
+            .iter()
+            .enumerate()
+            .filter(|(_, job)| {
+                !job.prompt.recurring
+                    && job.fires_as == Some(prompt)
+                    && job
+                        .until_unix_ms
+                        .is_none_or(|due| due <= at.saturating_add(EARLY_FIRE_ROOM_MS))
+            })
+            .min_by_key(|(_, job)| job.until_unix_ms.unwrap_or(u64::MAX))
+            .map(|(index, _)| index);
+        if let Some(index) = fired {
+            self.scheduled.remove(index);
+        }
+    }
+
     fn line(&mut self, line: &str) {
         // Most lines are messages and tool output; parse only those that can
         // start or end background work or a scheduled prompt.
         if !(line.contains("\"tool_use\"")
             || line.contains("\"tool_result\"")
+            || line.contains("\"isMeta\":true")
             || line.contains("task-notification")
             || line.contains("scheduled_task_fire")
             || line.contains("session_cron_carry"))
@@ -391,6 +438,14 @@ impl Scan {
         match record.get("type").and_then(Value::as_str) {
             Some("assistant") => collect_calls(&record, at, &mut self.calls, &mut self.ended),
             Some("user") => {
+                // In an SDK session (2.1.346), Claude writes no fire record:
+                // a fired job's prompt comes as a meta prompt of its own.
+                if is_true(record.get("isMeta"))
+                    && let Some(text) = record.pointer("/message/content").and_then(Value::as_str)
+                    && let Some(at) = at
+                {
+                    self.fired(prompt_key(text), at);
+                }
                 self.resolve_results(&record, at);
                 if let Some(text) = record.pointer("/message/content").and_then(Value::as_str) {
                     self.collect_notifications(text, at);
@@ -433,13 +488,38 @@ fn carried_prompt(task: &Value) -> Option<Scheduled> {
         id: task.get("id").and_then(Value::as_str)?.to_string(),
         schedule: task.get("cron").and_then(Value::as_str).and_then(label),
         recurring: task.get("recurring").and_then(Value::as_bool)?,
-        created_unix_ms: task.get("createdAt").and_then(Value::as_u64)?,
+        created_unix_ms: task.get("createdAt").and_then(unix_ms)?,
     };
-    let max_age = task.get("maxAgeMs").and_then(Value::as_u64);
-    Some(Scheduled::new(prompt, max_age, None))
+    let max_age = task.get("maxAgeMs").and_then(unix_ms);
+    let fires_as = task.get("prompt").and_then(Value::as_str).map(prompt_key);
+    Some(Scheduled::new(prompt, max_age, None, fires_as))
 }
 
 /// Adds a job the scan has not seen yet.
+/// A time or a span in milliseconds, as a job's record gives it. Claude Code
+/// (2.1.346) writes `nextFireAt` with a fraction of a millisecond.
+fn unix_ms(value: &Value) -> Option<u64> {
+    value.as_u64().or_else(|| {
+        value
+            .as_f64()
+            .filter(|ms| ms.is_finite() && *ms >= 0.0 && *ms < u64::MAX as f64)
+            .map(|ms| ms as u64)
+    })
+}
+
+/// How long before its time a fire may still be a job's own: Claude fires a
+/// one-time job up to 90 seconds early.
+const EARLY_FIRE_ROOM_MS: u64 = 3 * 60 * 1_000;
+
+/// What a job's prompt is known by in this process: the reader keeps no
+/// prompt text.
+fn prompt_key(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
 fn schedule(scheduled: &mut Vec<Scheduled>, job: Option<Scheduled>) {
     if let Some(job) = job {
         if !scheduled
@@ -632,6 +712,10 @@ fn collect_calls(
                             .and_then(Value::as_str)
                             .and_then(label),
                         started,
+                        prompt: (name == "CronCreate")
+                            .then(|| input.get("prompt").and_then(Value::as_str))
+                            .flatten()
+                            .map(prompt_key),
                     },
                 );
             }
@@ -669,8 +753,9 @@ impl Scan {
                                 recurring,
                                 created_unix_ms: call.started,
                             },
-                            result.get("maxAgeMs").and_then(Value::as_u64),
-                            result.get("nextFireAt").and_then(Value::as_u64),
+                            result.get("maxAgeMs").and_then(unix_ms),
+                            result.get("nextFireAt").and_then(unix_ms),
+                            call.prompt,
                         )
                     }),
                 );

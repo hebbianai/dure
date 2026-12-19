@@ -843,6 +843,7 @@ fn may_answer(
         scope: ALLOW_ONCE.to_owned(),
         partial: false,
         rule: None,
+        files: false,
     };
     takes_allow(&asked, Some(request.shown.as_ref().unwrap_or(&without)))
 }
@@ -1547,6 +1548,7 @@ mod tests {
                 scope: ALLOW_ONCE.into(),
                 partial,
                 rule: None,
+                files: false,
             })
         };
         // "Always allow", with the rule the card showed it saves: the
@@ -1556,6 +1558,7 @@ mod tests {
                 scope: "always".into(),
                 partial,
                 rule: Some("Bash(npm test *)".into()),
+                files: false,
             })
         };
         let command = waits("Bash", "npm test", true);

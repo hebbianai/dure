@@ -40,8 +40,12 @@ pub fn current_username() -> String {
 }
 
 pub fn keygen(path: &Path) {
+    keygen_of("ed25519", path);
+}
+
+fn keygen_of(key_type: &str, path: &Path) {
     let status = Command::new("ssh-keygen")
-        .args(["-q", "-t", "ed25519", "-N", "", "-C", "sshd-lab", "-f"])
+        .args(["-q", "-t", key_type, "-N", "", "-C", "sshd-lab", "-f"])
         .arg(path)
         .status()
         .unwrap();
@@ -62,8 +66,13 @@ impl Machine {
     /// Starts one on loopback. `extra` adds lines to its config, such as a
     /// `ForceCommand` or `AllowTcpForwarding yes`.
     pub fn start(directory: &Path, name: &str, extra: &str) -> Self {
+        Self::start_with_key("ed25519", directory, name, extra)
+    }
+
+    /// [`Machine::start`], with a host key of `key_type`.
+    pub fn start_with_key(key_type: &str, directory: &Path, name: &str, extra: &str) -> Self {
         let host_key = directory.join(format!("{name}_host_key"));
-        keygen(&host_key);
+        keygen_of(key_type, &host_key);
         let config = directory.join(format!("{name}_sshd_config"));
         let log = directory.join(format!("{name}_sshd.log"));
         std::fs::write(

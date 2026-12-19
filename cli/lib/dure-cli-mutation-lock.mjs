@@ -4,6 +4,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  rmSync,
   rmdirSync,
   unlinkSync,
   writeFileSync,
@@ -96,7 +97,15 @@ export function acquireDureCliMutationLock(installRoot, lockWaitMs) {
     }
     // Publish before any protected mutation. An interruption during publication
     // leaves an unknown lock, which requires explicit operator reconciliation.
-    writeFileSync(pathname, `${JSON.stringify(owner)}\n`, { flag: "wx", mode: 0o600 });
+    // A publication that fails, as on a full disk, protects nothing yet: the
+    // directory made above is taken away again.
+    try {
+      writeFileSync(pathname, `${JSON.stringify(owner)}\n`, { flag: "wx", mode: 0o600 });
+    } catch (error) {
+      rmSync(pathname, { force: true });
+      rmdirSync(directory);
+      throw error;
+    }
     return Object.freeze({ directory, pathname });
   }
 }

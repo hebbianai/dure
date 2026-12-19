@@ -128,6 +128,14 @@ impl PairingProcess {
         self.stop_if(|running| running.device_id.as_deref() == Some(device_id))
     }
 
+    /// Whether the pairing started for `device_id` still runs: it may be giving
+    /// its phone a key.
+    pub(crate) fn runs_for(&self, device_id: &str) -> bool {
+        let guard = self.running.lock().unwrap_or_else(|error| error.into_inner());
+        let running = guard.as_ref();
+        running.is_some_and(|running| running.device_id.as_deref() == Some(device_id))
+    }
+
     fn stop_if(&self, which: impl FnOnce(&Running) -> bool) -> bool {
         let mut guard = self.running.lock().unwrap_or_else(|error| error.into_inner());
         if !guard.as_ref().is_some_and(which) {
@@ -489,22 +497,31 @@ pub fn mobile_pairing_networks() -> Result<Vec<NetworkChoice>, String> {
     network_choices()
 }
 
-/// 이 기기가 서버들에 남긴 `authorized_keys` 줄을 지운다.
-///
-/// 허브 토큰만 지워서는 폰의 권한이 사라지지 않는다. 같은 짝짓기가 서버마다
-/// 강제 명령 키를 한 줄씩 심어 두었고, 그 줄은 이 노트북이 꺼져 있어도 산다 —
-/// 애초에 그것이 짝짓기의 목적이다. 그래서 "기기 삭제"는 여기를 먼저 거친다.
-///
-/// 짝짓기 기록에 없는 id 는 성공이다: 이 화면이 생기기 전에 짝지은 기기와,
-/// 허브에만 등록된 기기가 그렇다. 지울 것이 없다는 뜻이지 실패가 아니다.
-pub(crate) fn revoke_ssh_pairing(
+/// The pairings whose server keys go with the device `device_id`, which was
+/// removed at `removed_at_ms`: every one the same phone had then. None for a
+/// device only the hub knew.
+pub(crate) fn ssh_pairings_of_phone(
     app: &tauri::AppHandle,
     device_id: &str,
+    removed_at_ms: u64,
+) -> Result<Vec<String>, String> {
+    let listing = listed_pairings(&resolve_hmux(app)?)?;
+    ssh_pairings_of_device(&listing, device_id, KeysOf::ThePhone { until_ms: removed_at_ms })
+}
+
+/// Remove the keys of `pairings` from each server that got them. One that Hmux
+/// lists no more is done.
+///
+/// They are named one by one, and not by their phone: it may be paired again by
+/// the time a server can be reached, and keeps the keys of that.
+pub(crate) fn revoke_ssh_pairings(
+    app: &tauri::AppHandle,
+    pairings: &[String],
     forget_unreachable: bool,
 ) -> Result<Vec<PairingRevokeFailure>, String> {
     let binary = resolve_hmux(app)?;
     let _one_at_a_time = one_removal_at_a_time();
-    remove_ssh_keys(&binary, device_id, KeysOf::ThePhone, forget_unreachable)
+    remove_ssh_keys(&binary, pairings, forget_unreachable)
 }
 
 /// Take back the invite drawn for `device_id`: stop it if it still waits, and
@@ -515,9 +532,10 @@ pub(crate) fn take_back_ssh_invite(
     forget_unreachable: bool,
 ) -> Result<Vec<PairingRevokeFailure>, String> {
     let binary = resolve_hmux(app)?;
+    let pairing = [device_id.to_string()];
     let _one_at_a_time = one_removal_at_a_time();
     remove_keys_and_invite(
-        || remove_ssh_keys(&binary, device_id, KeysOf::ThisPairing, forget_unreachable),
+        || remove_ssh_keys(&binary, &pairing, forget_unreachable),
         || app.state::<PairingProcess>().stop_for(device_id),
     )
 }
@@ -532,8 +550,10 @@ fn one_removal_at_a_time() -> std::sync::MutexGuard<'static, ()> {
 /// Which keys go with a device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum KeysOf {
-    /// Those of every pairing of the same phone: the person removed it.
-    ThePhone,
+    /// Those of every pairing the same phone had at `until_ms`, in Unix
+    /// milliseconds: the person removed it then, and may have paired it again
+    /// since.
+    ThePhone { until_ms: u64 },
     /// Those this one pairing gave. The same phone may be paired under another
     /// device.
     ThisPairing,
@@ -553,23 +573,18 @@ fn remove_keys_and_invite<T>(remove: impl Fn() -> T, stop: impl FnOnce() -> bool
 
 fn remove_ssh_keys(
     binary: &std::path::Path,
-    device_id: &str,
-    reach: KeysOf,
+    pairings: &[String],
     forget_unreachable: bool,
 ) -> Result<Vec<PairingRevokeFailure>, String> {
-    let listing = list_pairings(binary)
-        .map_err(|error| format!("Could not read the paired device list: {error}"))?;
-    if !listing.status.success() {
-        // 물어보지도 못한 채 허브 토큰만 지우면, 서버의 키는 남고 그것을 부를
-        // 이름은 사라진다. 여기서 멈추는 편이 낫다.
-        return Err(format!(
-            "Could not read the paired device list; nothing was deleted: {}",
-            String::from_utf8_lossy(&listing.stderr).trim()
-        ));
-    }
-    let pairings =
-        ssh_pairings_of_device(&String::from_utf8_lossy(&listing.stdout), device_id, reach)?;
     if pairings.is_empty() {
+        return Ok(Vec::new());
+    }
+    let listing = listed_pairings(binary)?;
+    let mut listed = Vec::new();
+    for id in pairings {
+        listed.extend(ssh_pairings_of_device(&listing, id, KeysOf::ThisPairing)?);
+    }
+    if listed.is_empty() {
         return Ok(Vec::new());
     }
     let inventory = crate::app_channel::current()
@@ -577,30 +592,39 @@ fn remove_ssh_keys(
         .control_dir
         .join("agents.json");
     let inventory = inventory.is_file().then_some(inventory);
-    let mut all_failures = Vec::new();
-    for id in pairings {
+    remove_each(&listed, forget_unreachable, |id| {
         let mut command = Command::new(binary);
-        command.arg("pair").arg("revoke").arg(&id).arg("--json");
+        command.arg("pair").arg("revoke").arg(id).arg("--json");
         if let Some(inventory) = &inventory {
             command.arg("--inventory").arg(inventory);
         }
         if forget_unreachable {
             command.arg("--forget-unreachable");
         }
-        let revoked = command
-            .output()
-            .map_err(|error| format!("Could not delete the server key: {error}"))?;
+        command.output()
+    })
+}
+
+/// Ask `revoke` for each of `pairings`, also after one that a server kept, and
+/// answer every server that keeps a key, once.
+fn remove_each(
+    pairings: &[String],
+    forget_unreachable: bool,
+    revoke: impl Fn(&str) -> std::io::Result<std::process::Output>,
+) -> Result<Vec<PairingRevokeFailure>, String> {
+    let mut all_failures: Vec<PairingRevokeFailure> = Vec::new();
+    for id in pairings {
+        let revoked =
+            revoke(id).map_err(|error| format!("Could not delete the server key: {error}"))?;
         let failures = pairing_revoke_failures(&String::from_utf8_lossy(&revoked.stdout))?;
-        if !failures.is_empty() {
-            all_failures.extend(failures);
-            // Without explicit consent hmux kept this record. Preserve the
-            // existing stop-on-first-failed-pairing behavior so a later retry
-            // still starts from the same device identity.
-            if !forget_unreachable {
-                return Ok(all_failures);
+        // Hmux says so too when a server keeps a key, and keeps its record.
+        let explained = !forget_unreachable && !failures.is_empty();
+        for failure in failures {
+            if !all_failures.iter().any(|known| known.name == failure.name) {
+                all_failures.push(failure);
             }
         }
-        if !revoked.status.success() {
+        if !revoked.status.success() && !explained {
             return Err(format!(
                 "Hmux exited without a per-server key deletion result ({})",
                 revoked.status
@@ -608,6 +632,19 @@ fn remove_ssh_keys(
         }
     }
     Ok(all_failures)
+}
+
+/// What [`list_pairings`] prints.
+fn listed_pairings(binary: &std::path::Path) -> Result<String, String> {
+    let listing = list_pairings(binary)
+        .map_err(|error| format!("Could not read the paired device list: {error}"))?;
+    if !listing.status.success() {
+        return Err(format!(
+            "Could not read the paired device list: {}",
+            String::from_utf8_lossy(&listing.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&listing.stdout).into_owned())
 }
 
 /// `hmux pair list --json`. Only the ids are read here, so the servers' keys
@@ -685,13 +722,24 @@ fn ssh_pairings_of_device(
     };
     // 지문이 비어 있는 기록은 자기 자신하고만 묶는다. 빈 값끼리 같다고 보면
     // 서로 무관한 폰들을 한꺼번에 지우게 된다.
-    let fingerprint = field(target, "fingerprint")
-        .filter(|value| !value.is_empty() && reach == KeysOf::ThePhone);
+    let phone = match reach {
+        KeysOf::ThisPairing => None,
+        KeysOf::ThePhone { until_ms } => field(target, "fingerprint")
+            .filter(|value| !value.is_empty())
+            .map(|fingerprint| (fingerprint, until_ms)),
+    };
+    let paired_at = |device: &serde_json::Value| {
+        let at = device.get("paired_at_unix_ms");
+        at.and_then(serde_json::Value::as_u64)
+    };
     Ok(devices
         .iter()
-        .filter(|device| match (&fingerprint, field(device, "fingerprint")) {
-            (Some(wanted), Some(found)) => &found == wanted,
-            _ => field(device, "device_id").as_deref() == Some(device_id),
+        .filter(|device| {
+            let same = phone.as_ref().is_some_and(|(fingerprint, until_ms)| {
+                field(device, "fingerprint").as_ref() == Some(fingerprint)
+                    && paired_at(device).is_some_and(|at| at <= *until_ms)
+            });
+            same || field(device, "device_id").as_deref() == Some(device_id)
         })
         .filter_map(|device| field(device, "device_id"))
         .collect())
@@ -796,22 +844,60 @@ mod tests {
             "schemaVersion": 1,
             "registry": "/Users/x/.hmux/paired-devices.json",
             "devices": [
-                { "device_id": "device_2f9c81aa", "fingerprint": "SHA256:phone" },
-                { "device_id": "4ef42451-154d-43ba", "fingerprint": "SHA256:phone" },
-                { "device_id": "device_00000000", "fingerprint": "SHA256:other" }
+                { "device_id": "device_2f9c81aa", "fingerprint": "SHA256:phone", "paired_at_unix_ms": 20 },
+                { "device_id": "4ef42451-154d-43ba", "fingerprint": "SHA256:phone", "paired_at_unix_ms": 10 },
+                { "device_id": "device_00000000", "fingerprint": "SHA256:other", "paired_at_unix_ms": 10 },
+                { "device_id": "paired-again", "fingerprint": "SHA256:phone", "paired_at_unix_ms": 31 },
+                { "device_id": "no-date", "fingerprint": "SHA256:phone" }
             ]
         }"#;
+        let removed = KeysOf::ThePhone { until_ms: 30 };
 
+        // A pairing from after the removal stays, also one that does not say
+        // when it was made.
         assert_eq!(
-            ssh_pairings_of_device(listing, "device_2f9c81aa", KeysOf::ThePhone).unwrap(),
+            ssh_pairings_of_device(listing, "device_2f9c81aa", removed).unwrap(),
             vec!["device_2f9c81aa", "4ef42451-154d-43ba"]
         );
         // 다른 폰은 건드리지 않는다. 기기 하나를 지우는 일이 온 집안의 폰을
         // 끊는 일이 되면 아무도 그 버튼을 못 누른다.
         assert_eq!(
-            ssh_pairings_of_device(listing, "device_00000000", KeysOf::ThePhone).unwrap(),
+            ssh_pairings_of_device(listing, "device_00000000", removed).unwrap(),
             vec!["device_00000000"]
         );
+    }
+
+    /// The same server fails for each pairing it got a key of, and another one
+    /// may still give up its own.
+    #[cfg(unix)]
+    #[test]
+    fn every_pairing_is_asked_for_and_a_server_is_named_once() {
+        use std::os::unix::process::ExitStatusExt as _;
+        let answer = |failing: &[&str], code: i32| std::process::Output {
+            status: std::process::ExitStatus::from_raw(code << 8),
+            stdout: serde_json::to_vec(&serde_json::json!({
+                "hosts": failing.iter().map(|name| serde_json::json!({
+                    "name": name, "failure": "Offline",
+                })).collect::<Vec<_>>(),
+            }))
+            .unwrap(),
+            stderr: Vec::new(),
+        };
+        let pairings = ["first", "second", "third"].map(String::from);
+        let asked = std::cell::RefCell::new(Vec::new());
+        let revoke = |id: &str| {
+            asked.borrow_mut().push(id.to_string());
+            Ok(match id {
+                "first" => answer(&["build box"], 1),
+                "second" => answer(&["build box", "other box"], 1),
+                _ => answer(&[], 0),
+            })
+        };
+        let left = remove_each(&pairings, false, revoke).unwrap();
+        let names: Vec<_> = left.iter().map(|failure| failure.name.as_str()).collect();
+        assert_eq!(names, ["build box", "other box"]);
+        assert_eq!(*asked.borrow(), pairings);
+        assert!(remove_each(&pairings, false, |_| Ok(answer(&[], 1))).is_err());
     }
 
     /// A code taken back unused: the phone that used only its invite may be
@@ -883,16 +969,16 @@ mod tests {
         let listing = r#"{"devices": [{ "device_id": "device_2f9c81aa" }]}"#;
 
         assert!(
-            ssh_pairings_of_device(listing, "device_00000000", KeysOf::ThePhone)
+            ssh_pairings_of_device(listing, "device_00000000", KeysOf::ThePhone { until_ms: 30 })
                 .unwrap()
                 .is_empty()
         );
         assert!(
-            ssh_pairings_of_device(r#"{"devices": []}"#, "device_2f9c81aa", KeysOf::ThePhone)
+            ssh_pairings_of_device(r#"{"devices": []}"#, "device_2f9c81aa", KeysOf::ThePhone { until_ms: 30 })
                 .unwrap()
                 .is_empty()
         );
-        assert!(ssh_pairings_of_device("사람이 읽는 문장", "device_2f9c81aa", KeysOf::ThePhone).is_err());
+        assert!(ssh_pairings_of_device("사람이 읽는 문장", "device_2f9c81aa", KeysOf::ThePhone { until_ms: 30 }).is_err());
     }
 
     /// 지문을 아직 적지 않던 판의 기록은 자기 자신하고만 묶인다. 빈 값끼리
@@ -907,7 +993,7 @@ mod tests {
         }"#;
 
         assert_eq!(
-            ssh_pairings_of_device(listing, "device_a", KeysOf::ThePhone).unwrap(),
+            ssh_pairings_of_device(listing, "device_a", KeysOf::ThePhone { until_ms: 30 }).unwrap(),
             vec!["device_a"]
         );
     }
@@ -961,10 +1047,12 @@ mod tests {
     fn only_the_invite_of_that_device_is_stopped() {
         let process = waiting_for(Some("device_new"));
         assert!(!process.stop_for("device_old"));
+        assert!(process.runs_for("device_new") && !process.runs_for("device_old"));
         assert!(process.running.lock().unwrap().is_some());
         assert!(process.stop_for("device_new"));
         assert!(process.running.lock().unwrap().is_none());
         assert!(!process.stop_for("device_new"));
+        assert!(!process.runs_for("device_new"));
     }
 
     #[test]

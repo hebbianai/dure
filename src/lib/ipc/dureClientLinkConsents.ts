@@ -68,6 +68,9 @@ export interface ClientLinkConsentViewV1 {
 	/** Absent from a backend that doesn't say, or for a reason this app
 	 * doesn't know. */
 	readonly lapsed?: ClientLinkLapse;
+	/** The other profiles that reach the same backend, while the consent
+	 * holds: its messages are on or off for all of them together. */
+	readonly alsoFor?: readonly string[];
 	readonly link?: ClientLinkStateV1;
 }
 
@@ -197,6 +200,15 @@ function parseConsent(value: unknown): ClientLinkConsentViewV1 | undefined {
 			: parseLink(entry.link);
 	if (entry.link !== null && entry.link !== undefined && !link)
 		return undefined;
+	const { alsoFor } = entry;
+	if (
+		alsoFor !== undefined &&
+		!(
+			Array.isArray(alsoFor) &&
+			alsoFor.every((profileId) => typeof profileId === "string")
+		)
+	)
+		return undefined;
 	return {
 		profileId: consent.profileId,
 		scope,
@@ -206,6 +218,7 @@ function parseConsent(value: unknown): ClientLinkConsentViewV1 | undefined {
 		...(typeof entry.lapsed === "string" && LAPSES.has(entry.lapsed)
 			? { lapsed: entry.lapsed as ClientLinkLapse }
 			: {}),
+		...(alsoFor ? { alsoFor } : {}),
 		...(link ? { link } : {}),
 	};
 }

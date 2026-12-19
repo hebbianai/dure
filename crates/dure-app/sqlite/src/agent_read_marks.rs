@@ -10,6 +10,7 @@ use dure_app::{
 use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection};
 
 use crate::SqliteDomainStore;
+use crate::agent_runtime_removal::PRESENT_AGENT;
 use crate::error::{corrupt_identifier, map_sqlx};
 
 /// `first_read_at_ms` is when the backend first took a mark in that count,
@@ -24,11 +25,6 @@ CREATE TABLE IF NOT EXISTS agent_read_marks (
     PRIMARY KEY (agent_id, terminal_epoch)
 )
 "#;
-
-/// Whether the store knows the Agent `?1` and its removal has not finished.
-const PRESENT_AGENT: &str = "SELECT EXISTS (SELECT 1 FROM agents WHERE agent_id = ?1) \
-    AND NOT EXISTS (SELECT 1 FROM agent_runtime_closes WHERE agent_id = ?1 \
-    AND json_extract(removal_json, '$.completedAtMs') IS NOT NULL)";
 
 impl SqliteDomainStore {
     /// Every mark of each of these Agents, by Agent, oldest count first.
