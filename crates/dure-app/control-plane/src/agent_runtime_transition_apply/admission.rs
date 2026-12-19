@@ -302,6 +302,15 @@ pub(super) async fn load_or_admit_with_activation(
                 {
                     return Err("agent_runtime_provider_conversation_unavailable".into());
                 }
+                // A restart that wakes after its stop waits out a provider limit:
+                // once a turn settles there, the Host stops reporting what the
+                // provider scheduled to run later, so a wakeup can't be seen, the
+                // new session's notice can't be answered, and it would be lost.
+                if activation == TargetActivation::WakeAfterStop
+                    && inspection.is_at_provider_limit()
+                {
+                    return Err(source_busy(AgentBusyReason::ProviderLimit, None));
+                }
                 // A turn that settled on a provider error (a usage limit, or one
                 // its reporter did not name) is a stop boundary too: nothing runs
                 // and the conversation resumes.

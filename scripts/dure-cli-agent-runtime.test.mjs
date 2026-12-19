@@ -286,6 +286,51 @@ describe("headless runtime command", () => {
     expect(formatAgentRuntimeCommand(report)).not.toContain("dormant");
   });
 
+  it("says an agent whose restart the backend refused after its stop sleeps, with the wake to run", async () => {
+    const asleep = {
+      schemaVersion: 1, state: "transitioning", agentId: "agent-1",
+      projectionContext: agentRuntimeProjectionContext(),
+      operationId: "update-op", journalRevision: 2, stage: "source_stopped",
+      targetInteractionProfile: "native_cli",
+      targetExecutionProfile: { kind: "provider_default" },
+      deferredTarget: { state: "waiting" },
+    };
+    const operations = [];
+    const report = await collectAgentRuntimeCommand({
+      args: ["hibernate", "agent-1"], expectedRevision: 2, wakeAfterStop: true, requestId: "update-2",
+      resolveBackend: async () => ({ profile: { id: "selected", transport: { kind: "local" } } }),
+      requestBackend: async (_profile, request) => {
+        operations.push(request.operation);
+        if (request.operation === "agent_runtime.projection.inspect") return { result: asleep };
+        throw new BackendTransportError("backend_transport_remote_error", {
+          details: { code: "agent_runtime_target_deferred" },
+        });
+      },
+    });
+    expect(report).toMatchObject({ ok: false, error: { remoteCode: "agent_runtime_target_deferred" } });
+    expect(operations).toEqual(["agent_runtime.hibernate", "agent_runtime.projection.inspect"]);
+    expect(report.error.message).toContain("refused to start it again, so it sleeps until it is woken");
+    expect(report.error.message).toContain(
+      "Wake it with: dure runtime wake agent-1 --operation-id update-op --expected-revision 2 --backend selected");
+  });
+
+  it("tells a restart refused at a usage limit to run again once the limit resets", async () => {
+    const report = await collectAgentRuntimeCommand({
+      args: ["hibernate", "agent-1"], expectedRevision: 2, wakeAfterStop: true, requestId: "update-3",
+      resolveBackend: async () => ({ profile: { id: "selected", transport: { kind: "local" } } }),
+      requestBackend: async () => {
+        throw new BackendTransportError("backend_transport_remote_error", {
+          details: { code: "agent_runtime_source_busy", reasonCode: "agent_provider_limit" },
+        });
+      },
+    });
+    expect(report).toMatchObject({ ok: false, error: { reasonCode: "agent_provider_limit" } });
+    expect(report.error.message).toContain("stopped at its account's usage limit");
+    expect(report.error.message).toContain("Nothing was stopped or switched.");
+    expect(report.error.message).toContain("Run the same command again once the limit has reset.");
+    expect(report.error.message).not.toContain("answer or stop it inside the session");
+  });
+
   it.each([
     { args: ["hibernate", "agent-1"] },
     { args: ["hibernate", "agent-1"], expectedRevision: 0 },

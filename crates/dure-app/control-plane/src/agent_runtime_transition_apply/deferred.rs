@@ -194,9 +194,10 @@ pub(crate) async fn hibernate(
     // A retained source is a refusal, not a successful hibernation. Only the
     // deferred stop boundary is projected as sleeping. A stop that woke its
     // runtime goes on to start it here, as recovery would after a restart;
-    // if its wake was refused, it sleeps as any hibernation does.
+    // if its wake was refused, it sleeps as any hibernation does, and the
+    // request that asked for the restart is told so, also on a replay.
     let outcome = drive_locked(state, *transition).await?;
-    if !matches!(outcome, TransitionDriveOutcome::Deferred) {
+    if body.wake_after_stop || !matches!(outcome, TransitionDriveOutcome::Deferred) {
         drive_outcome(outcome)?;
     }
     inspect_projection_locked(state, body.agent_id)

@@ -1655,6 +1655,44 @@ mod tests {
             woken,
             "a retried stop finds its own wake as the replay"
         );
+        // A journal a repair moved on two revisions later is no such replay.
+        let parked = advance(
+            &woken,
+            3,
+            AgentRuntimeTransitionAdvanceV1::RepairRequired {
+                replacement_workspace: None,
+                failure: AgentRuntimeTargetFailureV1::new(
+                    AgentRuntimeTargetFailureKindV1::CredentialUnavailable,
+                    "claude_credential_unavailable",
+                )
+                .unwrap(),
+                replacement_authority: AgentRuntimeReplacementAuthorityUpdateV1::PreserveExisting,
+            },
+        )
+        .unwrap();
+        let AgentRuntimeTransitionEffectAuthorizationV1::Authorized(repaired) =
+            authorize_agent_runtime_transition_repair_v1(
+                &parked,
+                &AgentRuntimeTransitionRepairRequestV1 {
+                    schema_version: 1,
+                    operation_id: parked.intent.operation_id.clone(),
+                    expected_journal_revision: parked.journal_revision,
+                    repair_operation_id: OperationIdV1::new("runtime-repair-1").unwrap(),
+                    repaired_at_ms: 120,
+                },
+            )
+            .unwrap()
+        else {
+            panic!("the first exact repair must authorize");
+        };
+        assert_eq!(
+            (repaired.state, repaired.journal_revision),
+            (AgentRuntimeTransitionStateV1::SourceStopped, 5)
+        );
+        assert!(matches!(
+            advance(&repaired, 3, AgentRuntimeTransitionAdvanceV1::SourceStopped),
+            Err(DomainStoreErrorV1::RevisionConflict { .. })
+        ));
 
         let mut asked = wake.clone();
         asked.wake_operation_id = OperationIdV1::new("wake-a-person-asked-for").unwrap();

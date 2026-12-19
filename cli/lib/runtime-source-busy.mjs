@@ -18,6 +18,8 @@ const REASONS = {
   agent_state_unavailable: "The session has not reported that it is idle.",
   controller_input_pending: "The session has typed input that was not submitted.",
   agent_observation_changed: "The session changed after it was observed idle.",
+  agent_provider_limit: "The session stopped at its account's usage limit. A restart now could lose a wakeup it " +
+    "scheduled, which nobody would see, so it restarts only after the limit resets.",
 };
 
 const BACKGROUND_REASONS = new Set(["agent_working", "agent_background_work"]);
@@ -65,11 +67,14 @@ export function withSourceBusyGuidance(error, providerId, interactionProfile, ne
     : error;
 }
 
+/** A limit ends by itself; nothing inside the session can be done about it. */
+const AFTER_LIMIT = "Run the same command again once the limit has reset.";
+
 function sourceBusyMessage({ reasonCode, providerId, interactionProfile, backgroundWork, next }) {
   return [[
     REASONS[reasonCode] ?? "The session is busy or has unsent input.",
     "Nothing was stopped or switched.",
-    NEXT_STEPS[next],
+    reasonCode === "agent_provider_limit" ? AFTER_LIMIT : NEXT_STEPS[next],
     // Exiting and its background option exist only in Claude Code's terminal.
     ...(providerId === "claude" && interactionProfile !== "structured_protocol" &&
       BACKGROUND_REASONS.has(reasonCode) ? [

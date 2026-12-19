@@ -245,6 +245,16 @@ export async function collectAgentRuntimeCommand({
     return { ...base, ok: true, backend: response.backend, result };
   } catch (error) {
     const refusal = withSourceBusyGuidance(backendRequestFailure(error, backend.profile));
+    // A restart after the stop that the backend refused leaves the agent asleep.
+    if (action === "hibernate" && (refusal.remoteCode ?? refusal.code) === "agent_runtime_target_deferred") {
+      const asleep = await collectAgentRuntimeCommand({ args: ["get", agentId],
+        resolveBackend: async () => backend, requestBackend });
+      const wakeTarget = asleep.ok ? agentRuntimeWakeTarget(asleep.result) : undefined;
+      const backendOption = base.backendProfileId ? ` --backend ${base.backendProfileId}` : "";
+      return failure({ ...refusal, message: "The agent stopped, but the backend refused to start it again, " +
+        "so it sleeps until it is woken." + (wakeTarget
+        ? ` Wake it with: ${dureCommandLine(runtimeWakeArgs(agentId, wakeTarget))}${backendOption}` : "") });
+    }
     if (action === "hibernate") {
       return failure(withHibernateGuidance(refusal, { agentId, backendProfileId: base.backendProfileId }));
     }

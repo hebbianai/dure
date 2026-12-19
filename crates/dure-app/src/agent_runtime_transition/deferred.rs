@@ -57,10 +57,12 @@ impl AgentRuntimeTransitionRecordV1 {
         })
     }
 
-    /// The source stopped and its own stop granted the wake.
+    /// The source stopped and its own stop granted the wake, and nothing has
+    /// happened to the journal since: no repair moved it on.
     #[must_use]
     pub(super) fn woken_by_its_stop(&self) -> bool {
         self.state == AgentRuntimeTransitionStateV1::SourceStopped
+            && self.last_repair_operation_id.is_none()
             && matches!(&self.deferred_target,
                 Some(AgentRuntimeDeferredTargetV1::Requested { operation_id, .. })
                     if wake_after_stop_operation_id(&self.intent.operation_id)
