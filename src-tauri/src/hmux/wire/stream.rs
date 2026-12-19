@@ -29,6 +29,10 @@ pub(crate) struct StructuredTerminalAttachReceipt {
     /// Tauri-adapter command duration. This is not part of the Hmux protocol.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) backend_command_us: Option<u64>,
+    /// How many cells the terminal may have for its Host to show it, when the
+    /// Host refused a larger one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) max_cells: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) session: Option<SessionSummary>,
 }
@@ -231,9 +235,17 @@ pub(crate) fn encode_control_pull_record(
 /// The final record of a stream the client connection ended. The posture is
 /// the one the client boundary owns; re-deriving it downstream from the code
 /// string is what `hmux_client`'s error contract forbids.
+///
+/// A terminal that got too large for its Host is the exception: the Host can
+/// only refuse it, but a pane that attaches again makes it smaller first.
 pub(crate) fn encode_closed_pull_record(error: &ClientError) -> StructuredTerminalPullRecord {
+    let retry = if error.is_terminal_too_large_to_show() {
+        RetryDirective::Reconnect
+    } else {
+        error.retry_directive()
+    };
     StructuredTerminalPullRecord {
-        encoded: encode_closed_record(error.code(), error.to_string(), error.retry_directive()),
+        encoded: encode_closed_record(error.code(), error.to_string(), retry),
         terminal: true,
     }
 }

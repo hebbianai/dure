@@ -486,6 +486,9 @@ pub struct HmuxManager {
         >,
     >>,
     observer_webviews: Mutex<ObserverWebviewLifecycle>,
+    /// By terminal epoch: the terminals whose Host shows them only up to a
+    /// number of cells.
+    terminal_cell_limits: Mutex<HashMap<String, u32>>,
     pending_remote_creations:
         Mutex<HashMap<String, remote_pane::RemotePendingCreationAuthority>>,
     remote_pane_authorities: Mutex<HashMap<String, remote_pane::RemotePaneAuthority>>,

@@ -6,12 +6,14 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 use hmux_client::{
+    attach_fitted_terminal_surface,
     project_provider_conversation_identity as project_provider_conversation_identity_descriptor,
-    ClientError, ConnectionRecord, FrameBody, SessionDescriptor, SessionSelector,
-    TerminalSurfaceAttachment, TerminalSurfaceDetachHandle,
+    ClientError, ConnectionRecord, FittedTerminalSurface, FrameBody, LocalConnection,
+    SessionDescriptor, SessionSelector, TerminalSurfaceAttachment, TerminalSurfaceDetachHandle,
 };
 use hmux_ssh_transport::{
-    attach_terminal_surface_over_ssh, AttachError, SessionFence, SshExecConfig,
+    attach_terminal_surface_over_ssh, connect_resizer_over_ssh, AttachError, SessionFence,
+    SshExecConfig,
 };
 use tauri::{
     ipc::Response,
@@ -875,16 +877,22 @@ impl HmuxManager {
                         .into(),
                 );
             }
-            let connection = session.connect_with_options(
-                TerminalSurfaceAttachment::connection_options(access.surface_access(), None),
+            let surface = attach_surface(
+                access,
+                || {
+                    let connection = session.connect_with_options(
+                        TerminalSurfaceAttachment::connection_options(access.surface_access(), None),
+                    )?;
+                    TerminalSurfaceAttachment::from_connection(connection).inspect_err(|error| {
+                        reservation.fail_cleanup(format!(
+                            "hmux_structured_attach_negotiation_unconfirmed: {}: {error}",
+                            error.code()
+                        ));
+                    })
+                },
+                || session.connect_resizer(),
+                |error: &ClientError| Some(error),
             )?;
-            let surface = TerminalSurfaceAttachment::from_connection(connection).map_err(|error| {
-                reservation.fail_cleanup(format!(
-                    "hmux_structured_attach_negotiation_unconfirmed: {}: {error}",
-                    error.code()
-                ));
-                StructuredTerminalAttachFailure::from(error)
-            })?;
             self.attach_structured_terminal_surface(
                 &reservation,
                 surface,
@@ -933,7 +941,21 @@ impl HmuxManager {
                 fence.session_id.clone(),
                 fence.workspace_id.clone(),
             );
-            let surface = attach_terminal_surface_over_ssh(ssh, fence, access.surface_access())
+            let surface = attach_surface(
+                access,
+                || {
+                    attach_terminal_surface_over_ssh(
+                        ssh.clone(),
+                        fence.clone(),
+                        access.surface_access(),
+                    )
+                },
+                || connect_resizer_over_ssh(ssh.clone(), fence.clone()),
+                |error: &AttachError| match error {
+                    AttachError::Session(error) => Some(error),
+                    AttachError::Ssh(_) => None,
+                },
+            )
             .map_err(|error| {
                 reservation.fail_cleanup(format!(
                     "hmux_structured_remote_attach_unconfirmed: {}: {error}",
@@ -942,7 +964,7 @@ impl HmuxManager {
                 StructuredTerminalAttachFailure::from(error)
             })?;
             if let Err(error) = on_host_attach() {
-                let error = detach_uncommitted_surface(&reservation, surface, error);
+                let error = detach_uncommitted_surface(&reservation, surface.surface, error);
                 return Err(StructuredTerminalAttachFailure::adapter(
                     "hmux_structured_remote_authority_failed",
                     error,
@@ -968,12 +990,16 @@ impl HmuxManager {
     fn attach_structured_terminal_surface(
         &self,
         reservation: &StructuredTerminalReservation,
-        surface: TerminalSurfaceAttachment,
+        fitted: FittedTerminalSurface,
         delivery: StructuredTerminalDelivery,
         pane_attachment: PaneAttachmentIdentity,
         generation_proof: Option<StructuredTerminalGenerationProof>,
         session: Option<SessionSummary>,
     ) -> Result<StructuredTerminalAttachReceipt, String> {
+        let FittedTerminalSurface {
+            surface,
+            cell_limit,
+        } = fitted;
         let prepared = (|| {
             reservation.webview.require_live(
                 "hmux_structured_webview_stale: structured terminal attach belongs to an inactive WebView generation",
@@ -1061,6 +1087,7 @@ impl HmuxManager {
             pull,
         };
         self.commit_structured_terminal(reservation, task)?;
+        let max_cells = self.terminal_cell_limit(initial.terminal_epoch(), cell_limit);
 
         Ok(StructuredTerminalAttachReceipt {
             terminal_epoch: initial.terminal_epoch().to_string(),
@@ -1069,8 +1096,23 @@ impl HmuxManager {
             initial_delivery_record_count,
             selected_capabilities,
             backend_command_us: None,
+            max_cells,
             session,
         })
+    }
+
+    /// How many cells the terminal may have for its Host to show it. Kept for
+    /// as long as the app runs, for every pane that shows this terminal next:
+    /// one that asked for its full size again would lose the view first.
+    fn terminal_cell_limit(&self, terminal_epoch: &str, found: Option<u32>) -> Option<u32> {
+        let mut limits = self
+            .terminal_cell_limits
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(found) = found {
+            limits.insert(terminal_epoch.to_string(), found);
+        }
+        limits.get(terminal_epoch).copied()
     }
 
     pub(crate) fn detach_structured_terminal(&self, observer_id: &str) -> Result<(), String> {
@@ -1266,6 +1308,24 @@ impl HmuxManager {
             })
         }))
     }
+}
+
+/// Attaches a view. A pane on screen decides the terminal's size, so when the
+/// Host can't show a terminal that large, it makes the terminal smaller. Any
+/// other view leaves the size alone.
+fn attach_surface<E>(
+    access: RequestedTerminalSurfaceAccess,
+    mut attach: impl FnMut() -> Result<TerminalSurfaceAttachment, E>,
+    connect_writer: impl FnMut() -> Result<LocalConnection, E>,
+    client_error: impl Fn(&E) -> Option<&ClientError>,
+) -> Result<FittedTerminalSurface, E> {
+    if matches!(access, RequestedTerminalSurfaceAccess::Writer) {
+        return attach_fitted_terminal_surface(attach, connect_writer, client_error);
+    }
+    attach().map(|surface| FittedTerminalSurface {
+        surface,
+        cell_limit: None,
+    })
 }
 
 fn detach_uncommitted_surface(
@@ -1638,6 +1698,7 @@ mod tests {
             initial_delivery_record_count: 3,
             selected_capabilities: vec!["terminal_state_binary_v1".into()],
             backend_command_us: None,
+            max_cells: None,
             session: None,
         };
 
@@ -1646,6 +1707,7 @@ mod tests {
         assert!(serialized.get("agentRuntimeState").is_none());
         assert!(serialized.get("providerConversationIdentity").is_none());
         assert!(serialized.get("backendCommandUs").is_none());
+        assert!(serialized.get("maxCells").is_none());
         assert_eq!(serialized["initialDeliveryRecordCount"], 3);
     }
 
@@ -1658,12 +1720,44 @@ mod tests {
             initial_delivery_record_count: 0,
             selected_capabilities: Vec::new(),
             backend_command_us: Some(42_000),
+            max_cells: Some(80_000),
             session: None,
         };
 
         let serialized = serde_json::to_value(receipt).expect("attach receipt should serialize");
 
         assert_eq!(serialized["backendCommandUs"], 42_000);
+        assert_eq!(serialized["maxCells"], 80_000);
+    }
+
+    #[test]
+    fn every_later_pane_learns_how_large_a_terminal_may_be() {
+        let manager = HmuxManager::default();
+
+        assert_eq!(manager.terminal_cell_limit("terminal-1", None), None);
+        assert_eq!(manager.terminal_cell_limit("terminal-1", Some(80_000)), Some(80_000));
+        assert_eq!(manager.terminal_cell_limit("terminal-1", None), Some(80_000));
+        assert_eq!(manager.terminal_cell_limit("terminal-1", Some(40_000)), Some(40_000));
+        // A session started again has a new epoch, on a Host that shows it all.
+        assert_eq!(manager.terminal_cell_limit("terminal-2", None), None);
+    }
+
+    #[test]
+    fn a_terminal_that_got_too_large_for_its_host_attaches_again() {
+        let closed = |message: &str| {
+            let record = encode_closed_pull_record(&ClientError::HostRefused {
+                code: hmux_client::HostErrorCode::ResourceLimit,
+                message: message.into(),
+                retry: RetryDirective::Never,
+            });
+            serde_json::from_slice::<serde_json::Value>(&record.encoded).unwrap()
+        };
+
+        assert_eq!(
+            closed("complete viewport requires more than 16777216 capture bytes")["retryDirective"],
+            "reconnect"
+        );
+        assert_eq!(closed("something else is used up")["retryDirective"], "never");
     }
 
     #[test]

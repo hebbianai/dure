@@ -87,6 +87,8 @@ mod standalone_terminate;
 mod state_gc;
 #[cfg(feature = "terminal-state-stream")]
 mod terminal_surface;
+#[cfg(feature = "terminal-state-stream")]
+mod terminal_view_fit;
 
 pub use catalog::{
     DISCOVERY_ROOT_ENV, LocalSessionCatalog, SESSION_CATALOG_QUERY_SCHEMA_VERSION,
@@ -161,6 +163,8 @@ pub use terminal_surface::{
     TerminalIntentReceipt, TerminalSurfaceAccess, TerminalSurfaceAttachment, TerminalSurfaceEvent,
     TerminalSurfaceFrame, agent_prompt_receipt_margin,
 };
+#[cfg(feature = "terminal-state-stream")]
+pub use terminal_view_fit::{FittedTerminalSurface, attach_fitted_terminal_surface};
 pub mod transport;
 
 // `SessionFence` is part of the public attach seam: a caller supplying its own

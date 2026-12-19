@@ -10,6 +10,8 @@ use tempfile::TempDir;
 
 mod colocation;
 mod exited_attach;
+#[cfg(all(unix, feature = "terminal-state-stream"))]
+mod terminal_view_fit;
 use colocation::colocated_for;
 
 fn fence() -> SessionFence {

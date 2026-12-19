@@ -1,5 +1,7 @@
 export const terminal: Record<string, string> = {
 	"terminal.chrome.scrollToBottom": "滚动到底部",
+	"terminal.chrome.smallerThanPane":
+		"此窗格超出了该会话能够显示的大小，因此终端显示得较小。终端仍在运行，重新启动会话后会填满窗格。",
 	"terminal.find.label": "在终端中查找",
 	"terminal.find.placeholder": "查找",
 	"terminal.find.older": "上一个匹配",

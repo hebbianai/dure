@@ -7,6 +7,7 @@ import {
 	useWorkspaceRuntimeDesktopId,
 } from "@/components/workspace/WorkspaceRuntimeContext";
 import { observeStructuredPaneClose } from "@/lib/terminal/structuredPaneCloseLifetime";
+import { setTerminalCellLimit } from "@/lib/terminal/geometry/terminalCellLimit";
 import { managedLocalRuntimeLiveness } from "@/lib/terminal/hmuxManagedAttachConcurrency";
 import type { StructuredAgentRuntimeAttachmentFence } from "@/lib/agents/structuredAgentRuntimeProjection";
 import { hmux, type HmuxStructuredTerminalAccess } from "@/lib/ipc";
@@ -776,6 +777,7 @@ export function useStructuredTerminalViewportTransport({
 					return;
 				}
 				attachReconnectRef.current.failures = 0;
+				setTerminalCellLimit(surfaceId, attachedSurface.maxCells);
 				const primed = primeStructuredTerminalViewport(
 					observerId,
 					attachedSurface,
