@@ -4106,7 +4106,7 @@ async function main() {
       conversationId: opts.conversationId,
       account: opts.account,
       expectedOperationId: opts.expectedOperationId,
-      credentialGeneration: opts.credentialGeneration, onlyIfEnded: opts.onlyIfEnded,
+      credentialGeneration: opts.credentialGeneration, onlyIfEnded: opts.onlyIfEnded, wakeAfterStop: opts.wakeAfterStop,
       ...(opts.expectedRevision === undefined ? {} : { expectedRevision: Number(opts.expectedRevision) }),
       ...(opts.deadlineMs === undefined ? {} : { deadlineMs: Number(opts.deadlineMs) }),
     });

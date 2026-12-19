@@ -229,6 +229,30 @@ async fn only_a_requested_terminal_restart_goes_ahead_over_scheduled_prompts() {
     assert!(launcher.requests().is_empty());
 }
 
+/// A hibernation that wakes after its stop is a restart someone asked for,
+/// such as an update: it goes ahead over scheduled prompts, which a plain
+/// hibernation refuses, and records them for the new session's notice.
+#[tokio::test]
+async fn a_hibernation_that_wakes_after_its_stop_goes_ahead_over_scheduled_prompts() {
+    let (_root, _destination, mut state, launcher) = setup(Vec::new()).await;
+    make_fixture_mutation_authority(&mut state);
+    write_runtime_inspection(&mut state, only_scheduled(), false);
+    let mut update = orchestration_backend_request(&state, "scheduled-update", "", Value::Null);
+    update.operation = "agent_runtime.hibernate".into();
+    update.expected.required_capabilities.clear();
+    update.body = json!({ "schemaVersion": 1, "agentId": "coordinator-1",
+        "expectedSourceRevision": 1, "wakeAfterStop": true });
+    // The fake Host stops nothing, so the update goes no further than this.
+    let _ = dispatch(&state, &update).await;
+    let admitted = active_switch(&state).await.unwrap();
+    assert_eq!(
+        admitted.deferred_target,
+        Some(dure_app::AgentRuntimeDeferredTargetV1::WakeAfterStop)
+    );
+    assert_eq!(admitted.intent.pending_scheduled_prompts, Some(Vec::new()));
+    assert!(launcher.requests().is_empty());
+}
+
 /// The stop ends a provider that still holds exactly what the switch was
 /// admitted over: a job that fired or was deleted since is not named to the
 /// next session as scheduled.

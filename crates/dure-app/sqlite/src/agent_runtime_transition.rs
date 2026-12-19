@@ -1,6 +1,6 @@
 use dure_app::{
     AgentIdV1, AgentInteractionProfileV1, AgentRuntimeBindingAuthorityV1,
-    AgentRuntimeNativeRehostCommitV1, AgentRuntimeSelectionV1,
+    AgentRuntimeDeferredTargetV1, AgentRuntimeNativeRehostCommitV1, AgentRuntimeSelectionV1,
     AgentRuntimeTransitionAdvanceRequestV1, AgentRuntimeTransitionAdvanceV1,
     AgentRuntimeTransitionEffectAuthorizationV1, AgentRuntimeTransitionIntentV1,
     AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionRepairRequestV1,
@@ -267,7 +267,40 @@ pub(crate) async fn advance_on(
         .await?;
     }
     update_transition(connection, &current, &next).await?;
+    if current.deferred_target == Some(AgentRuntimeDeferredTargetV1::WakeAfterStop)
+        && next.state == AgentRuntimeTransitionStateV1::SourceStopped
+    {
+        return grant_wake_after_stop(connection, next).await;
+    }
     Ok(next)
+}
+
+/// Every caller that records the stop of a hibernation admitted to wake
+/// after it gets the wake granted in the same transaction, through the one
+/// owner of wakes, a revision after the stop. A wake refused there leaves
+/// the stop recorded and the runtime asleep, where a person can still wake
+/// it; only a failed write undoes both.
+async fn grant_wake_after_stop(
+    connection: &mut SqliteConnection,
+    stopped: AgentRuntimeTransitionRecordV1,
+) -> Result<AgentRuntimeTransitionRecordV1, DomainStoreErrorV1> {
+    let granted = match stopped.wake_after_stop(stopped.updated_at_ms) {
+        Ok(request) => deferred::authorize_wake_on(connection, &stopped, &request).await,
+        Err(error) => Err(error),
+    };
+    match granted {
+        Ok(
+            AgentRuntimeTransitionEffectAuthorizationV1::Authorized(woken)
+            | AgentRuntimeTransitionEffectAuthorizationV1::Replayed(woken),
+        ) => Ok(woken),
+        Err(
+            DomainStoreErrorV1::InvalidRecord { .. }
+            | DomainStoreErrorV1::IdentityConflict { .. }
+            | DomainStoreErrorV1::RevisionConflict { .. }
+            | DomainStoreErrorV1::NotFound { .. },
+        ) => Ok(stopped),
+        Err(error) => Err(error),
+    }
 }
 
 pub(crate) async fn require_current_runtime_authority_on(

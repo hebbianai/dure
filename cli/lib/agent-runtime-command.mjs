@@ -31,7 +31,7 @@ export const RUNTIME_HELP = `Usage:
     [--idempotency-key KEY] [--deadline-ms MS] [--expected-revision N]
     [--expected-operation-id ID] [--only-if-ended]
     [--account ACCOUNT_ID|default [--credential-generation ID]]
-  dure runtime hibernate <agent-id> --expected-revision N [--backend ID] [--json]
+  dure runtime hibernate <agent-id> --expected-revision N [--wake-after-stop] [--backend ID] [--json]
   dure runtime wake <agent-id> --operation-id ID --expected-revision N
     [--conversation-id ID] [--backend ID] [--json] [--idempotency-key KEY] [--deadline-ms MS]
 
@@ -78,6 +78,10 @@ with names and usage; --json adds IDs/generations. Claude and Codex use the same
 Hibernate stops only a quiescent, resumable runtime; wake retains its conversation.
 A runtime with no provider conversation, such as a Run whose first turn never
 started, cannot hibernate; retire it with dure remove AGENT --yes instead.
+Hibernate --wake-after-stop starts the same conversation again once its stop is
+recorded, on the Host the backend starts now, such as after an update. A
+terminal session whose only pending work is scheduled prompts (cron jobs) is
+taken too; its new session is told which carried over.
 Wake --conversation-id checks the saved conversation before launch; it never selects another.
 Use get to obtain the selection revision for hibernate, or the operation ID and
 journal revision for wake. These commands do not enable automatic cleanup.
@@ -86,6 +90,8 @@ After response loss, inspect with get before taking another action. Reusing
 
 /** The backend refuses a switch whose source still runs when asked to. */
 const ONLY_IF_ENDED_CAPABILITY = "agent_runtime.transition.only_if_ended.v1";
+/** The backend starts a hibernated runtime again once its stop is recorded. */
+const WAKE_AFTER_STOP_CAPABILITY = "agent_runtime.hibernate.wake_after_stop.v1";
 
 const PROFILES = { chat: "structured_protocol", terminal: "native_cli" };
 
@@ -130,6 +136,7 @@ export async function collectAgentRuntimeCommand({
   account,
   credentialGeneration,
   onlyIfEnded = false,
+  wakeAfterStop = false,
   requestBackend = performBackendProfileRequest,
   observeNativeTarget,
 }) {
@@ -145,7 +152,7 @@ export async function collectAgentRuntimeCommand({
   const accountSwitch = action === "switch" && account !== undefined;
   const targetExecutionProfile = accountSwitch ? agentExecutionProfile(account, credentialGeneration) : undefined;
   const lifecycleBody = action === "hibernate"
-    ? agentRuntimeHibernateBody({ agentId, expectedSourceRevision: expectedRevision })
+    ? agentRuntimeHibernateBody({ agentId, expectedSourceRevision: expectedRevision, wakeAfterStop })
     : action === "wake"
       ? agentRuntimeWakeBody({ agentId, operationId, expectedJournalRevision: expectedRevision,
           expectedProviderConversationRef: conversationId })
@@ -170,6 +177,7 @@ export async function collectAgentRuntimeCommand({
         !Number.isSafeInteger(expectedRevision) || expectedRevision < 1)) ||
     (account !== undefined && !accountSwitch) ||
     (onlyIfEnded && action !== "switch") ||
+    (wakeAfterStop && action !== "hibernate") ||
     (accountSwitch && (!isDureDomainIdV1(account) || !Number.isSafeInteger(expectedRevision) || expectedRevision < 1 ||
       (account === "default" ? credentialGeneration !== undefined : !isDureDomainIdV1(credentialGeneration)))) ||
     (!accountSwitch && credentialGeneration !== undefined) ||
@@ -193,7 +201,8 @@ export async function collectAgentRuntimeCommand({
       {
         requestId,
         operation,
-        requiredCapabilities: [operation, ...(onlyIfEnded ? [ONLY_IF_ENDED_CAPABILITY] : [])],
+        requiredCapabilities: [operation, ...(onlyIfEnded ? [ONLY_IF_ENDED_CAPABILITY] : []),
+          ...(wakeAfterStop ? [WAKE_AFTER_STOP_CAPABILITY] : [])],
         body: action === "switch"
           ? agentRuntimeTransitionBody({
               agentId,
