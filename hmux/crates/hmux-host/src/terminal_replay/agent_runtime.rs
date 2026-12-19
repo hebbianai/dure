@@ -349,8 +349,9 @@ pub(super) enum InputAcknowledgement {
     /// reported, once no turn was reported in time after the program left it
     /// (`turnless_submit`).
     DialogClosed,
-    /// The program rested from the Enter on and is back at its empty prompt:
-    /// the Enter started no turn, so no report will follow it
+    /// The program rested from the Enter on, or the agent rested beside its
+    /// background work with no turn reported since, and is back at its empty
+    /// prompt: the Enter started no turn, so no report will follow it
     /// (`turnless_submit`).
     NoTurnStarted,
 }

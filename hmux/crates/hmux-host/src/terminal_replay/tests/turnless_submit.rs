@@ -7,7 +7,6 @@
 //! Once its turn ended beside a background agent, Claude Code 2.1.351 says
 //! `working` until that agent ends, and draws its prompt as at rest (#2705).
 use super::super::line_reading::{LINE_SETTLE, TURNLESS_SUBMIT_SETTLE};
-use super::super::provider_prompt::REPORT_DELAY;
 use super::emptied_line::{after_a_turn, at_prompt, input_box};
 use super::line_steps::{draws, ticks_for, ticks_from, types};
 use super::*;
@@ -205,7 +204,7 @@ fn a_local_command_stops_refusing_prompts_once_its_picker_closed() {
 #[test]
 fn a_prompt_the_program_took_up_waits_for_its_provider_report() {
     // Claude shows its empty prompt while it works, and its hooks may
-    // report long after its turn began, or even after it ended.
+    // report its turn seconds after it began, or even after it ended.
     for (case, reports) in [
         ("working, then done", vec![WORKING.to_vec(), DONE.to_vec()]),
         (
@@ -234,16 +233,21 @@ fn a_prompt_the_program_took_up_waits_for_its_provider_report() {
 
 /// The program says it works for the background agent throughout, so no
 /// busy report tells a turn the Enter began; the provider, which reports one
-/// within `REPORT_DELAY`, reported none.
+/// before the empty prompt has shown for `TURNLESS_SUBMIT_SETTLE`, reported
+/// none.
 #[test]
 fn an_enter_beside_background_work_stops_refusing_prompts_once_no_turn_was_reported() {
     let mut replay = resting_beside_background_work();
     presses_enter(&mut replay);
     assert_waits(&replay, "the Enter");
     let start = Instant::now();
-    ticks_from(&mut replay, start, REPORT_DELAY - Duration::from_millis(1));
+    ticks_from(
+        &mut replay,
+        start,
+        TURNLESS_SUBMIT_SETTLE - Duration::from_millis(1),
+    );
     assert_waits(&replay, "a turn it began may still be reported");
-    ticks_from(&mut replay, start, REPORT_DELAY.max(TURNLESS_SUBMIT_SETTLE));
+    ticks_from(&mut replay, start, TURNLESS_SUBMIT_SETTLE);
     assert_released(&replay, "it started no turn");
     let state = replay.agent_runtime_state().unwrap();
     assert_eq!(
@@ -262,7 +266,10 @@ fn a_prompt_typed_beside_background_work_waits_for_its_report() {
     draws(&mut replay, &input_box(30, 100, &["Say hi."]));
     presses_enter(&mut replay);
     draws(&mut replay, &input_box(30, 100, &[""]));
-    ticks_for(&mut replay, REPORT_DELAY - Duration::from_millis(1));
+    ticks_for(
+        &mut replay,
+        TURNLESS_SUBMIT_SETTLE - Duration::from_millis(1),
+    );
     assert_waits(&replay, "its turn is reported in time");
     replay
         .apply_agent_state_report(hook(3, "turn-2", AgentRuntimeActivity::Working, false))
@@ -273,6 +280,25 @@ fn a_prompt_typed_beside_background_work_waits_for_its_report() {
         (state.activity, state.background_work),
         (AgentRuntimeActivity::Working, false)
     );
+}
+
+/// A background agent's tool call may overtake the report of the turn a
+/// prompt typed there began: the Enter waits for that turn all the same.
+#[test]
+fn a_prompt_whose_turn_report_was_overtaken_beside_background_work_waits() {
+    let mut replay = resting_beside_background_work();
+    types(&mut replay, "Say hi.");
+    draws(&mut replay, &input_box(30, 100, &["Say hi."]));
+    presses_enter(&mut replay);
+    draws(&mut replay, &input_box(30, 100, &[""]));
+    replay
+        .apply_agent_state_report(hook(4, "turn-1", AgentRuntimeActivity::Working, true))
+        .unwrap();
+    replay
+        .apply_agent_state_report(hook(3, "turn-2", AgentRuntimeActivity::Working, false))
+        .unwrap();
+    ticks_for(&mut replay, LONG);
+    assert_waits(&replay, "its turn runs");
 }
 
 /// Where the provider's own turn runs, a prompt typed into it may start the

@@ -52,10 +52,12 @@ pub(super) const LINE_SETTLE: Duration = Duration::from_secs(1);
 pub(super) const COUNTED_TEXT_GONE: Duration = Duration::from_secs(5);
 
 /// How long the program's empty prompt must have shown after an Enter, with
-/// the program resting throughout, before that Enter counts as one that
-/// started no turn (`turnless_submit`). A program that takes up a prompt
-/// reports it within milliseconds, so this is time for a program slow to
-/// read its input; the Enter may have drawn nothing at all.
+/// the program resting throughout or the agent beside its background work,
+/// before that Enter counts as one that started no turn (`turnless_submit`).
+/// A program that takes up a prompt reports it within milliseconds, so this
+/// is time for a program slow to read its input; the Enter may have drawn
+/// nothing at all. Beside background work it is also the time the provider
+/// has to report a turn the Enter began (`REPORT_DELAY`).
 pub(super) const TURNLESS_SUBMIT_SETTLE: Duration = Duration::from_secs(3);
 
 /// One cell of a screen row, as the person sees it.

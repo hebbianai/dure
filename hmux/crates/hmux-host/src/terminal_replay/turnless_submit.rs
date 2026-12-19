@@ -47,9 +47,10 @@
 //! program says it works, for that work, until it ends: no busy report tells
 //! a turn an Enter began, and an Enter on the empty prompt or a local command
 //! waited until that work ended (#2705). Where the provider reports ordered
-//! events, it reports a turn the Enter began within `REPORT_DELAY` of it, so
-//! one at the prompt then started none when none was reported by then and the
-//! prompt is back as above.
+//! events, it reports a turn the Enter began within `REPORT_DELAY` of it,
+//! which the look at the empty prompt outlasts: an Enter there started none
+//! when its prompt is back as above and no report since said the provider's
+//! own turn works, whether in order or overtaken by a background agent's.
 //!
 //! Where the provider reports turns, the same note of how the program stood
 //! at the Enter tells a fresh brief's Enter that reached the program before
@@ -60,7 +61,7 @@ use std::time::Instant;
 use super::TerminalReplay;
 use super::agent_runtime::{InputAcknowledgement, SubmitWrite, SubmittedInput};
 use super::brief_submit::UnreadBrief;
-use super::line_reading::PromptFrame;
+use super::line_reading::{PromptFrame, TURNLESS_SUBMIT_SETTLE};
 use super::provider_prompt::REPORT_DELAY;
 use crate::local_protocol::{AgentRuntimeAttention, AgentRuntimeLifecycle, ProgramStatusState};
 
@@ -91,13 +92,19 @@ pub(super) enum Standing {
     /// it reports it left that dialog, if it does.
     InDialog { left_at: Option<Instant> },
     /// It worked for the background work the provider's turn left, beside
-    /// the prompt (`rests_beside_its_work`), when the Enter arrived `at`. The
-    /// prompt it was pressed at as in `Rested`.
+    /// the prompt (`rests_beside_its_work`). The prompt it was pressed at as
+    /// in `Rested`, and the sequence of the provider's last report then: one
+    /// after it that says the provider's own turn works may be the Enter's.
     BesideWork {
         pressed_at: Option<PromptFrame>,
-        at: Instant,
+        last_report: u64,
     },
 }
+
+// The look at the empty prompt starts over at each Enter
+// (`LineView::submitted`), so it lets an Enter beside background work go no
+// sooner than the provider reports a turn the Enter began.
+const _: () = assert!(TURNLESS_SUBMIT_SETTLE.as_millis() >= REPORT_DELAY.as_millis());
 
 impl TerminalReplay {
     /// Notes how the program stood as an Enter that `submitted` arrived
@@ -161,12 +168,15 @@ impl TerminalReplay {
             Some(Standing::InDialog { left_at: None })
         } else if brief {
             Some(Standing::BeforeItsPrompt(UnreadBrief::noted(now)))
-        } else {
-            self.rests_beside_its_work()
-                .then_some(Standing::BesideWork {
+        } else if self.rests_beside_its_work() {
+            self.report_causality
+                .as_ref()
+                .map(|last| Standing::BesideWork {
                     pressed_at,
-                    at: now,
+                    last_report: last.sequence,
                 })
+        } else {
+            None
         };
         self.submit_note = standing.map(|standing| SubmitNote {
             busy_reports: self.program_status.busy_reports(),
@@ -223,8 +233,8 @@ impl TerminalReplay {
     /// for its prompt. Only while the submit itself waits, with nothing
     /// typed since (typed text has its own look, `counted_text_gone`), and
     /// while the program has reported itself busy no more and still rests,
-    /// or the agent still rests beside its background work and a turn the
-    /// Enter began had to be reported by now.
+    /// or the agent still rests beside its background work and no report
+    /// since said the provider's own turn works.
     fn settle_submit_at_prompt(&mut self, now: Instant) {
         let Some(SubmitNote {
             busy_reports,
@@ -233,15 +243,17 @@ impl TerminalReplay {
         else {
             return;
         };
-        // Whether it still rests, and whether a turn the Enter began may
-        // still be reported: the program's busy report tells one at once,
-        // the provider's report within `REPORT_DELAY`.
-        let (pressed_at, rests, turn_may_be_reported) = match standing {
-            Standing::Rested { pressed_at, .. } => (pressed_at, self.program_rests(), false),
-            Standing::BesideWork { pressed_at, at } => (
+        // Whether it still rests as it did. Beside background work the
+        // program says it works throughout, so only the provider tells a
+        // turn the Enter began.
+        let (pressed_at, rests) = match standing {
+            Standing::Rested { pressed_at, .. } => (pressed_at, self.program_rests()),
+            Standing::BesideWork {
                 pressed_at,
-                self.rests_beside_its_work(),
-                now.saturating_duration_since(*at) < REPORT_DELAY,
+                last_report,
+            } => (
+                pressed_at,
+                self.rests_beside_its_work() && !self.turn_work_reported_since(*last_report),
             ),
             Standing::BeforeItsPrompt(_) | Standing::InDialog { .. } => return,
         };
@@ -257,7 +269,7 @@ impl TerminalReplay {
                 .back_at_empty_prompt(&row, pressed_at.as_ref(), now),
             Err(_) => false,
         };
-        if back_at_empty_prompt && !turn_may_be_reported {
+        if back_at_empty_prompt {
             self.acknowledge_controller_submit(InputAcknowledgement::NoTurnStarted);
         }
     }

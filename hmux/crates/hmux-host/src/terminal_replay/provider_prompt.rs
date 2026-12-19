@@ -737,9 +737,10 @@ impl TerminalReplay {
 
     /// Folds a report that a later event overtook (`causal_report_matches`).
     /// It says nothing of the provider any more, except that a prompt it
-    /// asked may still wait, and work its turn's end left may still run:
-    /// hooks that overlap can arrive in either order. Such a prompt waits
-    /// for its dialog, and nothing it says ends that work (`at_rest`).
+    /// asked may still wait, work its turn's end left may still run, and its
+    /// own turn worked after the events before it: hooks that overlap can
+    /// arrive in either order. Such a prompt waits for its dialog, and
+    /// nothing it says ends that work (`at_rest`).
     pub(super) fn fold_overtaken_report(
         &mut self,
         report: AgentStateReportObservation,
@@ -751,6 +752,7 @@ impl TerminalReplay {
             .zip(self.report_causality.as_ref())
             .is_some_and(|(incoming, current)| incoming.sequence < current.sequence);
         if overtaken {
+            self.remember_turn_work(&report);
             self.remember_overtaken_turn_end(&report);
             self.follow_overtaken_turn_end(&report);
             // Its turn ended all the same, and took the prompts queued into
