@@ -16,6 +16,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tiny_http::{Header, Method, Response};
 
 mod frontend_receipt;
+pub(crate) mod launch_queries;
 mod listener;
 mod managed_claude;
 mod ordered_reports;
@@ -1515,6 +1516,34 @@ fn serve_frontend_route(
         ));
         return;
     }
+    // Every frontend route uses the same explicit WebView target.
+    // Keeping a second action allowlist here made valid targets
+    // silently fall back to `main` when a route was omitted.
+    let window_label = match frontend_window_label(&params) {
+        Ok(label) => label,
+        Err(()) => {
+            let _ = req.respond(json_response(
+                400,
+                serde_json::json!({
+                    "ok": false,
+                    "error": {
+                        "code": "invalid_request",
+                        "message": "windowLabel is invalid"
+                    }
+                }),
+            ));
+            return;
+        }
+    };
+    if window_label == crate::full_window::MAIN_WINDOW_LABEL {
+        if let Some(answer) = app
+            .state::<launch_queries::Published>()
+            .answer(action, &params)
+        {
+            answer.respond(app, req, remote_receipt_waiters);
+            return;
+        }
+    }
     let replayable_request = match replayable_frontend_request(action, &params) {
         Ok(request) => request,
         Err(error) => {
@@ -1585,26 +1614,6 @@ fn serve_frontend_route(
         }
     } else {
         (None, true)
-    };
-    // Every frontend route uses the same explicit WebView target.
-    // Keeping a second action allowlist here made valid targets
-    // silently fall back to `main` when a route was omitted.
-    let window_label = match frontend_window_label(&params) {
-        Ok(label) => label,
-        Err(()) => {
-            broker.cancel(&req_id);
-            let _ = req.respond(json_response(
-                400,
-                serde_json::json!({
-                    "ok": false,
-                    "error": {
-                        "code": "invalid_request",
-                        "message": "windowLabel is invalid"
-                    }
-                }),
-            ));
-            return;
-        }
     };
     let window_label = delivering_window_label(
         action,
