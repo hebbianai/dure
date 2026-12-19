@@ -362,6 +362,7 @@ function saveIntents(
 	if (!storage) throw new Error("quick_dispatch_intent_storage_unavailable");
 	if (intents.length === 0) {
 		storage.removeItem(STORAGE_KEY);
+		notifyIntentsChanged();
 		return;
 	}
 	const bounded = intents.slice(-MAX_INTENTS);
@@ -373,6 +374,40 @@ function saveIntents(
 	if (storage.getItem(STORAGE_KEY) !== serialized) {
 		throw new Error("quick_dispatch_intent_commit_failed");
 	}
+	notifyIntentsChanged();
+}
+
+const CHANGED_EVENT = "dure:quick-dispatch-intents-changed";
+
+/** Other windows hear of a write by the storage event; this one doesn't. */
+function notifyIntentsChanged(): void {
+	globalThis.window?.dispatchEvent(new Event(CHANGED_EVENT));
+}
+
+/** Calls `listener` after any window changed the journal. */
+export function subscribeQuickDispatchIntents(listener: () => void): () => void {
+	const onStorage = (event: StorageEvent) => {
+		// A null key says that the whole storage was cleared.
+		if (event.key === STORAGE_KEY || event.key === null) listener();
+	};
+	window.addEventListener("storage", onStorage);
+	window.addEventListener(CHANGED_EVENT, listener);
+	return () => {
+		window.removeEventListener("storage", onStorage);
+		window.removeEventListener(CHANGED_EVENT, listener);
+	};
+}
+
+let snapshot: { raw: string | null; intents: readonly QuickDispatchIntentV1[] } = {
+	raw: null,
+	intents: [],
+};
+
+/** The journal, as the same object until it changes. */
+export function quickDispatchIntentsSnapshot(): readonly QuickDispatchIntentV1[] {
+	const raw = browserStorage()?.getItem(STORAGE_KEY) ?? null;
+	if (raw !== snapshot.raw) snapshot = { raw, intents: loadIntents() };
+	return snapshot.intents;
 }
 
 /** `qd_` + 32 lowercase hex chars — satisfies the Rust intent-id rule

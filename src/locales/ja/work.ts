@@ -1,6 +1,7 @@
 export const work: Record<string, string> = {
 	"work.title": "作業",
 	"work.list.empty": "まだエージェントがありません。どのプロジェクトで開始したエージェントもここに表示されます。",
+	"work.list.starting": "エージェントを起動しています。準備ができるとここに表示されます。",
 	"work.list.noProject": "プロジェクトなし",
 	"work.list.resultsToday": "今日の結果あり",
 	"work.list.idle": "待機中",

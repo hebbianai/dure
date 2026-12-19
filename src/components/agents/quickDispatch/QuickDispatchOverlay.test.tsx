@@ -440,8 +440,7 @@ describe("QuickDispatchOverlay", () => {
 			saved = () => resolve({ schemaVersion: 1, intentId: "qd_1", createdAtMs: 0, state: "pending" });
 		}) as never);
 		const onClose = vi.fn();
-		const onDispatched = vi.fn();
-		const view = render(<QuickDispatchOverlay open onClose={onClose} onDispatched={onDispatched} prefill={{ projectId: repo.id, promptText: "Review this", typedName: "" }} />);
+		const view = render(<QuickDispatchOverlay open onClose={onClose} prefill={{ projectId: repo.id, promptText: "Review this", typedName: "" }} />);
 		fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
 		await waitFor(() => expect(mocks.begin).toHaveBeenCalledOnce());
 		expect(mocks.run).not.toHaveBeenCalled();
@@ -449,7 +448,6 @@ describe("QuickDispatchOverlay", () => {
 		await act(async () => saved());
 
 		expect(mocks.run).toHaveBeenCalledOnce();
-		expect(onDispatched).toHaveBeenCalledOnce();
 		expect(onClose).not.toHaveBeenCalled();
 	});
 
@@ -812,14 +810,7 @@ describe("QuickDispatchOverlay", () => {
 
 	it("Enter records the intent, closes, and starts the run", async () => {
 		const onClose = vi.fn();
-		const onDispatched = vi.fn();
-		render(
-			<QuickDispatchOverlay
-				open
-				onClose={onClose}
-				onDispatched={onDispatched}
-			/>,
-		);
+		render(<QuickDispatchOverlay open onClose={onClose} />);
 		fireEvent.change(screen.getByRole("textbox"), {
 			target: { value: "fix the flicker" },
 		});
@@ -829,10 +820,6 @@ describe("QuickDispatchOverlay", () => {
 			promptText: "fix the flicker",
 			accountId: null,
 		});
-		// The dispatched acknowledgment fires only once the intent is durable,
-		// so the launcher's confirmation pill can never announce a submit that
-		// was rejected before journaling.
-		expect(onDispatched).toHaveBeenCalled();
 		expect(onClose).toHaveBeenCalled();
 		expect(mocks.run).toHaveBeenCalled();
 	});
@@ -1009,7 +996,7 @@ describe("QuickDispatchOverlay", () => {
 			uiPrefs: { ...state.uiPrefs, defaultProvider: "codex" as const },
 		}));
 		const { unmount } = render(
-			<QuickDispatchOverlay open onClose={vi.fn()} onDispatched={vi.fn()} />,
+			<QuickDispatchOverlay open onClose={vi.fn()} />,
 		);
 		// The picker trigger shows the selected provider's label; the dropdown
 		// items are not in the DOM until opened, so this text is the trigger.
@@ -1020,7 +1007,7 @@ describe("QuickDispatchOverlay", () => {
 			uiPrefs: { ...state.uiPrefs, defaultProvider: undefined },
 		}));
 		render(
-			<QuickDispatchOverlay open onClose={vi.fn()} onDispatched={vi.fn()} />,
+			<QuickDispatchOverlay open onClose={vi.fn()} />,
 		);
 		expect(screen.getByText("Claude Code")).toBeTruthy();
 	});

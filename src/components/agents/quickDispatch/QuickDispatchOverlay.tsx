@@ -104,14 +104,10 @@ export function QuickDispatchOverlay({
 	open,
 	prefill,
 	onClose,
-	onDispatched,
 }: {
 	open: boolean;
 	prefill?: QuickDispatchPrefill;
 	onClose: () => void;
-	/** Fires once the intent is durably journaled, right before the overlay
-	 *  closes — the launcher shows its confirmation pill from this. */
-	onDispatched?: () => void;
 }) {
 	const { projects, agents, focusCtx, defaultProvider, accounts, activeAccounts, sshHosts, quickCommands, defaultAgentPane, ensureProjectForPath } =
 		useQuickDispatch();
@@ -374,7 +370,6 @@ export function QuickDispatchOverlay({
 
 		// The request is saved now, so it runs, even if this dialog was closed
 		// while it was being saved. Another one may be open by then.
-		onDispatched?.();
 		if (submissionRef.current === submission) {
 			attachmentSave.clear();
 			onClose();

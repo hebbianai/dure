@@ -72,7 +72,6 @@ function makeDeps() {
 			runCanonical(prepared.input, paneTarget),
 		claimStart: vi.fn((_intentId: string, starter: "backend" | "app") => starter),
 		runRemote: vi.fn().mockResolvedValue({ id: "remote-agent" }),
-		progress: vi.fn(),
 		complete: vi.fn(),
 		fail: vi.fn(),
 		nowMs: () => 42,
@@ -80,8 +79,9 @@ function makeDeps() {
 	};
 }
 
-function reportedStages(deps: { progress: ReturnType<typeof vi.fn> }) {
-	return deps.progress.mock.calls.map((call) => call[1]);
+/** The journal's two ends of a start: the agent is there, or it failed. */
+function outcome(deps: { complete: ReturnType<typeof vi.fn>; fail: ReturnType<typeof vi.fn> }) {
+	return { done: deps.complete.mock.calls.length, failed: deps.fail.mock.calls.length };
 }
 
 describe("runQuickDispatch", () => {
@@ -127,19 +127,10 @@ describe("runQuickDispatch", () => {
 		expect(deps.pin).toHaveBeenCalledWith(intent.intentId, expect.objectContaining({ resolvedSetupCommand: null }));
 	});
 
-	it("reports naming, spawning, then done for a fresh dispatch", async () => {
-		const deps = makeDeps();
-		await runQuickDispatch(intent, deps as never);
-		expect(reportedStages(deps)).toEqual(["spawning", "done"]);
-		expect(deps.progress.mock.calls[0][0]).toMatchObject({
-			intentId: "qd_1",
-		});
-	});
-
 	it("skips the naming stage when the name is already settled", async () => {
 		const deps = makeDeps();
 		await runQuickDispatch({ ...intent, typedName: "fix-x" }, deps as never);
-		expect(reportedStages(deps)).toEqual(["spawning", "done"]);
+		expect(outcome(deps)).toEqual({ done: 1, failed: 0 });
 		expect(deps.readRepoBranchState).not.toHaveBeenCalled();
 	});
 
@@ -173,12 +164,11 @@ describe("runQuickDispatch", () => {
 		);
 	});
 
-	it("reports failed when the canonical run rejects", async () => {
+	it("journals a failure when the canonical run rejects", async () => {
 		const deps = makeDeps();
 		deps.runCanonical.mockRejectedValue(new Error("boom"));
 		await runQuickDispatch(intent, deps as never);
-		const stages = reportedStages(deps);
-		expect(stages[stages.length - 1]).toBe("failed");
+		expect(outcome(deps)).toEqual({ done: 0, failed: 1 });
 	});
 
 	it("spawns without waiting for the AI name suggestion", async () => {
@@ -247,7 +237,7 @@ describe("runQuickDispatch", () => {
 		expect(deps.pin).toHaveBeenCalledWith(intent.intentId, expect.objectContaining({
 			resolvedName: "codex-1",
 		}));
-		expect(reportedStages(deps)).toEqual(["spawning", "done"]);
+		expect(outcome(deps)).toEqual({ done: 1, failed: 0 });
 	});
 
 	it("keeps the deterministic fallback when non-ASCII naming fails", async () => {
@@ -304,7 +294,7 @@ describe("runQuickDispatch", () => {
 			message: "structured_launch failed",
 			atMs: 42,
 		});
-		expect(reportedStages(deps)).toEqual(["spawning", "failed"]);
+		expect(outcome(deps)).toEqual({ done: 0, failed: 1 });
 	});
 
 	it("joins a run of the same dispatch that is still going", async () => {
@@ -314,7 +304,7 @@ describe("runQuickDispatch", () => {
 			runQuickDispatch(intent, deps as never),
 		]);
 		expect(deps.runCanonical).toHaveBeenCalledOnce();
-		expect(reportedStages(deps)).toEqual(["spawning", "done"]);
+		expect(outcome(deps)).toEqual({ done: 1, failed: 0 });
 
 		await runQuickDispatch(intent, deps as never);
 		expect(deps.runCanonical).toHaveBeenCalledTimes(2);
@@ -335,17 +325,57 @@ describe("runQuickDispatch", () => {
 		expect(deps.runCanonical).toHaveBeenCalledTimes(2);
 		expect(deps.fail).not.toHaveBeenCalled();
 		expect(deps.complete).toHaveBeenCalledWith("qd_1");
-		expect(reportedStages(deps)).toEqual(["spawning", "done"]);
+		expect(outcome(deps)).toEqual({ done: 1, failed: 0 });
 	});
 
-	it("a throwing progress reporter never fails the dispatch", async () => {
-		const deps = makeDeps();
-		deps.progress.mockImplementation(() => {
-			throw new Error("listener exploded");
+	/** The backend's answer to a request whose start goes on past its time. */
+	const goesOn = () =>
+		Object.assign(new Error("backend request deadline exceeded"), {
+			code: "backend_request_deadline_exceeded",
+			details: { retry: "same_intent" },
 		});
+
+	it("follows a start that goes on, however often one request ends before it", async () => {
+		const deps = makeDeps();
+		for (let asked = 0; asked < 9; asked += 1) deps.runCanonical.mockRejectedValueOnce(goesOn());
+
 		await runQuickDispatch(intent, deps as never);
-		expect(deps.complete).toHaveBeenCalledWith("qd_1");
-		expect(deps.fail).not.toHaveBeenCalled();
+
+		expect(deps.runCanonical).toHaveBeenCalledTimes(10);
+		expect(outcome(deps)).toEqual({ done: 1, failed: 0 });
+	});
+
+	it("still bounds the failures of a start that went on in between", async () => {
+		const deps = makeDeps();
+		const lost = Object.assign(new Error("lost"), { details: { retry: "same_intent" } });
+		for (const answer of [goesOn(), lost, goesOn(), lost, goesOn()]) deps.runCanonical.mockRejectedValueOnce(answer);
+		deps.runCanonical.mockRejectedValue(lost);
+
+		await runQuickDispatch(intent, deps as never);
+
+		expect(deps.runCanonical).toHaveBeenCalledTimes(6);
+		expect(outcome(deps)).toEqual({ done: 0, failed: 1 });
+	});
+
+	it("says in numbers that there is no room for Claude's chat runtime", async () => {
+		const deps = makeDeps();
+		deps.runCanonical.mockRejectedValue(
+			Object.assign(new Error("The agent could not start — the structured_launch step failed."), {
+				code: "agent_run_stage_failed",
+				details: {
+					errorCode: "claude_conversation_runtime_no_room",
+					detail: "Claude's chat runtime needs 308 MB in this host's home, and 205 MB is free.",
+				},
+			}),
+		);
+
+		await runQuickDispatch(intent, deps as never);
+
+		expect(deps.fail).toHaveBeenCalledWith("qd_1", {
+			code: "claude_conversation_runtime_no_room",
+			message: t("agents.quickDispatch.claudeRoomHere", { needed: "308", free: "205" }),
+			atMs: 42,
+		});
 	});
 
 	it("passes the resolved pane target so the spawned agent's pane opens", async () => {

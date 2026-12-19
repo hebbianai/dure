@@ -41,6 +41,8 @@ import {
 	workShellRowFacts,
 } from "@/components/work/useWorkView";
 import { agentRowModel } from "@/lib/agents/agentRowModel";
+import { newestStart } from "@/lib/agents/quickDispatch/quickDispatchNotice";
+import { useQuickDispatchIntents } from "@/lib/agents/quickDispatch/useQuickDispatchIntents";
 import { t } from "@/lib/i18n";
 import { useHeldWhilePresent } from "@/lib/ui/heldWhilePresent";
 import {
@@ -135,6 +137,7 @@ export function WorkList({ className }: { className?: string }) {
 	const scroller = useRef<HTMLDivElement>(null);
 	const root = useRef<HTMLDivElement>(null);
 	const empty = list.groups.length === 0;
+	const starting = newestStart(useQuickDispatchIntents()) !== undefined;
 	// Closing the side panel closes the list, and opening it brings the list
 	// back where it was scrolled; a grouping is its own list, as in Spaces.
 	useSidebarScrollMemory(root, `work:${grouping}`, !empty);
@@ -240,7 +243,7 @@ export function WorkList({ className }: { className?: string }) {
 			<WorkListOptions />
 			{empty ? (
 				<p className="px-3 py-2 text-meta text-muted-foreground">
-					{t("work.list.empty")}
+					{t(starting ? "work.list.starting" : "work.list.empty")}
 				</p>
 			) : (
 				<SidebarScrollArea

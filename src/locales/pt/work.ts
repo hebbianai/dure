@@ -1,6 +1,7 @@
 export const work: Record<string, string> = {
 	"work.title": "Trabalho",
 	"work.list.empty": "Ainda não há agentes. Os agentes que você iniciar em qualquer projeto aparecem aqui.",
+	"work.list.starting": "Um agente está iniciando. Ele aparece aqui quando estiver pronto.",
 	"work.list.noProject": "Sem projeto",
 	"work.list.resultsToday": "Têm um resultado hoje",
 	"work.list.idle": "Ociosos",

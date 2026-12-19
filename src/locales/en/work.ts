@@ -2,6 +2,7 @@
 export const workEnglishTranslations: Record<string, string> = {
 	"work.title": "Work",
 	"work.list.empty": "No agents yet. Agents you start in any project appear here.",
+	"work.list.starting": "An agent is starting. It appears here when it's ready.",
 	"work.list.noProject": "No project",
 	"work.list.resultsToday": "Has a result today",
 	"work.list.idle": "Idle",

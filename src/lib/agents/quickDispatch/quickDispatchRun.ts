@@ -38,10 +38,7 @@ import {
 	repoClaimedAgentNames,
 	suggestQuickDispatchName,
 } from "@/lib/agents/quickDispatch/quickDispatchNaming";
-import {
-	publishQuickDispatchProgress,
-	type QuickDispatchStage,
-} from "@/lib/agents/quickDispatch/quickDispatchProgress";
+import { quickDispatchFailureCode, quickDispatchFailureMessage } from "@/lib/agents/quickDispatch/quickDispatchFailure";
 import {
 	buildQuickDispatchPrompt,
 	MAX_QUICK_DISPATCH_PROMPT_BYTES,
@@ -129,10 +126,6 @@ export interface QuickDispatchRunDependencies {
 	) => QuickDispatchStarter | Promise<QuickDispatchStarter>;
 	runPreparedCanonical: typeof runPreparedCanonicalAddAgentPresenting;
 	runRemote: typeof runRemoteQuickDispatch;
-	/** Live stage reporting for the launcher's progress pill. Best-effort
-	 *  presentation only — the pipeline guards every call, so a throwing
-	 *  listener can never fail a dispatch. */
-	progress: (intent: QuickDispatchIntentV1, stage: QuickDispatchStage) => void;
 	complete: (intentId: string) => void | Promise<void>;
 	fail: (
 		intentId: string,
@@ -205,31 +198,17 @@ const defaultDependencies: QuickDispatchRunDependencies = {
 	claimStart: claimQuickDispatchStart,
 	runPreparedCanonical: runPreparedCanonicalAddAgentPresenting,
 	runRemote: runRemoteQuickDispatch,
-	progress: (intent, stage) =>
-		publishQuickDispatchProgress({ intentId: intent.intentId, stage }),
 	complete: completeQuickDispatchIntent,
 	fail: failQuickDispatchIntent,
 	nowMs: () => Date.now(),
 	delay: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 };
 
-/** The most specific machine code a spawn failure carries: the backend
- *  stage's own error code (e.g. `claude_conversation_host_attach_failed`)
- *  when present, then the transport error's code, then the generic bucket.
- *  The journaled code is what the failure banner and any triage reads —
- *  "quick_dispatch_failed" alone hid the real cause for a full evening. */
-function quickDispatchFailureCode(cause: unknown): string {
-	if (cause instanceof QuickDispatchError) return cause.code;
-	if (typeof cause === "object" && cause !== null) {
-		const details = (cause as { details?: { errorCode?: unknown } }).details;
-		if (typeof details?.errorCode === "string" && details.errorCode) {
-			return details.errorCode;
-		}
-		const code = (cause as { code?: unknown }).code;
-		if (typeof code === "string" && code) return code;
-	}
-	return "quick_dispatch_failed";
-}
+/** The backend answered that the start goes on past the time of one request, as
+ *  a first Claude chat does that downloads its runtime over a slow line. Asking
+ *  again waits for the same start, so it is no failed attempt. */
+const startGoesOn = (cause: unknown): boolean =>
+	(cause as { code?: unknown } | null)?.code === "backend_request_deadline_exceeded";
 
 function isPromptDeliveryUncertain(cause: unknown): boolean {
 	return (
@@ -239,13 +218,23 @@ function isPromptDeliveryUncertain(cause: unknown): boolean {
 	);
 }
 
-/** Same-intent spawn retries within one pipeline run. The idempotency key
+/** Failed attempts of one start within one pipeline run. The idempotency key
  *  makes re-applying safe; the bound makes a permanently failing backend
  *  (e.g. a host that dies on every spawn, 2026-08-31) terminate in a
  *  journaled failure instead of a forever-pending intent whose overlay row
  *  spins for tens of minutes. */
-const MAX_SAME_INTENT_ATTEMPTS = 3;
+const MAX_FAILED_ATTEMPTS = 3;
 const SAME_INTENT_RETRY_DELAY_MS = 1500;
+
+/** The name of the SSH host a start goes to; null for this computer. */
+function startHostName(
+	{ remoteTarget }: QuickDispatchIntentV1,
+	deps: QuickDispatchRunDependencies,
+): string | null {
+	if (!remoteTarget) return null;
+	const host = (deps.readState().sshHosts ?? []).find(({ id }) => id === remoteTarget.hostId);
+	return host?.name || remoteTarget.host;
+}
 
 /** Assembles and starts a canonical background run from a durable intent.
  *  Never rejects — every failure, expected or not, marks the intent failed
@@ -254,15 +243,6 @@ async function runIntent(
 	intent: QuickDispatchIntentV1,
 	deps: QuickDispatchRunDependencies,
 ): Promise<void> {
-	// Progress is best-effort presentation: a throwing listener must never
-	// turn a healthy dispatch into a failure, so every report is guarded.
-	const report = (stage: QuickDispatchStage) => {
-		try {
-			deps.progress(intent, stage);
-		} catch {
-			// Presentation-only; nothing to recover.
-		}
-	};
 	try {
 		const state = deps.readState();
 		const project = state.projects.find(
@@ -371,7 +351,6 @@ async function runIntent(
 		setupCommand = pinned.resolvedSetupCommand;
 
 		const paneTarget = deps.resolvePaneTarget();
-		report("spawning");
 		const runPolicy: CanonicalAddAgentRunPolicy = {
 			project,
 			agentName,
@@ -401,10 +380,10 @@ async function runIntent(
 		if (project.kind === "local" && !supportsCanonicalAddAgentRun(runPolicy)) {
 			throw new QuickDispatchError("quick_dispatch_capability_unavailable");
 		}
-		// Bounded same-intent retry: the backend saga is idempotent on
-		// actionId, so re-running is convergent. Exhausting the bound falls
-		// through to the journaled failure below — a spawn that fails every
-		// time must end as a visible failure, never a forever-pending row.
+		// Same-intent retry: the backend saga is idempotent on actionId, so
+		// re-running is convergent. Failures are bounded and then fall through
+		// to the journaled failure below — a spawn that fails every time must
+		// end as a visible failure, never a forever-pending row.
 		let spawnedAgentId: string | undefined;
 		// An agent the app began before its Host had a backend stays the app's.
 		const begunByApp =
@@ -412,7 +391,7 @@ async function runIntent(
 			deps
 				.readState()
 				.agents.some(({ id }) => id === quickDispatchAgentId(intent.intentId));
-		for (let attempt = 1; ; attempt += 1) {
+		for (let failures = 0; ; ) {
 			try {
 				const prepared = begunByApp
 					? null
@@ -439,17 +418,13 @@ async function runIntent(
 				}
 				break;
 			} catch (cause) {
-				if (
-					!shouldRetryCanonicalAddAgentAction(cause) ||
-					attempt >= MAX_SAME_INTENT_ATTEMPTS
-				) {
-					throw cause;
-				}
+				if (!shouldRetryCanonicalAddAgentAction(cause)) throw cause;
+				if (!startGoesOn(cause)) failures += 1;
+				if (failures >= MAX_FAILED_ATTEMPTS) throw cause;
 				await deps.delay(SAME_INTENT_RETRY_DELAY_MS);
 			}
 		}
 		await deps.complete(intent.intentId);
-		report("done");
 		if (suggestedDisplayName && spawnedAgentId) {
 			// Fire-and-forget: the dispatch is already complete; a late (or
 			// failed) suggestion only means the deterministic slug stays.
@@ -472,7 +447,7 @@ async function runIntent(
 		try {
 			await deps.fail(intent.intentId, {
 				code: quickDispatchFailureCode(cause),
-				message: cause instanceof Error ? cause.message : String(cause),
+				message: quickDispatchFailureMessage(cause, startHostName(intent, deps)),
 				atMs: deps.nowMs(),
 				...(isPromptDeliveryUncertain(cause) ? { doNotReplay: true as const } : {}),
 			});
@@ -482,7 +457,6 @@ async function runIntent(
 				journalCause,
 			);
 		}
-		report("failed");
 	}
 }
 
