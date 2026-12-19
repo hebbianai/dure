@@ -479,6 +479,8 @@ mod tests {
             &format!("web.example ssh-ed25519 {other}\n"),
         );
 
+        // Asked first: the listener is there from then on.
+        assert!(told().is_empty());
         take_out(root.path(), &set(&[&taken_fingerprint])).unwrap();
         assert_eq!(told(), vec![vec!["db".to_string()]]);
         // Nothing taken: nothing told.
