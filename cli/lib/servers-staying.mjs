@@ -1,3 +1,4 @@
+import { drawnName } from "./contracts/drawn-name.mjs";
 import { onThisComputer } from "./recovery-accounts.mjs";
 
 const LIST_OPERATION = "provider_credential_profile.servers.list";
@@ -28,13 +29,8 @@ export async function serversStaying({ providerId, from, to, backend, requestBac
   }
 }
 
-/** A name is somebody's text: a character that draws nothing, breaks the line
- * or moves others is shown by its code. */
-const shown = (name) => name.replace(/(?! )[\p{C}\p{Z}]/gu, (character) =>
-  `<U+${character.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}>`);
-
 export function serversStayingLine({ account, names }) {
   const rest = names.length - SHOWN;
-  return `Servers that stay on ${shown(account)}: ${names.slice(0, SHOWN).map(shown).join(", ")}` +
+  return `Servers that stay on ${drawnName(account)}: ${names.slice(0, SHOWN).map(drawnName).join(", ")}` +
     (rest > 0 ? ` and ${rest} more` : "");
 }

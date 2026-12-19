@@ -1,6 +1,7 @@
 import { type ComponentProps, type ReactNode, useState } from "react";
 import { AccountsDialog } from "@/components/agents/AccountsDialog";
 import type { AgentCredentialSwitcher } from "@/components/agents/AgentCredentialSwitcher";
+import { useAccountServersOffer } from "@/components/agents/useAccountServersOffer";
 import { useAgentAccountChoices } from "@/components/agents/useAgentAccountChoices";
 import { useRuntimeOwnedValue } from "@/components/agents/useRuntimeOwnedValue";
 import { useNativeAgentToolbarState } from "@/components/panels/useAgentPanelState";
@@ -92,6 +93,19 @@ export function useAgentAccountSwitch({
 	const [remoteRecoveryAccount, setRemoteRecoveryAccount] =
 		useRuntimeOwnedValue<AccountProfile>(runtimeOwnerKey);
 
+	// Servers are offered for an agent whose accounts are on this computer.
+	const servers = useAccountServersOffer({
+		agentId: agent.id,
+		provider: agent.provider,
+		accounts: accountChoices.choices,
+		currentId: agentCredentialReferenceId(agent) ?? null,
+		enabled:
+			supportsAccounts(agent.provider) &&
+			!accountChoices.backend &&
+			!port.remote?.hostName,
+		open: accountMenuOpen,
+	});
+
 	const sourceUnavailable = sourceUnavailableTitle !== undefined;
 	const backendManaged = binding?.runtime === "hmux_managed_v1";
 	const structuredRuntimeActionsAvailable =
@@ -156,7 +170,9 @@ export function useAgentAccountSwitch({
 				if (accountId && !accountChoices.choiceOf(accountId)) {
 					throw new Error("credential_reference_unavailable");
 				}
-				await whileTransitioning(() => port.switch(accountId));
+				await whileTransitioning(() =>
+					servers.switchTo(accountId, () => port.switch(accountId)),
+				);
 			},
 			account: localTarget,
 			onRecovery: (recovery) => {
@@ -211,6 +227,7 @@ export function useAgentAccountSwitch({
 					...(backend?.failed ? { accountsFailure: backend } : {}),
 					accountsChecking: !!backend?.observing,
 					addLogin: backend?.addLoginCommand,
+					...(servers.offer ? { servers: servers.offer } : {}),
 					followsGlobal: false,
 					pending: pendingCredentialSwitch,
 					failure: accountFailure,

@@ -1,0 +1,160 @@
+import { useEffect, useState } from "react";
+import { AccountServerText } from "@/components/agents/AccountServerText";
+import { Button } from "@/components/ui/button";
+import { Disclosure } from "@/components/ui/disclosure";
+import {
+	DropdownMenu,
+	DropdownMenuContent,
+	DropdownMenuItem,
+	DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import {
+	copyChosenServers,
+	type ServersNotCopied,
+	serverNames,
+	serversFile,
+} from "@/lib/agents/accountServers";
+import { t } from "@/lib/i18n";
+import {
+	type AccountServer,
+	listAccountServers,
+} from "@/lib/ipc/dureAccountServers";
+import { openExternalPath } from "@/lib/platform/externalOpen";
+import type { AccountProfile } from "@/types";
+
+/** The servers one account alone has, folded under its row, and copying some
+ * to another account (#2557). An account without any shows nothing. */
+export function AccountServersRow({
+	account,
+	others,
+}: {
+	account: AccountProfile;
+	others: readonly AccountProfile[];
+}) {
+	const { provider, id, dir } = account;
+	const [servers, setServers] = useState<readonly AccountServer[]>([]);
+	const [names, setNames] = useState<readonly string[]>([]);
+	const [copying, setCopying] = useState(false);
+	const [copied, setCopied] = useState<{
+		to: string;
+		names: string;
+		notCopied: readonly ServersNotCopied[];
+	}>();
+	useEffect(() => {
+		let current = true;
+		// A backend that predates this, or can't read the file, offers nothing.
+		listAccountServers({ provider, from: id }).then(
+			(servers) => current && setServers(servers),
+			() => current && setServers([]),
+		);
+		return () => {
+			current = false;
+		};
+	}, [provider, id]);
+	if (servers.length === 0) return null;
+
+	const chosen = servers.filter((server) => names.includes(server.name));
+	const copyTo = async (to: AccountProfile) => {
+		setCopying(true);
+		const between = { provider, from: id, to: to.id };
+		const notCopied = await copyChosenServers(between, chosen);
+		setCopying(false);
+		const failed = new Set(notCopied.flatMap((it) => it.servers));
+		const done = chosen.filter((server) => !failed.has(server.name));
+		setCopied({ to: to.name, names: serverNames(done), notCopied });
+		setNames([...failed]);
+	};
+	const file = serversFile(provider);
+	return (
+		<Disclosure
+			size="meta"
+			summaryClassName="text-muted-foreground"
+			label={
+				<span className="flex min-w-0 gap-1.5">
+					<span className="shrink-0">
+						{servers.length === 1
+							? t("settings.accounts.serversHereOne")
+							: t("settings.accounts.serversHereMany", {
+									count: servers.length,
+								})}
+					</span>
+					<span className="truncate font-normal">{serverNames(servers)}</span>
+				</span>
+			}
+		>
+			<div className="flex flex-col gap-2">
+				{servers.map((server) => (
+					<label key={server.name} className="flex items-start gap-2">
+						<input
+							type="checkbox"
+							className="mt-0.5"
+							checked={names.includes(server.name)}
+							disabled={copying}
+							onChange={(event) =>
+								setNames(
+									event.target.checked
+										? [...names, server.name]
+										: names.filter((name) => name !== server.name),
+								)
+							}
+						/>
+						<AccountServerText server={server} />
+					</label>
+				))}
+				<div className="flex flex-wrap items-center gap-2">
+					{others.length > 0 && (
+						<DropdownMenu>
+							<DropdownMenuTrigger asChild>
+								<Button
+									size="sm"
+									variant="secondary"
+									disabled={chosen.length === 0 || copying}
+								>
+									{t("settings.accounts.copyServersTo")}
+								</Button>
+							</DropdownMenuTrigger>
+							<DropdownMenuContent align="start" className="w-auto max-w-80">
+								{others.map((other) => (
+									<DropdownMenuItem
+										key={other.id}
+										onSelect={() => void copyTo(other)}
+									>
+										<span className="truncate">{other.name}</span>
+									</DropdownMenuItem>
+								))}
+							</DropdownMenuContent>
+						</DropdownMenu>
+					)}
+					<Button
+						size="sm"
+						variant="ghost"
+						onClick={() => void openExternalPath(`${dir}/${file}`)}
+					>
+						{t("agents.servers.showIn", { file })}
+					</Button>
+				</div>
+				{copied && (
+					<div role="status" className="flex flex-col gap-0.5 text-meta">
+						{copied.names && (
+							<p className="break-words text-muted-foreground">
+								{t("settings.accounts.serversCopied", {
+									account: copied.to,
+									names: copied.names,
+								})}
+							</p>
+						)}
+						{copied.notCopied.map(({ names, why }) => (
+							<p key={why} className="break-words text-destructive">
+								{t("agents.servers.notCopied", {
+									names,
+									account: copied.to,
+									why,
+								})}
+							</p>
+						))}
+					</div>
+				)}
+			</div>
+		</Disclosure>
+	);
+}
