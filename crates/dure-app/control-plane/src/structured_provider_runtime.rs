@@ -729,7 +729,7 @@ fn claude_error(error: ClaudeStructuredRuntimeErrorV1) -> StructuredProviderRunt
     use StructuredProviderRuntimeErrorKindV1 as Kind;
 
     let kind = match &error {
-        Claude::RequestInvalid => Kind::RequestInvalid,
+        Claude::RequestInvalid | Claude::WorkspaceUnavailable => Kind::RequestInvalid,
         Claude::CredentialUnavailable => Kind::CredentialUnavailable,
         Claude::CredentialStale => Kind::CredentialStale,
         Claude::SourceBusy => Kind::SourceBusy,

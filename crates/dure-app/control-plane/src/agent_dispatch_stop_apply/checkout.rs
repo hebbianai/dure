@@ -173,7 +173,7 @@ pub(super) async fn drive(
     let child = Box::new(load_child(state, &child.intent.operation_id).await?);
     let frozen = stop.clone();
     with_checkout(guard, move || {
-        if matches!(outcome, CloseDriveOutcome::SourceRetained) {
+        if matches!(outcome, CloseDriveOutcome::SourceRetained(_)) {
             if let CheckoutAdmission::Remove(removal) = admission {
                 removal.abort()?;
             }
