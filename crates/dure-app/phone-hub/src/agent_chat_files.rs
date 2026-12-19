@@ -28,15 +28,23 @@ pub(super) enum Outside {
     Unlisted,
 }
 
-/// The files a request's `presentation` lists, or `None` when it has no list.
-pub(super) fn request_files(presentation: &Value) -> Option<RequestFiles> {
+/// The files a request changes, or `None` for one that changes none. A change
+/// may wait without a list: one asked for before this computer made any, or
+/// whose files could not be placed in time.
+pub(super) fn request_files(payload: &Value) -> Option<RequestFiles> {
+    let presentation = payload.get("presentation")?;
+    let files = match presentation.get("files").and_then(Value::as_array) {
+        Some(files) => files.as_slice(),
+        None if changes_files(payload) => &[],
+        None => return None,
+    };
     let flag = |file: &Value, name: &str| file.get(name) == Some(&Value::Bool(true));
     let count = |field: &str| presentation.get(field).and_then(Value::as_u64).unwrap_or(0);
     let mut more = count("moreFilesInside");
     let mut unlisted_outside = count("moreFilesOutside");
     let mut whole_paths = true;
     let mut listed = Vec::new();
-    for file in presentation.get("files")?.as_array()? {
+    for file in files {
         let outside = flag(file, "outsideWorkspace");
         match file_for_phone(file, outside) {
             Some(shown) if listed.len() < MAX_AGENT_CHAT_FILES => {
@@ -46,6 +54,12 @@ pub(super) fn request_files(presentation: &Value) -> Option<RequestFiles> {
             Some(_) if !outside => more += 1,
             _ => unlisted_outside += 1,
         }
+    }
+    if listed.is_empty() && more + unlisted_outside == 0 {
+        unlisted_outside = payload
+            .pointer("/input/changes")
+            .and_then(Value::as_array)
+            .map_or(0, |changes| changes.len() as u64);
     }
     let outside = if listed.is_empty() || unlisted_outside > 0 || !whole_paths {
         Outside::Unlisted
@@ -59,6 +73,13 @@ pub(super) fn request_files(presentation: &Value) -> Option<RequestFiles> {
         more: u32::try_from(more.saturating_add(unlisted_outside)).unwrap_or(u32::MAX),
         outside,
     })
+}
+
+fn changes_files(payload: &Value) -> bool {
+    payload
+        .pointer("/providerRequest/method")
+        .and_then(Value::as_str)
+        == Some("item/fileChange/requestApproval")
 }
 
 fn file_for_phone(file: &Value, outside_workspace: bool) -> Option<AgentChatFile> {
@@ -83,7 +104,7 @@ mod tests {
     use serde_json::json;
 
     fn read(presentation: Value) -> (usize, u32, Outside) {
-        let files = request_files(&presentation).unwrap();
+        let files = request_files(&json!({ "presentation": presentation })).unwrap();
         (files.listed.len(), files.more, files.outside)
     }
 
@@ -119,11 +140,30 @@ mod tests {
                 json!({ "files": [inside, { "change": "add" }] }),
                 (1, 1, Outside::Unlisted),
             ),
-            (json!({ "files": [] }), (0, 0, Outside::Unlisted)),
         ] {
             assert_eq!(read(presentation.clone()), expected, "{presentation}");
         }
-        assert!(request_files(&json!({ "whole": true })).is_none());
+    }
+
+    #[test]
+    fn a_change_without_a_list_says_how_many_files_nobody_placed() {
+        let change = |says: Value| {
+            json!({
+                "presentation": says,
+                "input": { "changes": [{ "path": "/a" }, { "path": "b" }] },
+                "providerRequest": { "method": "item/fileChange/requestApproval" },
+            })
+        };
+        for says in [json!({ "whole": true }), json!({ "files": [] })] {
+            let files = request_files(&change(says)).unwrap();
+            assert_eq!(
+                (files.listed.len(), files.more, files.outside),
+                (0, 2, Outside::Unlisted)
+            );
+        }
+        let mut command = change(json!({ "whole": true }));
+        command["providerRequest"]["method"] = json!("item/commandExecution/requestApproval");
+        assert!(request_files(&command).is_none());
     }
 
     #[test]
@@ -138,10 +178,10 @@ mod tests {
 
     #[test]
     fn says_where_a_file_really_is_and_really_goes() {
-        let files = request_files(&json!({ "files": [{
+        let files = request_files(&json!({ "presentation": { "files": [{
             "path": "link/a", "change": "update", "target": "/b/a",
             "movedTo": "out/a", "movedToTarget": "/c/a", "outsideWorkspace": true,
-        }, { "path": "d", "change": "update", "movedTo": "e" }]}))
+        }, { "path": "d", "change": "update", "movedTo": "e" }] }}))
         .unwrap();
         assert_eq!(
             files.listed,

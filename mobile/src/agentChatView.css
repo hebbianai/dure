@@ -157,12 +157,25 @@
 }
 
 .agent-chat__file-path {
+  position: relative;
   color: var(--foreground);
   font: 400 calc(12 * var(--type))/1.5 var(--font-mono);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   user-select: text;
   -webkit-user-select: text;
+}
+
+/* A screen reader would stop at every folder of the path as it is drawn. */
+.agent-chat__file-spoken {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .agent-chat__file-part {

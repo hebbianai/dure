@@ -270,7 +270,7 @@ export interface AgentChatActionAnswer {
 
 /** The phone's answer to a pending request. */
 type AgentChatAnswer =
-  /** `shown`: with Allow, how long it holds and which files are outside, as the card had it (`dure_hub_protocol::allow`). */
+  /** `shown`: with Allow, how long it holds as the card named it. `files`: it showed those outside (`dure_hub_protocol::allow`). */
   | { kind: "permission"; allow: boolean; shown?: { scope: string; files?: true } }
   | { kind: "question"; answers: Record<string, string> };
 

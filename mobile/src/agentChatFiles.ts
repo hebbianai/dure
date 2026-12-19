@@ -12,31 +12,42 @@ type Permission = AgentChatPending & { kind: "permission" };
 
 const outsideOf = (pending: Permission) => (pending.files ?? []).filter((file) => file.outside_workspace === true);
 
+const CHANGE_LABELS: ReadonlyMap<string, string> = new Map([
+  ["add", "agentChat.files.add"],
+  ["update", "agentChat.files.update"],
+  ["delete", "agentChat.files.delete"],
+]);
+
 /** Whether the card shows every file outside the working folder of a request
- * that is whole only with them. They are all drawn, never folded away. */
+ * that is whole only with them, and says what happens to each. They are all
+ * drawn, never folded away. */
 export function showsFilesOutside(pending: Permission): boolean {
-  return pending.whole_with_files === true && outsideOf(pending).length > 0;
+  const outside = outsideOf(pending);
+  return (
+    pending.whole_with_files === true &&
+    outside.length > 0 &&
+    outside.every((file) => CHANGE_LABELS.has(file.change))
+  );
 }
 
-function changeLabel(file: AgentChatFile): string {
-  if (file.moved_to) return t("agentChat.files.move");
-  if (file.change === "add") return t("agentChat.files.add");
-  if (file.change === "delete") return t("agentChat.files.delete");
-  return t("agentChat.files.update");
-}
+const changeLabel = (file: AgentChatFile) =>
+  t(file.moved_to ? "agentChat.files.move" : (CHANGE_LABELS.get(file.change) ?? "agentChat.files.update"));
 
-/** A path, whole. Where it needs more than a line it breaks after a folder,
+/** A path, whole, and read out as one. Where it needs more than a line it breaks after a folder,
  * and inside a name only when that is longer than a line. Its folders keep
  * their order whatever letters they are written in. */
 function pathOf(path: string): HTMLElement {
   const node = element("code", "agent-chat__file-path");
   node.dir = "ltr";
+  const drawn = element("span");
+  drawn.setAttribute("aria-hidden", "true");
   const names = path.split("/");
   names.forEach((name, index) => {
     const part = element("span", "agent-chat__file-part");
     part.append(element("bdi", undefined, name), ...(index < names.length - 1 ? ["/"] : []));
-    node.append(part);
+    drawn.append(part);
   });
+  node.append(element("span", "agent-chat__file-spoken", path), drawn);
   return node;
 }
 
@@ -73,7 +84,7 @@ export function requestFiles(pending: Permission): HTMLElement[] {
   const outside = outsideOf(pending);
   const inside = (pending.files ?? []).filter((file) => file.outside_workspace !== true);
   const more = pending.more_files ?? 0;
-  // Where the files it does not name are is known only of a whole request.
+  // Only of a whole request is it known that the others are inside.
   const moreInside = more > 0 && (pending.whole === true || pending.whole_with_files === true);
   const rowsInside = inside.map(fileRow);
   if (moreInside) rowsInside.push(element("li", "agent-chat__file-more", t("agentChat.files.more", { count: more })));

@@ -43,7 +43,7 @@ pub(super) fn permission_for_phone(provider_id: &str, payload: &Value) -> AgentC
         payload.get("presentation").and_then(|says| says.get(flag)) == Some(&Value::Bool(true))
     };
     let allow_scope = said(payload, "allowScope");
-    let files = payload.get("presentation").and_then(request_files);
+    let files = request_files(payload);
     // A change outside the workspace is whole only with its files, so a phone
     // that does not show them offers no Allow. They say all of one change, not
     // of what an Allow that holds longer would let through.
@@ -54,7 +54,7 @@ pub(super) fn permission_for_phone(provider_id: &str, payload: &Value) -> AgentC
             passed_on("wholeWithFiles") && holds_once(allow_scope.as_deref()),
         ),
         Some(Outside::Unlisted) => (false, false),
-        None => (passed_on("whole") && !misses_its_files(payload), false),
+        None => (passed_on("whole"), false),
     };
     let (files, more_files) = files.map_or((Vec::new(), 0), |files| (files.listed, files.more));
     AgentChatPendingKind::Permission {
@@ -71,15 +71,6 @@ pub(super) fn permission_for_phone(provider_id: &str, payload: &Value) -> AgentC
 
 fn holds_once(scope: Option<&str>) -> bool {
     scope.is_none_or(|scope| scope == ALLOW_ONCE)
-}
-
-/// A file change asked for before this computer listed the files, which waits
-/// on after an update: nobody placed its files.
-fn misses_its_files(payload: &Value) -> bool {
-    payload
-        .pointer("/providerRequest/method")
-        .and_then(Value::as_str)
-        == Some("item/fileChange/requestApproval")
 }
 
 /// Whether the computer takes a phone's Allow for this request, read as it

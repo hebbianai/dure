@@ -662,6 +662,13 @@ describe("the chat of a chat-owned agent", () => {
         whole_with_files: true,
       });
       expect(card.textContent).toContain(t("agentChat.permission.files"));
+      const spoken = [...card.querySelectorAll(".agent-chat__file-spoken")].map((path) => {
+        const text = path.textContent;
+        expect(path.nextElementSibling?.textContent).toBe(text);
+        path.remove();
+        return text;
+      });
+      expect(spoken).toEqual([outside.path, "link/a.txt", "/etc/a.txt", "/etc/b.txt", inside.path]);
       const groups = [...card.querySelectorAll(".agent-chat__file-group")].map((group) => ({
         heading: group.querySelector("p")?.textContent,
         rows: [...group.querySelectorAll("li")].map((row) => [...row.children].map((part) => part.textContent)),
@@ -710,6 +717,7 @@ describe("the chat of a chat-owned agent", () => {
       ["its computer does not say it is whole with them", { files: [outside] }],
       ["it lists no file outside", { files: [inside], whole_with_files: true }],
       ["it lists no file at all", { whole_with_files: true }],
+      ["it does to one what this phone cannot name", { files: [{ ...outside, change: "unknown" }], whole_with_files: true }],
       ["Allow would hold longer", { files: [outside], whole_with_files: true, allow_scope: "turn" }],
       ["the card cannot show its text", { files: [outside], whole_with_files: true, summary: "x".repeat(3000) }],
     ])("offers only Deny when %s", async (_why, request) => {

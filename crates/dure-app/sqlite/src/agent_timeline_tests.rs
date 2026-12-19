@@ -863,7 +863,8 @@ async fn pending_snapshots_converge_and_runtime_replacement_fences_stale_answers
 
 /// A phone's Allow names the request by its ID and says that its card showed
 /// the files, not which (`AllowShown::files`). That holds only while nothing
-/// else can ever wait under that ID, not even once the request is settled.
+/// else can ever wait under that ID, not even once the request is settled or
+/// another runtime has taken over.
 #[tokio::test]
 async fn a_request_never_changes_under_its_id() {
     let temp_dir = TempDir::new().unwrap();
@@ -914,6 +915,32 @@ async fn a_request_never_changes_under_its_id() {
     assert!(refused(replayed.unwrap_err()));
     let observed = store
         .reconcile_agent_pending_snapshot(&snapshot(1, vec![changed()]))
+        .await;
+    assert!(refused(observed.unwrap_err()));
+
+    store
+        .replace_agent_interaction_runtime(&AgentRuntimeReplacementV1 {
+            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            interaction_session_id: AgentInteractionSessionIdV1::new("interaction-1").unwrap(),
+            expected_binding_revision: 1,
+            source: runtime(1),
+            source_execution_profile: interaction_binding().execution_profile,
+            target: runtime(2),
+            target_execution_profile: interaction_binding().execution_profile,
+            provider_conversation_ref: Some("conversation-1".into()),
+            replaced_at_ms: 140,
+        })
+        .await
+        .unwrap();
+    let mut taken_over = put(1, changed());
+    taken_over.event.runtime = runtime(2);
+    let replayed = store.apply_agent_provider_event(&taken_over).await;
+    assert!(refused(replayed.unwrap_err()));
+    let observed = store
+        .reconcile_agent_pending_snapshot(&AgentPendingSnapshotV1 {
+            runtime: runtime(2),
+            ..snapshot(0, vec![changed()])
+        })
         .await;
     assert!(refused(observed.unwrap_err()));
     assert!(tail(&store).await.pending_requests.is_empty());

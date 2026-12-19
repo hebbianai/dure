@@ -425,7 +425,7 @@ export const ko: Record<string, string> = {
   "agentChat.files.actualLocation": "실제 위치:",
   "agentChat.files.newLocation": "옮길 위치:",
   "agentChat.files.more": "{count}개 더",
-  "agentChat.files.notListed": "여기에 없는 파일: {count}개",
+  "agentChat.files.notListed": "여기에 표시하지 않은 파일(작업 폴더 밖일 수 있음): {count}개",
   "agentChat.question.submit": "답하기",
   "agentChat.question.other": "직접 답을 적어도 됩니다",
   "agentChat.pending.elsewhere": "에이전트가 컴퓨터에서 답을 기다리고 있습니다.",

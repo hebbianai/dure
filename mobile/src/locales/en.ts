@@ -819,7 +819,7 @@ export const en: Record<string, string> = {
   "agentChat.files.actualLocation": "Actual location:",
   "agentChat.files.newLocation": "New location:",
   "agentChat.files.more": "{count} more",
-  "agentChat.files.notListed": "Files not listed here: {count}",
+  "agentChat.files.notListed": "Files not listed here, which may be outside the working folder: {count}",
   "agentChat.question.submit": "Answer",
   "agentChat.question.other": "Or type your own answer",
   "agentChat.pending.elsewhere": "The agent is waiting for an answer on the computer.",
