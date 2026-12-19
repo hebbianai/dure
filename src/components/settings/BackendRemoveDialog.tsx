@@ -403,6 +403,18 @@ function PlanAndConfirm({
 	);
 }
 
+/** For one worktree, and for more. */
+const KEPT_LABELS = {
+	uncommitted: [
+		"settings.backends.remove.keep.uncommitted",
+		"settings.backends.remove.keep.uncommittedMany",
+	],
+	unread: [
+		"settings.backends.remove.keep.unchecked",
+		"settings.backends.remove.keep.uncheckedMany",
+	],
+} as const;
+
 /** The worktrees there with uncommitted work, first among what stays: it is
  * the one thing that exists nowhere else. */
 function WorktreesKept({
@@ -426,11 +438,10 @@ function WorktreesKept({
 					className="flex flex-col gap-1 text-foreground"
 					data-worktrees-kept={which}
 				>
-					{t(
-						which === "uncommitted"
-							? "settings.backends.remove.keep.uncommitted"
-							: "settings.backends.remove.keep.unchecked",
-					)}
+					{/* The number says how many there are when the list scrolls. */}
+					{t(KEPT_LABELS[which][worktrees[which].length === 1 ? 0 : 1], {
+						count: worktrees[which].length,
+					})}
 					<ul className="flex max-h-24 flex-col gap-0.5 overflow-y-auto font-mono text-xs text-muted-foreground">
 						{worktrees[which].map((folder) => (
 							<li key={folder} className="wrap-anywhere">

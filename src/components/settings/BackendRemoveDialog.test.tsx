@@ -157,7 +157,7 @@ describe("the dialog that removes a backend", () => {
 		await waitFor(() => expect(button(CONFIRM).disabled).toBe(false));
 		const [uncommitted, unread, rest] = kept().children;
 		expect(uncommitted.textContent).toBe(
-			`${t("settings.backends.remove.keep.uncommitted")}~/work/shop/.worktrees/cart/srv/api`,
+			`${t("settings.backends.remove.keep.uncommittedMany", { count: 2 })}~/work/shop/.worktrees/cart/srv/api`,
 		);
 		expect(unread.textContent).toBe(
 			`${t("settings.backends.remove.keep.unchecked")}~/work/docs`,

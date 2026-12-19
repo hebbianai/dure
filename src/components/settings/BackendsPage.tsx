@@ -431,11 +431,8 @@ function actionLine(
 			};
 		case "failed":
 			return {
-				text: t(`settings.backends.${run.action}.failed.${run.failure}`, {
-					user,
-				}),
-				link:
-					FAILURE_STEPS[run.failure]?.() ?? actionSteps(run.action, ui.steps),
+				text: t(`settings.backends.${run.action}.failed.${run.failure}`, { user }),
+				link: FAILURE_STEPS[run.failure]?.() ?? actionSteps(run.action, ui.steps),
 				command: FAILURE_COMMANDS[run.failure],
 				// What the host is, said plainly: nothing failed that a retry fixes.
 				tone: backendActionFailureIsFact(run.failure)
@@ -545,8 +542,7 @@ function StepLine({ step }: { step: RowLine }) {
 				text={step.text}
 				name={step.code ?? step.host}
 				className={
-					step.code &&
-					"rounded-sm bg-surface-sunken px-1 font-mono text-[0.88em]"
+					step.code && "rounded-sm bg-surface-sunken px-1 font-mono text-[0.88em]"
 				}
 			/>
 			{docs && !command && <> {docs}</>}
@@ -835,10 +831,7 @@ function HostRow({
 	const stopsAtLogout = useBackendActionStore(
 		(state) => state.stopsAtLogout[host.id] === true,
 	);
-	const note:
-		| HostSetupNote
-		| Extract<HostSetup, { kind: "blocked" }>
-		| undefined =
+	const note: HostSetupNote | Extract<HostSetup, { kind: "blocked" }> | undefined =
 		setup.kind === "blocked"
 			? setup
 			: setup.kind === "offer"
@@ -877,9 +870,7 @@ function HostRow({
 				<RowControls
 					status={status && t(status)}
 					warns={false}
-					action={
-						setup.kind === "offer" ? offeredBackendAction(undefined, run) : null
-					}
+					action={setup.kind === "offer" ? offeredBackendAction(undefined, run) : null}
 					running={run?.phase === "running"}
 					onAct={() => {
 						if (setup.kind === "offer") onSetUp(setup.profileId);
