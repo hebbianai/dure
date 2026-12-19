@@ -13,10 +13,7 @@ impl StructuredProviderRuntime for ManagedStructuredRuntimeManager<SqliteDomainS
     }
 
     fn new_session_availability(&self) -> Result<(), Error> {
-        self.configuration
-            .supports_new_sessions()
-            .then_some(())
-            .ok_or_else(|| self.configuration.unavailable_error())
+        self.configuration.new_session_availability()
     }
 
     fn workspace_move_availability(&self) -> Result<(), Error> {

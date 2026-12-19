@@ -16,6 +16,7 @@ import {
   parseInstalledReleases,
   parseRemoveFacts,
 } from "./backend-remove-host.mjs";
+import { worktreesWithWork } from "./backend-remove-worktrees.mjs";
 import { loadBackendProfiles, reachesSshDestination } from "./backend-profiles.mjs";
 import { describeSshFailure } from "./backend-ssh-dial.mjs";
 import { SSH_STDIN_SHELL } from "./backend-transport.mjs";
@@ -32,6 +33,17 @@ const MAX_RELEASES_BYTES = 4 * 1024 * 1024;
 // As long as the session and schedule listings allow a request to take.
 const REQUEST_DEADLINE_MS = 10_000;
 const PHONE_HUB_CAPABILITY = "phone_hub.v1";
+/** A hub that can be turned off, which tells its phones (#2247). */
+const HUB_OFF_FEATURE = "host_off.v1";
+const SESSION_AGENT_CAPABILITY = "agent_runtime.native_session.resolve.v1";
+const RUNS_CAPABILITY = "agent_spawn.list";
+/** Names are read for this many agents, and for this long: the plan is whole
+ * without them. */
+const MAX_NAMED_AGENTS = 16;
+const NAMES_AT_ONCE = 4;
+const NAMES_DEADLINE_MS = 10_000;
+/** The report in words names this many worktrees. */
+const MAX_LISTED_WORKTREES = 10;
 
 const MESSAGES = Object.freeze({
   backend_remove_ssh_failed:
@@ -52,6 +64,8 @@ const MESSAGES = Object.freeze({
     "its backend doesn't answer, so the agents it runs can't be listed",
   backend_remove_unknown: "some of what is there couldn't be read, so it can't be told what would stop or go",
   backend_remove_team_hosted: "that backend hosts a team, whose members would lose it",
+  backend_remove_update_first:
+    "the Dure release there is too old to be removed safely. Update it with dure backend update, then look again",
   backend_remove_agents_running: "agents are running there, or may be. Stop them first",
 });
 
@@ -135,28 +149,71 @@ async function askedBackend(host) {
   }
 }
 
-/** The agents running there, terminal and Chat, whichever computer started
- * them, over every page of the listing; null when one could be missing from
- * it. One whose state can't be told counts as running. */
-async function runningAgents({ profile, request: requestBackend }) {
+/** Every session there, terminal and Chat, whichever computer started it, over
+ * every page of the listing; null when one could be missing from it. */
+async function sessionsThere({ profile, request: requestBackend }) {
   const report = await collectFilteredSessionQuery(
     {
       backend: { profile },
       requestBackend,
       deadlineMs: REQUEST_DEADLINE_MS,
     },
-    ({ liveness }) => liveness.state !== "exited",
+    () => true,
   );
-  if (report.kind !== "dure.sessions.list" || report.aliveComplete !== true) return null;
-  return report.sessions
-    .filter(({ provider }) => provider.id !== "local-shell")
-    .map((session) => ({
-      sessionId: shown(session.sessionId),
-      provider: shown(session.provider.id),
-      cwd: session.cwd ? shown(session.cwd) : null,
-      stateKnown: session.liveness.state === "alive",
-    }));
+  return report.kind === "dure.sessions.list" && report.aliveComplete === true ? report.sessions : null;
 }
+
+/** The agents among `sessions` that run. One whose state can't be told counts
+ * as running. */
+const runningAmong = (sessions) =>
+  sessions.filter(({ liveness, provider }) => liveness.state !== "exited" && provider.id !== "local-shell");
+
+/** The name its Run gave the agent of `session`, or null where it has none or
+ * it can't be read: an agent the app started has no Run there. */
+async function agentName({ profile, request }, session, deadlineMs) {
+  const ask = async (operation, body) =>
+    (await request(profile, { operation, body: { schemaVersion: 1, ...body }, requiredCapabilities: [operation] }, { deadlineMs }))
+      .result;
+  try {
+    const { sessionId, workspaceId } = session;
+    const bound = await ask(SESSION_AGENT_CAPABILITY, { sessionId, workspaceId });
+    const agents = bound?.complete === true && bound.sessionId === sessionId ? bound.agents : [];
+    // Two agents bound to one session: nobody can say whose it is.
+    if (agents?.length !== 1) return null;
+    const { agentId } = agents[0];
+    const listed = await ask(RUNS_CAPABILITY, { selector: agentId });
+    const run = listed?.runs?.find((entry) => entry?.agentId === agentId);
+    return run?.agentNameSupplied === true && typeof run.name === "string" ? shown(run.name) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The agents' names, by session, as far as the time for them goes. */
+async function agentNames(backend, sessions) {
+  const names = new Map();
+  const { capabilities } = backend.profile.expected;
+  if (![SESSION_AGENT_CAPABILITY, RUNS_CAPABILITY].every((name) => capabilities.includes(name))) return names;
+  const end = Date.now() + NAMES_DEADLINE_MS;
+  const waiting = sessions.slice(0, MAX_NAMED_AGENTS);
+  const read = async () => {
+    for (let session = waiting.shift(); session; session = waiting.shift()) {
+      const left = end - Date.now();
+      if (left <= 0) return;
+      names.set(session.sessionId, await agentName(backend, session, Math.min(left, REQUEST_DEADLINE_MS)));
+    }
+  };
+  await Promise.all(Array.from({ length: NAMES_AT_ONCE }, read));
+  return names;
+}
+
+const asAgent = (session, name) => ({
+  sessionId: shown(session.sessionId),
+  name: name ?? null,
+  provider: shown(session.provider.id),
+  cwd: session.cwd ? shown(session.cwd) : null,
+  stateKnown: session.liveness.state === "alive",
+});
 
 /** The schedules that would no longer run; null when they can't be read. */
 async function activeSchedules({ profile, request: requestBackend }) {
@@ -192,20 +249,64 @@ async function hubList({ profile, request }, operation, key, pick) {
  * control characters. */
 const shown = (value) => hostText(value) || "unnamed";
 
-/** What stops with the backend, each list null when it can't be read. */
-async function whatStops(backend) {
-  const [agents, schedules, phones, teams] = await Promise.all([
-    runningAgents(backend),
+/** Whether the hub there can be turned off and tell its phones: true where
+ * there is none, or one that was never set up, and null when it can't be told. */
+async function hubTurnsOff({ profile, request }) {
+  if (!profile.expected.capabilities.includes(PHONE_HUB_CAPABILITY)) return true;
+  try {
+    const { result } = await request(
+      profile,
+      { operation: "phone_hub.status", body: { schemaVersion: 1 }, requiredCapabilities: [PHONE_HUB_CAPABILITY] },
+      { deadlineMs: REQUEST_DEADLINE_MS },
+    );
+    return Array.isArray(result?.features) && result.features.includes(HUB_OFF_FEATURE);
+  } catch (error) {
+    return codeOf(error) === "phone_hub_identity_absent" ? true : null;
+  }
+}
+
+/** Whether the pinned backend answers, and what it says is there. */
+async function askBackend(host) {
+  const { state, profile } = await askedBackend(host);
+  if (state !== "answers") return { backend: state, ...UNASKED };
+  const backend = { profile, request: host.request };
+  const [sessions, schedules, phones, teams, hubOff] = await Promise.all([
+    sessionsThere(backend),
     activeSchedules(backend),
     hubList(backend, "phone_hub.devices", "devices", (device) => shown(device?.label)),
     hubList(backend, "phone_hub.team_list", "organizations", (team) => shown(team?.name)),
+    hubTurnsOff(backend),
   ]);
-  return { agents, schedules, phones, teams };
+  const running = sessions && runningAmong(sessions);
+  const [names, worktrees] = await Promise.all([
+    agentNames(backend, running ?? []),
+    // An ended session has no folder any more; its project still has.
+    worktreesWithWork(host, backend, (running ?? []).flatMap(({ cwd }) => cwd ?? [])),
+  ]);
+  return {
+    backend: state,
+    /** What stops with the backend, each list null when it can't be read. */
+    stops: {
+      agents: running && running.map((session) => asAgent(session, names.get(session.sessionId))),
+      schedules,
+      phones: hubOff === null ? null : phones,
+      teams,
+    },
+    hubOff,
+    worktrees,
+  };
 }
+
+/** A backend that doesn't answer, or isn't the pinned one, says nothing. */
+const UNASKED = Object.freeze({
+  stops: { agents: null, schedules: null, phones: null, teams: null },
+  hubOff: null,
+  worktrees: null,
+});
 
 /** Why the backend can't be removed now, the first reason a person has to
  * deal with; null when it could be. */
-function refusalOf(facts, backend, stops) {
+function refusalOf(facts, backend, { stops, hubOff }) {
   if (facts.system !== "Linux") {
     return refusal("backend_remove_host_unsupported", facts.system ?? "an unknown system");
   }
@@ -219,6 +320,7 @@ function refusalOf(facts, backend, stops) {
   const unlisted = Object.keys(stops).filter((kind) => stops[kind] === null);
   if (unlisted.length > 0) return refusal("backend_remove_unknown", `not listed: ${unlisted.join(", ")}`);
   if (stops.teams.length > 0) return refusal("backend_remove_team_hosted", stops.teams.join(", "));
+  if (!facts.listsReleases || hubOff === false) return refusal("backend_remove_update_first");
   if (stops.agents.length > 0) return refusal("backend_remove_agents_running");
   return null;
 }
@@ -239,12 +341,9 @@ function profilesHere(profile, environment) {
  */
 export function planBackendRemoval({ profileId }, { environment = process.env, ...given } = {}) {
   return withPinnedProfileHost({ profileId }, { environment, ...given }, async (host) => {
-    const facts = await withReleases(await readFacts(host), host);
-    const { state: backend, profile } = await askedBackend(host);
-    const stops =
-      backend === "answers"
-        ? await whatStops({ profile, request: host.request })
-        : { agents: null, schedules: null, phones: null, teams: null };
+    const found = await readFacts(host);
+    const [facts, { backend, ...asked }] = await Promise.all([withReleases(found, host), askBackend(host)]);
+    const { stops, worktrees } = asked;
     return {
       schemaVersion: 1,
       apiVersion: API_VERSION,
@@ -252,7 +351,9 @@ export function planBackendRemoval({ profileId }, { environment = process.env, .
       profileId,
       destination: host.destination,
       backend,
-      refusal: refusalOf(facts, backend, stops),
+      refusal: refusalOf(facts, backend, asked),
+      /** Where the Dure app keeps its data in that account, if it is there. */
+      app: facts.app && { dataFolder: facts.app.replace(/^~/, facts.home) },
       stops,
       removes: {
         releases: facts.releases,
@@ -269,6 +370,8 @@ export function planBackendRemoval({ profileId }, { environment = process.env, .
         cache: facts.cache,
       },
       keeps: {
+        /** Null when Dure couldn't look through them. */
+        worktrees,
         data: facts.data && { path: `${facts.home}/.dure`, bytes: facts.data.bytes },
         otherCommands: facts.otherCommands,
         /** With what keeps each: the uses that go on, or files that changed. */
@@ -304,8 +407,8 @@ const counted = (list, one, many, label = (item) => item) =>
 
 /** An agent as a person knows it: a server's listing has no names, so by what
  * it runs and where, or by its session when the listing has no folder for it. */
-const agentLabel = ({ sessionId, provider, cwd, stateKnown }) =>
-  `${provider} ${cwd ? `in ${cwd}` : `session ${sessionId}`}${stateKnown ? "" : " (may have ended)"}`;
+const agentLabel = ({ sessionId, name, provider, cwd, stateKnown }) =>
+  `${name ? `${name} (${provider})` : provider} ${cwd ? `in ${cwd}` : `session ${sessionId}`}${stateKnown ? "" : " (may have ended)"}`;
 
 const GOES_ON = Object.freeze({
   command: "your own link leads to it",
@@ -337,6 +440,25 @@ function stopLines({ agents, schedules, phones }) {
         ? [counted(phones, "paired phone", "paired phones")]
         : []),
     "agents working there while this computer is off, and messages from them",
+  ];
+}
+
+/** The lines about uncommitted work, first among what stays: it is the
+ * person's to look after. */
+function worktreeLines({ worktrees, data }) {
+  if (worktrees === null) return ["uncommitted work in your worktrees, if there is any: this couldn't look for it"];
+  const home = data?.path.replace(/\/[^/]+$/, "");
+  const named = (folders) => {
+    const listed = folders.slice(0, MAX_LISTED_WORKTREES).map((folder) =>
+      home && folder.startsWith(`${home}/`) ? `~${folder.slice(home.length)}` : folder);
+    const more = folders.length - listed.length;
+    return listed.join(", ") + (more > 0 ? ` and ${more} more, which --json lists` : "");
+  };
+  return [
+    ...(worktrees.uncommitted.length > 0 ? [`uncommitted work in ${named(worktrees.uncommitted)}`] : []),
+    ...(worktrees.unread.length > 0
+      ? [`worktrees that couldn't be checked for uncommitted work: ${named(worktrees.unread)}`]
+      : []),
   ];
 }
 
@@ -372,6 +494,7 @@ export function formatBackendRemovalPlan({ profileId, destination, refusal, stop
       ...(removes.cache ? ["Dure's own files in ~/.cache"] : []),
     ]),
     ...section("Stays on the server:", [
+      ...worktreeLines(keeps),
       ...(keeps.data
         ? [
             `${keeps.data.path} (${megabytes(keeps.data.bytes)}): sign-ins and history, with Slack and phone ` +

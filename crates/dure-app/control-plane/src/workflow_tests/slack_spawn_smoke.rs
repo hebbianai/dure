@@ -92,7 +92,7 @@ async fn run(ongoing_goal: bool) {
             &state.descriptor.generation,
             ManagedProviderExecutable::new(
                 ManagedProviderKind::Codex,
-                Some(PathBuf::from(prepared["executable"].as_str().unwrap())),
+                PathBuf::from(prepared["executable"].as_str().unwrap()),
             ),
             PathBuf::from(std::env::var_os("DURE_PROVIDER_LAUNCHER_BIN").unwrap()),
             hmux_runtime,
@@ -110,11 +110,12 @@ async fn run(ongoing_goal: bool) {
     runtimes
         .register(ProviderIdV1::new("codex").unwrap(), manager.clone())
         .unwrap();
+    let runtimes = Arc::new(runtimes);
     state.agent_providers = Arc::new(provider_extension::local_agent_provider_registry(
         &root,
-        runtimes.providers(),
+        Arc::clone(&runtimes) as Arc<dyn provider_extension::StructuredSessionSource>,
     ));
-    state.structured_runtimes = Arc::new(runtimes);
+    state.structured_runtimes = runtimes;
     state.agent_conversation_runtimes = Arc::clone(&conversations);
     state.agent_conversations = Arc::new(AgentConversationApi::new(
         Arc::clone(&service),

@@ -34,7 +34,7 @@ impl ManagedStructuredRuntimeConfiguration {
         }
         Ok(Self {
             backend_generation,
-            provider: provider.resolve()?,
+            provider,
             provider_launcher_executable: exact_executable(&provider_launcher_executable.into())?,
             hmux_runtime: exact_executable(&hmux_runtime.into())?,
             discovery_root: exact_owner_directory(&discovery_root.into())?,
@@ -43,14 +43,12 @@ impl ManagedStructuredRuntimeConfiguration {
         })
     }
 
-    pub(super) fn supports_new_sessions(&self) -> bool {
-        self.provider.executable.is_some()
+    /// Whether this host has the provider's program now.
+    pub(super) fn new_session_availability(&self) -> Result<(), Error> {
+        self.provider.current().map(drop)
     }
 
-    pub(super) fn unavailable_error(&self) -> Error {
-        unavailable().with_detail(Some(format!(
-            "{} executable is unavailable",
-            self.provider.kind.id()
-        )))
+    pub(super) fn supports_new_sessions(&self) -> bool {
+        self.new_session_availability().is_ok()
     }
 }

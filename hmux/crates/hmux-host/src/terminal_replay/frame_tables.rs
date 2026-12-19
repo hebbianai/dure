@@ -21,6 +21,8 @@ pub(super) struct FrameTables {
     graphemes: Table<Grapheme>,
     styles: Table<CellStyle>,
     hyperlinks: Table<Hyperlink>,
+    /// Something had no place and is shown plainly.
+    reduced: bool,
 }
 
 struct Table<T> {
@@ -58,6 +60,7 @@ impl FrameTables {
         self.graphemes
             .index_below(grapheme, MAX_TABLE_ENTRIES - GRAPHEME_FALLBACKS)
             .unwrap_or_else(|| {
+                self.reduced = true;
                 let text = if grapheme.text.is_empty() {
                     ""
                 } else {
@@ -73,18 +76,24 @@ impl FrameTables {
     pub(super) fn style(&mut self, style: &CellStyle) -> u32 {
         self.styles
             .index_below(style, MAX_TABLE_ENTRIES - STYLE_FALLBACKS)
-            .unwrap_or_else(|| self.styles.index(&plain_style(style)))
+            .unwrap_or_else(|| {
+                self.reduced = true;
+                self.styles.index(&plain_style(style))
+            })
     }
 
     /// The index a style names its link by: 0 is no link, so entries count
     /// from 1.
     pub(super) fn hyperlink(&mut self, hyperlink: &Hyperlink) -> u32 {
-        self.hyperlinks
-            .index_below(hyperlink, MAX_TABLE_ENTRIES)
-            .map_or(0, |index| index + 1)
+        let Some(index) = self.hyperlinks.index_below(hyperlink, MAX_TABLE_ENTRIES) else {
+            self.reduced = true;
+            return 0;
+        };
+        index + 1
     }
 
-    pub(super) fn finish(mut self) -> TerminalTables {
+    /// The tables, and whether they leave something out.
+    pub(super) fn finish(mut self) -> (TerminalTables, bool) {
         if self.graphemes.values.is_empty() {
             self.graphemes.index(&Grapheme {
                 text: String::new(),
@@ -94,11 +103,12 @@ impl FrameTables {
         if self.styles.values.is_empty() {
             self.styles.index(&default_style());
         }
-        TerminalTables {
+        let tables = TerminalTables {
             graphemes: self.graphemes.values,
             styles: self.styles.values,
             hyperlinks: self.hyperlinks.values,
-        }
+        };
+        (tables, self.reduced)
     }
 }
 
@@ -150,8 +160,9 @@ mod tests {
             flags: 1,
             ..default_style()
         });
-        let tables = tables.finish();
+        let (tables, reduced) = tables.finish();
 
+        assert!(reduced, "the frame says that it leaves something out");
         assert_eq!(first, again, "a style that has a place keeps it");
         assert!(tables.graphemes.len() <= MAX_TABLE_ENTRIES);
         assert_eq!(tables.styles.len(), MAX_TABLE_ENTRIES);
