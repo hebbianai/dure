@@ -877,7 +877,9 @@ pub async fn prepare_with_agent_conversation_runtimes(
         workflow_lock: Mutex::new(()),
         agent_manager_lock: Mutex::new(()),
         request_slots: Arc::new(Semaphore::new(MAX_ACTIVE_REQUESTS)),
-        stop_slots: Arc::new(Semaphore::new(1)),
+        // One that was frozen finds every request that waited at once, and only
+        // the last still has someone to hear the answer.
+        stop_slots: Arc::new(Semaphore::new(MAX_ACTIVE_REQUESTS)),
         subscription_slots: Arc::new(Semaphore::new(MAX_ACTIVE_SUBSCRIPTIONS)),
         connection_slots: Arc::new(Semaphore::new(MAX_ACTIVE_CONNECTIONS)),
         storage_inspection: Default::default(),
