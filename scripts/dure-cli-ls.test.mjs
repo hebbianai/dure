@@ -865,11 +865,17 @@ describe("dure ls canonical session projection", () => {
 describe("dure ls --all-backends", () => {
   const DOWN_HOST = "down.example.test";
 
-  function installBackends(root, sessions, { unreachableHosts = [], options = {} } = {}) {
-    const remote = installRemoteBackendFixture(root, sessions, { unreachableHosts, ...options });
+  /** Two backends, or with `oneBackend` one that two profiles reach. */
+  function installBackends(root, sessions, { unreachableHosts = [], oneBackend = false, options = {} } = {}) {
+    const second = oneBackend ? "remote-generation-1" : "remote-generation-2";
+    const remote = installRemoteBackendFixture(root, sessions, {
+      unreachableHosts,
+      generations: { [DOWN_HOST]: second },
+      ...options,
+    });
     const profiles = [
       sshBackendProfile({ id: "remote-build", defaultProfile: true }),
-      sshBackendProfile({ id: "remote-down", host: DOWN_HOST }),
+      sshBackendProfile({ id: "remote-down", host: DOWN_HOST, generation: second }),
     ];
     writeFileSync(
       join(root, "backend-profiles.json"),
@@ -952,6 +958,101 @@ describe("dure ls --all-backends", () => {
       ["remote-build", "session-1"],
       ["remote-down", "session-1"],
     ]);
+  });
+
+  it("lists a backend that two profiles reach once, and names the other profile (#2498)", () => {
+    const root = temporaryRoot();
+    const environment = installBackends(root, [hmuxSession()], { oneBackend: true });
+    const list = (...options) => runSessionCli(root, unusedHmux(root), ["ls", "--all-backends", ...options], environment);
+
+    const result = list("--json");
+    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+    const report = JSON.parse(result.stdout);
+    expect(report).toMatchObject({ complete: true, partial: false, inventoryComplete: true });
+    expect(report.sessions.map((session) => [session.backendProfileId, session.sessionId])).toEqual([
+      ["remote-build", "session-1"],
+    ]);
+    expect(report.backends.map((backend) => [backend.backendProfileId, backend.status, backend.sameBackendAs])).toEqual([
+      ["remote-build", "ok", undefined],
+      ["remote-down", "ok", "remote-build"],
+    ]);
+    expect(list().stdout.trim().split("\n").slice(1)).toEqual([
+      expect.stringMatching(/^remote-build\tsession-1\t/),
+      "Backend remote-down is the same backend as remote-build: its agents are listed once.",
+    ]);
+  });
+
+  it("says nothing of a backend's other profile when no backend has an agent (#2498)", () => {
+    const root = temporaryRoot();
+    const environment = installBackends(root, [], { oneBackend: true });
+    expect(runSessionCli(root, unusedHmux(root), ["ls", "--all-backends"], environment).stdout.trim())
+      .toBe("No Dure sessions.");
+  });
+
+  /** The listing over profiles that all expect one generation, each with the
+   * rows its backend answers and the host keys it pins. `agentOn` is the profile
+   * this computer knows `session-1`'s Agent by. */
+  async function listing(backends, { agentOn } = {}) {
+    const by = (id) => backends.find((backend) => backend.id === id);
+    return collectAllBackendsSessionQuery({
+      query: {
+        action: "list",
+        registry: agentOn === undefined ? undefined : {
+          state: "available", clientId: "client", updatedAtMs: Date.now(),
+          agents: [{ id: "agent-1", name: "Reviewer", runtimeBinding: { runtime: "hmux_managed_v1", source: "ssh",
+            hostId: agentOn, sessionId: "session-1", workspaceId: "workspace-1" } }],
+        },
+        requestBackend: async ({ id }) => ({
+          backend: { id: "remote-backend", generation: "one" },
+          result: { schemaVersion: 1, complete: true, sessions: by(id).sessions,
+            ...(by(id).omitted ? { truncation: { items: true, omittedCount: by(id).omitted } } : {}) },
+        }),
+      },
+      collect: collectSessionQuery,
+      loadCatalog: () => ({ profiles: backends.map(({ id }) => sshBackendProfile({ id })) }),
+      resolveBackend: async (id) => ({ profile: sshBackendProfile({ id }), transportOptions: {} }),
+      hostKeysOf: ({ id }) => by(id).keys,
+    });
+  }
+  const rowsOf = (report) => report.sessions.map((session) => [session.backendProfileId, session.sessionId]);
+  const ONE = ["ssh-ed25519 one"];
+
+  it("folds no rows of a server that only claims to be the backend, or whose keys can't be named (#2498)", async () => {
+    for (const keys of [["ssh-ed25519 its-own"], [...ONE, "ssh-ed25519 its-own"], [], null]) {
+      const report = await listing([
+        { id: "remote-claims", keys, sessions: [hmuxSession(1, { lifecycle: "exited", health: "exited" })] },
+        { id: "remote-build", keys: ONE, sessions: [hmuxSession()] },
+      ]);
+      expect(rowsOf(report), String(keys)).toEqual([["remote-claims", "session-1"], ["remote-build", "session-1"]]);
+      expect(report.backends.some((backend) => backend.sameBackendAs)).toBe(false);
+    }
+  });
+
+  it("lists every Session one of three profiles answered with, once (#2498)", async () => {
+    const report = await listing([
+      { id: "a", keys: ONE, sessions: [hmuxSession()] },
+      { id: "b", keys: ONE, sessions: [hmuxSession(), hmuxSession(2)] },
+      { id: "c", keys: ONE, sessions: [hmuxSession(2), hmuxSession(3)] },
+    ]);
+    expect(rowsOf(report)).toEqual([["a", "session-1"], ["b", "session-2"], ["c", "session-3"]]);
+    expect(report.backends.map((backend) => backend.sameBackendAs)).toEqual([undefined, "a", "a"]);
+  });
+
+  it("keeps the row that names the Agent, whichever profile this computer knows it by (#2498)", async () => {
+    const sessions = [hmuxSession(), hmuxSession(2)];
+    const both = [{ id: "a", keys: ONE, sessions }, { id: "b", keys: ONE, sessions }];
+    expect(rowsOf(await listing(both, { agentOn: "b" }))).toEqual([["a", "session-2"], ["b", "session-1"]]);
+    expect(rowsOf(await listing(both, { agentOn: "a" }))).toEqual([["a", "session-1"], ["a", "session-2"]]);
+  });
+
+  it("goes by the answer that left nothing out (#2498)", async () => {
+    const report = await listing([
+      { id: "a", keys: ONE, sessions: [hmuxSession()], omitted: 1 },
+      { id: "b", keys: ONE, sessions: [hmuxSession(), hmuxSession(2)] },
+    ]);
+    expect(report.backends.map((backend) => backend.sameBackendAs)).toEqual(["b", undefined]);
+    expect(report).toMatchObject({ truncation: { items: false, omittedCount: 0 }, inventoryComplete: true });
+    expect(rowsOf(report)).toEqual([["b", "session-1"], ["b", "session-2"]]);
   });
 
   it("fails without claiming there are no sessions when every backend is unreachable", () => {
