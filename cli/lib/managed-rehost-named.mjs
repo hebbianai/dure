@@ -3,7 +3,7 @@ import { dureCommandLine } from "./dure-command-line.mjs";
 import { collectManagedRehostCommand } from "./managed-rehost-command.mjs";
 import {
   BACKEND_RECOVERY, collectManagedRehostPreview, formatManagedRecoveryCommands, formatNameCandidates,
-  formatRecoveryOutcome, managedRehostFinishCommand,
+  formatRecoveryOutcome, managedRehostFinishCommand, restartNowLine,
 } from "./managed-rehost-preview.mjs";
 import { collectManagedRehostPublication } from "./managed-rehost-publication.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
@@ -11,6 +11,7 @@ import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { collectAgentRuntimeCommand, wakeAgentRuntime } from "./agent-runtime-command.mjs";
 import { recoverAgentConversation } from "./agent-conversation-recover.mjs";
 import { ManagedRuntimeRecoveryIncompleteError } from "./managed-runtime-recovery.mjs";
+import { isSourceBusyRefusal } from "./runtime-source-busy.mjs";
 
 const MANAGED_REHOST_RUNNING_GUIDANCE =
   "Hmux is still applying this rehost; nothing new was submitted. Run Finish to wait for it again and publish it once, or check Status until it reports completed, then run Publish once. Do not start another operation.";
@@ -71,6 +72,32 @@ async function completeManagedRehost({
   };
 }
 
+/** One guarded restart of a running Agent, the one the app's Update agents
+ * sends: the backend stops it once it rests and starts the same conversation
+ * on the installed build. While it works the backend refuses; nothing then
+ * waits to try again, and the preview's native start restarts it now. */
+async function restartBetweenTurns({ prepared, backend, requestBackend }) {
+  const report = await collectAgentRuntimeCommand({
+    args: ["hibernate", prepared.agentId], expectedRevision: prepared.continuation.expectedSourceRevision,
+    wakeAfterStop: true, resolveBackend: async () => backend, requestBackend,
+  });
+  if (!report.ok) {
+    return isSourceBusyRefusal(report.error)
+      ? { ...prepared, ok: false, state: "refused", backendExecution: "refused", publication: "unchanged",
+        error: { ...report.error, message: "The Agent is not resting, so Dure didn't restart it, and nothing " +
+          `waits to try again. ${report.error.message}` } }
+      : { ...prepared, ok: false, state: "unknown", backendExecution: "unconfirmed", publication: "unconfirmed",
+        error: report.error };
+  }
+  if (report.result.state !== "stable") {
+    return { ...prepared, ok: false, state: "unknown", backendExecution: "unconfirmed", publication: "unconfirmed",
+      result: report.result, error: { code: "rehost_restart_unconfirmed",
+        message: "The backend did not confirm the restarted runtime. Inspect with the retained status command before retrying the original request." } };
+  }
+  return { ...prepared, state: "completed", backendExecution: "completed", publication: "published",
+    conversationId: report.result.receipt?.providerConversationRef ?? null, result: report.result };
+}
+
 /** Compose the existing owners once; publication failure never repeats native execution.
  * `onlyIfEnded` and `conversationId` are the preview's. */
 export async function collectManagedRehostNamed({
@@ -110,6 +137,10 @@ export async function collectManagedRehostNamed({
     }
     return { ...prepared, state: "completed", backendExecution: "completed", publication: "published",
       conversationId: receipt.providerConversationRef ?? null, result: report.result };
+  }
+  if (prepared.continuation.kind === "runtime_update") {
+    if (!opts.confirmRestart) return { ...prepared, publication: "not_requested" };
+    return restartBetweenTurns({ prepared, backend, requestBackend });
   }
   if (prepared.continuation.kind === "runtime_recover") {
     if (!opts.confirmRestart) return { ...prepared, publication: "not_requested" };
@@ -254,7 +285,8 @@ export async function runManagedRehostNamed(opts, registryPath, resolveBackend, 
       ? [`Publication is unconfirmed: ${report.publicationError.remoteCode ?? report.publicationError.code}. Retry publication only; the native rehost already completed.`]
       : []),
     // The backend answered that nothing started; its request would only replay that.
-    ...(report.state === "failed" ? [] : formatManagedRecoveryCommands(report.continuation)),
+    ...(report.state === "failed" ? [] : report.state === "refused" ? [restartNowLine(report.continuation)]
+      : formatManagedRecoveryCommands(report.continuation)),
   ].join("\n");
   (report.ok || report.state === "running" ? process.stdout : process.stderr).write(`${output}\n`);
   process.exitCode = managedRecoveryExitCode(report, 1);

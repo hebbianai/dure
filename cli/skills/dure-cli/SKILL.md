@@ -322,7 +322,11 @@ A name selects an Agent in the app's list before earlier Runs of that name. Use
 `project/name`, or the exact Agent or operation ID, when names are ambiguous. `open` places the
 current existing runtime without launching another provider. `resume` preserves
 the conversation: a confirmed stopped source with a waiting deferred target, such
-as a hibernated terminal or Chat Agent, uses backend wake; an existing native source uses the local recovery broker. A Chat
+as a hibernated terminal or Chat Agent, uses backend wake. With `--confirm-restart`, a running
+terminal Agent restarts between turns and keeps its conversation. While it works, the backend refuses:
+nothing is restarted, nothing waits to try again, and the command exits non-zero with the reason and a
+`Restart now` command (`continuation.restartNow` in `--json`) that stops its current step. An ended
+native source uses the local recovery broker. A Chat
 Agent whose provider process ended relaunches on the same conversation through
 the backend's recover; a running one is left as it is, so the restart is safe to
 repeat. An Agent whose runtime change, such as an account switch, did not start
