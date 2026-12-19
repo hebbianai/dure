@@ -21,7 +21,7 @@ use dure_app::{
     AgentProviderLaunchPlanV1, AgentProviderPreflightPlanV1, AgentProviderPromptTargetV1,
     AgentProviderSessionLaunchPlanV1, AgentSpawnEffortSelectionV1, AgentSpawnModelSelectionV1,
     ExtensionFailureCodeV1, ProviderIdV1, ProviderPermissionModeV1, ProviderRuntimeIntegrationV1,
-    agent_provider_launch_prompt_is_valid, codex_lifecycle_hook_arguments_v1,
+    agent_provider_launch_prompt_is_valid,
 };
 
 const CODEX_MANAGED_STARTUP_CONFIG: &str = "check_for_update_on_startup=false";
@@ -948,14 +948,16 @@ pub fn provider_runtime_integration_arguments(
 ) -> Result<Vec<String>, ExtensionFailureCodeV1> {
     match (provider_id.as_str(), integration) {
         ("codex", ProviderRuntimeIntegrationV1::NotificationCommand { command }) => {
-            let hook = command
-                .first()
-                .ok_or_else(|| failure("provider_runtime_integration_invalid"))?;
-            let lifecycle = codex_lifecycle_hook_arguments_v1(hook)
+            integration
+                .validate()
                 .map_err(|_| failure("provider_runtime_integration_invalid"))?;
-            let mut arguments = provider_notification_arguments(provider_id, integration)?;
-            arguments.extend(lifecycle);
-            Ok(arguments)
+            let notify = command
+                .iter()
+                .map(serde_json::to_string)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| failure("provider_runtime_integration_invalid"))?
+                .join(",");
+            Ok(vec!["-c".into(), format!("notify=[{notify}]")])
         }
         ("claude", ProviderRuntimeIntegrationV1::SettingsFile { path }) => {
             Ok(vec!["--settings".into(), path.clone()])
@@ -988,29 +990,6 @@ pub fn apply_provider_runtime_integration(
         }
     }
     Ok(())
-}
-
-/// Install only the completion notification command. Remote adapters use this
-/// without opting user-owned lifecycle hooks into invocation-wide trust.
-pub fn provider_notification_arguments(
-    provider_id: &ProviderIdV1,
-    integration: &ProviderRuntimeIntegrationV1,
-) -> Result<Vec<String>, ExtensionFailureCodeV1> {
-    let ("codex", ProviderRuntimeIntegrationV1::NotificationCommand { command }) =
-        (provider_id.as_str(), integration)
-    else {
-        return Err(failure("provider_runtime_integration_unsupported"));
-    };
-    integration
-        .validate()
-        .map_err(|_| failure("provider_runtime_integration_invalid"))?;
-    let notify = command
-        .iter()
-        .map(serde_json::to_string)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| failure("provider_runtime_integration_invalid"))?
-        .join(",");
-    Ok(vec!["-c".into(), format!("notify=[{notify}]")])
 }
 
 pub fn exact_uuid_identity(value: &str) -> bool {
@@ -1137,38 +1116,12 @@ mod tests {
                 "/fixture/managed-codex-user-notify.sh".into(),
             ],
         };
-        let codex_arguments =
-            provider_runtime_integration_arguments(&provider("codex"), &codex).unwrap();
         assert_eq!(
-            provider_notification_arguments(&provider("codex"), &codex).unwrap(),
-            codex_arguments[..2],
-        );
-        assert_eq!(
-            &codex_arguments[..2],
+            provider_runtime_integration_arguments(&provider("codex"), &codex).unwrap(),
             [
                 "-c",
                 "notify=[\"/fixture/managed-codex-notify.sh\",\"/fixture/managed-codex-user-notify.sh\"]",
             ]
-        );
-        assert!(
-            codex_arguments
-                .iter()
-                .any(|value| value == "--dangerously-bypass-hook-trust")
-        );
-        assert!(
-            codex_arguments
-                .iter()
-                .any(|value| value.contains("hooks.SessionStart="))
-        );
-        assert!(
-            !codex_arguments
-                .iter()
-                .any(|value| value.contains("hooks.Stop="))
-        );
-        assert!(
-            !codex_arguments
-                .iter()
-                .any(|value| value.starts_with("hooks.state="))
         );
 
         let claude = ProviderRuntimeIntegrationV1::SettingsFile {

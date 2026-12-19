@@ -497,6 +497,53 @@ async fn turning_a_hosts_own_hub_off_removes_every_phone() {
     service.shutdown().await;
 }
 
+/// A hub that can't write to its disk cuts its phones off all the same. The next
+/// backend would let them in again, so the answer is an error until that is
+/// saved, for one phone and for all of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removal_that_is_not_saved_holds_and_is_an_error() {
+    for everyone in [false, true] {
+        let dure_home = tempfile::tempdir().unwrap();
+        let service = hosting(dure_home.path()).await;
+        turn_on_host(&service, &relay()).await;
+        let body = json!({ "schemaVersion": 1, "label": "Pixel" });
+        let code = operation(&service, DRAW_CODE, body).await;
+        let phone = Phone::redeeming(&code, "Pixel").await.unwrap();
+        wait_registered(&service).await;
+        phone.catalog().await;
+
+        // No write of the list begins while this is no file.
+        let lock = dure_home.path().join("phone-hub/hub-devices.lock");
+        std::fs::remove_file(&lock).unwrap();
+        std::fs::create_dir(&lock).unwrap();
+        let (remove, body) = if everyone {
+            (DISABLE, json!({ "schemaVersion": 1, "host": true }))
+        } else {
+            let device_id = phone.field("deviceId");
+            (REVOKE, json!({ "schemaVersion": 1, "deviceId": device_id }))
+        };
+        for _ in 0..2 {
+            assert_eq!(
+                refused(&service, remove, body.clone()).await,
+                REMOVAL_UNSAVED
+            );
+        }
+        phone.refused().await;
+        let devices = async |hub: &PhoneHubService| {
+            let listed = operation(hub, DEVICES, json!({ "schemaVersion": 1 })).await;
+            listed["devices"].as_array().unwrap().len()
+        };
+        assert_eq!(devices(&service).await, 0);
+
+        std::fs::remove_dir(&lock).unwrap();
+        operation(&service, remove, body).await;
+        service.shutdown().await;
+        let next = hosting(dure_home.path()).await;
+        assert_eq!(devices(&next).await, 0);
+        next.shutdown().await;
+    }
+}
+
 /// Off is off: a server's own hub that was turned on for a code nobody drew
 /// waits no longer.
 #[tokio::test(flavor = "multi_thread")]

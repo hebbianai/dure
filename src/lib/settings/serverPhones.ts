@@ -9,7 +9,7 @@ import {
 	hostNamedByBackend,
 } from "@/lib/ipc/dureBackendProfiles";
 import type { HostPhones } from "@/lib/ipc/hostPhones";
-import type { PairedDevice } from "@/lib/ipc/system";
+import type { AskedServer, PairedDevice } from "@/lib/ipc/system";
 import type { SshHostConfig } from "@/types";
 
 /**
@@ -25,6 +25,8 @@ export const SERVER_PHONES_SINCE: string | undefined = undefined;
 export interface PhoneServer {
 	readonly profileId: string;
 	readonly name: string;
+	/** The SSH Host it is named after. A phone names the server by it too. */
+	readonly hostId?: string;
 }
 
 /** The servers with a backend, by name. */
@@ -34,10 +36,14 @@ export function phoneServers(
 ): PhoneServer[] {
 	return profiles
 		.filter(({ kind }) => kind === "ssh")
-		.map((profile) => ({
-			profileId: profile.id,
-			name: hostNamedByBackend(profile, profiles, hosts)?.name ?? profile.id,
-		}))
+		.map((profile) => {
+			const host = hostNamedByBackend(profile, profiles, hosts);
+			return {
+				profileId: profile.id,
+				name: host?.name ?? profile.id,
+				...(host && { hostId: host.id }),
+			};
+		})
 		.sort((left, right) => left.name.localeCompare(right.name));
 }
 
@@ -52,6 +58,32 @@ export type ServerPhonesRead =
 			 *  since they don't go through this computer. */
 			readonly known: readonly PairedDevice[];
 	  };
+
+/** The phones a read shows: the list, or the last one known. */
+export function phonesOf(read: ServerPhonesRead): readonly PairedDevice[] {
+	if (read.kind !== "read") return read.known;
+	return read.phones.state === "on" ? read.phones.devices : [];
+}
+
+/** The servers to ask when the person removes `phone` from this computer: each
+ * but those whose own list, as read now, has no trace of it. The list says who
+ * a phone is at this computer (`known_as`), and the phone may say which one it
+ * is there (`held_hosts`). Neither has to be right: the server's answer is. */
+export function serversToAsk(
+	phone: PairedDevice,
+	rows: readonly { readonly server: PhoneServer; readonly read: ServerPhonesRead }[],
+): AskedServer[] {
+	return rows.flatMap(({ server: { profileId, name, hostId }, read }) => {
+		const heldAs = phone.held_hosts?.find(({ box_id }) => box_id === hostId)?.device_id;
+		const listed = phonesOf(read).some(
+			({ device_id, known_as }) =>
+				known_as?.device_id === phone.device_id || device_id === heldAs,
+		);
+		if (read.kind === "read" && !listed) return [];
+		const holds = listed || heldAs !== undefined;
+		return [{ profileId, name, holds, ...(heldAs !== undefined && { heldAs }) }];
+	});
+}
 
 /** A phone the person removed whose removal the server did not confirm. */
 export interface UnconfirmedRemoval {

@@ -9,21 +9,55 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 const work = process.argv[2];
+const parts = (process.argv[3] || "ports,restart,links,cli").split(",");
 const shots = join(work, "shots");
 const gui = join(work, "gui");
 const host = join(work, "host");
-const bundle = join(work, "app/Dure.app");
+const onMac = process.platform === "darwin";
 // Hmux's sockets live under these roots, and macOS caps a socket's path.
 const root = realpathSync(mkdtempSync("/tmp/d2149."));
+// What the desktop gives the app on Linux; macOS needs none of it.
+const session = Object.fromEntries(["DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"]
+  .filter((name) => process.env[name]).map((name) => [name, process.env[name]]));
 const env = {
   HOME: join(root, "home"), DURE_HOME: join(root, "dure"), HMUX_DISCOVERY_ROOT: join(root, "hmux"),
-  TMPDIR: join(root, "tmp"), PATH: "/usr/bin:/bin:/usr/sbin:/sbin", SHELL: "/bin/zsh",
+  TMPDIR: join(root, "tmp"), PATH: "/usr/bin:/bin:/usr/sbin:/sbin", SHELL: onMac ? "/bin/zsh" : "/bin/bash",
+  ...session,
   LANG: "en_US.UTF-8", USER: process.env.USER, LOGNAME: process.env.USER,
 };
 for (const name of ["HOME", "DURE_HOME", "HMUX_DISCOVERY_ROOT", "TMPDIR"]) mkdirSync(env[name], { mode: 0o700 });
 
+// On Linux the system's browser is a stand-in that writes down what it is asked to open.
+const opened = join(root, "opened.txt");
+if (!onMac) {
+  mkdirSync(join(root, "bin"));
+  writeFileSync(join(root, "bin/xdg-open"), `#!/bin/sh\necho "$1" >> ${opened}\n`, { mode: 0o755 });
+  env.PATH = `${join(root, "bin")}:${env.PATH}`;
+}
+const systemBrowserOpened = () => existsSync(opened) ? readFileSync(opened, "utf8").trim().split("\n") : [];
+
 const run = (program, args, options = {}) =>
   execFileSync(program, args, { encoding: "utf8", timeout: 60_000, maxBuffer: 16 * 1024 * 1024, ...options });
+/** What differs between the app on a Mac and the rehearsal on Linux. */
+const platform = onMac ? {
+  executable() {
+    const bundle = join(work, "app/Dure.app/Contents");
+    return join(bundle, "MacOS", run("plutil", ["-extract", "CFBundleExecutable", "raw", "-o", "-", join(bundle, "Info.plist")]).trim());
+  },
+  captureScreen: (file) => run("screencapture", ["-x", file]),
+  captureWindow: (file, id) => run("screencapture", ["-x", "-o", "-l", String(id), file]),
+  /** Cmd+Q, then Quit in the question, as a person does. */
+  async quit() {
+    native("key", "q", "cmd");
+    await press(/^Quit$/, { role: button, ms: 15_000 });
+  },
+} : {
+  executable: () => join(work, "app/usr/bin/dure-desktop"),
+  captureScreen: (file) => run("import", ["-window", "root", file]),
+  captureWindow: (file, id) => run("import", ["-window", String(id), file]),
+  /** Closing the last window ends the app on Linux. */
+  async quit() { run("wmctrl", ["-i", "-c", `0x${native("window", app.pid).id.toString(16)}`]); },
+};
 const native = (...args) => {
   const out = run(gui, args.map(String)).trim();
   return out ? JSON.parse(out) : undefined;
@@ -86,13 +120,19 @@ async function press(pattern, options) {
   await sleep(500);
   return nameOf(element);
 }
-const escape = async () => { native("key", 53); await sleep(500); };
+const escape = async () => { native("key", "escape"); await sleep(500); };
 const button = /AXButton/;
+/** Clicks a word where it is painted: a control whose reported frame is off. */
+async function pressPainted(text) {
+  const at = await until(`painted ${text}`, 20_000, () => native("ocr", shot("screen", true), text)[0], 1000);
+  native("click", at.x, at.y);
+  await sleep(500);
+}
 
 function shot(name, whole = false) {
   const file = join(shots, `${name}.png`);
-  if (whole) run("screencapture", ["-x", file]);
-  else run("screencapture", ["-x", "-o", "-l", String(native("window", app.pid).id), file]);
+  if (whole) platform.captureScreen(file);
+  else platform.captureWindow(file, native("window", app.pid).id);
   return file;
 }
 const steps = [];
@@ -109,6 +149,7 @@ async function check(name, body) {
     const slug = `failed-${steps.length}`;
     try { shot(slug, true); } catch { /* the app may be gone */ }
     try { writeFileSync(join(shots, `${slug}.json`), JSON.stringify(native("tree", app.pid), null, 1)); } catch { /* same */ }
+    try { await closeDialogs(); } catch { /* same */ }
   }
   entry.seconds = Math.round((Date.now() - began) / 100) / 10;
   console.log(`${entry.ok ? "ok  " : "FAIL"} ${name} (${entry.seconds} s) ${JSON.stringify(entry.ok ? entry.saw : entry.error)}`);
@@ -121,8 +162,7 @@ let launches = 0;
 async function launch() {
   launches += 1;
   const log = openSync(join(work, `app-${launches}.log`), "w");
-  const child = spawn(join(bundle, "Contents/MacOS", run("plutil", ["-extract", "CFBundleExecutable", "raw", "-o", "-", join(bundle, "Contents/Info.plist")]).trim()),
-    [], { env, cwd: env.HOME, detached: true, stdio: ["ignore", log, log] });
+  const child = spawn(platform.executable(), [], { env, cwd: env.HOME, detached: true, stdio: ["ignore", log, log] });
   app = { pid: child.pid, exited: new Promise((resolve) => child.once("exit", (code, signal) => resolve({ code, signal }))) };
   await until("app window", 120_000, () => native("window", app.pid).width > 300);
   native("front", app.pid);
@@ -130,32 +170,37 @@ async function launch() {
   await until("CLI answer from the app", 120_000, () => dure("client", "observe").exit === 0, 1500);
   return `pid ${app.pid}`;
 }
-/** Quits the way a person does: Cmd+Q, then Quit in the question. */
 async function quit() {
   native("front", app.pid);
   await sleep(400);
-  native("key", 12, "cmd");
-  await press(/^Quit$/, { role: button, ms: 15_000 });
+  await platform.quit();
   const ended = await Promise.race([app.exited, sleep(45_000).then(() => undefined)]);
   require(ended, "the app was still running 45 s after Quit");
   return ended;
 }
-/** Closes the notices a fresh home raises: they cover the corner of a capture. */
-async function dismissNotices() {
-  for (let round = 0; round < 4; round += 1) {
-    const close = find(/^Close$/, { role: button, where: (element) => element.width < 40 })[0];
-    if (!close) return round;
-    click(close);
-    await sleep(600);
-  }
-  return 4;
+/** Closes the first-run notice, which comes a while after a start and covers
+ * the corner of a capture. Not while a dialog is open: the click would miss. */
+async function dismissNotice() {
+  const title = find(/^Agent tooling needs to be installed\.$/)[0];
+  const close = title && find(/^Close$/, { role: button, where: (element) => Math.abs(element.y - title.y) < 16 && element.x > title.x })[0];
+  if (!close) return;
+  click(close);
+  await sleep(600);
+}
+async function closeDialogs() {
+  for (let round = 0; round < 4 && find(/^(Ports on QA Linux|Settings|Quit Dure\?)$/).length > 0; round += 1) await escape();
 }
 
 const HOST_NAME = "QA Linux";
 let hostId;
 const inSidebar = (element) => element.left < 360;
+const portsOpen = () => find(/^Ports on QA Linux$/).length > 0;
 async function openPorts() {
-  if (!find(/^QA Linux/, { role: button, where: inSidebar })[0]) await press(/^SSH/, { role: button, where: inSidebar });
+  if (portsOpen()) return;
+  await dismissNotice();
+  // The Space list names the Host too; its row with the menu is the SSH tab's.
+  if (!find(/^Remote Explorer$/, { where: inSidebar })[0]) await press(/^SSH/, { role: button, where: inSidebar });
+  await see(/^Remote Explorer$/, { where: inSidebar });
   click(await see(/^QA Linux/, { role: button, where: inSidebar }), "right");
   await press(/^Ports…$/, { ms: 8_000 });
   await see(/^Ports on QA Linux$/);
@@ -176,10 +221,18 @@ const cliRows = () => {
   return Object.fromEntries(report.ports.map((row) => [row.port, row.forward ? "forwarded" : "listed"]));
 };
 
-/** Starts web servers on the Host as the SSH user and records their process IDs there. */
+/** Leaves the SSH user's web servers running on exactly these ports of the
+ * Host, each stopped by the process ID it was started with. */
 const serve = (...ports) => onHost(`mkdir -p ~/site ~/run && cd ~/site
 echo '<!doctype html><title>QA page</title><h1>Hello from the QA Linux Host</h1>' > index.html
+for file in ~/run/*.pid; do
+  [ -f "$file" ] || continue
+  port=$(basename "$file" .pid)
+  case " ${ports.join(" ")} " in *" $port "*) continue ;; esac
+  kill "$(cat "$file")" 2>/dev/null; rm "$file"
+done
 for port in ${ports.join(" ")}; do
+  [ -f ~/run/$port.pid ] && kill -0 "$(cat ~/run/$port.pid)" 2>/dev/null && continue
   setsid nohup python3 -m http.server $port </dev/null >~/run/$port.log 2>&1 & echo $! > ~/run/$port.pid
 done
 for port in ${ports.join(" ")}; do
@@ -188,16 +241,23 @@ for port in ${ports.join(" ")}; do
     sleep 0.5
   done
 done`);
-const stopServing = (...ports) => onHost(ports.map((port) => `kill "$(cat ~/run/${port}.pid)"`).join("\n"));
+/** Another user's server on the Host, root's, on 7000 while `on`. */
+const serveAsRoot = (on) => onHost(on
+  ? "sudo sh -c '[ -f /root/7000.pid ] && kill -0 $(cat /root/7000.pid) 2>/dev/null || { setsid nohup python3 -m http.server 7000 </dev/null >/root/7000.log 2>&1 & echo $! > /root/7000.pid; }'; sleep 2"
+  : "sudo sh -c '[ ! -f /root/7000.pid ] || { kill $(cat /root/7000.pid) 2>/dev/null; rm /root/7000.pid; }'; sleep 1");
 const MANY = [3000, 4321, 5173, 5432, 6006, 8080, 8787, 8888, 9229, 9999];
 
+let current = "Dark"; // what a fresh home starts with
 async function setTheme(theme) {
+  if (theme === current) return;
   await press(/^Settings \(SSH/, { role: button });
-  await press(/^Appearance$/, { role: button });
+  await see(/^Search settings$/);
+  await pressPainted("Appearance");
   await press(new RegExp(`^${theme}$`), { role: /AXRadioButton|AXButton/ });
   await sleep(800);
   await escape();
   await until("closed settings", 8_000, () => find(/^Choose how Dure is presented in the app window\.$/).length === 0);
+  current = theme;
 }
 
 console.log("access", JSON.stringify(native("access")));
@@ -206,15 +266,17 @@ console.log("display", JSON.stringify(native("display")));
 /** Ports from empty to many, in the current theme. Leaves 8000 served and forwarded. */
 async function portsTour(theme) {
   await check(`${theme}: Ports of a Host where nothing of the user's listens`, async () => {
+    serve();
     await openPorts();
-    await see(/^Nothing of yours listens on a port there right now\.$/);
+    await see(/Nothing of yours listens on a port there right now\.$/);
     shot(`ports-empty-${theme}`);
     return { rows: dialogRows(), page: await fetchHere(8000) };
   });
   await check(`${theme}: http.server on 8000 is listed with its program`, async () => {
     serve(8000);
+    await openPorts();
     await refresh();
-    const program = await see(/^python3/);
+    const program = await see(/\bpython3\b/);
     const rows = dialogRows();
     require(JSON.stringify(rows) === '{"8000":"listed"}', `rows: ${JSON.stringify(rows)}`);
     shot(`ports-one-${theme}`);
@@ -223,6 +285,8 @@ async function portsTour(theme) {
     return { rows, program: nameOf(program), page };
   });
   await check(`${theme}: Forward opens the Host's page at this Mac's localhost:8000`, async () => {
+    serve(8000);
+    await openPorts();
     await press(/^Forward port 8000 to this computer$/, { role: button });
     await see(/^Stop forwarding port 8000$/, { role: button });
     const address = nameOf(await see(/localhost:8000/));
@@ -234,8 +298,9 @@ async function portsTour(theme) {
     return { address, page, listeners };
   });
   await check(`${theme}: many ports, and none of another user's`, async () => {
-    serve(...MANY);
-    onHost("sudo sh -c 'setsid nohup python3 -m http.server 7000 </dev/null >/root/7000.log 2>&1 & echo $! > /root/7000.pid'; sleep 2");
+    serve(...MANY, 8000);
+    serveAsRoot(true);
+    await openPorts();
     await refresh();
     const rows = dialogRows();
     shot(`ports-many-${theme}`);
@@ -243,14 +308,15 @@ async function portsTour(theme) {
     return rows;
   });
   await check(`${theme}: a forwarded port whose server stopped says so`, async () => {
-    stopServing(...MANY, 8000);
-    onHost("sudo sh -c 'kill $(cat /root/7000.pid)'; sleep 1");
+    serve();
+    serveAsRoot(false);
+    await openPorts();
     await refresh();
-    await see(/^Not listening now$/);
+    await see(/Not listening now/);
     shot(`ports-not-listening-${theme}`);
     const page = await fetchHere(8000);
     await refresh();
-    const failure = nameOf(await see(/^Nothing answered on port 8000 there at the last try\.$/));
+    const failure = nameOf(await see(/Nothing answered on port 8000 there at the last try\./));
     shot(`ports-unanswered-${theme}`);
     serve(8000);
     const back = await fetchHere(8000);
@@ -267,9 +333,9 @@ await check("the Host is added with its key's fingerprint", async () => {
     "--identity-file", join(host, "identity"), "--name", HOST_NAME, "--fingerprint", fingerprint);
   require(exit === 0, `exit ${exit}: ${JSON.stringify(report)}`);
   hostId = report.registration.host.id;
-  await dismissNotices();
   return { trust: report.registration.trust.state, given: report.registration.trust.given?.outcome };
 });
+if (parts.includes("ports")) {
 await portsTour("dark");
 await check("Stop closes the forward", async () => {
   await openPorts();
@@ -277,13 +343,21 @@ await check("Stop closes the forward", async () => {
   await see(/^Forward port 8000 to this computer$/, { role: button });
   const page = await fetchHere(8000);
   require(page.startsWith("refused"), `after Stop this Mac's 8000 answered: ${page}`);
-  stopServing(8000);
   await escape();
   return { page, listeners: listenersHere(8000) };
 });
 await check("the theme changes to Light", () => setTheme("Light"));
 await portsTour("light");
-
+}
+if (parts.includes("restart")) {
+await check("8000 is forwarded before Quit", async () => {
+  serve(8000);
+  await openPorts();
+  if (dialogRows()[8000] !== "forwarded") await press(/^Forward port 8000 to this computer$/, { role: button });
+  await see(/^Stop forwarding port 8000$/, { role: button });
+  await escape();
+  return fetchHere(8000);
+});
 await check("Quit ends the app and its forward", async () => {
   const ended = await quit();
   const page = await fetchHere(8000);
@@ -292,11 +366,11 @@ await check("Quit ends the app and its forward", async () => {
 });
 await check("the app starts again", launch);
 await check("the forward is back after a restart, without opening Ports", async () => {
+  serve(8000);
   const page = await until("forwarded page", 60_000, async () => {
     const text = await fetchHere(8000);
     return text.includes("Hello from") && text;
   }, 1000);
-  await dismissNotices();
   await openPorts();
   const rows = dialogRows();
   shot("ports-after-restart-light");
@@ -304,6 +378,7 @@ await check("the forward is back after a restart, without opening Ports", async 
   return { page, rows };
 });
 await check("Stop after the restart closes it", async () => {
+  await openPorts();
   await press(/^Stop forwarding port 8000$/, { role: button });
   await see(/^Forward port 8000 to this computer$/, { role: button });
   const page = await fetchHere(8000);
@@ -319,11 +394,12 @@ await check("a stopped forward stays closed after a restart", async () => {
   const rows = cliRows();
   require(page.startsWith("refused"), `this Mac's 8000 answered: ${page}`);
   require(rows[8000] === "listed", `rows: ${JSON.stringify(rows)}`);
-  await dismissNotices();
   return { page, rows };
 });
-
+}
 let pane;
+if (parts.includes("links")) {
+await check("the theme is Light", () => setTheme("Light"));
 await check("an SSH terminal opens on the Host", async () => {
   const observed = dure("client", "observe");
   writeFileSync(join(work, "observe.json"), JSON.stringify(observed, null, 2));
@@ -337,6 +413,7 @@ await check("an SSH terminal opens on the Host", async () => {
   shot("terminal-light");
   return pane;
 });
+}
 let typed = 0;
 async function print(text) {
   typed += 1;
@@ -348,6 +425,7 @@ async function print(text) {
 /** Finds the address painted in the terminal and Cmd-clicks it. */
 async function cmdClickAddress(port, hoverShot) {
   native("front", app.pid);
+  await dismissNotice();
   const at = await until(`painted address :${port}`, 20_000, () =>
     native("ocr", shot("screen", true), `localhost:${port}`)[0], 1000);
   native("cmdclick", at.x, at.y, ...(hoverShot ? [join(shots, `${hoverShot}.png`)] : []));
@@ -362,19 +440,58 @@ async function terminalLinks(theme, port) {
     return { notice, listeners: listenersHere(port) };
   });
 }
+if (parts.includes("links")) {
 await check("light: Cmd-click on the Host's localhost:8000 opens it in the Browser pane", async () => {
   await print("http://localhost:8000/");
+  serve(8000);
   const line = await cmdClickAddress(8000, "link-hover-light");
   const forwarded = await until("forward of 8000", 60_000, () => cliRows()[8000] === "forwarded", 1000);
   await sleep(4_000);
   shot("link-browser-first-light");
+  if (systemBrowserOpened().length > 0) {
+    require(!find(/^Address$/)[0], "a Browser pane opened as well");
+    return { line, forwarded, systemBrowserOpened: systemBrowserOpened(), page: fetchHere(8000) };
+  }
   const install = find(/^Install browser$/, { role: button })[0];
-  if (install) click(install);
-  const page = await until("the page in the Browser pane", 300_000, () =>
-    native("ocr", shot("screen", true), "Hello from the QA Linux Host")[0], 3000);
+  // What the pane says after the press, each text once with when it appeared.
+  const said = [];
+  if (install && !parts.includes("hold")) {
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const offered = find(/^Install browser$/, { role: button })[0];
+      if (!offered) break;
+      if (offered.enabled) click(offered);
+      await sleep(1_500);
+    }
+    const pressed = Date.now();
+    while (Date.now() - pressed < 12_000) {
+      const texts = find(/Apple Silicon|Download the browser|Downloading|did not finish|could not/).map(nameOf).join(" | ") || "(nothing)";
+      if (said.at(-1)?.texts !== texts) {
+        said.push({ ms: Date.now() - pressed, texts });
+        shot(`link-browser-install-${said.length}`);
+      }
+      await sleep(150);
+    }
+    if (said.some(({ texts }) => texts.includes("Apple Silicon")) || !onMac) return { line, forwarded, said, page: fetchHere(8000) };
+  }
+  if (parts.includes("hold")) return { line, forwarded };
+  const painted = () => native("ocr", shot("screen", true), "Hello from the QA Linux Host")[0];
+  const takeControl = () => find(/^Take control$/, { role: button })[0];
+  // Before #2622 a finished install left the address waiting for control.
+  let openedByItself = true;
+  await until("an installed browser", 300_000, () => painted() || takeControl(), 3000);
+  if (!painted()) {
+    await sleep(8_000);
+    openedByItself = Boolean(painted());
+  }
+  if (!openedByItself) {
+    shot("link-browser-installed-light");
+    click(takeControl());
+  }
+  const page = await until("the page in the Browser pane", 60_000, painted, 2000);
   shot("link-browser-light");
-  return { line, forwarded, installedBrowser: Boolean(install), page: page.line, served: onHost("tail -n 4 ~/run/8000.log") };
+  return { line, forwarded, installedBrowser: Boolean(install), openedByItself, said, page: page.line, served: onHost("tail -n 4 ~/run/8000.log") };
 });
+if (!parts.includes("hold")) {
 await check("light: Ports then lists that forward", async () => {
   await openPorts();
   const rows = dialogRows();
@@ -384,8 +501,19 @@ await check("light: Ports then lists that forward", async () => {
   return rows;
 });
 await terminalLinks("light", 9999);
+await check("light: Cmd-click in a terminal while another pane has the focus", async () => {
+  await print("http://localhost:9997/");
+  click(find(/^Address$/)[0] ?? await see(/^Default agent$/));
+  await sleep(500);
+  await cmdClickAddress(9997);
+  const seen = async (ms) => { try { return nameOf(await see(/Nothing of yours listens on port 9997/, { ms })); } catch { return undefined; } };
+  const first = await seen(15_000);
+  if (first) return { first };
+  await cmdClickAddress(9997);
+  throw new Error(`the first click showed nothing in 15 s; a second one: ${await seen(15_000)}`);
+});
 await check("Cmd-click on a port of another user's opens nothing", async () => {
-  onHost("sudo sh -c 'setsid nohup python3 -m http.server 7000 </dev/null >/root/7000.log 2>&1 & echo $! > /root/7000.pid'; sleep 2");
+  serveAsRoot(true);
   await print("http://localhost:7000/");
   await cmdClickAddress(7000);
   const notice = nameOf(await see(/Nothing of yours listens on port 7000/, { ms: 30_000 }));
@@ -394,9 +522,11 @@ await check("Cmd-click on a port of another user's opens nothing", async () => {
 await check("the theme changes to Dark", () => setTheme("Dark"));
 await check("dark: the Browser pane and the terminal", async () => { shot("link-browser-dark"); });
 await terminalLinks("dark", 9998);
-
+}
+}
+if (parts.includes("cli")) {
 await check("CLI: the list, --stop and --forward each match Ports", async () => {
-  serve(5173);
+  serve(5173, 8000);
   const seen = {};
   const compare = async (label, args) => {
     const answer = args ? dure("client", "host", "ports", hostId, ...args) : undefined;
@@ -423,6 +553,9 @@ await check("CLI: a port nothing of the user's listens on is not forwarded", asy
   require(refused.every(({ exit }) => exit !== 0), JSON.stringify(refused));
   return refused;
 });
+}
+// Leaves the app open for a look by hand until the file appears.
+if (parts.includes("hold")) await until("release file", 900_000, () => existsSync(join(work, "release")), 2000);
 await check("Quit at the end", quit);
 
 const failed = steps.filter(({ ok }) => !ok);

@@ -6,13 +6,17 @@
 // waits and the app's Settings lead here: no agent guide or MCP tool does.
 
 import { homedir } from "node:os";
+import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { BACKEND_COMMANDS } from "./backend-commands-help.mjs";
 import { commandUsage } from "./command-help.mjs";
 import { appHome } from "./backend-profiles.mjs";
+import { quoteArgument } from "./dure-command-line.mjs";
 import { resolveLocalBackendExecutable } from "./local-backend.mjs";
-import { execFile } from "./program-launch.mjs";
 import { iso } from "./owner-record.mjs";
+import { comparePackageVersions } from "./package-version.mjs";
+import { execFile } from "./program-launch.mjs";
+import { cliPackageVersion, currentChannelLauncher } from "./runtime-diagnostics.mjs";
 
 const API_VERSION = "dure.backend-previous/v1";
 const MAX_OUTPUT_BYTES = 64 * 1024;
@@ -38,15 +42,16 @@ const STAGES = Object.freeze({
 });
 
 const REFUSALS = Object.freeze({
-  none: "No older backend is in the way. Nothing was ended.",
+  none: () => "No older backend is in the way. Nothing was ended.",
   // Both keep the start lock: which one it was can't be told.
-  starting: "A backend is starting on this computer, or the older one is being ended already. " +
-    "This ended nothing. `dure backend previous` says what is there now.",
-  unreachable: "The older backend still listens, but this shell can't reach its socket to ask whether it hung. " +
+  starting: ({ dure }) => "A backend is starting on this computer, or the older one is being ended already. " +
+    `This ended nothing. \`${dure} backend previous\` says what is there now.`,
+  unreachable: () => "The older backend still listens, but this shell can't reach its socket to ask whether it hung. " +
     "Nothing was ended; try from another terminal.",
-  answers: "The older backend answers. `dure backend activate` stops it the usual way.",
-  unverified: "Dure can't confirm it's the same process any more. `dure backend previous` says which check failed.",
-  changed: "Another process is there now than the one named. `dure backend previous` shows it.",
+  answers: ({ usualWay }) => `The older backend answers. ${usualWay}`,
+  unverified: ({ dure }) =>
+    `Dure can't confirm it's the same process any more. \`${dure} backend previous\` says which check failed.`,
+  changed: ({ dure }) => `Another process is there now than the one named. \`${dure} backend previous\` shows it.`,
 });
 
 class PreviousBackendError extends Error {
@@ -101,7 +106,23 @@ const atHome = (path) => {
   return path?.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path;
 };
 
-function formatPreviousBackend(previous) {
+const INSTALLED = Object.freeze({
+  dure: "dure",
+  usualWay: "`dure backend activate` stops it the usual way.",
+  afterEnd: "`dure backend activate` puts the current one in its place.",
+});
+
+/** How to name this CLI in a command, and what finishes the replacement. A
+ * failed server update leaves the server with its older `dure`, which may not
+ * know these commands, while the newer one that the update brought runs this. */
+function thisCli({ cliScriptPath, environment }) {
+  const installed = currentChannelLauncher(cliScriptPath, environment)?.packageVersion;
+  if (!(comparePackageVersions(installed, cliPackageVersion(cliScriptPath)) < 0)) return INSTALLED;
+  const update = "To finish the update, run it again from your own computer.";
+  return { dure: quoteArgument(join(dirname(cliScriptPath), "dure")), usualWay: update, afterEnd: update };
+}
+
+function formatPreviousBackend(previous, cli) {
   if (previous.state === "none") return "No older backend is in the way.";
   const facts = [
     "An older Dure backend is still running.",
@@ -111,7 +132,7 @@ function formatPreviousBackend(previous) {
     ...(previous.executable ? [`  program: ${atHome(previous.executable)}`] : []),
   ];
   if (previous.state === "answers") {
-    return [...facts, "It answers. `dure backend activate` stops it the usual way."].join("\n");
+    return [...facts, `It answers. ${cli.usualWay}`].join("\n");
   }
   if (previous.state === "unreachable") {
     return [...facts, "It still listens, but this shell can't reach its socket, so Dure can't tell whether it hung.",
@@ -123,7 +144,7 @@ function formatPreviousBackend(previous) {
       "It doesn't answer, so the current backend can't take over.",
       "If the person at this computer wants it ended, this ends that process only. Agents in terminals",
       "keep running; a Chat reply it was still running stops. It is asked once more first, for up to 32 s:",
-      `  dure backend end-previous --process ${previous.process}`,
+      `  ${cli.dure} backend end-previous --process ${previous.process}`,
     ].join("\n");
   }
   const failed = previous.checks?.filter(({ ok }) => !ok) ?? [];
@@ -137,27 +158,27 @@ function formatPreviousBackend(previous) {
   ].join("\n");
 }
 
-export function formatEndPrevious({ outcome, release, signal, reason }) {
+export function formatEndPrevious({ outcome, release, signal, reason }, cli = INSTALLED) {
   switch (outcome) {
     case "ended":
-      return `Ended the older backend${release ? ` (Dure ${release})` : ""} with ${signal}. ` +
-        "`dure backend activate` puts the current one in its place.";
+      return `Ended the older backend${release ? ` (Dure ${release})` : ""} with ${signal}. ${cli.afterEnd}`;
     case "stillRunning":
       return "Dure told it to stop, but it still holds its lock, so the current backend can't take over yet. " +
         "If it stays, restarting this computer ends it.";
     default:
-      return `${REFUSALS[reason] ?? "Nothing was ended."}${signal ? ` It was sent ${signal} before that.` : ""}`;
+      return `${REFUSALS[reason]?.(cli) ?? "Nothing was ended."}${signal ? ` It was sent ${signal} before that.` : ""}`;
   }
 }
 
-async function report(opts, kind, perform, format, { stdout = process.stdout, stderr = process.stderr }) {
+async function report(opts, kind, perform, format, context) {
+  const { stdout = process.stdout, stderr = process.stderr } = context;
   // Whoever asked may go away; a failed write doesn't stop an end halfway.
   stderr.on?.("error", () => {});
   const onStage = (stage) => stderr.write(
     `${opts.json ? JSON.stringify({ schemaVersion: 1, kind: `${kind}.progress`, stage }) : STAGES[stage]}\n`);
   try {
     const value = await perform(onStage);
-    stdout.write(`${opts.json ? JSON.stringify({ ...value, schemaVersion: 1, apiVersion: API_VERSION, kind }) : format(value)}\n`);
+    stdout.write(`${opts.json ? JSON.stringify({ ...value, schemaVersion: 1, apiVersion: API_VERSION, kind }) : format(value, thisCli(context))}\n`);
     if (value.outcome !== undefined && value.outcome !== "ended") process.exitCode = 1;
   } catch (error) {
     const failure = { code: error?.code ?? "backend_previous_failed", message: error?.message ?? String(error) };

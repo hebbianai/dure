@@ -3,6 +3,7 @@
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) mod listing;
+pub(crate) mod naming;
 
 use crate::ForegroundProcess;
 #[cfg(target_os = "linux")]

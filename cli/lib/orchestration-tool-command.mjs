@@ -6,7 +6,7 @@ import { ORCH_COMMANDS } from "./orchestration-commands-help.mjs";
 import {
   ORCHESTRATION_INTEGRATION_PROVIDERS,
   orchestrationIntegrationReceiptPaths,
-} from "./orchestration-integration.mjs";
+} from "./orchestration-integration-target.mjs";
 import {
   LAUNCH_ORCHESTRATION_PROVIDERS,
   launchOrchestrationReceipt,

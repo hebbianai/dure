@@ -24,10 +24,15 @@ import {
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import type { BackendStatus } from "@/lib/platform/backendStatus";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
+import {
+	NO_PREVIOUS_BACKEND,
+	usePreviousBackendStore,
+} from "@/lib/platform/previousBackend";
 import { useStore } from "@/store";
 import type { SshHostConfig } from "@/types";
 import { BackendsPage } from "./BackendsPage";
 import { setDesktopPlatform } from "@/test/desktopPlatform";
+import { previousBackendFixture } from "@/test/previousBackendFixture";
 import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
 
 vi.mock("@/lib/platform/externalOpen", () => ({
@@ -584,6 +589,23 @@ describe("BackendsPage with SSH Hosts", () => {
 		return view;
 	}
 
+	it("leaves what this computer's backend holds out of every row while an older one is in its way", async () => {
+		const unreadable =
+			"This app can't read what this computer's backend holds now. It tries again by itself.";
+		const { container } = await showRead([pinned()], [linked], [build]);
+		expect(container.textContent).toContain(unreadable);
+		act(() =>
+			usePreviousBackendStore.setState({ shown: previousBackendFixture() }),
+		);
+		expect(container.textContent).not.toContain(unreadable);
+		expect(container.textContent).toContain("so 0.2.144 can't take over");
+		expect(row("build")?.textContent).toContain("Up to date");
+		act(() =>
+			usePreviousBackendStore.setState({ shown: NO_PREVIOUS_BACKEND }),
+		);
+		expect(container.textContent).toContain(unreadable);
+	});
+
 	it("names each backend after its Host, then lists the Hosts without one on a quiet line", async () => {
 		await showRead([pinned()], [linked], [laptop, gpu, build]);
 
@@ -809,7 +831,7 @@ describe("BackendsPage with SSH Hosts", () => {
 		expect(within(twinRow!).getByRole("button", { name: "Set up…" })).toBeTruthy();
 	});
 
-	it("turns one backend's messages on from only one of two Hosts it is set up for", async () => {
+	it("names the other Host on each of two rows that reach one backend, whose messages are on", async () => {
 		const twin = sshHost("ssh-build-2", "Build 2", { host: build.host });
 		const second = testDureBackendProfile("build-2", "ssh", {
 			target: {
@@ -823,7 +845,14 @@ describe("BackendsPage with SSH Hosts", () => {
 			asks: "presence",
 			keyUsable: true,
 			consents: [
-				{ profileId: "build", scope: "any", grantedVia: "presence", grantedAtMs: 1, holds: true },
+				{
+					profileId: "build",
+					scope: "any",
+					grantedVia: "presence",
+					grantedAtMs: 1,
+					holds: true,
+					alsoFor: ["build-2"],
+				},
 			],
 			relays: null,
 		});
@@ -840,8 +869,9 @@ describe("BackendsPage with SSH Hosts", () => {
 			row(profileId)?.querySelector("[data-backend-messages]");
 
 		expect(line("build")?.textContent).toContain("Agents there may message any of your agents.");
-		expect(line("build-2")?.textContent).toBe(
-			"Messages from this backend are on for Build box. To turn them on here, turn them off there first.",
+		expect(line("build")?.textContent).toContain("Also on for Build 2 (same backend).");
+		expect(line("build-2")?.textContent).toContain(
+			"Messages from this backend are on, through Build box.",
 		);
 	});
 

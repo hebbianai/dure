@@ -10,7 +10,7 @@
 //   gui tree <pid>                      every named element
 //   gui click <x> <y> [right]
 //   gui cmdclick <x> <y> [<shot.png>]   Cmd held, then a click; the shot is the hover
-//   gui key <code> [cmd] [shift]
+//   gui key escape|q [cmd]
 //   gui ocr <image.png> <regex>         boxes in screen points
 import AppKit
 import ApplicationServices
@@ -183,9 +183,10 @@ case "cmdclick":
 case "key":
   var flags: CGEventFlags = []
   if arguments.contains("cmd") { flags.insert(.maskCommand) }
-  if arguments.contains("shift") { flags.insert(.maskShift) }
-  key(CGKeyCode(number(1)), down: true, flags)
-  key(CGKeyCode(number(1)), down: false, flags)
+  let codes: [String: CGKeyCode] = ["escape": 53, "q": 12]
+  guard arguments.count > 1, let code = codes[arguments[1]] else { fail("unknown key") }
+  key(code, down: true, flags)
+  key(code, down: false, flags)
 case "ocr":
   guard arguments.count == 3,
     let image = NSImage(contentsOfFile: arguments[1]),

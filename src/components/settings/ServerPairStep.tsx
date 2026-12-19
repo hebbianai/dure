@@ -7,7 +7,7 @@ import { MobileNotice } from "@/components/settings/PhoneConnectionNotice";
 import { usePairingCodeState } from "@/components/settings/usePairingCodeState";
 import { type OneTimeCodes, useOneTimeCode } from "@/components/settings/useOneTimeCode";
 import { Button } from "@/components/ui/button";
-import { hostAlertChoices } from "@/lib/hub/hostAlertChoices";
+import { currentHubAlertRules } from "@/lib/hub/alertRules";
 import { t } from "@/lib/i18n";
 import type { PairedDevice } from "@/lib/ipc";
 import {
@@ -45,7 +45,7 @@ export function ServerPairStep({
 					profileId,
 					t("settings.hubRelay.defaultDeviceName"),
 					name,
-					hostAlertChoices(profileId),
+					currentHubAlertRules(),
 				),
 			withdraw: (deviceId) => hubHostCodeWithdraw(profileId, deviceId),
 			remove: (deviceId) => hubHostPhoneRemove(profileId, deviceId),

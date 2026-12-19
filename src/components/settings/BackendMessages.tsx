@@ -20,6 +20,11 @@ import {
 	removeClientLinkConsent,
 } from "@/lib/ipc/dureClientLinkConsents";
 import type { BackendStatus } from "@/lib/platform/backendStatus";
+import { messagesOnFor } from "@/lib/settings/backendRelays";
+import {
+	forgetMessagesStopped,
+	useStoppedMessagesStore,
+} from "@/lib/settings/stoppedMessages";
 import { momentLabel } from "@/lib/ui/moment";
 
 /** How often the page reads the consents again while it is open, for the
@@ -52,7 +57,14 @@ export function useClientLinkConsents(): {
 		const current = () => mounted.current && started === latest.current;
 		try {
 			const consents = await readClientLinkConsents();
-			if (current()) setRead({ kind: "read", consents });
+			if (!current()) return;
+			setRead({ kind: "read", consents });
+			if (consents.keyUsable)
+				forgetMessagesStopped(
+					consents.consents.flatMap(({ holds, profileId, alsoFor = [] }) =>
+						holds ? [profileId, ...alsoFor] : [],
+					),
+				);
 		} catch (error) {
 			if (!current()) return;
 			setRead((known) =>
@@ -103,23 +115,27 @@ function linkText(link: ClientLinkStateV1 | undefined): string {
 /** A backend's line about messages from its agents (#1799): whether they may
  * reach this computer's agents, and the control that turns it on or off. It
  * asks through the same backend operations as `dure profiles messages`, so
- * the backend alone decides how the person is asked. */
+ * the backend alone decides how the person is asked. Two Hosts of one backend
+ * have them on or off together, and each row names the other: a person
+ * notices there when a server only claims to be the same one. */
 export function BackendMessages({
 	backend,
 	read,
-	onFor,
+	nameOf,
 	onChanged,
 }: {
 	backend: BackendStatus;
 	read: ClientLinkConsentsRead;
-	/** The other Host of the same backend whose row has its messages on
-	 * (`messagesOnThroughOther`): they aren't turned on here as well. */
-	onFor?: string;
+	/** The name the row of another backend shows, by its profile. */
+	nameOf: (profileId: string) => string;
 	onChanged: () => Promise<void>;
 }) {
 	const [asking, setAsking] = useState(false);
 	const [turningOff, setTurningOff] = useState(false);
 	const [error, setError] = useState<string>();
+	const stoppedWith = useStoppedMessagesStore(
+		(state) => state.hosts[backend.profileId],
+	);
 	// What a change did to this backend's other consents.
 	const [notice, setNotice] = useState<string>();
 	if (read.kind === "reading") return null;
@@ -158,36 +174,65 @@ export function BackendMessages({
 			setTurningOff(false);
 		}
 	};
-	const state = !consent
-		? "off"
-		: consent.holds && consents.keyUsable
+	const { through, others } = messagesOnFor(backend.profileId, consents);
+	const [holding] = through;
+	const state = !holding
+		? consent
+			? "lapsed"
+			: "off"
+		: holding.profileId === backend.profileId
 			? "on"
-			: "lapsed";
+			: "through";
 	return (
 		<div className="flex flex-col gap-1.5" data-backend-messages={state}>
 			<div className="flex items-start justify-between gap-3">
 				<p className="flex min-w-0 flex-col gap-0.5 text-xs text-muted-foreground">
 					<span className="text-foreground">
-						{onFor === undefined ? (
-							lineText(consent, consents.keyUsable)
-						) : (
-							<KeepWhole
-								text={t("settings.backends.messages.onFor", { host: onFor })}
-								name={onFor}
+						{state === "through" ? (
+							<HostLine
+								line="onThrough"
+								hosts={through.map(({ profileId }) => nameOf(profileId))}
 							/>
+						) : stoppedWith !== undefined && state === "off" ? (
+							<HostLine line="stopped" hosts={[stoppedWith]} />
+						) : (
+							lineText(consent, consents.keyUsable)
 						)}
 					</span>
+					{holding && state === "through" && (
+						<>
+							<span>{lineText(holding, consents.keyUsable)}</span>
+							<span>
+								<HostLine line="offTogether" hosts={others.map(nameOf)} />
+								{/* With two that hold, removing one stops nothing. */}
+								{through.length === 1 && (
+									<>
+										{" "}
+										<HostLine
+											line="stopWith"
+											hosts={[nameOf(holding.profileId)]}
+										/>
+									</>
+								)}
+							</span>
+						</>
+					)}
 					{consent && state === "on" && (
 						<>
 							<span>{givenText(consent)}</span>
 							<span>{linkText(consent.link)}</span>
+							{others.length > 0 && (
+								<span>
+									<HostLine line="alsoFor" hosts={others.map(nameOf)} />
+								</span>
+							)}
 						</>
 					)}
 				</p>
 				<div className="flex shrink-0 gap-1.5">
 					{/* The person types the profile's host: without it, there
 					    is nothing to ask. */}
-					{state !== "on" && onFor === undefined && remote && (
+					{(state === "off" || state === "lapsed") && remote && (
 						<Button size="sm" variant="outline" onClick={() => setAsking(true)}>
 							{t(
 								state === "lapsed"
@@ -196,7 +241,7 @@ export function BackendMessages({
 							)}
 						</Button>
 					)}
-					{consent && (
+					{state !== "off" && (
 						<Button
 							size="sm"
 							variant="ghost"
@@ -223,6 +268,7 @@ export function BackendMessages({
 					profileId={backend.profileId}
 					remote={remote}
 					asks={consents.asks}
+					nameOf={nameOf}
 					onClose={() => setAsking(false)}
 					onRefresh={onChanged}
 					onGiven={async ({ othersDropped }) => {
@@ -238,6 +284,23 @@ export function BackendMessages({
 				/>
 			)}
 		</div>
+	);
+}
+
+/** A sentence that names other Hosts of the same backend. */
+function HostLine({
+	line,
+	hosts,
+}: {
+	line: "onThrough" | "offTogether" | "stopWith" | "alsoFor" | "stopped";
+	hosts: readonly string[];
+}) {
+	const host = hosts.join(", ");
+	return (
+		<KeepWhole
+			text={t(`settings.backends.messages.${line}`, { host })}
+			name={hosts.length === 1 ? host : undefined}
+		/>
 	);
 }
 
@@ -266,6 +329,7 @@ function TurnOnDialog({
 	profileId,
 	remote,
 	asks,
+	nameOf,
 	onClose,
 	onRefresh,
 	onGiven,
@@ -274,6 +338,7 @@ function TurnOnDialog({
 	/** Where the profile points, as this app read it. */
 	remote: { readonly host: string; readonly user: string };
 	asks: ClientLinkConsentsV1["asks"];
+	nameOf: (profileId: string) => string;
 	onClose: () => void;
 	onRefresh: () => Promise<void>;
 	onGiven: (recorded: { readonly othersDropped: boolean }) => Promise<void>;
@@ -291,6 +356,7 @@ function TurnOnDialog({
 			})}
 			host={host}
 			asks={asks}
+			nameOf={nameOf}
 			ask={() => askClientLinkConsent(profileId, scope)}
 			put={(typedHost) => putClientLinkConsent(profileId, scope, typedHost)}
 			onClose={onClose}

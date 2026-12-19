@@ -83,9 +83,13 @@ const APP_RECORD_VERSION: u16 = 1;
 const HOST_RECORD_VERSION: u16 = 2;
 
 /// The phone hub's home in one `DURE_HOME`.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(crate) struct HubHome {
     dure_home: PathBuf,
+    /// Its device list, the one this process reads and writes, however often the
+    /// home is read anew: it also knows the removals that could not be saved
+    /// ([`DeviceRegistry::is_saved`]), and connections from before check it too.
+    pub(crate) devices: Arc<DeviceRegistry>,
 }
 
 /// Held while this process hosts the identity. Dropping it lets the next
@@ -246,6 +250,7 @@ impl HubHome {
     pub(crate) fn in_dure_home(dure_home: &Path) -> Self {
         Self {
             dure_home: dure_home.to_path_buf(),
+            devices: Arc::new(DeviceRegistry::new(&dure_home.join(DIRECTORY))),
         }
     }
 
@@ -303,7 +308,7 @@ impl HubHome {
             Err(error) => return HomeState::Broken(error.to_string()),
             Ok(_) => {}
         }
-        match open(&directory) {
+        match open(&directory, &self.devices) {
             Ok(hosted) => HomeState::Hosted(Box::new(hosted)),
             Err(detail) => HomeState::Broken(detail),
         }
@@ -561,12 +566,11 @@ impl HubHome {
     }
 }
 
-fn open(directory: &Path) -> Result<HostedIdentity, String> {
+fn open(directory: &Path, devices: &Arc<DeviceRegistry>) -> Result<HostedIdentity, String> {
     crate::assert_owner_directory(directory).map_err(|error| error.to_string())?;
     let certificate = identity::load_certificate(directory).map_err(|error| error.to_string())?;
     let server_id = identity::load_server_id(directory).map_err(|error| error.to_string())?;
-    let registry = Arc::new(DeviceRegistry::new(directory));
-    registry
+    devices
         .recorded()
         .map_err(|error| error.to_string())?
         .ok_or_else(|| IdentityError::Missing(DEVICES).to_string())?;
@@ -586,7 +590,7 @@ fn open(directory: &Path) -> Result<HostedIdentity, String> {
         directory: directory.to_path_buf(),
         certificate: Arc::new(certificate),
         server_id,
-        registry,
+        registry: Arc::clone(devices),
         owner: record.as_ref().map(HostRecord::owner),
         record: record.filter(|_| !copied),
         copied,

@@ -482,6 +482,12 @@ export interface PairedDevice {
 	/** Whether alerts reach the phone, and until when (#660). Absent while it
 	 *  takes none, and from a computer that predates it. */
 	alerts?: DeviceAlerts;
+	/** On a server's own hub (#2247): who the phone said it is at the computer
+	 *  that drew its code, by that computer's certificate. */
+	known_as?: { computer: string; device_id: string };
+	/** The servers the phone says it reaches by itself, by the SSH Host this
+	 *  computer lists each as (`box_id`). */
+	held_hosts?: { box_id: string; device_id: string }[];
 }
 
 /** `AlertState` in dure-phone-hub: alerts `on`, of every kind or approvals
@@ -494,16 +500,6 @@ export type DeviceAlerts =
 	| { state: "update_phone" }
 	| { state: "off" }
 	| { state: "unknown" };
-
-export interface HubDeviceRevokeFailure {
-	name: string;
-	failure: string;
-}
-
-export interface HubDeviceRevokeOutcome {
-	revoked: boolean;
-	failures: HubDeviceRevokeFailure[];
-}
 
 /** A main window opened: look again at where this app's phone connection
  * lives, and start what the person left on. What follows comes as a host
@@ -526,22 +522,67 @@ export const hubPushService = () => invoke<PushServiceInUse | null>("hub_push_se
  * ends a moment after the last one is removed (#2485). */
 export const hubConnectionOn = () => invoke<boolean>("hub_connection_on");
 
-/** Remove one device. Its open connections close, and it is refused from then on. */
-export const hubDeviceRevoke = (deviceId: string, forgetUnreachable = false) =>
-	invoke<HubDeviceRevokeOutcome>("hub_device_revoke", { deviceId, forgetUnreachable });
-
-export interface CodeWithdrawal {
-	/** `redeemed`: a phone used the code, and it stays paired. */
-	outcome: "withdrawn" | "redeemed" | "gone";
-	/** Servers that may still hold a key from the code's SSH invite. The app
-	 *  keeps trying them; asking again does so now. */
-	failures: HubDeviceRevokeFailure[];
+/** A server whose own hub may hold one of this computer's phones too (#2247). */
+export interface AskedServer {
+	profileId: string;
+	name: string;
+	/** Something says that it does, so the removal waits for its answer. */
+	holds: boolean;
+	/** The phone's id there, as the phone says. */
+	heldAs?: string;
 }
 
-/** Take back the one-time code drawn for `deviceId`, unless a phone has used
- *  it, with the server keys its SSH invite gave. */
-export const hubCodeWithdraw = (deviceId: string, forgetUnreachable = false) =>
-	invoke<CodeWithdrawal>("hub_code_withdraw", { deviceId, forgetUnreachable });
+/** Remove one device: the phone `label`, or a code nobody paired with. Its open
+ * connections close, and it is refused from then on. The app goes on to take it
+ * off `servers` and to remove its keys from others ({@link hubRemovals}). */
+export const hubDeviceRevoke = (
+	deviceId: string,
+	label?: string,
+	servers: AskedServer[] = [],
+) => invoke<void>("hub_device_revoke", { deviceId, label, servers });
+
+/** A phone or a code that is being removed (#2247). */
+export interface Removal {
+	deviceId: string;
+	/** Null for a code nobody paired with. */
+	label: string | null;
+	/** Whether it no longer works on this computer. Not while the phone
+	 *  connection did not answer: the app goes on asking it. */
+	cut: boolean;
+	/** The servers that may still let it in, once they were asked. `gone`: its
+	 *  backend was removed from Dure, so it can't be asked again. */
+	left: { name: string; failure: string; gone: boolean }[];
+	/** Why the app can't say which servers hold its keys. */
+	unsure: string | null;
+	/** False while the removal here or what is left to do could not be saved. */
+	saved: boolean;
+}
+
+/** Those that are worth a row: a server may still let it in, or the app has only
+ *  begun. */
+export const hubRemovals = () => invoke<Removal[]>("hub_removals");
+
+/** Ask its servers again now. */
+export const hubRemovalRetry = (deviceId: string) =>
+	invoke<void>("hub_removal_retry", { deviceId });
+
+/** Stop removing it. A server that did not answer may still let it in. */
+export const hubRemovalStop = (deviceId: string) =>
+	invoke<void>("hub_removal_stop", { deviceId });
+
+/** Whenever {@link hubRemovals} may have changed. */
+export const onHubRemovals = (callback: () => void): Promise<UnlistenFn> =>
+	listen<unknown>("hub://removals", () => callback());
+
+/** What became of a code that was taken back. `redeemed`: a phone used it, and
+ *  it stays paired. */
+export type CodeWithdrawal = "withdrawn" | "redeemed" | "gone";
+
+/** Take back the one-time code drawn for `deviceId`, unless a phone has used it.
+ *  The server keys its SSH invite gave go as a removed phone's do
+ *  ({@link hubRemovals}). */
+export const hubCodeWithdraw = (deviceId: string) =>
+	invoke<CodeWithdrawal>("hub_code_withdraw", { deviceId });
 
 export interface PairingOffer {
 	/** QR로 그릴 문자열. `dure-hub:4?o=…`, or `dure-hub:3?o=…` for older phone
@@ -627,17 +668,11 @@ export interface HubAlertRules {
 export const hubPublishAlertRules = (rules: HubAlertRules) =>
 	invoke<void>("hub_publish_alert_rules", { ...rules });
 
-/** The alert choices a full Host's own phone hub follows (#2247). */
-export interface HostAlertChoices extends HubAlertRules {
-	/** The agents of that Host the person muted, by agent id. */
-	readonly muted: readonly string[];
-}
-
 /** Tells the phone hub of the Host that `profileId` reaches the person's
  * alert choices. One without a hub of its own is told nothing. */
 export const hubTellHostAlertChoices = (
 	profileId: string,
-	choices: HostAlertChoices,
+	choices: HubAlertRules,
 ) => invoke<void>("hub_tell_host_alert_choices", { profileId, choices });
 
 /**

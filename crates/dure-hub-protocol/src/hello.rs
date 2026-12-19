@@ -645,8 +645,8 @@ pub enum HubRequest {
     },
     /// The Hosts this phone reaches by itself, through the phone hub each of
     /// them runs (`held_hosts.rs`, #2247): all of them, in place of the last
-    /// list. None is an empty list. The phone names a Host once that Host's
-    /// hub alerts it.
+    /// list. None is an empty list. The phone names each Host it is paired with
+    /// that the catalog named a box for, whether or not it takes alerts there.
     ///
     /// The computer then leaves out an alert such a Host says this phone has
     /// from it already. Answered with a `held_hosts::HubHeldHostsResult`. The

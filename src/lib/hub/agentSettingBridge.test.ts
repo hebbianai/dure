@@ -41,7 +41,7 @@ describe("answerHubAgentSetting", () => {
 		expect(report).toHaveBeenLastCalledWith("agent-setting-0", { applied: true });
 
 		await answerHubAgentSetting(mute(agent.id, false), report);
-		expect(useStore.getState().agents[0]).toEqual(agent);
+		expect(useStore.getState().agents[0]).toEqual({ ...agent, muteHeld: false });
 		expect(report).toHaveBeenLastCalledWith("agent-setting-0", { applied: true });
 	});
 
