@@ -14,7 +14,7 @@ import { listedAgentsAmbiguity } from "./run-agent-selection.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { backendProfileQueryContext } from "./backend-query-context.mjs";
 import { callerAsClient, identifyCaller, introduceCaller } from "./client-introduction.mjs";
-import { isSendBackendUnavailable, requireSendBackend } from "./send-backend-refusal.mjs";
+import { hasNoSendBackend, isSendBackendUnavailable, requireSendBackend } from "./send-backend-refusal.mjs";
 import { extractToClient, formatToClient, sendToClient as sendToClientOutbox } from "./client-outbox-send.mjs";
 import { ambiguousSendTarget, findUnlistedTarget, sendThroughBackend } from "./send-unlisted-target.mjs";
 
@@ -51,7 +51,7 @@ Options:
   --client ID            Another computer than the one whose agent started this one, or one
                          of several that take messages from this backend
   --window-label LABEL   Select the app window for input delivery
-  --idempotency-key KEY   Reuse an input key through the running app broker
+  --idempotency-key KEY   Reuse a key for the same message in a Chat or through the app broker
   -h, --help             Show this help before specifying a recipient
   --                     Stop parsing options
 
@@ -672,9 +672,11 @@ async function sendCommand(args, {
   if (Buffer.byteLength(text, "utf8") > MAX_TEXT_INPUT_BYTES) {
     throw invalidSendArguments("Input text with its dure send header exceeds 64 KiB. Nothing was sent.");
   }
-  // A target its backend found takes the text there, and so does a tracked
-  // message to any Chat agent; the app carries the rest.
-  if (found || chatTracked) {
+  // The conversation owns a submitted message's key even when the app lists
+  // the Agent. Only a draft, an explicit window or an app-only installation
+  // needs the app. Never switch routes after a backend request fails.
+  const submitChat = agent.chat && opts.enter && opts.windowLabel === undefined && !hasNoSendBackend(backend);
+  if (found || chatTracked || submitChat) {
     const sent = await sendThroughBackend(agent, text, { ...opts, track: chatTracked }, {
       backend, requestBackend, sendExactSession, environment,
     });

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { requestAppControl } from "./app-control-client.mjs";
 import { INVALID_STRUCTURED_PROJECTION, listedChatConversation } from "./client-registry.mjs";
 import {
-  OUTCOME_UNKNOWN, SendFailure, invalidSendArguments, sendFailureOf, sendTargetUnavailable,
+  OUTCOME_UNKNOWN, SendFailure, requireChatInputKey, sendFailureOf, sendTargetUnavailable,
 } from "./send-failure.mjs";
 import { sessionExitedError } from "./send-target-session.mjs";
 
@@ -22,9 +22,7 @@ export async function sendStructuredAgentInput({
 }) {
   const profile = listedChatConversation(agent);
   if (!profile) throw sendTargetUnavailable(INVALID_STRUCTURED_PROJECTION);
-  if (typeof idempotencyKey !== "string" || !/^[A-Za-z0-9_.-]{1,128}$/.test(idempotencyKey)) {
-    throw invalidSendArguments("--idempotency-key must contain 1–128 letters, digits, dots, underscores or hyphens.");
-  }
+  requireChatInputKey(idempotencyKey);
   const submit = enter !== false;
   try {
     const response = await requestAppControl({

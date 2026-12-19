@@ -48,7 +48,7 @@ async function command(args, {
 } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "dure-send-chat-track-"));
   homes.push(home);
-  const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+  const stdout = vi.spyOn(process.stdout, "write").mockClear().mockImplementation(() => true);
   vi.spyOn(process.stderr, "write").mockImplementation(() => true);
   const failures = [];
   const c = {
@@ -83,7 +83,7 @@ function waitOnce(f, receiptPath) {
     queryMessage: chatInputObserver(tracking, { requestBackend: f.requestBackend }) });
 }
 
-describe("dure send --track to a Chat agent the app lists", () => {
+describe("dure send to a Chat agent the app lists", () => {
   it.each([["its name", "chatty"], ["project/name", "fixture/chatty"], ["its Agent ID", "agent-chat"],
     ["its Session", "chat-session-1"]])(
     "sends conversation input named by %s through its backend, and dure wait --message follows it until a turn takes it up",
@@ -119,15 +119,64 @@ describe("dure send --track to a Chat agent the app lists", () => {
     expect(c.printed).toMatch(/ fixture\/chatty chat · sent\nTrack: dure wait --message ".*message-receipts.*\.json" --json\n$/);
   });
 
-  it("still sends untracked input through the app", async () => {
-    const c = await command(["chatty", "hello"]);
+  it.each([["--no-enter"], ["--window-label", "main"]])("keeps app input %s in the app", async (...flags) => {
+    const c = await command(["chatty", ...flags, "hello"]);
     expect(c.failures).toEqual([]);
     expect(c.send).toHaveBeenCalledTimes(1);
     expect(c.f.requests).toEqual([]);
   });
 
-  it("sends nothing when the conversation on its backend is not the one the list shows", async () => {
-    const c = await command(["chatty", "--track", "hello"], { registry: { agents: [listedChat("older-conversation")] } });
+  it.each(["agent_conversation.read", "agent_conversation.start_turn"])(
+    "retries the same key once the backend admits %s, without needing a Chat page", async (operation) => {
+      const answers = { [operation]: new BackendTransportError("backend_transport_remote_error", {
+        details: { code: "backend_busy", disposition: "retry_same" },
+      }) };
+      const f = sendBackend({ answers });
+      const send = () => command(["chatty", "hello", "--idempotency-key", "same-key", "--json"], { f });
+      const first = await send();
+      expect(first.send).not.toHaveBeenCalled();
+      expect(JSON.parse(first.printed)).toMatchObject({ ok: false, error: { deliveryState: "not_sent",
+        message: "The backend is busy. Nothing was sent. Run the same command again shortly.",
+        cause: { remoteCode: "backend_busy", disposition: "retry_same" } } });
+      expect(f.inputs.size).toBe(0);
+
+      delete answers[operation];
+      const retry = await send();
+      expect(retry.failures).toEqual([]);
+      expect(JSON.parse(retry.printed)).toMatchObject({ ok: true, receipt: { delivery: "sent" } });
+      const writes = f.writes().length;
+      expect((await send()).printed).toBe(retry.printed);
+      expect(f.writes()).toHaveLength(writes);
+      expect(f.inputs.size).toBe(1);
+      expect(retry.trackingFiles()).toEqual([]);
+    });
+
+  it("does not send a malformed key or reuse a receipt for different text", async () => {
+    const f = sendBackend();
+    const send = (text, key) => command(["chatty", text, "--idempotency-key", key, "--json"], { f });
+    expect(JSON.parse((await send("hello", "bad key")).printed).error.code).toBe("dure_send_invalid_arguments");
+    expect(f.requests).toEqual([]);
+    expect((await send("hello", "key")).failures).toEqual([]);
+    expect(JSON.parse((await send("other", "key")).printed).error.code).toBe("idempotency_conflict");
+    expect(f.writes()).toHaveLength(1);
+  });
+
+  it("checks the original receipt after a lost answer without writing twice", async () => {
+    const f = sendBackend();
+    const request = f.requestBackend;
+    f.requestBackend = async (...args) => {
+      const response = await request(...args);
+      if (args[1].operation.endsWith(".start_turn")) throw new BackendTransportError("backend_transport_timeout");
+      return response;
+    };
+    const send = () => command(["chatty", "hello", "--json", "--idempotency-key", "lost"], { f });
+    expect(JSON.parse((await send()).printed).error.deliveryState).toBe("outcome_unknown");
+    expect(JSON.parse((await send()).printed).receipt.delivery).toBe("sent");
+    expect(f.writes()).toHaveLength(1);
+  });
+
+  it.each([["untracked", []], ["tracked", ["--track"]]])("refuses %s input when the conversation changed", async (_, flags) => {
+    const c = await command(["chatty", ...flags, "hello"], { registry: { agents: [listedChat("older-conversation")] } });
     expect(c.failures).toEqual(["The conversation of agent-chat on its backend is not the one the app's Agent list " +
       "shows. Nothing was sent; send again once the app lists its current one."]);
     nothingSent(c);

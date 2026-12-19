@@ -7,10 +7,9 @@ import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { record } from "./contracts/wire-validation.mjs";
 import { OUTCOME_UNKNOWN, SendFailure } from "./send-failure.mjs";
 
-// Input to a Chat agent through the backend that owns its conversation, for a
-// sender the app does not carry: a backend with no app, or an Agent the app
-// does not list. It follows the conversation's own rules, as the phone hub
-// does: a new turn while none runs, the running turn otherwise, and the
+// Input to a Chat agent through the backend that owns its conversation,
+// whether the app lists the agent or not. Like the phone hub, it uses a
+// new turn while none runs, the running turn otherwise, and the
 // conversation's queue when its provider cannot take input mid-turn, has
 // exited (queued input makes the backend start it again), or a turn started
 // or ended between the read that chose a new turn or the running one and the
@@ -75,6 +74,14 @@ export function providerFailure(providerReceipt) {
   return [code, detail].filter(Boolean).join(": ") || "no reason given";
 }
 
+function notSent(code, reason, error) {
+  const refusal = backendRefusalCode(error);
+  const message = BACKEND_ADMISSION_REFUSALS.has(refusal)
+    ? "The backend is busy. Nothing was sent. Run the same command again shortly."
+    : `${reason} (${refusal ?? error?.code ?? "request_failed"}). Nothing was sent.`;
+  return new SendFailure(code, message, { cause: error });
+}
+
 /**
  * Sends `text` as one submitted message to `agentId`'s conversation on
  * `backend`. Returns the input as `dure send` reports it, with a
@@ -101,9 +108,7 @@ export async function sendChatInput({
     try {
       return await call(operation, body, capability);
     } catch (error) {
-      throw new SendFailure("chat_conversation_unreadable",
-        `Could not read the conversation of ${agentId} (${backendRefusalCode(error) ?? error?.code ?? "request_failed"}). ` +
-        "Nothing was sent.", { cause: error });
+      throw notSent("chat_conversation_unreadable", `Could not read the conversation of ${agentId}`, error);
     }
   };
   const binding = (await read(INSPECT, { schemaVersion: 1, agentId }))?.binding;
@@ -120,8 +125,7 @@ export async function sendChatInput({
   const ids = chatInputIds(idempotencyKey);
   const input = (outcome) => {
     if (outcome.refused !== undefined) {
-      throw new SendFailure("chat_input_refused",
-        `The backend refused the message to ${agentId} (${outcome.refused}). Nothing was sent.`);
+      throw notSent("chat_input_refused", `The backend refused the message to ${agentId}`, outcome.error);
     }
     if (outcome.failed) {
       throw new SendFailure("chat_input_failed",
@@ -155,7 +159,17 @@ export async function sendChatInput({
     const found = (await readInput(INSPECT_INPUT, {
       schemaVersion: 1, interactionSessionId, clientMessageId: messageIds.clientMessageId,
     }))?.input;
-    return found ? delivery(found, messageIds) : null;
+    if (!found) return null;
+    // The app broker also rejects a key reused for different text. Check
+    // the recorded input before treating it as a receipt for this send.
+    const intent = found?.receipt?.intent;
+    if (intent?.interactionSessionId !== interactionSessionId || typeof intent.input !== "string" ||
+        intent.clientMessageId !== messageIds.clientMessageId) return { uncertain: true };
+    if (intent.input !== text) {
+      throw new SendFailure("idempotency_conflict",
+        "This key belongs to a different Chat message. Nothing was sent. Check the original message before retrying.");
+    }
+    return delivery(found, messageIds);
   };
   const queuedEarlier = await kept(ids.queued);
   if (queuedEarlier) return input(queuedEarlier);
@@ -169,7 +183,7 @@ export async function sendChatInput({
       return delivery({ kind, receipt: (await call(operation, intent))?.receipt }, messageIds);
     } catch (error) {
       const code = backendRefusalCode(error);
-      if (REFUSALS.has(code) || isTurnBoundaryRefusal(code)) return { refused: code };
+      if (REFUSALS.has(code) || isTurnBoundaryRefusal(code)) return { refused: code, error };
       throw unconfirmed(error);
     }
   };
