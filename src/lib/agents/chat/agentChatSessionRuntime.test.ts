@@ -43,7 +43,7 @@ describe("sendAgentChatMessage", () => {
 		});
 
 	it("is refused once by the backend and not held back by a send retained in the pane", async () => {
-		const page = chatComposerSessionFixture("claude").page!;
+		const page = { ...chatComposerSessionFixture("claude").page!, liveText: [] };
 		const startTurn = vi
 			.fn<DureAgentConversationClient["startTurn"]>()
 			.mockRejectedValueOnce(
@@ -86,7 +86,7 @@ describe("sendAgentChatMessage", () => {
 	});
 
 	it("is queued when a turn started between the read and the write", async () => {
-		const page = chatComposerSessionFixture("claude").page!;
+		const page = { ...chatComposerSessionFixture("claude").page!, liveText: [] };
 		const startTurn = vi
 			.fn<DureAgentConversationClient["startTurn"]>()
 			.mockRejectedValue(

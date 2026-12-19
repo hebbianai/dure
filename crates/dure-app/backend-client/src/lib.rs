@@ -33,5 +33,7 @@ pub use error::*;
 pub use profile::*;
 pub use route_authority::{DureBackendRouteAuthorityV1, DureBackendRouteV1};
 pub use ssh::*;
-pub use ssh_references::{remove_held_ssh_folders, remove_left_ssh_folders};
+pub use ssh_references::{
+    every_pinned_key_of, pinned_keys_of, remove_held_ssh_folders, remove_left_ssh_folders,
+};
 pub use wire::*;

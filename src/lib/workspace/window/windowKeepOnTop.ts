@@ -3,6 +3,7 @@
 // window), so a reopened window comes back the way it was left. Losing this
 // only changes a window's level, so it lives in presentation storage.
 
+import { inDurableTurn } from "@/lib/persistence/durableWriteCoordinator";
 import {
 	browserLocalStorage,
 	readPresentationItem,
@@ -40,11 +41,11 @@ export function keepOnTopPreferred(
 
 /** Saves the choice for one window. Turning it off drops the label, so the
  *  list only ever holds windows that are kept on top. */
-export function rememberKeepOnTop(
+export const rememberKeepOnTop = inDurableTurn(KEEP_ON_TOP_STORAGE_KEY, (
 	storage: Storage | undefined,
 	label: string,
 	keepOnTop: boolean,
-): void {
+): void => {
 	if (!storage || !label) return;
 	const others = keptOnTopLabels(storage).filter(
 		(candidate) => candidate !== label,
@@ -54,7 +55,7 @@ export function rememberKeepOnTop(
 		KEEP_ON_TOP_STORAGE_KEY,
 		JSON.stringify(keepOnTop ? [...others, label] : others),
 	);
-}
+});
 
 /** Creation options for a window with this label, so a window saved as kept
  *  on top opens at that level instead of flashing at the normal one. */

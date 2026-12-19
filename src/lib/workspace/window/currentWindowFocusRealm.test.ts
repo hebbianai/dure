@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const native = vi.hoisted(() => ({
 	focusHandlers: [] as Array<(event: { payload: boolean }) => void>,
@@ -33,6 +33,9 @@ describe("current window focus realm lifetime", () => {
 		});
 		vi.resetModules();
 	});
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
 
 	it("adopts one native source after same-realm module replacement", async () => {
 		const beforeReload = await import("./currentWindowFocus");
@@ -59,4 +62,25 @@ describe("current window focus realm lifetime", () => {
 		expect.soft(native.nativeStop).not.toHaveBeenCalled();
 		stopReplacement();
 	});
+
+	it.each([
+		{ platform: "Win32", page: true, focused: true },
+		{ platform: "Win32", page: false, focused: false },
+		// Elsewhere the window's own answer stands.
+		{ platform: "MacIntel", page: true, focused: false },
+		{ platform: "Linux x86_64", page: true, focused: false },
+	])(
+		"on $platform, reads a window that says no while its page has focus: $page as $focused",
+		async ({ platform, page, focused }) => {
+			vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+			vi.spyOn(navigator, "userAgent", "get").mockReturnValue("");
+			vi.spyOn(document, "hasFocus").mockReturnValue(page);
+			const source = await import("./currentWindowFocus");
+			const stop = source.subscribeCurrentWindowFocus(() => {});
+			await vi.waitFor(() => expect(native.isFocused).toHaveBeenCalledOnce());
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			expect(source.currentWindowIsFocused()).toBe(focused);
+			stop();
+		},
+	);
 });

@@ -12,9 +12,9 @@ use dure_hub_conversation::paste::NotRouted;
 use hmux_client::LocalSessionCatalog;
 
 /// Whether this computer routes a saved file to where a session's program
-/// reads it: on Unix only. Elsewhere no route is known, and a file's path
-/// could name another machine's file once the terminal runs SSH, so none is
-/// given.
+/// reads it: on Unix only. The route on Windows refuses a file while the
+/// terminal runs SSH instead of sending it there (#2469), so a phone is not
+/// offered one yet.
 pub(crate) const ROUTES_FILES: bool = cfg!(unix);
 
 /// The paths `paths` are read by in the session's program, for the provider

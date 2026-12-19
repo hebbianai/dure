@@ -93,11 +93,27 @@ describe("hub run records", () => {
     );
   });
 
+  it("says once how the hung backend it replaced was ended, without a path", () => {
+    const root = backendRoot();
+    const ended = { schemaVersion: 1, release: "0.2.140", startedAtMs: T0 - HOUR, signal: "SIGKILL", signalledAtMs: T0 };
+    writeRun(root, run(200, T0, { endedPrevious: ended }));
+    writeOwner(path.join(root, "control-plane.json"), {
+      processId: 200, generation: "local-v1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    });
+    const lines = formatHubRunLines(inspectHubRuns({ backendRoot: root, now: T0 + HOUR, isAlive: () => true }));
+    expect(lines).toContain("  ended_previous: Dure 0.2.140, started 2026-11-01T14:59:00.000Z, " +
+      "by SIGKILL at 2026-11-01T15:59:00.000Z, as a person asked");
+
+    writeRun(root, run(200, T0, { endedPrevious: { ...ended, signal: undefined } }));
+    expect(formatHubRunLines(inspectHubRuns({ backendRoot: root, now: T0 + HOUR, isAlive: () => true })).join("\n"))
+      .not.toContain("ended_previous");
+  });
+
   it("treats a run whose process is gone without an ending as unrecorded, bounded by its heartbeat", () => {
     const root = backendRoot();
     writeRun(root, run(100, T0, {
       lastAliveAtMs: T0 + 95 * 60_000,
-      lastPanic: { atMs: T0 + 90 * 60_000, message: "worker failed", location: "src/lib.rs:7" },
+      lastPanic: { atMs: T0 + 90 * 60_000, message: "worker failed", fixedMessage: true, location: "src/lib.rs:7" },
     }));
     writeOwner(path.join(root, "control-plane.json"), {
       processId: 100,
@@ -121,6 +137,22 @@ describe("hub run records", () => {
     expect(text).toContain("uptime at least 1h 35m (pid 100)");
     expect(text).not.toContain("noticed");
     expect(text).toContain("  last_exit_panic: 2026-11-01T17:29:00.000Z worker failed (src/lib.rs:7)");
+  });
+
+  it("shows no panic message that can carry data, only its place (#2570)", () => {
+    const root = backendRoot();
+    // As builds before the rule wrote it.
+    writeRun(root, run(100, T0, {
+      lastPanic: { atMs: T0 + HOUR, message: "could not use sk-a-token", location: "src/lib.rs:7" },
+    }));
+
+    const hub = inspectHubRuns({ backendRoot: root, now: T0 + 3 * HOUR, isAlive: () => false });
+
+    expect(hub.lastExit.lastPanic).toEqual({ atMs: T0 + HOUR, message: null, location: "src/lib.rs:7" });
+    expect(JSON.stringify(hub)).not.toContain("sk-a-token");
+    expect(formatHubRunLines(hub)).toContain(
+      "  last_exit_panic: 2026-11-01T16:59:00.000Z message not shown (src/lib.rs:7)",
+    );
   });
 
   it("shows when a successor noticed an unrecorded ending", () => {

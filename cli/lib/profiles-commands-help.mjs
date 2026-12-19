@@ -74,6 +74,9 @@ approval waits for an answer. That backend may deliver 20 messages at once,
 then one every 5 seconds and 500 a day; each of your agents gets at most 6 a
 minute and 30 an hour from it. Withdrawing consent takes back the messages that
 still wait to start a Chat agent's turn.
+Messages are on or off for the backend, not for one of its profiles: where two
+profiles reach it and pin the same host keys, consent on either is enough, and
+off on either turns them off.
 On a Mac, this computer's backend asks you itself, at the system's prompt
 (Touch ID or your password), naming the server's host, port and user, which of
 your agents it opens up, and a code this command shows you once the prompt is
@@ -106,7 +109,8 @@ Removing a profile with dure profiles remove drops its consent and every relay
 to or from it, even while this computer's backend is down: added again under
 the same ID, it starts with none. Should this computer's backend be unable to
 read its record of removed profiles, no consent or relay holds until you run
-dure profiles messages --reset, which drops them all so you give each again.`,
+dure profiles messages --reset, which drops them all so you give each again,
+and forgets which agents this computer introduced to each backend.`,
     },
   ],
 });

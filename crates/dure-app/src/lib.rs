@@ -9,6 +9,7 @@ mod agent_dispatch_stop;
 mod agent_goal;
 mod agent_integration;
 mod agent_manager_choice;
+mod agent_mute;
 mod agent_notice;
 mod agent_plugin_cli;
 mod agent_plugin_cli_invocation;
@@ -35,6 +36,7 @@ mod codex_notify;
 mod compatibility;
 mod contract;
 mod domain_store;
+mod generation_socket;
 mod issue_tracker;
 mod issue_tracker_v2;
 mod managed_provider_hooks;
@@ -86,6 +88,7 @@ pub use agent_integration::{
     plan_agent_integration_install, plan_agent_integration_uninstall,
 };
 pub use agent_manager_choice::*;
+pub use agent_mute::*;
 pub use agent_notice::*;
 pub use agent_plugin_cli::{
     AgentNativePluginCliCapabilityV2, AgentNativePluginCliCommandV2, AgentNativePluginCliOutputV2,
@@ -192,6 +195,7 @@ pub use dure_app_protocol::{
     MAX_GIT_CHECKOUT_USE_ACTIVE_CLAIMS_V1, MAX_GIT_CHECKOUT_USE_PATH_BYTES_V1,
     MAX_GIT_CHECKOUT_USE_REVISION_V1,
 };
+pub use generation_socket::{generation_socket_name, is_generation_socket_name};
 pub use issue_tracker::{
     ISSUE_TRACKER_QUERY_LIMIT_V1, ISSUE_TRACKER_SCHEMA_VERSION_V1,
     IssueTrackerAgentBindingSourceV1, IssueTrackerAgentBindingV1, IssueTrackerContractErrorV1,
@@ -366,8 +370,7 @@ pub use provider_runtime_integration::{
     PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1, PROVIDER_RUNTIME_INTEGRATIONS_SCHEMA_VERSION_V1,
     ProviderRuntimeIntegrationContractErrorV1, ProviderRuntimeIntegrationV1,
     ProviderRuntimeIntegrationsV1, claude_managed_hook_settings_v1, claude_native_hook_shim_v1,
-    codex_lifecycle_hook_arguments_v1, codex_native_launcher_v1, codex_user_notify_wrapper_v1,
-    is_app_channel_name_v1,
+    codex_native_launcher_v1, codex_user_notify_wrapper_v1, is_app_channel_name_v1,
 };
 pub use pull_request::*;
 pub use registry::{

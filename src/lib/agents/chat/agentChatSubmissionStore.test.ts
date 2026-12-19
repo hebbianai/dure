@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	normalizePersistedState,
 	type PersistedAppState,
@@ -91,6 +91,42 @@ describe("durable chat submissions", () => {
 			await agentChatSubmissionStore.list("agent-1", "interaction-1"),
 		).toEqual([]);
 	});
+	it("sees a message another window kept, without reading the state again for every event", async () => {
+		const list = () => agentChatSubmissionStore.list("agent-1", "interaction-1");
+		const parse = vi.spyOn(JSON, "parse");
+		try {
+			expect(await list()).toEqual([]);
+			parse.mockClear();
+			for (let event = 0; event < 20; event += 1) expect(await list()).toEqual([]);
+			expect(parse).not.toHaveBeenCalled();
+		} finally {
+			parse.mockRestore();
+		}
+
+		const kept = submission("elsewhere");
+		const otherWindow = createReferenceAwareLocalStorage<PersistedAppState>({
+			convergeState: convergePersistedAppState,
+		});
+		const write = (inputs: AgentChatSubmission[]) =>
+			otherWindow.transact(DURABLE_APP_STORE_NAME, (current) => ({
+				value: {
+					version: PERSIST_VERSION,
+					state: {
+						...normalizePersistedState(current?.state),
+						chatSubmissions: Object.fromEntries(
+							inputs.map((input) => [agentChatSubmissionKey(input), input]),
+						),
+					},
+				},
+				result: undefined,
+			}));
+		await write([kept]);
+		expect(await list()).toEqual([kept]);
+		expect(await agentChatSubmissionStore.list("agent-1", "another")).toEqual([]);
+		await write([]);
+		expect(await list()).toEqual([]);
+	});
+
 	it("preserves multiple submissions across projection writes and app rehydration", async () => {
 		const a = submission("a"),
 			b = submission("b");

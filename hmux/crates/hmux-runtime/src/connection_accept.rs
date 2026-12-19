@@ -7,6 +7,8 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use crate::connection_end::record_connection_end;
+use crate::runtime_diagnostics::FailureCode;
 use crate::{
     RuntimeDiagnosticEvent, RuntimeDiagnosticFields, ServerState, reject_overloaded_connection,
     runtime_log, serve_client,
@@ -55,30 +57,27 @@ pub(crate) fn accept_loop(
                 let token = capability_token.clone();
                 let mut worker = state.resources.connection_worker_started();
                 if let Err(error) = spawn_connection_worker(move || {
-                    let diagnostics = connection_state.diagnostics.clone();
-                    let resources = Arc::clone(&connection_state.resources);
-                    diagnostics.record_with_resources(
+                    connection_state.diagnostics.record_with_resources(
                         RuntimeDiagnosticEvent::ConnectionAccepted,
                         || RuntimeDiagnosticFields::transport("accepted"),
-                        &resources,
+                        &connection_state.resources,
                     );
+                    // Returning releases the socket, the place among the
+                    // connections, unsent output and the viewport worker.
                     let served =
-                        serve_client(stream, connection_state, &token, permit, &mut worker);
-                    if let Err(error) = served {
-                        worker.stop_serving();
-                        diagnostics.record_with_resources(
-                            RuntimeDiagnosticEvent::AttachFailed,
-                            || RuntimeDiagnosticFields::attach_failed("transport_error"),
-                            &resources,
-                        );
-                        runtime_log(&format!("client connection failed: {error}"));
-                    }
+                        serve_client(stream, Arc::clone(&connection_state), &token, permit);
+                    worker.stop_serving();
+                    record_connection_end(&connection_state, served);
                 }) {
                     // The failed handoff drops this stream and its admission
                     // guards. It must not unwind the owner of the listener.
                     state.diagnostics.record_with_resources(
                         RuntimeDiagnosticEvent::ConnectionRejected,
-                        || RuntimeDiagnosticFields::attach_failed("connection_worker_unavailable"),
+                        || {
+                            RuntimeDiagnosticFields::attach_failed(FailureCode::Host(
+                                "connection_worker_unavailable",
+                            ))
+                        },
                         &state.resources,
                     );
                     runtime_log(&format!("client worker could not start: {error}"));

@@ -1,4 +1,5 @@
 import { type ComponentProps, createContext, useContext } from "react";
+import { EndlessMotion } from "@/components/ui/endless-motion";
 import { cn } from "@/lib/utils";
 
 /** Whether light moves in the shimmering texts inside. A pane sets it while it
@@ -25,7 +26,8 @@ export function TextShimmer({
 	active?: boolean;
 	children: string;
 }) {
-	const moves = useContext(ShimmerMoves);
+	const inView = useContext(ShimmerMoves);
+	const moves = useContext(EndlessMotion) !== null && inView;
 	return (
 		<span className={cn(active && "chat-shimmer", className)} {...props}>
 			{children}

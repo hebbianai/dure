@@ -8,6 +8,7 @@ import {
 	useState,
 } from "react";
 import { ChatMarkdown } from "@/components/agents/chat/ChatMarkdown";
+import { PermissionFiles } from "@/components/agents/chat/PermissionFiles";
 import { useStackedAnswers } from "@/components/agents/chat/useStackedAnswers";
 import {
 	PendingQuestionHeading,
@@ -449,6 +450,9 @@ function RequestCard({
 								{permission.description}
 							</p>
 						)}
+					{pending.request.kind === "permission" && permission.files && (
+						<PermissionFiles files={permission.files} />
+					)}
 					{pending.request.kind === "permission" && permission.blockedPath && (
 						<code className="mt-1.5 block truncate font-mono text-[11px] text-muted-foreground">
 							{permission.blockedPath}

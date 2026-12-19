@@ -7,9 +7,9 @@
 
 use super::host;
 use super::host_state::HostStateCell;
-use super::phones::{
-    self, CodeWithdrawal, Granted, HubDeviceRevokeOutcome, PairingOffer, PhoneHost,
-};
+use super::last_phone::Phones;
+use super::phones::{self, Cut, Granted, Hubs, PairingOffer, PhoneHost};
+use super::removed_phones::{self, Asks, Removal, RemovedPhone, RemovedPhones, Tried};
 use super::screen;
 use dure_hub_protocol::agent_setting::{AgentSettingRefusal, HubAgentSettingResult};
 use dure_hub_protocol::git_status::BranchFacts;
@@ -32,7 +32,7 @@ use dure_phone_hub::identity;
 use dure_phone_hub::layout::{LayoutState, SidebarLayout};
 use dure_phone_hub::listener;
 use dure_phone_hub::pairing::OfferGrant;
-use dure_phone_hub::pairing_codes::{PairingCodes, Withdrawal, CODE_LIFETIME};
+use dure_phone_hub::pairing_codes::{PairingCodes, Whom, Withdrawal, CODE_LIFETIME};
 use dure_phone_hub::push::{PushService, ServiceInUse};
 use dure_phone_hub::relay_dial;
 use dure_phone_hub::screen_link::desktop::DesktopScreen;
@@ -85,7 +85,11 @@ pub struct HubState {
     /// them (`ssh::phone`).
     pub(crate) key_asks: Arc<dure_phone_hub::ssh_key_asks::KeyAskState>,
     /// Who tells each Host's own phone hub the person's choices next.
-    host_turns: super::host_hub::HostTurns,
+    pub(super) host_turns: super::host_hub::HostTurns,
+    /// When the hub in this app ends without a phone.
+    last_phone: super::last_phone::LastPhone,
+    /// The removed phones this run could not write down.
+    unwritten: removed_phones::Unwritten,
 }
 
 /// Chat-owned agents the sidebar listed, served from their backend profile.
@@ -293,6 +297,13 @@ pub(super) fn resume_in_app(app: &tauri::AppHandle) -> Result<(), String> {
     let Some(record) = super::autostart::load(&root) else {
         return Ok(());
     };
+    // The record outlives the last phone. With no phone nothing is opened
+    // (#2485); the next pairing turns it on again.
+    if see_phones(app)? == Phones::None {
+        return Ok(());
+    }
+    // An older app pairs a phone without saying so here.
+    a_phone_may_come(app);
     // 기억한 주소가 없어졌으면 지금 있는 것 중 가장 나은 것으로 켠다. 거기서
     // 포기하면 "항상 켜짐" 이 "네트워크가 바뀌기 전까지" 가 된다.
     let Some(address) = super::autostart::address_to_resume(
@@ -328,6 +339,34 @@ pub(super) fn stop_in_app(app: &tauri::AppHandle) {
     state.relay.join();
 }
 
+/// Stop the hub in this app when no phone may come to it any more
+/// ([`super::last_phone`]), and say what was seen.
+pub(super) fn end_without_a_phone(app: &tauri::AppHandle) -> Result<Phones, String> {
+    let state = app.state::<HubState>();
+    let phones = see_phones(app)?;
+    let runs = state.server.status().running || state.relay.status().running;
+    let speaks = state.last_phone.may_still_speak(std::time::Instant::now());
+    if phones == Phones::None && runs && !speaks {
+        stop_in_app(app);
+    }
+    Ok(phones)
+}
+
+/// Whether a phone may come to the hub in this app ([`Phones::seen`]).
+fn see_phones(app: &tauri::AppHandle) -> Result<Phones, String> {
+    let state = app.state::<HubState>();
+    let registry = state.registry(app)?;
+    Ok(Phones::seen(&hub_root(app)?, &registry, &state.codes))
+}
+
+/// A phone was paired with the hub in this app, or may be now.
+fn a_phone_may_come(app: &tauri::AppHandle) {
+    match hub_root(app) {
+        Ok(root) => super::last_phone::remember_turned_off(&root, false),
+        Err(error) => eprintln!("[hub] Could not remember that a phone may come: {error}"),
+    }
+}
+
 /// What the team space reads of this computer's phone hub (one switch, the
 /// backend's word): whether it is offered, whether the team organizations'
 /// link may start here, and how many the backend hosts. `None` when the hub
@@ -342,7 +381,8 @@ pub struct HubTeamSpace {
     pub link: bool,
     pub hosted: usize,
     /// Why this computer can't found a workspace now, when the hub says so
-    /// before it is asked: `route` while phones can't reach it (no relay).
+    /// before it is asked: `route` while it has no relay, which the first phone
+    /// that pairs gives it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hosting: Option<&'static str>,
 }
@@ -391,7 +431,7 @@ async fn team_space_of<F: std::future::Future<Output = usize>>(
         offered,
         link: on,
         hosted: if on || offered { hosted(on).await } else { 0 },
-        // The hub founds a workspace only where phones reach it.
+        // The hub founds a workspace only once it has a relay for its members.
         hosting: (on && relay.is_none()).then_some("route"),
     }
 }
@@ -403,29 +443,132 @@ pub async fn hub_devices(app: tauri::AppHandle) -> Result<Vec<PairedDevice>, Str
         .await
 }
 
-/// 기기를 지운다. `revoked`는 실제로 지워졌는지 — 없던 기기를 지우는 것은
-/// 실패가 아니다. `forget_unreachable`은 서버에 키가 남을 수 있음을 사용자가
-/// 확인한 뒤에만 온다.
+/// Remove a phone, or a code nobody paired with, which has no `label`. It gets in
+/// here no more once this returns. `servers` are those whose own hub may hold it
+/// too (#2247). They and the keys it has on the person's servers follow by
+/// themselves ([`removed_phones`]). After an error the app goes on with all of it.
 ///
-/// 리스너를 다시 켤 필요가 없다. 연결마다 목록을 다시 읽으므로 다음 연결부터
-/// 즉시 막힌다.
+/// The listener goes on: each connection reads the list anew.
 #[tauri::command]
 pub async fn hub_device_revoke(
     app: tauri::AppHandle,
     device_id: String,
-    forget_unreachable: Option<bool>,
-) -> Result<HubDeviceRevokeOutcome, String> {
-    host::task(&app)?
+    label: Option<String>,
+    servers: Vec<phones::AskedServer>,
+) -> Result<(), String> {
+    let invite = app.state::<crate::mobile_pairing::PairingProcess>();
+    let invited = invite.runs_for(&device_id);
+    let phone = RemovedPhone::new(&device_id, label, servers);
+    let cut = cut_off(&app, &device_id);
+    let state = app.state::<HubState>();
+    let answer = removed_phones::remove(&removed_phones(&app, &state), phone, cut).await;
+    tell_removals(&app);
+    if invited && answer.is_ok() {
+        // Another code may follow, whose invite ends this one.
+        go_on_removing_after_one_try(&app, &device_id).await;
+    } else {
+        tauri::async_runtime::spawn(go_on_removing(app.clone(), device_id));
+    }
+    answer
+}
+
+/// The phones and codes that are still being removed. Off the main thread: it
+/// waits while a change to them is written.
+#[tauri::command(async)]
+pub fn hub_removals(app: tauri::AppHandle) -> Vec<Removal> {
+    let state = app.state::<HubState>();
+    let removed = removed_phones(&app, &state);
+    let hubs = phones::AppHubs(&app);
+    removed.listed(|profile_id| hubs.knows_host(profile_id))
+}
+
+/// Ask the servers of one of them again now.
+#[tauri::command]
+pub async fn hub_removal_retry(app: tauri::AppHandle, device_id: String) {
+    try_to_remove(&app, &device_id, Asks::ThePerson).await;
+}
+
+/// Stop removing one of them. A server that did not answer may still let it in.
+#[tauri::command]
+pub async fn hub_removal_stop(app: tauri::AppHandle, device_id: String) -> Result<(), String> {
+    let state = app.state::<HubState>();
+    let removed = removed_phones(&app, &state);
+    let invites = phones::AppInvites(app.clone());
+    let answer = removed_phones::stop(&invites, &removed, &device_id).await;
+    tell_removals(&app);
+    answer
+}
+
+/// Said to every window when [`hub_removals`] may have changed.
+const REMOVALS: &str = "hub://removals";
+
+fn tell_removals(app: &tauri::AppHandle) {
+    if let Err(error) = app.emit(REMOVALS, ()) {
+        eprintln!("[hub] Could not tell the windows about a removal: {error}");
+    }
+}
+
+fn removed_phones<'a>(app: &tauri::AppHandle, state: &'a HubState) -> RemovedPhones<'a> {
+    RemovedPhones::new(hub_root(app), &state.unwritten)
+}
+
+/// End the access of a phone to this computer.
+async fn cut_off(app: &tauri::AppHandle, device_id: &str) -> Result<Cut, String> {
+    let (asked, device_id) = (app.clone(), device_id.to_string());
+    host::task(app)?
         .inside(move |route| async move {
-            phones::revoke_device(
-                &phones::AppHubs(&app),
-                route,
-                &device_id,
-                forget_unreachable.unwrap_or(false),
-            )
-            .await
+            phones::revoke_device(&phones::AppHubs(&asked), route, &device_id).await
         })
         .await
+}
+
+async fn try_to_remove(app: &tauri::AppHandle, device_id: &str, asks: Asks) -> Tried {
+    let state = app.state::<HubState>();
+    let removed = removed_phones(app, &state);
+    let hubs = phones::AppHubs(app);
+    let cut = cut_off(app, device_id);
+    let computer = super::host_commands::own_certificate(app);
+    let tried = removed_phones::attempt(&hubs, &removed, device_id, asks, cut, computer).await;
+    tell_removals(app);
+    tried
+}
+
+/// Ask for `device_id` until nothing is left to do.
+async fn go_on_removing(app: tauri::AppHandle, device_id: String) {
+    let tried = try_to_remove(&app, &device_id, Asks::TheApp).await;
+    removed_phones::until_done(
+        tried,
+        TAKE_BACK_AGAIN,
+        || try_to_remove(&app, &device_id, Asks::TheApp),
+        tokio::time::sleep,
+    )
+    .await;
+}
+
+/// The same, where this waits for the first try. An invite that is under way is
+/// over after that: a key it was giving could land later than the last look.
+async fn go_on_removing_after_one_try(app: &tauri::AppHandle, device_id: &str) {
+    if try_to_remove(app, device_id, Asks::TheApp).await != Tried::Done {
+        tauri::async_runtime::spawn(go_on_removing(app.clone(), device_id.to_string()));
+    }
+}
+
+/// [`phones::SshInvites::giving_up`].
+pub(super) fn giving_up(app: &tauri::AppHandle, device_id: &str) {
+    let state = app.state::<HubState>();
+    removed_phones(app, &state).begin(RemovedPhone::code(device_id));
+}
+
+/// [`phones::SshInvites::gave_up`].
+pub(super) fn gave_up(app: &tauri::AppHandle, device_id: &str, removed: Option<Cut>) {
+    let state = app.state::<HubState>();
+    let phones = removed_phones(app, &state);
+    if let Some(cut) = removed {
+        phones.is_cut(device_id, cut);
+        tauri::async_runtime::spawn(go_on_removing(app.clone(), device_id.to_string()));
+    } else if let Err(error) = phones.drop(device_id) {
+        eprintln!("[hub] {error}");
+    }
 }
 
 /// Creates one complete phone pairing offer.
@@ -463,35 +606,50 @@ pub async fn hub_pairing_offer(
     Ok(offer)
 }
 
-/// How long until a code that could not be taken back whole is first tried
-/// again.
-const TAKE_BACK_AGAIN: std::time::Duration = std::time::Duration::from_secs(600);
+/// How long a server that keeps something of a code or a phone is left alone,
+/// first and at most. It may be gone for good.
+const TAKE_BACK_AGAIN: (std::time::Duration, std::time::Duration) = (
+    std::time::Duration::from_secs(600),
+    std::time::Duration::from_secs(24 * 60 * 60),
+);
 
-/// Take back the code drawn for `device_id` after `wait`, until it is done.
+/// Take back the code drawn for `device_id` after `wait`, until the hub answered.
+/// The screen does it sooner when it can; a window that went away and a hub that
+/// did not answer are made good here.
 fn take_back_later(app: tauri::AppHandle, device_id: String, wait: std::time::Duration) {
     tauri::async_runtime::spawn(async move {
-        phones::take_back_until_done(wait, TAKE_BACK_AGAIN, || {
-            withdraw_code(app.clone(), device_id.clone(), false)
-        })
-        .await;
+        tokio::time::sleep(wait).await;
+        let take_back = || async {
+            // What is left once the hub answered is a removal's.
+            withdraw_code(&app, &device_id).await.map_or_else(
+                |error| {
+                    eprintln!("[hub] Could not take back a pairing code: {error}");
+                    Tried::Later
+                },
+                |_| Tried::Done,
+            )
+        };
+        let tried = take_back().await;
+        removed_phones::until_done(tried, TAKE_BACK_AGAIN, take_back, tokio::time::sleep).await;
     });
 }
 
-/// Stop the invite of a code no phone is known to have redeemed, as the app
-/// quits: its QR is gone, and nobody would see who uses it. The other kind's
-/// device is on the list, and its invite goes on.
+/// Stop the invite of a code no phone is known to have redeemed, and of a phone
+/// that was removed, as the app quits: its QR is gone, and nobody would see who
+/// uses it. The other kind's device is on the list, and its invite goes on.
 pub fn stop_open_invites(app: &tauri::AppHandle) {
     let invite = app.state::<crate::mobile_pairing::PairingProcess>();
-    for device_id in phones::open_codes(app)
-        .and_then(|codes| codes.all())
-        .unwrap_or_default()
-    {
+    let state = app.state::<HubState>();
+    let codes = phones::open_codes(app).and_then(|codes| codes.all());
+    let codes = codes.unwrap_or_default().into_iter();
+    for device_id in codes.chain(removed_phones(app, &state).ids()) {
         invite.stop_for(&device_id);
     }
 }
 
-/// Take back the codes the last run of this app left open. An invite it could
-/// not stop, because it crashed, has ended by then too.
+/// Take back the codes the last run of this app left open, and go on with the
+/// phones it was removing. An invite it could not stop, because it crashed, has
+/// ended by the time a code is taken back.
 pub(super) fn take_back_left_open(app: &tauri::AppHandle) {
     match phones::open_codes(app).and_then(|codes| codes.all()) {
         Ok(left) => {
@@ -501,34 +659,39 @@ pub(super) fn take_back_left_open(app: &tauri::AppHandle) {
         }
         Err(error) => eprintln!("[hub] {error}"),
     }
+    let state = app.state::<HubState>();
+    for device_id in removed_phones(app, &state).ids() {
+        tauri::async_runtime::spawn(go_on_removing(app.clone(), device_id));
+    }
 }
 
 /// Take back the one-time code drawn for `device_id`, unless a phone has
-/// redeemed it, and the server keys its SSH invite gave
-/// ([`phones::settle_code`]). `forget_unreachable` as for
-/// [`hub_device_revoke`].
+/// redeemed it. The server keys its SSH invite gave go as a removed phone's do
+/// ([`removed_phones::settle_code`]): the app goes on with a server that is off.
 #[tauri::command]
 pub async fn hub_code_withdraw(
     app: tauri::AppHandle,
     device_id: String,
-    forget_unreachable: Option<bool>,
-) -> Result<CodeWithdrawal, String> {
-    withdraw_code(app, device_id, forget_unreachable.unwrap_or(false)).await
+) -> Result<Withdrawal, String> {
+    withdraw_code(&app, &device_id).await
 }
 
-async fn withdraw_code(
-    app: tauri::AppHandle,
-    device_id: String,
-    forget_unreachable: bool,
-) -> Result<CodeWithdrawal, String> {
-    let (asked, id) = (app.clone(), device_id.clone());
-    let outcome = host::task(&app)?
+async fn withdraw_code(app: &tauri::AppHandle, device_id: &str) -> Result<Withdrawal, String> {
+    let (asked, id) = (app.clone(), device_id.to_string());
+    let outcome = host::task(app)?
         .inside(move |route| async move {
             phones::withdraw_code(&phones::AppHubs(&asked), route, &id).await
         })
         .await?;
-    let invites = phones::AppInvites(app);
-    phones::settle_code(&invites, &device_id, outcome, forget_unreachable).await
+    let left = {
+        let state = app.state::<HubState>();
+        let invites = phones::AppInvites(app.clone());
+        removed_phones::settle_code(&invites, &removed_phones(app, &state), device_id, outcome)
+    };
+    if left {
+        go_on_removing_after_one_try(app, device_id).await;
+    }
+    Ok(outcome)
 }
 
 /// The hub this app hosts, as pairing, the device list, revoking and alerts
@@ -572,6 +735,9 @@ impl PhoneHost for InAppHub<'_> {
                 return Err(phones::NO_ADDRESS.to_string());
             }
             status = hub_start(self.app.clone(), advertised.to_string(), 0)?;
+            // For the pairing this begins, in whose turn it runs: this is looked
+            // at once that ended, with a phone, a code or neither.
+            super::last_phone::look_after(self.app, std::time::Duration::ZERO);
         }
         match (status.address, status.port, status.fingerprint) {
             (Some(address), Some(port), Some(_)) => Ok((address, port)),
@@ -593,6 +759,7 @@ impl PhoneHost for InAppHub<'_> {
             .registry()?
             .register(label)
             .map_err(|error| error.to_string())?;
+        a_phone_may_come(self.app);
         Ok(Granted {
             device_id: device.device_id,
             grant: OfferGrant::Token(device.token),
@@ -609,6 +776,8 @@ impl PhoneHost for InAppHub<'_> {
             .codes
             .draw(label)
             .map_err(|error| error.to_string())?;
+        super::last_phone::look_after(self.app, CODE_LIFETIME);
+        a_phone_may_come(self.app);
         Ok(Some(Granted {
             device_id: code.device_id,
             grant: OfferGrant::Secret(code.secret),
@@ -619,23 +788,38 @@ impl PhoneHost for InAppHub<'_> {
     }
 
     async fn withdraw_code(&self, device_id: &str) -> Result<Withdrawal, String> {
-        self.state()
+        let withdrawal = self
+            .state()
             .codes
             .withdraw(self.registry()?.as_ref(), device_id)
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        super::last_phone::look_after(self.app, std::time::Duration::ZERO);
+        Ok(withdrawal)
     }
 
-    async fn revoke(&self, device_id: &str) -> Result<bool, String> {
+    async fn revoke(&self, device_id: &str) -> Result<Cut, String> {
+        let registry = self.registry()?;
         let revoked = self
             .state()
             .codes
-            .revoke(self.registry()?.as_ref(), device_id)
-            .map_err(|error| error.to_string())?;
+            .revoke(registry.as_ref(), Whom::One(device_id))
+            .map_err(|error| error.to_string())?
+            .any();
         if revoked {
             self.state().server.disconnect_device(device_id);
             self.state().relay.disconnect_device(device_id);
+            // It comes back within seconds and only then hears that it was
+            // removed (#1413).
+            self.state().last_phone.wait_for_last_words();
+            super::last_phone::look_after(self.app, super::last_phone::LAST_WORDS);
+            // Now, for an app that quits before that.
+            let _ = see_phones(self.app);
         }
-        Ok(revoked)
+        Ok(if registry.is_saved() {
+            Cut::Saved
+        } else {
+            Cut::Unsaved
+        })
     }
 
     async fn devices(&self) -> Result<Vec<PairedDevice>, String> {
@@ -643,6 +827,16 @@ impl PhoneHost for InAppHub<'_> {
         self.registry()?
             .list(origin.as_deref())
             .map_err(|error| error.to_string())
+    }
+
+    /// Also while the hub is off: its phones know this computer by it.
+    async fn certificate(&self) -> Result<Option<String>, String> {
+        use dure_phone_hub::identity::{load_certificate, IdentityError};
+        match load_certificate(&hub_root(self.app)?) {
+            Ok(certificate) => Ok(Some(certificate.fingerprint())),
+            Err(IdentityError::Missing(_)) => Ok(None),
+            Err(error) => Err(error.to_string()),
+        }
     }
 
     async fn alert(
@@ -663,6 +857,11 @@ impl PhoneHost for InAppHub<'_> {
 
     async fn push_service_in_use(&self) -> Result<Option<ServiceInUse>, String> {
         Ok(push_service()?.in_use())
+    }
+
+    async fn is_on(&self) -> Result<bool, String> {
+        let state = self.state();
+        Ok(state.server.status().running || state.relay.status().running)
     }
 }
 
@@ -1397,11 +1596,14 @@ pub async fn hub_tell_host_alert_choices(
     profile_id: String,
     choices: super::host_hub::AlertChoices,
 ) -> Result<(), String> {
-    let hub = super::host_hub::HostHub::on(&app, &profile_id);
-    app.state::<HubState>()
-        .host_turns
-        .take(&profile_id, hub.follow(&choices))
+    let hub = &super::host_hub::HostHub::on(&app, &profile_id);
+    let turns = &app.state::<HubState>().host_turns;
+    turns.note(&profile_id, choices);
+    turns
+        .take(&profile_id, |latest| async move { hub.follow(&latest).await })
         .await
+        .transpose()
+        .map(drop)
         .map_err(|error| error.wire_code().to_owned())
 }
 
@@ -1640,6 +1842,16 @@ pub async fn hub_push_service(app: tauri::AppHandle) -> Result<Option<ServiceInU
         .await
 }
 
+/// Whether phones can reach this computer now, for Settings → Mobile.
+#[tauri::command]
+pub async fn hub_connection_on(app: tauri::AppHandle) -> Result<bool, String> {
+    host::task(&app)?
+        .inside(move |route| async move {
+            phones::connection_on(&phones::AppHubs(&app), route).await
+        })
+        .await
+}
+
 /// What the window that shows the app's alerts did with a notice a backend
 /// told it (`dure notify`, #1246 S3 PR 8b), under the subscriber the feed
 /// named. The backend counts it only for a notice it told that
@@ -1734,7 +1946,7 @@ const MAX_SERVER_NAME: usize = 64;
 /// without the characters the notice rules refuse (controls, and those nobody
 /// sees or that reorder text), cut to 64 code points. None when nothing is
 /// left.
-fn shown_server_name(name: &str) -> Option<String> {
+pub(super) fn shown_server_name(name: &str) -> Option<String> {
     let line = name.split(['\n', '\r']).next().unwrap_or_default();
     let kept: String = line
         .chars()

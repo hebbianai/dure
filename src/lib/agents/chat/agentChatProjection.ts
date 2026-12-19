@@ -616,12 +616,9 @@ export function convergeAgentChatPage(
 	return next;
 }
 
-function sameTimelineRow(
-	left: AgentTimelineRowV1,
-	right: AgentTimelineRowV1,
-): boolean {
-	if (left === right) return true;
-	return JSON.stringify(left) === JSON.stringify(right);
+/** Whether two values the backend sent read the same. */
+function sameAsSent(left: unknown, right: unknown): boolean {
+	return left === right || JSON.stringify(left) === JSON.stringify(right);
 }
 
 /** Prepends one authoritative `before` page without letting the historical
@@ -667,7 +664,7 @@ export function convergeAgentChatHistory(
 	const bySequence = new Map<number, AgentTimelineRowV1>();
 	for (const row of [...older.rows, ...requested.rows, ...current.rows]) {
 		const existing = bySequence.get(row.cursor.sequence);
-		if (existing && !sameTimelineRow(existing, row)) {
+		if (existing && !sameAsSent(existing, row)) {
 			throw new Error("agent_chat_history_row_conflict");
 		}
 		bySequence.set(row.cursor.sequence, existing ?? row);
@@ -699,7 +696,8 @@ export function convergeAgentChatHistory(
  * complete tail read, the delta cannot replace runtime authority or historical
  * rows. Live text, pending requests, and the active turn are complete
  * replaceable snapshots on every read; durable rows append monotonically under
- * the caller's retention policy. */
+ * the caller's retention policy. What a read says again keeps its object, so
+ * a reader can tell by identity that only the live text grew. */
 export function convergeAgentChatDelta(
 	current: AgentTimelinePageV1,
 	delta: AgentTimelinePageV1,
@@ -738,8 +736,19 @@ export function convergeAgentChatDelta(
 		maximumRows !== undefined && combinedRows.length > maximumRows
 			? combinedRows.slice(-maximumRows)
 			: combinedRows;
+	const kept = <Key extends keyof AgentTimelinePageV1>(key: Key) =>
+		sameAsSent(current[key], delta[key]) ? current[key] : delta[key];
 	return {
 		...delta,
+		liveText: kept("liveText"),
+		binding: kept("binding"),
+		pendingRequests: kept("pendingRequests"),
+		activeTurn: kept("activeTurn"),
+		latestFailure: kept("latestFailure"),
+		recovery: kept("recovery"),
+		goal: kept("goal"),
+		...(delta.queuedInputs ? { queuedInputs: kept("queuedInputs") } : {}),
+		finalCursor: kept("finalCursor"),
 		rows,
 		hasMore:
 			current.hasMore ||

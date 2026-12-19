@@ -6,7 +6,7 @@ import { artifactDigest } from "../../cli/lib/dure-cli-channel-launcher.mjs";
 
 /** An installed channel version with a verified launcher payload, as
  * `dure install` lays it out, around a placeholder `bin/dure.mjs`. */
-export function writeLauncherVersion({ buildId, executable, installRoot }) {
+export function writeLauncherVersion({ buildId, executable, installRoot, packageVersion = "0.1.4" }) {
   const versionRoot = path.join(installRoot, "versions", buildId);
   const binaryRoot = path.join(versionRoot, "bin");
   const libraryRoot = path.join(binaryRoot, "lib");
@@ -26,7 +26,7 @@ export function writeLauncherVersion({ buildId, executable, installRoot }) {
   const metadata = {
     schemaVersion: 3,
     buildId,
-    packageVersion: "0.1.4",
+    packageVersion,
     sourceDigest: crypto.createHash("sha256").update(buildId).digest("hex"),
     command: "dure",
     controlPlaneCommand:

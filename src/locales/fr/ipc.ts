@@ -26,6 +26,7 @@ export const ipc: Record<string, string> = {
 	"ipc.agentConversation.deliveryUnconfirmed": "La transmission du message n’a pas pu être confirmée. Vérifiez la conversation avant de le renvoyer.",
 	"ipc.dureBackend.generationChanged": "La génération du backend Dure a changé. Réessayez avec la même requête.",
 	"ipc.dureBackend.operationNotListed": "Cette version de Dure ne peut pas faire cela. Mettez Dure à jour, puis réessayez.",
+	"ipc.dureBackend.stoppedOnTheWay": "Impossible de joindre le backend via ses hôtes de rebond. Paramètres → Backends indique pourquoi.",
 	"ipc.dureCoordinator.bindingMismatch": "La réponse de liaison du coordinateur ne correspond pas au volet actuel.",
 	"ipc.dureDelegation.invalidResponse": "Le backend Dure a renvoyé une réponse de délégation invalide.",
 	"ipc.dureDelegation.receiptMismatch": "Le backend Dure a renvoyé un reçu de délégation qui ne correspond pas à la requête.",

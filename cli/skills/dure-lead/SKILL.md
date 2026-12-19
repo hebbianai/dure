@@ -190,6 +190,13 @@ it. Once the person has signed in with `/login` in that pane, send the brief
 again; otherwise remove the Run with `dure remove AGENT_ID --yes` and dispatch
 the brief on another account.
 
+A Codex worker in a project with a hook that is new or changed parks at Codex's
+question about it ("Hooks need review"): the error is
+`agent_spawn_prompt_behind_hook_review`, with
+`summary.startupGate: "hook_review"`. Never send the brief again and never
+answer for the person: hooks run outside Codex's sandbox. Tell the person to
+answer in that worker's pane; Codex then reads the brief by itself.
+
 Other non-zero exits: exit 2 is a backend failure before any receipt confirmed
 a Run; retry the same command once with the printed retry key, then report it.
 Exit 3 means the worker started (`summary.state: succeeded`) and only its pane

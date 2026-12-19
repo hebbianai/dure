@@ -68,7 +68,9 @@ pagination support return an explicit capability error.
 
 To see every configured backend at once, use `dure ls --all-backends [--json]`.
 The table gains a `BACKEND` column; JSON rows carry `backendProfileId`, and
-`backends[]` gives each backend's `status` and `error`. Exit status is 2 only
+`backends[]` gives each backend's `status` and `error`. Two profiles of one
+backend list its sessions once: the second profile's entry has `sameBackendAs`,
+the `backendProfileId` most of those rows carry. Exit status is 2 only
 when no backend answered, so check `backends[]` or `complete`: an unreachable
 backend's sessions are unobserved, not gone. Page one backend with
 `--backend ID --cursor`.
@@ -137,6 +139,12 @@ stops the same way at Codex's sign-in screen. The receipt ends
 shows `signed_out`. Someone
 has to sign the account in, in that session or before the next Run; once
 signed in Codex submits the carried prompt itself, so never send it again.
+
+With a hook that is new or changed Codex asks about it first ("Hooks need
+review"), and the receipt ends the same way with
+`agent_spawn_prompt_behind_hook_review` (`summary.startupGate: "hook_review"`).
+`dure ls` shows `input_required`. The person answers in that session; Codex
+then submits the prompt, so never send it again and never answer for them.
 
 A Claude Run on such an account ends the same way, but Claude has already read
 the prompt and failed that turn at sign-in (`Not logged in`, `Login reached its

@@ -34,6 +34,7 @@ mod diff_review_store;
 mod discover;
 mod dropped_files;
 mod durable_window_exit;
+mod durable_writes;
 mod dure_cli_install;
 mod dure_backend_coordinator;
 mod dure_backend_transport;
@@ -2209,6 +2210,7 @@ pub fn run() {
         .manage(plugin_permission_commands::DurePluginPermissionRuntime::default())
         .manage(plugin_issue_tracker::DureIssueTrackerState::default())
         .manage(mobile_pairing::PairingProcess::default())
+        .manage(durable_writes::DurableWrites::default())
         .manage(hub::commands::HubState::default())
         .manage(agent_notice::AgentNoticeLimiter::default())
         .manage(remote_ports::RemotePortForwards::default())
@@ -2279,7 +2281,11 @@ pub fn run() {
             #[cfg(debug_assertions)]
             qa::configure_activation_policy(app.handle())?;
             let app_handle = app.handle().clone();
-            app.state::<dure_backend_coordinator::DureBackendCoordinator>()
+            let backend_coordinator = app.state::<dure_backend_coordinator::DureBackendCoordinator>();
+            backend_coordinator
+                .handle()
+                .tell_each_change(dure_cli_install::previous_backend::tell_windows(app.handle()));
+            backend_coordinator
                 .start(app.path().resource_dir()?, app_instance, move || {
                     if !notification_click_qa {
                         server::start(app_handle, cli_request_broker, app_instance);
@@ -2316,12 +2322,16 @@ pub fn run() {
             hub::team_commands::hub_team_forgettable,
             hub::team_commands::hub_team_forget,
             hub::commands::hub_device_revoke,
+            hub::commands::hub_removals,
+            hub::commands::hub_removal_retry,
+            hub::commands::hub_removal_stop,
             hub::commands::hub_code_withdraw,
             hub::commands::hub_push_agent_notification,
             hub::commands::hub_notice_receipt,
             hub::commands::hub_relay_notice,
             hub::commands::hub_shown_server_name,
             hub::commands::hub_push_service,
+            hub::commands::hub_connection_on,
             hub::commands::hub_pairing_offer,
             hub::host_state::hub_host_state,
             hub::host_state::hub_host_act,
@@ -2347,6 +2357,9 @@ pub fn run() {
             hmux_convert_session,
             app_caps,
             webview_storage::webview_storage_options,
+            durable_writes::durable_write_take,
+            durable_writes::durable_write_newest,
+            durable_writes::durable_write_unseen,
             full_window::open_desktop_window,
             dure_backend_transport::dure_backend_profiles,
             dure_backend_transport::dure_backend_request,
@@ -2413,6 +2426,10 @@ pub fn run() {
             hub::commands::hub_publish_launch_offer,
             hub::commands::hub_publish_alert_rules,
             hub::commands::hub_tell_host_alert_choices,
+            hub::host_commands::hub_host_phones,
+            hub::host_commands::hub_host_pairing_offer,
+            hub::host_commands::hub_host_code_withdraw,
+            hub::host_commands::hub_host_phone_remove,
             hub::commands::hub_start_agent_result,
             hub::commands::hub_session_account_result,
             hub::commands::hub_agent_setting_result,
@@ -2459,6 +2476,10 @@ pub fn run() {
             dure_cli_install::backend_actions::dure_backend_repin,
             dure_cli_install::backend_actions::dure_backend_pin_again,
             dure_cli_install::backend_actions::dure_backend_repin_if_updated,
+            dure_backend_coordinator::dure_backend_start_current,
+            dure_cli_install::previous_backend::dure_previous_backend,
+            dure_cli_install::previous_backend::dure_previous_backend_check,
+            dure_cli_install::previous_backend::dure_previous_backend_end,
             dure_cli_install::backend_actions::dure_backend_profile_remove,
             run_shell,
             provision_worktree,
@@ -2624,6 +2645,8 @@ pub fn run() {
             // The process ends without dropping the backend connections it
             // was still opening.
             dure_backend_transport::remove_held_ssh_folders();
+            // Nor the routes of its connections through jump hosts.
+            hmux_ssh_transport::end_routes();
         }
         #[cfg(target_os = "macos")]
         if matches!(event, tauri::RunEvent::Reopen { .. }) {

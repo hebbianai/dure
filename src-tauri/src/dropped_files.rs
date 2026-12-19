@@ -386,22 +386,14 @@ pub(crate) fn route_session_files(
         return serde_json::from_str(&result.stdout)
             .map_err(|e| format!("session_file_remote_route_invalid: {e}"));
     }
-    #[cfg(unix)]
-    {
-        let catalog =
-            hmux_client::LocalSessionCatalog::from_environment().map_err(|e| e.to_string())?;
-        hmux_client::session_files::route_files(
-            &catalog,
-            &hmux_client::SessionSelector::new(session_id, Some(workspace_id)),
-            &terminal_epoch,
-            paths,
-        )
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (session_id, workspace_id, terminal_epoch);
-        Ok(paths)
-    }
+    let catalog =
+        hmux_client::LocalSessionCatalog::from_environment().map_err(|e| e.to_string())?;
+    hmux_client::session_files::route_files(
+        &catalog,
+        &hmux_client::SessionSelector::new(session_id, Some(workspace_id)),
+        &terminal_epoch,
+        paths,
+    )
 }
 
 #[tauri::command(async)]
@@ -961,6 +953,26 @@ mod tests {
             .join("qd_test-intent");
         assert!(saved.starts_with(&expected_prefix));
         assert_eq!(fs::read(saved).unwrap(), b"hello attachment");
+    }
+
+    /// A local session's files go through its own route on every system, so a
+    /// session that cannot be checked gets no path of this computer.
+    #[test]
+    fn local_session_files_are_never_answered_unrouted() {
+        let temporary = tempfile::tempdir().unwrap();
+        let _environment =
+            TestEnvironment::set([(hmux_client::DISCOVERY_ROOT_ENV, temporary.path())]);
+        let picture = temporary.path().join("picture.png");
+
+        let routed = route_session_files(
+            "ended-session".into(),
+            "workspace".into(),
+            "terminal-epoch".into(),
+            vec![picture.to_string_lossy().into_owned()],
+            None,
+        );
+
+        assert!(routed.is_err(), "{routed:?}");
     }
 
     /// A conversation's attachments keep its folder and the person's names,

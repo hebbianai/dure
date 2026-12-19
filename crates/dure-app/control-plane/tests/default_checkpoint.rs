@@ -3,7 +3,7 @@ mod fixture_executable;
 use fixture_executable::{copy_fixture_executable, write_fixture_executable};
 #[path = "default_checkpoint/recovery_output.rs"]
 mod recovery_output;
-use recovery_output::{is_recovering_output, output_with_recovery};
+use recovery_output::{is_recovering_output, output_with_recovery, waits_for_an_older_backend};
 
 #[path = "default_checkpoint/build_upgrade.rs"]
 mod build_upgrade;
@@ -22,6 +22,8 @@ mod host_hub_ssh;
 mod launch_features;
 #[path = "default_checkpoint/launch_umask.rs"]
 mod launch_umask;
+#[path = "default_checkpoint/previous_backend.rs"]
+mod previous_backend;
 #[path = "default_checkpoint/provider_sign_in.rs"]
 mod provider_sign_in;
 #[path = "default_checkpoint/remounted_installation.rs"]

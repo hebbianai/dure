@@ -39,8 +39,29 @@ impl DureBackendTransportError {
         &self.code
     }
 
+    /// For the person at this computer. What a route says went wrong names
+    /// their jump hosts and addresses: anything else gets
+    /// [`Self::message_without_route`].
     pub fn message(&self) -> &str {
         &self.message
+    }
+
+    /// Whether the route to the backend's server said why it failed. A new
+    /// connection takes the same route and is told the same.
+    pub fn of_route(&self) -> bool {
+        self.details
+            .as_ref()
+            .is_some_and(|details| details.get("routeCode").is_some())
+    }
+
+    /// The message for a log, a phone or another computer: of a route, only
+    /// that it failed.
+    pub fn message_without_route(&self) -> &str {
+        if self.of_route() {
+            "the route to the backend's server failed"
+        } else {
+            &self.message
+        }
     }
 
     /// The capability the selected backend does not declare, when that is
@@ -57,5 +78,30 @@ impl DureBackendTransportError {
             message: message.into(),
             details,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_route_that_failed_is_told_elsewhere_without_its_names() {
+        let sentence = "the connection to the jump host bastion-2 was refused";
+        let error = DureBackendTransportError::with_details(
+            "backend_transport_ssh_route_failed",
+            sentence,
+            Some(json!({
+                "routeCode": "hmux_ssh_jump_host_failed",
+                "jumpHost": { "name": "bastion-2", "failure": "refused" },
+            })),
+        );
+        assert!(error.of_route());
+        assert_eq!(error.message(), sentence);
+        assert!(!error.message_without_route().contains("bastion-2"));
+        let other = DureBackendTransportError::backend_replaced();
+        assert!(!other.of_route());
+        assert_eq!(other.message_without_route(), other.message());
     }
 }

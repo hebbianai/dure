@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "modes": {
+    "default": { "terminal": [], "thread": {}, "turn": {} },
+    "auto_edit": {
+      "terminal": ["--sandbox", "workspace-write", "--ask-for-approval", "on-request"],
+      "thread": { "sandbox": "workspace-write", "approvalPolicy": "on-request" },
+      "turn": { "sandboxPolicy": { "type": "workspaceWrite" }, "approvalPolicy": "on-request" }
+    },
+    "skip_permissions": {
+      "terminal": ["--dangerously-bypass-approvals-and-sandbox"],
+      "thread": { "sandbox": "danger-full-access", "approvalPolicy": "never" },
+      "turn": { "sandboxPolicy": { "type": "dangerFullAccess" }, "approvalPolicy": "never" }
+    }
+  }
+}

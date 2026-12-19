@@ -42,19 +42,18 @@ pub(crate) fn pair<G>(
     store: &Path,
     guard: impl Fn() -> Result<G, CommandError>,
 ) -> Result<HubProbe, CommandError> {
-    let keep = |entry: HubEntry| -> Result<(), CommandError> {
+    let keep = |entry: HubEntry, read: Option<&mut HubProbe>| -> Result<(), CommandError> {
         let _guard = guard()?;
         let mut document = hub_store::load(store)?;
         hub_store::upsert(&mut document, entry)?;
+        if let Some(probe) = read {
+            probe.teach(&mut document);
+        }
         Ok(hub_store::save(store, &document)?)
     };
     let list = |entry: HubEntry| {
-        let probe = connect_to(&entry)?;
-        keep(HubEntry {
-            push_registration: probe.push_registration,
-            device_id: Some(probe.device_id.clone()).filter(|device_id| !device_id.is_empty()),
-            ..entry
-        })?;
+        let mut probe = connect_to(&entry)?;
+        keep(entry, Some(&mut probe))?;
         Ok(probe)
     };
     match &offer.grant {
@@ -77,7 +76,7 @@ pub(crate) fn pair<G>(
             let token = redeem(offer, secret, device_label, known_as)
                 .map_err(|error| client_error(&error))?;
             let entry = entry_for(offer, token);
-            keep(entry.clone())?;
+            keep(entry.clone(), None)?;
             list(entry).or_else(|error| {
                 // The device was reset meanwhile: the computer is not saved any
                 // more, and nothing else of this pairing may go on.
@@ -110,6 +109,7 @@ fn unlisted(offer: &HubOffer, device_label: &str, error: CommandError) -> HubPro
         ssh_key_asks: Vec::new(),
         ssh_key_answer: false,
         boxes: Vec::new(),
+        held_hosts: false,
     }
 }
 
@@ -144,11 +144,14 @@ fn entry_for(offer: &HubOffer, token: String) -> HubEntry {
         token,
         relay_endpoint: offer.relay_endpoint.clone(),
         server_id: offer.server_id.clone(),
-        // Learned from the first catalog.
+        // Learned from the first catalog (`HubProbe::teach`).
         push_registration: None,
         // What tells a full Host's own hub's rows apart, from its code.
         account: offer.host.machine.clone(),
         device_id: None,
+        boxes: Vec::new(),
+        held_hosts: false,
+        told_hosts: Vec::new(),
     }
 }
 

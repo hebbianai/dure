@@ -5,7 +5,8 @@
 //!
 //! A consent names what it was given for: the profile, the host, port and
 //! user it points at, and the host key it pins. A profile that now points
-//! elsewhere, or pins another key, has no consent. It also says how the
+//! elsewhere, or pins another key, has no consent; one pinned again after
+//! its backend was updated keeps it. It also says how the
 //! person gave it: at the system's prompt, which the backend showed itself,
 //! or at a terminal, on Linux.
 //!
@@ -24,7 +25,10 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{AgentIdV1, CLIENT_OUTBOX_MAX_TEXT_BYTES_V1, ClientOutboxClientV1, DomainStoreErrorV1};
+use crate::{
+    AgentIdV1, CLIENT_OUTBOX_MAX_TEXT_BYTES_V1, ClientOutboxClientV1, DomainStoreErrorV1,
+    is_generation_socket_name,
+};
 use dure_app_protocol::{valid_backend_profile_id, valid_ssh_host, valid_ssh_user};
 
 pub const CLIENT_LINK_SCHEMA_VERSION_V1: u16 = 1;
@@ -79,13 +83,61 @@ pub struct ClientLinkDestinationV1 {
     pub backend_id: String,
 }
 
+/// What of an endpoint stays when its backend is updated. An update starts a
+/// new generation, which serves at a socket named after it
+/// (`generation_socket_name`), in a folder that names the account and the
+/// Dure home. Any other endpoint is all of it.
+#[derive(Eq, PartialEq)]
+enum EndpointPlace<'a> {
+    GenerationSocketIn(&'a str),
+    Exactly(&'a str),
+}
+
+impl<'a> EndpointPlace<'a> {
+    fn of(endpoint: &'a str) -> Self {
+        match endpoint.rsplit_once('/') {
+            Some((folder, name))
+                if folder.starts_with("unix /") && is_generation_socket_name(name) =>
+            {
+                Self::GenerationSocketIn(folder)
+            }
+            _ => Self::Exactly(endpoint),
+        }
+    }
+}
+
 impl ClientLinkDestinationV1 {
     /// Where the profile reaches: its host, port, user and endpoint. This,
     /// not the backend it expects, tells two backends apart: every backend
-    /// names itself alike.
+    /// names itself alike. Two profiles that differ here may still reach one
+    /// backend, when one isn't pinned again yet after an update.
     #[must_use]
     pub fn place(&self) -> (&str, u16, &str, &str) {
         (&self.host, self.port, &self.user, &self.endpoint)
+    }
+
+    /// Whether `other` names the same endpoint, or one that another generation
+    /// of the same Dure home serves at, wherever each is.
+    #[must_use]
+    pub fn is_the_endpoint_of(&self, other: &Self) -> bool {
+        EndpointPlace::of(&self.endpoint) == EndpointPlace::of(&other.endpoint)
+    }
+
+    /// Whether `other` has the same address and user, and
+    /// [that endpoint](Self::is_the_endpoint_of). Who answers there is for the
+    /// host key to say.
+    #[must_use]
+    pub fn is_the_place_of(&self, other: &Self) -> bool {
+        (&self.host, self.port, &self.user) == (&other.host, other.port, &other.user)
+            && self.is_the_endpoint_of(other)
+    }
+
+    /// Whether what the person consented to here, with `host_key_pin`
+    /// pinned, is what a profile reaches that now points at `now` and pins
+    /// `pin_now`. A backend that was updated since is; anything else that
+    /// differs is another place.
+    fn still_reached_at(&self, host_key_pin: &str, now: &Self, pin_now: &str) -> bool {
+        self.is_the_place_of(now) && self.backend_id == now.backend_id && host_key_pin == pin_now
     }
 }
 
@@ -162,7 +214,8 @@ impl ClientLinkConsentV1 {
     /// `destination` and pins `host_key_pin`.
     #[must_use]
     pub fn holds_for(&self, destination: &ClientLinkDestinationV1, host_key_pin: &str) -> bool {
-        &self.destination == destination && self.host_key_pin == host_key_pin
+        self.destination
+            .still_reached_at(&self.host_key_pin, destination, host_key_pin)
     }
 }
 
@@ -271,7 +324,8 @@ impl ClientLinkRelayEndV1 {
     /// `host_key_pin`.
     #[must_use]
     pub fn holds_for(&self, destination: &ClientLinkDestinationV1, host_key_pin: &str) -> bool {
-        &self.destination == destination && self.host_key_pin == host_key_pin
+        self.destination
+            .still_reached_at(&self.host_key_pin, destination, host_key_pin)
     }
 }
 
@@ -695,6 +749,74 @@ mod tests {
         older.as_object_mut().unwrap().remove("mac");
         let older: ClientLinkConsentV1 = serde_json::from_value(older).unwrap();
         assert!(older.mac.is_empty());
+    }
+
+    /// An update starts a new generation, at a socket of its own name in the
+    /// same folder. Nothing else about the endpoint may differ.
+    #[test]
+    fn a_consent_outlives_an_update_of_its_backend_and_no_other_move() {
+        let socket = |folder: &str, generation: &str| {
+            format!(
+                "unix {folder}/{}",
+                crate::generation_socket_name(generation)
+            )
+        };
+        let home = "/tmp/d.1000/b.0123456789abcdef";
+        let (first, updated) = (
+            "local-v1-0123456789abcdef0123456789abcdef",
+            "local-v1-fedcba9876543210fedcba9876543210",
+        );
+        let mut given = consent();
+        given.destination.endpoint = socket(home, first);
+        let pin = given.host_key_pin.clone();
+        let now_at = |endpoint: String| ClientLinkDestinationV1 {
+            endpoint,
+            ..given.destination.clone()
+        };
+        assert_ne!(socket(home, first), socket(home, updated));
+        assert!(given.holds_for(&now_at(socket(home, updated)), &pin));
+
+        for moved in [
+            // Another Dure home of the account, and another account.
+            socket("/tmp/d.1000/b.fedcba9876543210", updated),
+            socket("/tmp/d.1001/b.0123456789abcdef", updated),
+            socket(&format!("{home}/nested"), updated),
+            // A name no generation has, in the same folder.
+            format!("unix {home}/control-plane.sock"),
+            format!("unix {home}/cp.other.sock"),
+            format!("unix {home}/"),
+            format!("unix {home}"),
+            "tcp 127.0.0.1:4681".to_owned(),
+        ] {
+            assert!(!given.holds_for(&now_at(moved.clone()), &pin), "{moved}");
+            // Nor the other way round.
+            let mut there = given.clone();
+            there.destination.endpoint = moved.clone();
+            assert!(!there.holds_for(&given.destination, &pin), "{moved}");
+        }
+        // The socket's name excuses nothing else.
+        assert!(!given.holds_for(&now_at(socket(home, updated)), &"b".repeat(64)));
+        let updated_there = now_at(socket(home, updated));
+        for moved in [
+            ClientLinkDestinationV1 {
+                host: "other.example.test".into(),
+                ..updated_there.clone()
+            },
+            ClientLinkDestinationV1 {
+                port: 2222,
+                ..updated_there.clone()
+            },
+            ClientLinkDestinationV1 {
+                user: "someone_else".into(),
+                ..updated_there.clone()
+            },
+            ClientLinkDestinationV1 {
+                backend_id: "backend-elsewhere".into(),
+                ..updated_there.clone()
+            },
+        ] {
+            assert!(!given.holds_for(&moved, &pin), "{moved:?}");
+        }
     }
 
     #[test]

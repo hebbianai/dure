@@ -123,10 +123,12 @@ impl Hub {
 
     fn owner(&self) -> Arc<AlertOwner> {
         let clock = Arc::clone(&self.clock);
-        AlertOwner::with_clock(
+        let owner = AlertOwner::with_clock(
             self.home.path(),
             Box::new(move || clock.load(Ordering::SeqCst)),
-        )
+        );
+        owner.tend(Switch::On, true);
+        owner
     }
 
     fn later(&self, by: Duration) {
@@ -459,12 +461,13 @@ async fn nothing_is_written_once_the_lock_goes() {
 }
 
 #[tokio::test]
-async fn a_new_home_begins_with_nothing_sent() {
+async fn a_phone_that_comes_after_the_last_one_begins_with_nothing_sent() {
     let hub = Hub::new();
     hub.phone("aa");
     let owner = hub.owner();
     hub.raise(&owner, finished("1")).await;
-    owner.home_is_new();
+    owner.tend(Switch::Off, true);
+    owner.tend(Switch::On, true);
     assert_eq!(
         hub.raise(&owner, finished("1")).await,
         Raised::Sent { phones: 1 }
@@ -554,16 +557,18 @@ async fn a_record_from_before_the_rules_reads_them_as_off() {
     );
 }
 
-/// A new home keeps the person's rules, and the next host in it has them,
-/// though the screen that tells them again changes nothing.
+/// The person's rules outlive their last phone while the screen that told them
+/// is there: the record goes, and the next phone's holds them, though the screen
+/// that tells them again changes nothing.
 #[tokio::test]
-async fn a_new_home_keeps_the_persons_rules() {
+async fn the_persons_rules_outlive_their_last_phone() {
     let hub = Hub::new();
     hub.phone("aa");
     let owner = hub.owner();
     owner.follow_rules(MANAGED_TURNS);
-    std::fs::remove_file(hub.file()).unwrap();
-    owner.home_is_new();
+    owner.tend(Switch::Off, true);
+    assert!(!hub.file().exists());
+    owner.tend(Switch::On, true);
     owner.follow_rules(MANAGED_TURNS);
     owner.close(true);
 
@@ -988,8 +993,9 @@ async fn the_first_look_follows_how_current_the_record_is() {
         owner.first_look(Runtime::Terminal, &agent("session-a")),
         FirstLook::WaitsOnly
     );
-    // A new home has none.
-    owner.home_is_new();
+    // A phone that comes after the last one went has none.
+    owner.tend(Switch::Off, true);
+    owner.tend(Switch::On, true);
     assert_eq!(
         owner.first_look(Runtime::Terminal, &agent("session-a")),
         FirstLook::Seed
@@ -1047,7 +1053,8 @@ async fn the_chats_first_look_is_their_own() {
     hub.later(Duration::from_secs(61));
     let late = hub.owner();
     assert_eq!(looks(&late), [FirstLook::WaitsOnly, FirstLook::WaitsOnly]);
-    late.home_is_new();
+    late.tend(Switch::Off, true);
+    late.tend(Switch::On, true);
     assert_eq!(
         late.first_look(Runtime::Chat, &agent("new")),
         FirstLook::Seed
@@ -1677,4 +1684,105 @@ async fn a_notice_reaches_a_phone_under_its_new_subscription() {
         hub.service.take(),
         [sent("aa", &notice("1")), sent("cc", &notice("1"))]
     );
+}
+
+/// Without a phone nothing of the alerts is on the disk, whatever is told or
+/// heard meanwhile. The choices go from memory with whoever told them.
+#[tokio::test]
+async fn without_a_phone_nothing_is_recorded() {
+    let hub = Hub::new();
+    hub.phone("aa");
+    hub.write_record("{ not json");
+    let owner = hub.owner();
+    let aside = hub.home.path().join(format!("{FILE}.unreadable-1"));
+    assert!(aside.exists() && hub.file().exists());
+    owner.tend(Switch::Off, true);
+    assert!(!aside.exists() && !hub.file().exists());
+
+    owner.follow_rules(MANAGED_TURNS);
+    hub.raise(&owner, finished("1")).await;
+    assert!(!hub.file().exists());
+    assert_eq!(owner.rules(), MANAGED_TURNS);
+    owner.tend(Switch::Off, false);
+    assert_eq!(owner.rules(), MANAGED_TURNS, "a screen may just have come");
+    owner.screen_left();
+    assert_eq!(owner.rules(), AlertRules::default());
+    owner.close(true);
+    assert!(!hub.file().exists());
+}
+
+/// A record that had to go and could not be deleted is not read when a phone
+/// comes: it is deleted first.
+#[tokio::test]
+async fn a_record_that_had_to_go_is_not_read_again() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let hub = Hub::new();
+    hub.phone("aa");
+    let owner = hub.owner();
+    hub.raise(&owner, finished("1")).await;
+    let mode = |mode| {
+        std::fs::set_permissions(hub.home.path(), std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let left = || std::fs::read_to_string(hub.file()).unwrap();
+    mode(0o500);
+    owner.tend(Switch::Off, true);
+    assert_eq!(left(), "", "emptied, for a next host that does not know");
+    owner.tend(Switch::On, true);
+    mode(0o700);
+    assert_eq!(
+        hub.raise(&owner, finished("1")).await,
+        Raised::Sent { phones: 1 },
+        "it went by what had to go"
+    );
+    assert!(left().contains(&finished("1").event_id), "it records again");
+}
+
+/// A home that is a link to another is not this hub's to clear.
+#[test]
+fn a_linked_homes_record_is_left_alone() {
+    let hub = Hub::new();
+    std::fs::write(hub.file(), "{}").unwrap();
+    let beside = tempfile::tempdir().unwrap();
+    let link = beside.path().join("phone-hub");
+    std::os::unix::fs::symlink(hub.home.path(), &link).unwrap();
+    AlertOwner::new(&link).tend(Switch::Off, false);
+    assert!(hub.file().exists());
+}
+
+/// One file that can't be deleted keeps none of the others.
+#[tokio::test]
+async fn everything_beside_the_record_goes_with_it() {
+    let hub = Hub::new();
+    hub.phone("aa");
+    let owner = hub.owner();
+    hub.raise(&owner, finished("1")).await;
+    let beside = |name: &str| hub.home.path().join(name);
+    std::fs::create_dir(beside(&format!("{FILE}.unreadable-1"))).unwrap();
+    for name in [
+        "alerts.json.unreadable-3",
+        "alerts.tmp-1-2",
+        "screen-layout.json",
+    ] {
+        std::fs::write(beside(name), "x").unwrap();
+    }
+    owner.tend(Switch::Off, true);
+    assert!(!hub.file().exists());
+    assert!(!beside("alerts.json.unreadable-3").exists());
+    assert!(!beside("alerts.tmp-1-2").exists());
+    assert!(beside("screen-layout.json").exists(), "another's");
+    std::fs::remove_dir(beside(&format!("{FILE}.unreadable-1"))).unwrap();
+}
+
+/// A host that begins with no phone deletes the record without going by it.
+#[tokio::test]
+async fn a_host_without_a_phone_deletes_the_last_ones_record() {
+    let hub = Hub::new();
+    hub.phone("aa");
+    let last = hub.owner();
+    last.follow_rules(MANAGED_TURNS);
+    last.close(true);
+    let next = AlertOwner::new(hub.home.path());
+    next.tend(Switch::Off, false);
+    assert!(!hub.file().exists());
+    assert_eq!(next.rules(), AlertRules::default());
 }

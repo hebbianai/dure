@@ -4,8 +4,9 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -18,6 +19,9 @@ pub use lease::{
 };
 use lease::{HostLaunchLock, PublishedHost, process_is_live};
 use sha2::{Digest, Sha256};
+
+use crate::backend_log;
+use crate::backend_log::event::{HelperEnd, HelperStage, SystemCode, chat_helper_gone};
 
 const HOST_READY_TIMEOUT: Duration = Duration::from_secs(5);
 const HOST_MARKER_MAX_BYTES: u64 = 64 * 1024;
@@ -266,6 +270,8 @@ impl ClaudeSdkHostSupervisor {
                 };
                 return Ok(lease);
             }
+            // What it left is in nobody's way when it can't be removed.
+            let _ = drop_gone_host(&launch_lock, &record, &published);
         }
 
         let runtime_token = random_hex::<8>()?;
@@ -313,11 +319,16 @@ impl ClaudeSdkHostSupervisor {
         // failure cleanup cannot delete the evidence, and is truncated per
         // spawn attempt so it always shows the latest failure.
         let stderr_log_path = self.configuration.state_root.join("host-stderr.log");
+        keep_previous_stderr(
+            &stderr_log_path,
+            &self.configuration.state_root.join(PREVIOUS_STDERR_LOG),
+        );
         let stderr_sink = OpenOptions::new()
             .create(true)
             .write(true)
             .truncate(true)
             .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(&stderr_log_path)
             .map(Stdio::from)
             .unwrap_or_else(|_| Stdio::null());
@@ -377,6 +388,9 @@ impl ClaudeSdkHostSupervisor {
             &runtime_directory.join("host.json"),
             &self.configuration.host_generation,
         ) {
+            let ended = child.try_wait().ok().flatten();
+            let (end, code) = ended.map_or((HelperEnd::NotReady, None), helper_end);
+            backend_log::record(chat_helper_gone(HelperStage::Starting, end, code));
             let _ = child.kill();
             let _ = child.wait();
             let stderr_tail = read_stderr_tail(&stderr_log_path);
@@ -447,11 +461,15 @@ impl ClaudeSdkHostSupervisor {
         let address_root = &self.configuration.address_root;
         let own = lease::record_name(&self.configuration.launch_identity);
         // Each host is listed once, and this build's own host never.
-        let mut seen = BTreeSet::from_iter(
-            launch_lock
-                .read(&own, address_root)?
-                .map(|published| published.runtime_directory),
-        );
+        let mut seen = BTreeSet::new();
+        if let Some(published) = launch_lock.read(&own, address_root)? {
+            // How a host of this supervisor ended is for its own watch to say.
+            if self.watches(&published) || published.live()? {
+                seen.insert(published.runtime_directory);
+            } else {
+                let _ = drop_gone_host(&launch_lock, &own, &published);
+            }
+        }
         let mut predecessors = ClaudeSdkHostPredecessors::default();
         for record in launch_lock.records()? {
             if record == own {
@@ -472,11 +490,18 @@ impl ClaudeSdkHostSupervisor {
             if published.live()? {
                 predecessors.live.push(published.predecessor());
             } else {
-                launch_lock.remove(&record)?;
-                cleanup_runtime_directory(&published.runtime_directory)?;
+                drop_gone_host(&launch_lock, &record, &published)?;
             }
         }
         Ok(predecessors)
+    }
+
+    fn watches(&self, published: &PublishedHost) -> bool {
+        matches!(
+            &self.state,
+            SupervisorState::Running { runtime_directory, .. }
+                if *runtime_directory == published.runtime_directory
+        )
     }
 
     pub fn observe_exit(&mut self) -> Result<bool, ClaudeSdkHostSupervisorError> {
@@ -509,16 +534,21 @@ impl ClaudeSdkHostSupervisor {
                 runtime_directory,
                 ..
             } => {
-                let live = if let Some(child) = child {
-                    child
-                        .try_wait()
-                        .map_err(|_| ClaudeSdkHostSupervisorError::contract("host_observe_failed"))?
-                        .is_none()
-                } else {
-                    process_is_live(process)?
-                };
-                if live {
+                let (end, code) = if let Some(child) = child {
+                    match child.try_wait().map_err(|_| {
+                        ClaudeSdkHostSupervisorError::contract("host_observe_failed")
+                    })? {
+                        Some(status) => helper_end(status),
+                        None => return Ok(false),
+                    }
+                } else if process_is_live(process)? {
                     return Ok(false);
+                } else {
+                    (HelperEnd::Unseen, None)
+                };
+                // Nobody asks a watched one to end, so any end is news.
+                if end != HelperEnd::Unseen || was_lost(runtime_directory) {
+                    backend_log::record(chat_helper_gone(HelperStage::Running, end, code));
                 }
                 runtime_directory.clone()
             }
@@ -591,6 +621,41 @@ impl Drop for ClaudeSdkHostSupervisor {
                     let _ = child.wait();
                 });
         }
+    }
+}
+
+/// Drops the lease of a host that is gone, with what it left. One that was
+/// lost leaves a line in the log, since no backend saw it end.
+fn drop_gone_host(
+    launch_lock: &HostLaunchLock,
+    record: &str,
+    published: &PublishedHost,
+) -> Result<(), ClaudeSdkHostSupervisorError> {
+    if was_lost(&published.runtime_directory) {
+        backend_log::record(chat_helper_gone(
+            HelperStage::Running,
+            HelperEnd::Unseen,
+            None,
+        ));
+    }
+    launch_lock.remove(record)?;
+    cleanup_runtime_directory(&published.runtime_directory)
+}
+
+/// Whether a host that is gone was lost with nobody watching. One that can
+/// still end in order removes its own folder last
+/// (`shared-sdk-host-process.mjs`), also when a signal from outside ended it,
+/// which nobody can tell afterwards. A supervisor that saw one end has removed
+/// the folder too.
+fn was_lost(runtime_directory: &Path) -> bool {
+    fs::symlink_metadata(runtime_directory).is_ok()
+}
+
+/// How a helper that is gone ended, in the log's terms.
+fn helper_end(status: ExitStatus) -> (HelperEnd, Option<SystemCode>) {
+    match (status.code(), status.signal()) {
+        (Some(code), _) => (HelperEnd::Exited, Some(SystemCode(code))),
+        (None, signal) => (HelperEnd::Signaled, signal.map(SystemCode)),
     }
 }
 
@@ -669,6 +734,60 @@ fn random_hex<const N: usize>() -> Result<String, ClaudeSdkHostSupervisorError> 
     getrandom::fill(&mut bytes)
         .map_err(|_| ClaudeSdkHostSupervisorError::contract("entropy_unavailable"))?;
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// Where the last host's stderr is kept when the next spawn truncates its log.
+const PREVIOUS_STDERR_LOG: &str = "host-stderr.previous.log";
+/// How much of the last host's stderr is kept.
+const PREVIOUS_STDERR_BYTES: u64 = 64 * 1024;
+
+/// Keeps the tail of the last host's stderr beside the log the next spawn
+/// truncates, so a host that crashed can still be read once its successor
+/// runs (#2467). One file, at most [`PREVIOUS_STDERR_BYTES`] after a line
+/// that says when it was kept, replaced by each spawn that finds something
+/// to keep. Evidence only: a failure here never holds a spawn back, and
+/// neither file is followed through a link or waited on as a FIFO.
+fn keep_previous_stderr(current: &Path, previous: &Path) {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut file) = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(current)
+    else {
+        return;
+    };
+    let length = match file.metadata() {
+        Ok(metadata) if metadata.is_file() && metadata.len() > 0 => metadata.len(),
+        _ => return,
+    };
+    let mut tail = Vec::new();
+    if file
+        .seek(SeekFrom::Start(
+            length.saturating_sub(PREVIOUS_STDERR_BYTES),
+        ))
+        .and_then(|_| file.take(PREVIOUS_STDERR_BYTES).read_to_end(&mut tail))
+        .is_err()
+    {
+        return;
+    }
+    let kept_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or_default();
+    if let Ok(mut kept) = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(previous)
+    {
+        let _ = writeln!(
+            kept,
+            "# kept at unix time {kept_at}, before the next host started"
+        )
+        .and_then(|()| kept.write_all(&tail));
+    }
 }
 
 /// Last ~512 bytes of the host's captured stderr, collapsed to one line, for
@@ -1036,6 +1155,59 @@ mod tests {
         assert!(log.contains("boom from host"));
     }
 
+    /// The next spawn truncates the host's stderr log, so the last host's
+    /// stderr is kept beside it, bounded: a host that crashed stays readable
+    /// once the next backend starts its own (#2467).
+    #[test]
+    fn a_respawn_keeps_the_last_hosts_stderr_beside_its_own() {
+        let state_root = tempfile::tempdir().unwrap();
+        fs::set_permissions(state_root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let runtime_root = tempfile::tempdir().unwrap();
+        fs::set_permissions(runtime_root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let entrypoint = state_root.path().join("failing-entrypoint.sh");
+        let spawn_failing = |words: &str| {
+            fs::write(
+                &entrypoint,
+                format!(
+                    "i=0\nwhile [ $i -lt 700 ]; do printf '%0100d' 0; i=$((i + 1)); done 1>&2\necho '{words}' 1>&2\nexit 7\n"
+                ),
+            )
+            .unwrap();
+            fs::set_permissions(&entrypoint, fs::Permissions::from_mode(0o600)).unwrap();
+            let configuration = ClaudeSdkHostSupervisorConfiguration::new(
+                exact_shell(),
+                &entrypoint,
+                state_root.path(),
+                runtime_root.path(),
+                "host-stderr-kept",
+                Vec::new(),
+            )
+            .unwrap();
+            ClaudeSdkHostSupervisor::new(configuration)
+                .ensure_started()
+                .unwrap_err()
+        };
+
+        spawn_failing("boom from the first host");
+        spawn_failing("boom from the second host");
+
+        let log = fs::read_to_string(state_root.path().join("host-stderr.log")).unwrap();
+        assert!(log.contains("boom from the second host"));
+        assert!(!log.contains("boom from the first host"));
+        let kept = fs::read_to_string(state_root.path().join(PREVIOUS_STDERR_LOG)).unwrap();
+        let (header, tail) = kept.split_once('\n').unwrap();
+        assert!(header.starts_with("# kept at unix time "), "{header}");
+        assert_eq!(tail.len() as u64, PREVIOUS_STDERR_BYTES);
+        assert!(tail.ends_with("boom from the first host\n"));
+        assert_eq!(
+            fs::metadata(state_root.path().join(PREVIOUS_STDERR_LOG))
+                .unwrap()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
+
     #[test]
     fn launch_identity_names_the_build_and_its_sdk_pin() {
         let root = tempfile::tempdir().unwrap();
@@ -1181,6 +1353,23 @@ mod tests {
     }
 
     #[test]
+    fn the_log_tells_an_exit_from_a_signal() {
+        let ended = |script: &str| {
+            helper_end(
+                Command::new("/bin/sh")
+                    .args(["-c", script])
+                    .status()
+                    .unwrap(),
+            )
+        };
+        assert_eq!(ended("exit 7"), (HelperEnd::Exited, Some(SystemCode(7))));
+        assert_eq!(
+            ended("kill -9 $$"),
+            (HelperEnd::Signaled, Some(SystemCode(9)))
+        );
+    }
+
+    #[test]
     fn a_lease_whose_host_is_gone_is_removed() {
         let state_root = tempfile::tempdir().unwrap();
         let runtime_root = tempfile::tempdir().unwrap();
@@ -1199,6 +1388,59 @@ mod tests {
         assert_eq!(predecessors.unreadable, 0);
         assert!(!state_root.path().join(record).exists());
         assert!(!runtime_directory.exists());
+    }
+
+    /// The crash of #2550: the helper went down with its backend, so only the
+    /// next backend can say it. One that ended as it should removed its folder.
+    #[test]
+    fn a_helper_nobody_saw_end_leaves_one_line_and_one_that_ended_well_none() {
+        let gone_process = || {
+            let mut exited = Command::new("/bin/sleep").arg("30").spawn().unwrap();
+            let process = exact_local_process_generation(exited.id()).unwrap();
+            exited.kill().unwrap();
+            exited.wait().unwrap();
+            process
+        };
+        let unseen = || {
+            let lines = backend_log::take_recorded();
+            let found_gone = chat_helper_gone(HelperStage::Running, HelperEnd::Unseen, None);
+            lines
+                .iter()
+                .filter(|line| line.repeats(&found_gone))
+                .count()
+        };
+        for same_build in [true, false] {
+            for lost in [true, false] {
+                for through_a_start in [true, false] {
+                    let state_root = tempfile::tempdir().unwrap();
+                    let runtime_root = tempfile::tempdir().unwrap();
+                    let configuration = failing_configuration(&state_root, &runtime_root);
+                    let record = if same_build {
+                        lease::record_name(&configuration.launch_identity)
+                    } else {
+                        "host-0000000000000000.json".into()
+                    };
+                    publish_host(&configuration, &record, "0000000000000005", gone_process());
+                    let left = configuration.state_root.join("ch.0000000000000005");
+                    if !lost {
+                        fs::remove_dir_all(&left).unwrap();
+                    }
+                    let mut supervisor = ClaudeSdkHostSupervisor::new(configuration);
+                    if through_a_start {
+                        let _ = supervisor.ensure_started();
+                    }
+                    for _ in 0..2 {
+                        assert!(supervisor.predecessors().unwrap().live.is_empty());
+                    }
+                    let case = format!("{same_build} {lost} {through_a_start}");
+                    assert_eq!(unseen(), usize::from(lost), "{case}");
+                    assert!(
+                        !left.exists() && !state_root.path().join(&record).exists(),
+                        "{case}"
+                    );
+                }
+            }
+        }
     }
 
     /// A lease this build cannot read may still name a live host, so it is

@@ -27,6 +27,20 @@ pub(super) struct Lifecycle {
     goal_revision: u64,
     event_revision: u64,
     reconciliation_sequence: u64,
+    hook_review: HookReview,
+}
+
+/// Codex's question about hooks nobody has approved. It asks once, before its
+/// first conversation.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum HookReview {
+    #[default]
+    Unasked,
+    Asking,
+    /// Codex went on to a conversation. The Host may still show the question.
+    Answered,
+    /// Codex went on, and the Host shows no question.
+    Over,
 }
 
 struct Pending {
@@ -73,6 +87,14 @@ pub(super) fn identifier(value: &Value) -> Option<&str> {
 
 impl Lifecycle {
     pub(super) fn admitted(&mut self, report: &AgentStateReport) {
+        // Work ahead of rest (`host_reports`) settles nothing yet: the rest has
+        // to arrive as well.
+        if self.hook_review == HookReview::Answered
+            && !report.identity_only
+            && (report.activity == AgentRuntimeActivity::Waiting || self.has_active_turn())
+        {
+            self.hook_review = HookReview::Over;
+        }
         let Some(Turn::Successful { id, completion }) = &mut self.turn else {
             return;
         };
@@ -103,8 +125,10 @@ impl Lifecycle {
         let Some(
             method @ ("initialize"
             | "account/read"
+            | "hooks/list"
             | "thread/start"
             | "thread/resume"
+            | "thread/fork"
             | "thread/goal/get"
             | "thread/read"
             | "turn/start"
@@ -443,6 +467,19 @@ impl Lifecycle {
             if pending.method == "account/read" {
                 return Ok(self.sign_in_report(message, fence));
             }
+            if pending.method == "hooks/list" {
+                return Ok(self.hook_review_report(message, fence));
+            }
+            if matches!(
+                pending.method.as_str(),
+                "thread/start" | "thread/resume" | "thread/fork"
+            ) {
+                self.end_hook_review();
+            }
+            // A fork's own conversation is not followed.
+            if pending.method == "thread/fork" {
+                return Ok(self.unsettled_hook_review(fence));
+            }
             if pending.method == "thread/goal/get" {
                 if !self.is_selected_connection(connection)
                     || pending.thread != self.thread
@@ -470,7 +507,7 @@ impl Lifecycle {
                     .pointer("/result/thread/parentThreadId")
                     .is_some_and(|value| !value.is_null())
             {
-                return Ok(None);
+                return Ok(self.unsettled_hook_review(fence));
             }
             let thread = message
                 .pointer("/result/thread/id")
@@ -511,7 +548,8 @@ impl Lifecycle {
             let report = if active {
                 self.active_report(fence, &message["result"]["thread"]["status"])
             } else {
-                self.report(fence, AgentRuntimeActivity::Waiting, None, true)
+                let identity_only = self.hook_review != HookReview::Answered;
+                self.report(fence, AgentRuntimeActivity::Waiting, None, identity_only)
             };
             if report.identity_only && report.conversation_identity.is_none() {
                 return Ok(None);
@@ -629,6 +667,93 @@ impl Lifecycle {
             startup_gate: Some(AgentStartupGate::Login),
             ..self.report(fence, AgentRuntimeActivity::Waiting, None, false)
         })
+    }
+
+    /// Codex lists its hooks before it starts, resumes or forks a conversation.
+    /// With one that nobody has approved, or that changed since, it shows
+    /// "Hooks need review" and waits for a person, a prompt its launch command
+    /// carried behind it. That holds for a hook that is switched off as well
+    /// (observed on Codex 0.142.5 and 0.179.0). A signed-out Codex lists them
+    /// only after the sign-in. Later a list is the person's own look at the
+    /// hooks.
+    fn hook_review_report(
+        &mut self,
+        message: &Value,
+        fence: &SessionFence,
+    ) -> Option<AgentStateReport> {
+        let needs_review = message
+            .pointer("/result/data")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|folder| folder.get("hooks")?.as_array())
+            .flatten()
+            .any(|hook| {
+                matches!(
+                    hook.get("trustStatus").and_then(Value::as_str),
+                    Some("untrusted" | "modified")
+                )
+            });
+        let before_any_conversation = self.selection.is_none()
+            && matches!(self.hook_review, HookReview::Unasked | HookReview::Asking);
+        if !needs_review || !before_any_conversation {
+            return None;
+        }
+        self.hook_review = HookReview::Asking;
+        self.unsettled_hook_review(fence)
+    }
+
+    /// Codex is in a conversation: the person has answered, if it asked.
+    fn end_hook_review(&mut self) {
+        self.hook_review = match self.hook_review {
+            HookReview::Unasked | HookReview::Over => HookReview::Over,
+            HookReview::Asking | HookReview::Answered => HookReview::Answered,
+        };
+    }
+
+    /// What only the driver can tell the Host about the question, first and in
+    /// recovery. In a conversation it follows, that is for the conversation's
+    /// own reports: they know of its turns.
+    pub(super) fn unsettled_hook_review(&self, fence: &SessionFence) -> Option<AgentStateReport> {
+        let attention = match self.hook_review {
+            HookReview::Asking => AgentRuntimeAttention::InputRequired,
+            HookReview::Answered if self.thread.is_none() => AgentRuntimeAttention::None,
+            _ => return None,
+        };
+        Some(AgentStateReport {
+            attention,
+            ..self.report(fence, AgentRuntimeActivity::Waiting, None, false)
+        })
+    }
+
+    /// `report` as the Host has to hear it. A report of rest alone keeps a
+    /// question open there, as some providers send one while they still ask. So
+    /// the first after Codex's question about hooks follows one of work: Codex
+    /// has started its conversation, and a launch without a prompt, a resume or
+    /// a fork has no turn that would say so.
+    pub(super) fn host_reports(
+        &self,
+        report: AgentStateReport,
+        fence: &SessionFence,
+    ) -> Vec<AgentStateReport> {
+        let rests_after_question = self.hook_review == HookReview::Answered
+            && !report.identity_only
+            && report.activity == AgentRuntimeActivity::Waiting
+            && report.attention == AgentRuntimeAttention::None;
+        rests_after_question
+            .then(|| self.report(fence, AgentRuntimeActivity::Working, None, false))
+            .into_iter()
+            .chain([report])
+            .collect()
+    }
+
+    /// Whether the Host may lack the question or its end.
+    pub(super) fn hook_review_is_unsettled(&self) -> bool {
+        matches!(self.hook_review, HookReview::Asking | HookReview::Answered)
+    }
+
+    fn has_active_turn(&self) -> bool {
+        matches!(self.turn, Some(Turn::Active(_)))
     }
 
     fn reconciled_report(

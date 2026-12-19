@@ -141,7 +141,7 @@ fn an_activation_waits_until_an_owner_that_does_not_answer_is_gone() {
         &["backend", "activate", "--json"],
     );
     assert!(
-        is_recovering_output(&refused),
+        waits_for_an_older_backend(&refused),
         "stdout={} stderr={}",
         String::from_utf8_lossy(&refused.stdout),
         String::from_utf8_lossy(&refused.stderr)
@@ -224,7 +224,7 @@ fn an_upgrade_replaces_a_source_that_does_not_answer_only_once_its_lock_is_free(
         .output()
         .unwrap();
     assert!(
-        is_recovering_output(&refused),
+        waits_for_an_older_backend(&refused),
         "stdout={} stderr={}",
         String::from_utf8_lossy(&refused.stdout),
         String::from_utf8_lossy(&refused.stderr)
@@ -329,7 +329,7 @@ fn a_successor_takes_authority_only_once_a_source_that_acknowledged_its_stop_is_
     // The source acknowledged the stop and closed its socket.
     source.join().unwrap();
     assert!(
-        is_recovering_output(&refused),
+        waits_for_an_older_backend(&refused),
         "stdout={} stderr={}",
         String::from_utf8_lossy(&refused.stdout),
         String::from_utf8_lossy(&refused.stderr)

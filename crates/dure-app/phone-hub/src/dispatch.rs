@@ -18,9 +18,9 @@ use super::listener::TlsConnection;
 use super::server::ServedHub;
 use super::start_agent::{LaunchOfferState, StartAgentRequest};
 use super::{
-    agent_chat, agent_read, agent_setting, attach, catalog, conversation, conversation_watch,
-    file_diff, folder_browser, git_status, prompt_images, push, session_account, session_file,
-    start_agent,
+    agent_chat, agent_mute, agent_read, agent_setting, attach, catalog, conversation,
+    conversation_watch, file_diff, folder_browser, git_status, prompt_images, push,
+    session_account, session_file, start_agent,
 };
 use dure_hub_protocol::frame::{self, FrameError};
 use dure_hub_protocol::held_hosts::{self, HubHeldHostsResult};
@@ -83,6 +83,11 @@ pub(super) fn serve(
             agent_read::offer(&mut catalog, hub.agent_reads.is_some(), |box_id| {
                 hub.box_route(box_id) == conversation::BoxRoute::Local
             });
+            if let Some(mutes) = hub.agent_mutes {
+                agent_mute::present(&mut catalog, mutes, |box_id| {
+                    hub.box_route(box_id) == conversation::BoxRoute::Local
+                });
+            }
             write_frame(&mut tls, catalog::encode(&catalog), "the session list");
         }
 
@@ -274,6 +279,7 @@ pub(super) fn serve(
         HubRequest::SetAgentSettingV1 { agent_id, setting } => write_frame(
             &mut tls,
             dure_hub_protocol::agent_setting::encode(&agent_setting::answer(
+                hub.agent_mutes,
                 hub.agent_settings,
                 agent_id,
                 setting,

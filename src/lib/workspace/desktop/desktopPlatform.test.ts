@@ -12,6 +12,10 @@ describe("desktop platform detection", () => {
     );
   });
 
+  it("reads Linux in a test that asks for no desktop, whatever machine runs it", () => {
+    expect(detectDesktopPlatform()).toBe("linux");
+  });
+
   it("reads jsdom's identity as the OS the tests run on", () => {
     // jsdom's navigator.platform is empty, and its user agent names
     // process.platform: `Mozilla/5.0 (${process.platform}) ... jsdom/<v>`.

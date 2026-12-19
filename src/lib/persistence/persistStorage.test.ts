@@ -873,6 +873,75 @@ describe("reference-aware durable storage", () => {
 		expect(storage.writes).toHaveLength(1);
 	});
 
+	it("works a repeated question out again for every write, and only then", async () => {
+		const storage = new MemoryStorage();
+		const authority = new SharedTestLockAuthority();
+		const open = () =>
+			createReferenceAwareLocalStorage<TestState>({
+				coordinator: new DurableWriteCoordinator(authority),
+				storage,
+				convergeState: convergeTestState,
+			});
+		const here = open();
+		const started = vi.fn(
+			(current: StorageValue<TestState> | null) =>
+				current?.state.stats.agentsStarted,
+		);
+		const ask = () => here.query("agent-ide", started);
+		const counted = (agentsStarted: number) =>
+			value({ ...sourceState(), stats: { agentsStarted } });
+
+		// Nothing stored yet is an answer too.
+		expect([await ask(), await ask()]).toEqual([undefined, undefined]);
+		expect(started).toHaveBeenCalledTimes(1);
+
+		// This window's projection, asked for before it has settled.
+		here.getItem("agent-ide");
+		here.setItem("agent-ide", counted(1));
+		expect([await ask(), await ask()]).toEqual([1, 1]);
+		// This window's transaction, another window's, and a bare write.
+		await here.transact("agent-ide", () => ({ value: counted(2), result: undefined }));
+		expect(await ask()).toBe(2);
+		await open().transact("agent-ide", () => ({ value: counted(3), result: undefined }));
+		expect(await ask()).toBe(3);
+		storage.setItem("agent-ide", JSON.stringify(counted(4)));
+		expect([await ask(), await ask()]).toEqual([4, 4]);
+		expect(started).toHaveBeenCalledTimes(5);
+
+		// Back to an earlier text, gone, and another store's text.
+		storage.setItem("agent-ide", JSON.stringify(counted(3)));
+		expect(await ask()).toBe(3);
+		storage.removeItem("agent-ide");
+		expect(await ask()).toBeUndefined();
+		storage.setItem("other", JSON.stringify(counted(9)));
+		expect(await here.query("other", started)).toBe(9);
+		expect(await ask()).toBeUndefined();
+	});
+
+	it("asks again after a question failed, and recovers a corrupt text as a read does", async () => {
+		const storage = new MemoryStorage();
+		const here = createReferenceAwareLocalStorage<TestState>({
+			coordinator: new DurableWriteCoordinator(new SharedTestLockAuthority()),
+			storage,
+		});
+		storage.setItem("agent-ide", JSON.stringify(value(sourceState())));
+		let fails = true;
+		const reader = () => {
+			if (fails) throw new Error("not now");
+			return "answer";
+		};
+		await expect(here.query("agent-ide", reader)).rejects.toThrow("not now");
+		fails = false;
+		await expect(here.query("agent-ide", reader)).resolves.toBe("answer");
+
+		const stored = (current: StorageValue<TestState> | null) => current !== null;
+		storage.setItem("agent-ide", "{broken");
+		expect(await here.query("agent-ide", stored)).toBe(false);
+		expect(storage.getItem("agent-ide:corrupt-backup")).toBe("{broken");
+		storage.setItem("agent-ide", JSON.stringify(value(sourceState())));
+		expect(await here.query("agent-ide", stored)).toBe(true);
+	});
+
 	it("does not replay a captured projection that succeeded before reconciliation", async () => {
 		const authority = new PausedFirstSuccessfulLockAuthority();
 		const storage = new MemoryStorage();

@@ -33,6 +33,8 @@ pub mod online_pairing;
 // Meaningless — and, once a manifest can describe another machine, actively
 // dangerous — anywhere the session is not colocated.
 #[cfg(all(unix, feature = "local-runtime"))]
+mod held_process;
+#[cfg(all(unix, feature = "local-runtime"))]
 mod host_socket_owner;
 #[cfg(all(unix, feature = "local-runtime"))]
 mod legacy_terminate;
@@ -66,10 +68,12 @@ mod report_agent_state;
 #[cfg(feature = "local-runtime")]
 mod runtime_broker;
 mod session;
-#[cfg(all(unix, feature = "local-runtime"))]
+#[cfg(all(feature = "local-runtime", any(unix, windows)))]
 pub mod session_files;
 /// CLI capability for resolving staged file paths through the session's SSH route.
 pub const SESSION_FILE_ROUTE_CAPABILITY: &str = "session_file_route_v1";
+#[cfg(feature = "local-runtime")]
+mod session_builds;
 mod session_liveness;
 mod shell_bridge;
 #[cfg(feature = "local-runtime")]
@@ -148,6 +152,8 @@ pub use exited_retirement::{
 #[cfg(feature = "local-runtime")]
 #[doc(hidden)]
 pub use managed_attach::prepare_managed_attach_receipt;
+#[cfg(feature = "local-runtime")]
+pub use session_builds::{SessionBuildUse, SessionBuilds, SessionBuildsError, safe_build_id};
 pub use session_liveness::{
     LivenessState, Recoverability, SessionLiveness, SessionLivenessInput, liveness_state_name,
     project_session_liveness, recoverability_name,
@@ -164,6 +170,8 @@ pub mod transport;
 // `SessionFence` is part of the public attach seam: a caller supplying its own
 // transport has to name the session it is attaching to, and re-exporting it
 // keeps that from requiring a direct `hmux-host` dependency.
+#[cfg(all(unix, feature = "local-runtime"))]
+pub use held_process::{HeldLocalProcess, LocalFileIdentity, LocalProcessOwner};
 #[cfg(all(unix, feature = "local-runtime"))]
 pub use hmux_host::local_discovery::{DiscoveryGcMode, DiscoveryGcSelection};
 pub use hmux_local_platform::peer_attestation::{AttestationError, PeerAttestation, SessionScope};

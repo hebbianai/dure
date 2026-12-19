@@ -300,9 +300,38 @@ impl<T> BoundedQueue<T> {
         self.host_budget.as_deref()
     }
 
+    pub(crate) fn receiver(self: &Arc<Self>) -> QueueReceiver<T> {
+        QueueReceiver {
+            queue: Arc::clone(self),
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn queued_accounted_bytes(&self) -> usize {
         self.state.lock().map_or(0, |state| state.accounted_bytes)
+    }
+}
+
+/// The one reading end of a queue. Dropping it closes the queue and releases
+/// the records nobody will read, with their share of the Host budget.
+pub(crate) struct QueueReceiver<T> {
+    queue: Arc<BoundedQueue<T>>,
+}
+
+impl<T> QueueReceiver<T> {
+    pub(crate) fn pop(&self) -> Option<T> {
+        self.queue.pop()
+    }
+}
+
+impl<T> Drop for QueueReceiver<T> {
+    fn drop(&mut self) {
+        self.queue.close();
+        let unread = self.queue.state.lock().map(|mut state| {
+            state.accounted_bytes = 0;
+            std::mem::take(&mut state.entries)
+        });
+        drop(unread);
     }
 }
 
@@ -472,5 +501,31 @@ mod tests {
         assert_eq!(local.try_push(3, 1), Ok(()));
         assert_eq!(local.try_push(4, 1), Err(PushError::Full));
         assert_eq!(budget.snapshot().rejected_queue_pushes, 2);
+    }
+
+    #[test]
+    fn dropping_the_receiver_releases_what_nobody_will_read() {
+        let budget = HostResourceBudget::new(HostResourceLimits {
+            max_pending_connections: 1,
+            max_active_connections: 1,
+            reserved_priority_connections: 0,
+            max_queued_bytes: 10,
+        });
+        let queue = Arc::new(BoundedQueue::with_host_budget(
+            4,
+            10,
+            Duration::from_secs(5),
+            Arc::clone(&budget),
+        ));
+        let receiver = queue.receiver();
+        queue.try_push(1, 4).unwrap();
+        queue.try_push(2, 4).unwrap();
+        assert_eq!(receiver.pop(), Some(1));
+        assert_eq!(budget.snapshot().queued_bytes, 4);
+
+        drop(receiver);
+        assert_eq!(budget.snapshot().queued_bytes, 0);
+        assert_eq!(queue.queued_accounted_bytes(), 0);
+        assert_eq!(queue.try_push(3, 4), Err(PushError::Closed));
     }
 }

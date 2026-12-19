@@ -19,9 +19,12 @@
 // backend once, the first time it answers that it has none; a choice the
 // backend refuses (it no longer knows the Agent or its manager, or the
 // choice would close a loop) is dropped here too.
+import {
+	type AgentChangeListener,
+	agentManagerBackendProfileId,
+	watchAgentChanges,
+} from "@/lib/agents/agentChangeWatch";
 import type { AgentRunParentV1 } from "@/lib/agents/agentRunParent";
-import { managedBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
-import { installBackendProfileFeedWatch } from "@/lib/agents/backendProfileFeedWatch";
 import type { AgentManagerChoiceV1 } from "@/lib/agents/relations/agentManagerChoice";
 import {
 	type AgentManagerLinkV1,
@@ -51,13 +54,6 @@ const RETRY_TICK_MS = 60_000;
  * up to this. */
 const RETRY_MAX_MS = 16 * RETRY_TICK_MS;
 
-/** What a backend's manager change feed tells this sync: these Agents'
- * choice changed, or (no Agents) any may have. */
-export type AgentManagerChangeListener = (
-	profileId: string,
-	agentIds?: readonly string[],
-) => void;
-
 export interface AgentManagerLinkSyncDependencies {
 	readAgents(): readonly Agent[];
 	/** Called when the Agent list changes. */
@@ -81,49 +77,13 @@ export interface AgentManagerLinkSyncDependencies {
 	/** Drops the choices their backend refused to hold. */
 	forget(agentIds: ReadonlySet<string>): void;
 	/** Follows each backend's manager changes; returns the stop. */
-	watch(listener: AgentManagerChangeListener): () => void;
+	watch(listener: AgentChangeListener): () => void;
 	now(): number;
 	setInterval(
 		listener: () => void,
 		intervalMs: number,
 	): ReturnType<typeof setInterval>;
 	clearInterval(timer: ReturnType<typeof setInterval>): void;
-}
-
-/** The backend that keeps an Agent's manager link: the one its runtime runs
- * on. An Agent no backend runs has none. */
-export function agentManagerBackendProfileId(agent: Agent): string | undefined {
-	const profile = agent.interactionProfile;
-	return profile?.kind === "structured_protocol"
-		? profile.backendProfileId
-		: managedBackendProfileId(agent);
-}
-
-function profilesOf(agents: readonly Agent[]): Set<string> {
-	const profiles = new Set<string>();
-	for (const agent of agents) {
-		const profileId = agentManagerBackendProfileId(agent);
-		if (profileId) profiles.add(profileId);
-	}
-	return profiles;
-}
-
-function watchManagerChanges(listener: AgentManagerChangeListener) {
-	// Profiles whose feed ended: changes may have been missed until it reopens.
-	const gaps = new Set<string>();
-	return installBackendProfileFeedWatch({
-		profiles: (state) => profilesOf(state.agents),
-		subscribe: subscribeDureAgentManagerChanges,
-		apply: (profileId, event) =>
-			listener(
-				profileId,
-				event.kind === "changed" ? event.agentIds : undefined,
-			),
-		opened: (profileId) => {
-			if (gaps.delete(profileId)) listener(profileId);
-		},
-		withdraw: (profileId) => gaps.add(profileId),
-	});
 }
 
 const defaultDependencies: AgentManagerLinkSyncDependencies = {
@@ -147,7 +107,8 @@ const defaultDependencies: AgentManagerLinkSyncDependencies = {
 			const agents = withoutAgentManagerChoices(state.agents, agentIds);
 			return agents === state.agents ? state : { agents: [...agents] };
 		}),
-	watch: watchManagerChanges,
+	watch: (listener) =>
+		watchAgentChanges(subscribeDureAgentManagerChanges, listener),
 	now: () => Date.now(),
 	setInterval: (listener, intervalMs) => setInterval(listener, intervalMs),
 	clearInterval: (timer) => clearInterval(timer),
@@ -458,7 +419,7 @@ export function installAgentManagerLinkSync(
 
 	/** A backend announced new choices: its answers about them, or about
 	 * every Agent it runs, are asked again. */
-	const changed: AgentManagerChangeListener = (profileId, agentIds) => {
+	const changed: AgentChangeListener = (profileId, agentIds) => {
 		const named = agentIds && new Set(agentIds);
 		for (const agent of deps.readAgents()) {
 			if (named && !named.has(agent.id)) continue;

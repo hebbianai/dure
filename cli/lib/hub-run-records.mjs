@@ -25,8 +25,10 @@ const LAUNCH_REASONS = new Set([
 function normalizePanic(value) {
   if (!value || typeof value !== "object") return null;
   const atMs = time(value.atMs);
-  const message = text(value.message);
-  if (atMs === null || !message) return null;
+  if (atMs === null) return null;
+  // Only a text of the program's own. Earlier builds kept whatever the panic
+  // said, which can carry data, and don't mark it (#2570).
+  const message = value.fixedMessage === true ? text(value.message) : null;
   return { atMs, message, location: text(value.location) };
 }
 
@@ -47,6 +49,15 @@ function normalizeExit(value) {
   };
 }
 
+/** How a person ended the hung backend this one replaced (#1995). */
+function normalizeEndedPrevious(value) {
+  const startedAtMs = time(value?.startedAtMs);
+  const signalledAtMs = time(value?.signalledAtMs);
+  const signal = text(value?.signal, 16);
+  if (startedAtMs === null || signalledAtMs === null || !signal) return null;
+  return { release: text(value.release, 32), startedAtMs, signal, signalledAtMs };
+}
+
 export function normalizeHubRunRecord(value) {
   if (!value || typeof value !== "object" || value.schemaVersion !== RECORD_SCHEMA_VERSION) {
     return null;
@@ -61,6 +72,7 @@ export function normalizeHubRunRecord(value) {
       reason: LAUNCH_REASONS.has(value.launch?.reason) ? value.launch.reason : "unspecified",
       launcherProcessId: processId(value.launch?.launcherProcessId),
     },
+    endedPrevious: normalizeEndedPrevious(value.endedPrevious),
     lastPanic: normalizePanic(value.lastPanic),
     exit: value.exit === undefined || value.exit === null ? null : normalizeExit(value.exit),
   };
@@ -134,6 +146,7 @@ export function inspectHubRuns({ backendRoot, now = Date.now(), isAlive = proces
       uptimeMs: Math.max(0, now - current.startedAtMs),
       lastAliveAtMs: current.lastAliveAtMs,
       launch: current.launch,
+      endedPrevious: current.endedPrevious,
       lastPanic: current.lastPanic,
     },
     lastExit: last && {
@@ -187,7 +200,7 @@ function describeExit(exit) {
 }
 
 function describePanic(panic) {
-  return `${iso(panic.atMs)} ${panic.message}${panic.location ? ` (${panic.location})` : ""}`;
+  return `${iso(panic.atMs)} ${panic.message ?? "message not shown"}${panic.location ? ` (${panic.location})` : ""}`;
 }
 
 export function formatHubRunLines(hub) {
@@ -205,6 +218,13 @@ export function formatHubRunLines(hub) {
         current.launch.launcherProcessId ? ` (launcher pid ${current.launch.launcherProcessId})` : ""
       }`,
     );
+    if (current.endedPrevious) {
+      const { release, startedAtMs, signal, signalledAtMs } = current.endedPrevious;
+      lines.push(
+        `  ended_previous: ${release ? `Dure ${release}` : "an older backend"}, started ${iso(startedAtMs)}, ` +
+          `by ${signal} at ${iso(signalledAtMs)}, as a person asked`,
+      );
+    }
     if (current.lastPanic) lines.push(`  last_panic: ${describePanic(current.lastPanic)}`);
   }
   lines.push(`  last_exit: ${hub.lastExit ? describeExit(hub.lastExit) : "none recorded"}`);

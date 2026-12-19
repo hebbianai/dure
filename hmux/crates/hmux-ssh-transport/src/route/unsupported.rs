@@ -3,7 +3,7 @@
 //! a route through a proxy is refused rather than dialled directly. The stream
 //! types have no values, so the SSH client compiles unchanged.
 
-use super::resolve::{JumpHost, Proxy};
+use super::resolve::{JumpHost, Proxy, Questions};
 use super::{OpenSsh, ProxyRoute, route_error};
 use crate::error::SshTransportError;
 use crate::session::SshEndpoint;
@@ -45,8 +45,7 @@ impl PendingProxy {
         alias: &str,
         _endpoint: &SshEndpoint,
         _user: &str,
-        _openssh: &OpenSsh,
-        _profile: Profile,
+        _questions: Questions<'_>,
     ) -> Result<Self, String> {
         Ok(Self {
             alias: alias.to_string(),
@@ -105,6 +104,10 @@ pub struct RouteProcess(Infallible);
 
 impl RouteProcess {
     pub fn explain(&self, _failure: impl fmt::Display) -> String {
+        match self.0 {}
+    }
+
+    pub(crate) fn never_reached(&self, _target: String, _waiting: bool) -> SshTransportError {
         match self.0 {}
     }
 }

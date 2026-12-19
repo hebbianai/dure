@@ -1,7 +1,8 @@
 //! Framing, attach replay selection, and outbound delivery for one client.
 
 use crate::Result;
-use crate::subscriber_delivery::{FrameQueue, OutboundRecord, SnapshotProjection};
+use crate::connection_end::ConnectionEnd;
+use crate::subscriber_delivery::{FrameReceiver, OutboundRecord, SnapshotProjection};
 use hmux_host::local_protocol::{
     ErrorCode, ErrorFrame, FrameBody, FrameCodec, FrameLimits, OutputDelta, PROTOCOL_V1,
     ReconnectCursor, ReplayGap, RetryPosture, ScreenSnapshot, ScreenSnapshotProfile, SessionFence,
@@ -14,7 +15,7 @@ use hmux_host::session_host::SessionHost;
 use hmux_host::terminal_replay::ReplayResult;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::Duration;
 
 use super::transport::SharedFrameWriter;
 
@@ -155,7 +156,7 @@ fn send_terminal_state_batch(writer: &SharedFrameWriter, records: &[Arc<[u8]>]) 
 pub(crate) fn run_subscriber_outbound(
     writer: &SharedFrameWriter,
     interrupt: &Arc<dyn TransportInterrupt>,
-    receiver: Arc<FrameQueue>,
+    receiver: FrameReceiver,
     backpressure: Arc<AtomicBool>,
     first_frame_id: u64,
 ) {
@@ -182,7 +183,6 @@ pub(crate) fn run_subscriber_outbound(
             ),
         };
         if sent.is_err() {
-            receiver.close();
             interrupt.interrupt();
             return;
         }
@@ -210,23 +210,25 @@ pub(crate) fn run_subscriber_outbound(
     interrupt.interrupt();
 }
 
-pub(crate) fn write_error(
+/// Answers an attach with a typed error, which ends its connection.
+pub(crate) fn refuse(
     codec: &FrameCodec,
     writer: &SharedFrameWriter,
     code: ErrorCode,
     message: &str,
     retry: RetryPosture,
-) -> Result<()> {
-    send_body(codec, writer, 1, error_body(code, message, retry))
+) -> Result<ConnectionEnd> {
+    send_body(codec, writer, 1, error_body(code, message, retry))?;
+    Ok(ConnectionEnd::Refused(code))
 }
 
-pub(crate) fn write_error_before(
+pub(crate) fn write_error_within(
     codec: &FrameCodec,
     writer: &SharedFrameWriter,
     code: ErrorCode,
     message: &str,
     retry: RetryPosture,
-    deadline: Option<Instant>,
+    wait: Duration,
 ) -> Result<()> {
     let encoded = codec.encode(&WireFrame {
         protocol_version: PROTOCOL_V1,
@@ -236,7 +238,7 @@ pub(crate) fn write_error_before(
     let mut writer = writer
         .lock()
         .map_err(|_| "hmux runtime lock was poisoned")?;
-    writer.write_frame_before(&encoded, deadline)?;
+    writer.write_frame_within(&encoded, wait)?;
     Ok(())
 }
 
@@ -255,7 +257,9 @@ fn error_body(code: ErrorCode, message: &str, retry: RetryPosture) -> FrameBody 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::subscriber_delivery::{QUEUE_MAX_ACCOUNTED_BYTES, QUEUE_RECORD_OVERHEAD_BYTES};
+    use crate::subscriber_delivery::{
+        FrameQueue, QUEUE_MAX_ACCOUNTED_BYTES, QUEUE_RECORD_OVERHEAD_BYTES,
+    };
     use crate::subscriber_queue::{BoundedQueue, PushError};
     use hmux_host::local_protocol::{
         AgentRuntimeStateSource, Detach, ProcessProof, ProviderConversationIdentitySource,
@@ -677,7 +681,7 @@ mod tests {
         run_subscriber_outbound(
             &writer,
             &interrupt,
-            receiver,
+            receiver.receiver(),
             Arc::new(AtomicBool::new(false)),
             FIRST_OUTBOUND_FRAME_ID,
         );
@@ -701,7 +705,7 @@ mod tests {
         run_subscriber_outbound(
             &writer,
             &interrupt,
-            receiver,
+            receiver.receiver(),
             backpressure,
             FIRST_OUTBOUND_FRAME_ID,
         );
@@ -731,7 +735,7 @@ mod tests {
         run_subscriber_outbound(
             &writer,
             &interrupt,
-            Arc::clone(&receiver),
+            receiver.receiver(),
             Arc::new(AtomicBool::new(false)),
             FIRST_OUTBOUND_FRAME_ID,
         );

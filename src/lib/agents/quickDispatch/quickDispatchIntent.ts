@@ -17,6 +17,7 @@ import type { DureAgentRunPermissionOverrideV1 } from "@/lib/ipc/dureAgentRun";
 import { supportsCanonicalAgentName } from "@/lib/agents/agentName";
 import { isAgentCredentialReferenceV1 } from "@/lib/agents/chat/agentConversationContract";
 import { nonNegativeInteger, asRecord as record } from "@/lib/payloadGuards";
+import { inDurableTurn } from "@/lib/persistence/durableWriteCoordinator";
 import { PROVIDERS, type Provider } from "@/types";
 
 const STORAGE_KEY = "dure:quick-dispatch-intents:v1";
@@ -53,6 +54,7 @@ const NON_RETRYABLE_QUICK_DISPATCH_FAILURE_CODES = new Set([
 	"agent_spawn_prompt_behind_workspace_trust",
 	"agent_spawn_prompt_behind_login",
 	"agent_spawn_prompt_behind_code_mode",
+	"agent_spawn_prompt_behind_hook_review",
 	"agent_spawn_prompt_held",
 ]);
 
@@ -396,11 +398,11 @@ export function readQuickDispatchIntents(
  *  directory never correlates with the journaled intent. Omit it to mint a
  *  new id as before; a supplied id must match the same shape a minted one
  *  would (`qd_` + 32 lowercase hex chars). */
-export function beginQuickDispatchIntent(
+export const beginQuickDispatchIntent = inDurableTurn(STORAGE_KEY, (
 	input: NewQuickDispatchIntent,
 	intentId?: string,
-	storage = browserStorage(),
-): QuickDispatchIntentV1 {
+	storage: QuickDispatchIntentStorage | undefined = browserStorage(),
+): QuickDispatchIntentV1 => {
 	if (intentId !== undefined && !INTENT_ID.test(intentId)) {
 		throw new Error("quick_dispatch_intent_invalid_input");
 	}
@@ -434,24 +436,24 @@ export function beginQuickDispatchIntent(
 			: intents;
 	saveIntents([...kept, intent], storage);
 	return intent;
-}
+});
 
-export function completeQuickDispatchIntent(
+export const completeQuickDispatchIntent = inDurableTurn(STORAGE_KEY, (
 	intentId: string,
-	storage = browserStorage(),
-): void {
+	storage: QuickDispatchIntentStorage | undefined = browserStorage(),
+): void => {
 	const intents = loadIntents(storage);
 	saveIntents(
 		intents.filter((intent) => intent.intentId !== intentId),
 		storage,
 	);
-}
+});
 
-export function failQuickDispatchIntent(
+export const failQuickDispatchIntent = inDurableTurn(STORAGE_KEY, (
 	intentId: string,
 	failure: QuickDispatchIntentFailureV1,
-	storage = browserStorage(),
-): void {
+	storage: QuickDispatchIntentStorage | undefined = browserStorage(),
+): void => {
 	const intents = loadIntents(storage);
 	const current = intents.find((intent) => intent.intentId === intentId);
 	if (!current) throw new Error("quick_dispatch_intent_not_found");
@@ -473,7 +475,7 @@ export function failQuickDispatchIntent(
 		intents.map((intent) => (intent.intentId === intentId ? updated : intent)),
 		storage,
 	);
-}
+});
 
 export interface QuickDispatchIntentResolutionV1 {
 	resolvedName: string;
@@ -483,11 +485,11 @@ export interface QuickDispatchIntentResolutionV1 {
 
 /** First-writer authority for every derived launch input. Concurrent resumes
  * receive the already-pinned resolution instead of overwriting it. */
-export function pinQuickDispatchIntentResolution(
+export const pinQuickDispatchIntentResolution = inDurableTurn(STORAGE_KEY, (
 	intentId: string,
 	resolution: QuickDispatchIntentResolutionV1,
-	storage = browserStorage(),
-): QuickDispatchIntentResolutionV1 {
+	storage: QuickDispatchIntentStorage | undefined = browserStorage(),
+): QuickDispatchIntentResolutionV1 => {
 	const intents = loadIntents(storage);
 	const current = intents.find((intent) => intent.intentId === intentId);
 	if (!current) throw new Error("quick_dispatch_intent_not_found");
@@ -524,16 +526,16 @@ export function pinQuickDispatchIntentResolution(
 		storage,
 	);
 	return pinned;
-}
+});
 
 /** First-writer authority for who starts the agent: the first attempt's
  * answer, which every later one gets too. It is never taken back, not even for
  * a backend that could not be reached: an earlier attempt's Run may be there. */
-export function claimQuickDispatchStart(
+export const claimQuickDispatchStart = inDurableTurn(STORAGE_KEY, (
 	intentId: string,
 	starter: QuickDispatchStarter,
-	storage = browserStorage(),
-): QuickDispatchStarter {
+	storage: QuickDispatchIntentStorage | undefined = browserStorage(),
+): QuickDispatchStarter => {
 	const intents = loadIntents(storage);
 	const current = intents.find((intent) => intent.intentId === intentId);
 	if (!current) throw new Error("quick_dispatch_intent_not_found");
@@ -545,4 +547,4 @@ export function claimQuickDispatchStart(
 		storage,
 	);
 	return starter;
-}
+});

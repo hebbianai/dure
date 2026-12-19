@@ -17,7 +17,9 @@
 
 pub mod agent_chat;
 mod agent_chat_delivery;
+mod agent_chat_files;
 mod agent_chat_request;
+pub mod agent_mute;
 pub mod agent_read;
 pub mod agent_setting;
 pub mod alerts;
@@ -68,4 +70,5 @@ mod test_hub;
 pub mod test_phone;
 #[cfg(test)]
 mod test_relay;
+pub mod untold;
 pub mod watched_rows;

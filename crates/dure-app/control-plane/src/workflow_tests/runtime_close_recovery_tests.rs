@@ -393,3 +393,105 @@ async fn later_stop_request_resumes_the_authoritative_admitted_close() {
         "a retry must drive the existing close instead of admitting another one"
     );
 }
+
+/// A provider whose commands are never asked for: the test only resolves them.
+struct UnusedCommands;
+
+impl crate::agent_conversation::AgentProviderCommands for UnusedCommands {
+    fn start_turn<'a>(
+        &'a self,
+        _: &'a AgentInteractionBindingV1,
+        _: &'a dure_app::AgentStartTurnIntentV1,
+    ) -> crate::agent_conversation::AgentProviderCommandFuture<'a> {
+        Box::pin(async { unreachable!("no turn is started") })
+    }
+
+    fn answer_pending<'a>(
+        &'a self,
+        _: &'a AgentInteractionBindingV1,
+        _: &'a dure_app::AgentPendingAnswerIntentV1,
+        _: &'a dure_app::AgentPendingRequestV1,
+    ) -> crate::agent_conversation::AgentProviderCommandFuture<'a> {
+        Box::pin(async { unreachable!("no request is pending") })
+    }
+
+    fn interrupt_turn<'a>(
+        &'a self,
+        _: &'a AgentInteractionBindingV1,
+        _: &'a dure_app::AgentInterruptTurnRequestV1,
+    ) -> crate::agent_conversation::AgentProviderCommandFuture<'a> {
+        Box::pin(async { unreachable!("no turn is interrupted") })
+    }
+}
+
+/// A stop blocks commands for the runtime it closes, and for no other in the
+/// same conversation (#2558). `dure stop --keep` then `dure runs resume`
+/// binds a new runtime there, and before, every message to it was refused
+/// with `agent_conversation_not_found` until the backend restarted.
+#[tokio::test]
+async fn a_stop_blocks_commands_for_the_runtime_it_closes_only() {
+    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+    let (source, binding) = initialize_structured_source(&state).await;
+    let mut runtimes = structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
+    runtimes
+        .register(
+            source.provider_id.clone(),
+            Arc::new(BusyStructuredRuntime {
+                stop_count: Arc::new(AtomicUsize::new(0)),
+                attach_count: Arc::new(AtomicUsize::new(0)),
+                stop_error: None,
+            }),
+        )
+        .unwrap();
+    state.structured_runtimes = Arc::new(runtimes);
+    state
+        .agent_conversation_runtimes
+        .register(binding.clone(), Arc::new(UnusedCommands))
+        .unwrap();
+
+    let receipt = agent_runtime_close_apply::apply(
+        &state,
+        "stop-and-keep",
+        agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+            schema_version: 1,
+            agent_id: source.agent_id.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(receipt, json!({ "schemaVersion": 1, "stopped": true }));
+    assert!(
+        matches!(
+            state.agent_conversation_runtimes.resolve(&binding),
+            Err(crate::agent_conversation_api::AgentConversationApiErrorV1::NotFound)
+        ),
+        "the stopped runtime takes no command"
+    );
+
+    // A resume retires what is left of the stopped runtime and binds the next.
+    state
+        .agent_conversation_runtimes
+        .retire(&binding.interaction_session_id, &binding.runtime)
+        .unwrap();
+    let resumed = AgentInteractionBindingV1 {
+        runtime: AgentProviderRuntimeFenceV1 {
+            runtime_generation: "runtime-resumed".into(),
+            provider_epoch: "provider-resumed".into(),
+        },
+        binding_revision: binding.binding_revision + 1,
+        ..binding.clone()
+    };
+    state
+        .agent_conversation_runtimes
+        .register(resumed.clone(), Arc::new(UnusedCommands))
+        .unwrap();
+
+    assert!(
+        state.agent_conversation_runtimes.resolve(&resumed).is_ok(),
+        "the resumed runtime takes commands"
+    );
+    assert!(matches!(
+        state.agent_conversation_runtimes.resolve(&binding),
+        Err(crate::agent_conversation_api::AgentConversationApiErrorV1::NotFound)
+    ));
+}

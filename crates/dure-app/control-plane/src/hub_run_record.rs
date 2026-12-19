@@ -8,8 +8,10 @@
 //! record without an ending; the next hub to start marks it `unrecorded`,
 //! bounded by its last heartbeat.
 //!
-//! The records are diagnostics only. Failing to write one never stops the hub
-//! and never changes how it serves or how a signal ends it.
+//! Failing to write a record never stops the hub and never changes how it
+//! serves or how a signal ends it. `dure diagnostics` shows them, and the one
+//! of an older hub that hung helps tell which process it is
+//! (`previous_backend`), so the record of a hub that still runs is kept.
 
 use std::fs;
 use std::io;
@@ -21,6 +23,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tokio::task::JoinHandle;
 
+use crate::backend_log::{self, event};
+use crate::previous_backend::EndedBackendV1;
 use crate::{
     ControlPlaneError, ensure_owner_subdirectory, generation_lock, now_ms, private_record,
 };
@@ -29,6 +33,9 @@ use crate::{
 pub const LAUNCH_REASON_ENVIRONMENT: &str = "DURE_HUB_LAUNCH_REASON";
 
 const RUNS_DIRECTORY: &str = "hub-runs";
+/// In place of a panic's message that can carry data. Builds from before that
+/// rule need some text there.
+const MESSAGE_NOT_KEPT: &str = "message not kept";
 const RECORD_SCHEMA_VERSION: u16 = 1;
 const RETAINED_RECORDS: usize = 32;
 const MAX_RECORD_BYTES: u64 = 16 * 1024;
@@ -118,7 +125,12 @@ pub(crate) struct HubExitRecordV1 {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct HubPanicRecordV1 {
     pub(crate) at_ms: i64,
+    /// A text of the program's own, or [`MESSAGE_NOT_KEPT`]. A build that
+    /// doesn't set `fixed_message` yet wrote whatever the panic said.
     pub(crate) message: String,
+    /// Whether `message` is the panic's, and a text of the program's own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) fixed_message: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) location: Option<String>,
 }
@@ -131,8 +143,15 @@ pub(crate) struct HubRunRecordV1 {
     pub(crate) generation: String,
     pub(crate) build_id: String,
     pub(crate) started_at_ms: i64,
+    /// The kernel's own identity of when this process started, as
+    /// `hmux_client::HeldLocalProcess` reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) start_marker: Option<String>,
     pub(crate) last_alive_at_ms: i64,
     pub(crate) launch: HubLaunch,
+    /// The hung backend a person ended so that this one could take over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) ended_previous: Option<EndedBackendV1>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) last_panic: Option<HubPanicRecordV1>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -162,8 +181,12 @@ impl HubRunRecorder {
             generation: generation.into(),
             build_id: build_id.into(),
             started_at_ms,
+            start_marker: hmux_client::exact_local_process_generation(process_id)
+                .ok()
+                .map(|process| process.start_marker),
             last_alive_at_ms: started_at_ms,
             launch,
+            ended_previous: None,
             last_panic: None,
             exit: None,
         };
@@ -174,7 +197,7 @@ impl HubRunRecorder {
             record: Mutex::new(record),
         };
         recorder.settle_predecessors(backend_root, &directory);
-        prune(&directory, &recorder.path);
+        prune(backend_root, &directory, &recorder.path);
         Ok(recorder)
     }
 
@@ -194,6 +217,12 @@ impl HubRunRecorder {
             return Ok(());
         }
         record.last_alive_at_ms = now_ms()?;
+        self.persist(&record)
+    }
+
+    fn record_ended_previous(&self, ended: EndedBackendV1) -> Result<(), ControlPlaneError> {
+        let mut record = self.lock();
+        record.ended_previous = Some(ended);
         self.persist(&record)
     }
 
@@ -232,18 +261,14 @@ impl HubRunRecorder {
         let Ok(at_ms) = now_ms() else {
             return;
         };
-        let payload = info.payload();
-        let message = payload
-            .downcast_ref::<&str>()
-            .map(|message| (*message).to_owned())
-            .or_else(|| payload.downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "panic payload is not text".into());
+        let message = event::FixedMessage::of(info);
         record.last_panic = Some(HubPanicRecordV1 {
             at_ms,
-            message: bounded_text(&message),
+            message: bounded_text(message.map_or(MESSAGE_NOT_KEPT, event::FixedMessage::text)),
+            fixed_message: message.is_some(),
             location: info
                 .location()
-                .map(|location| bounded_text(&format!("{}:{}", location.file(), location.line()))),
+                .map(|location| bounded_text(event::CodePlace::from(location).text())),
         });
         let _ = self.persist(&record);
     }
@@ -286,9 +311,34 @@ impl HubRunRecorder {
             });
             if let Err(error) = private_record::write(&path, &record) {
                 eprintln!("dure-control-plane: hub run record was not settled: {error}");
+                continue;
             }
+            let ran_for = record.last_alive_at_ms.saturating_sub(record.started_at_ms);
+            backend_log::record(event::earlier_backend_lost(Duration::from_millis(
+                ran_for.try_into().unwrap_or_default(),
+            )));
         }
     }
+}
+
+/// The record process `process_id` wrote when it started serving
+/// `generation`, while it has no ending. None when several fit.
+pub(crate) fn running_record(
+    backend_root: &Path,
+    generation: &str,
+    process_id: u32,
+) -> Option<HubRunRecordV1> {
+    let mut running = record_paths(&backend_root.join(RUNS_DIRECTORY))
+        .into_iter()
+        .filter_map(|path| private_record::read_bounded(&path, MAX_RECORD_BYTES).ok()?)
+        .filter_map(|source| serde_json::from_slice::<HubRunRecordV1>(&source).ok())
+        .filter(|record| {
+            record.schema_version == RECORD_SCHEMA_VERSION
+                && record.process_id == process_id
+                && record.generation == generation
+                && record.exit.is_none()
+        });
+    running.next().filter(|_| running.next().is_none())
 }
 
 /// A run has ended when its process is gone and no process holds its
@@ -340,11 +390,11 @@ fn record_paths(directory: &Path) -> Vec<PathBuf> {
     paths
 }
 
-fn prune(directory: &Path, own_path: &Path) {
+fn prune(backend_root: &Path, directory: &Path, own_path: &Path) {
     let paths = record_paths(directory);
     let excess = paths.len().saturating_sub(RETAINED_RECORDS);
     for path in paths.into_iter().take(excess) {
-        if path == own_path {
+        if path == own_path || may_still_run(backend_root, &path) {
             continue;
         }
         match fs::remove_file(&path) {
@@ -355,6 +405,18 @@ fn prune(directory: &Path, own_path: &Path) {
             }
         }
     }
+}
+
+/// Whether the record at `path` has no ending and a process still serves its
+/// generation.
+fn may_still_run(backend_root: &Path, path: &Path) -> bool {
+    private_record::read_bounded(path, MAX_RECORD_BYTES)
+        .ok()
+        .flatten()
+        .and_then(|source| serde_json::from_slice::<HubRunRecordV1>(&source).ok())
+        .is_some_and(|record| {
+            record.exit.is_none() && !generation_lock::released(backend_root, &record.generation)
+        })
 }
 
 fn bounded_text(value: &str) -> String {
@@ -431,6 +493,21 @@ impl HubRun {
             recorder: Some(recorder),
             heartbeat: Some(heartbeat),
             finished: false,
+        }
+    }
+
+    /// Keeps how the backend this one replaced was ended, once `ended` has it.
+    pub(crate) fn record_ended_previous(
+        &self,
+        ended: impl Future<Output = Option<EndedBackendV1>> + Send + 'static,
+    ) -> impl Future<Output = ()> + Send + 'static {
+        let recorder = self.recorder.clone();
+        async move {
+            if let (Some(recorder), Some(ended)) = (recorder, ended.await)
+                && let Err(error) = recorder.record_ended_previous(ended)
+            {
+                eprintln!("dure-control-plane: the ended backend was not recorded: {error}");
+            }
         }
     }
 
@@ -517,6 +594,7 @@ async fn record_terminating_signal(recorder: Arc<HubRunRecorder>, mut signals: T
     if let Err(error) = recorder.record_exit(HubExitCause::Signal, Some(name), None) {
         eprintln!("dure-control-plane: hub exit was not recorded: {error}");
     }
+    backend_log::flush();
     // Restore the default action and deliver the signal again, so the hub
     // ends exactly as it would have without this observer.
     unsafe {
@@ -567,11 +645,13 @@ mod tests {
             generation: generation.into(),
             build_id: "build-old".into(),
             started_at_ms: 1_000,
+            start_marker: None,
             last_alive_at_ms: 61_000,
             launch: HubLaunch {
                 reason: HubLaunchReason::FirstStart,
                 launcher_process_id: None,
             },
+            ended_previous: None,
             last_panic: None,
             exit: None,
         }
@@ -718,6 +798,74 @@ mod tests {
                 .join(record_file_name(1_000, ended.process_id))
                 .exists()
         );
+    }
+
+    /// Rust hands a message over as a fixed text only when nothing was put
+    /// into it. The rule of #2570 rests on that, so it is checked here.
+    #[test]
+    fn a_panic_keeps_its_place_and_only_a_text_of_the_programs_own() {
+        let home = backend_root();
+        let recorder = Arc::new(
+            HubRunRecorder::start(home.path(), "local-v1-current", "build-1", launch()).unwrap(),
+        );
+        let this_thread = std::thread::current().id();
+        let panicked = Arc::clone(&recorder);
+        let previous_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if std::thread::current().id() == this_thread {
+                panicked.record_panic(info);
+            } else {
+                previous_hook(info);
+            }
+        }));
+        let crash = |crash: &dyn Fn()| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(crash)).unwrap_err();
+            fs::read_to_string(&recorder.path).unwrap()
+        };
+        let secret = String::from("sk-a-token\u{20ac}");
+        let nothing = || std::hint::black_box(None::<()>);
+        let fixed = crash(&|| panic!("a text of our own"));
+        let built: [&dyn Fn(); 7] = [
+            &|| panic!("could not use {secret}"),
+            &|| nothing().expect(&secret),
+            // Nothing is put into this one, but Rust doesn't say so.
+            &|| nothing().expect("a text of our own"),
+            &|| nothing().ok_or(&secret).unwrap(),
+            &|| assert_eq!(secret, ""),
+            // A Rust version can put the text into this one's message.
+            &|| drop(secret[..secret.len() - 1].to_owned()),
+            &|| std::panic::panic_any(secret.clone()),
+        ];
+        let built = built.map(crash);
+        // This test's own failures are to be seen again.
+        drop(std::panic::take_hook());
+
+        let kept = |source: &str| {
+            assert!(!source.contains("sk-a-token"), "{source}");
+            let record: HubRunRecordV1 = serde_json::from_str(source).unwrap();
+            let panic = record.last_panic.unwrap();
+            let place = panic.location.unwrap();
+            // Cutting a text panics in Rust's own library.
+            let known = ["control-plane/src/hub_run_record.rs:", "library/core/src/"];
+            assert!(
+                known.iter().any(|known| place.starts_with(known)),
+                "{place}"
+            );
+            (panic.message, panic.fixed_message)
+        };
+        assert_eq!(kept(&fixed), ("a text of our own".into(), true));
+        for source in &built {
+            assert_eq!(kept(source), (MESSAGE_NOT_KEPT.into(), false));
+        }
+    }
+
+    /// A record an earlier build wrote can hold any message, and says nothing
+    /// of it.
+    #[test]
+    fn a_message_of_an_earlier_build_is_no_fixed_one() {
+        let kept: HubPanicRecordV1 =
+            serde_json::from_str(r#"{"atMs":1,"message":"could not use sk-a-token"}"#).unwrap();
+        assert!(!kept.fixed_message);
     }
 
     #[test]
