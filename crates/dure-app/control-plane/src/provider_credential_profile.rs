@@ -64,6 +64,13 @@ pub(crate) struct RemovedProviderCredentialProfileV1 {
     pub signed_out: Option<bool>,
 }
 
+/// A checked registration before launch can publish a missing legacy marker.
+struct ObservedRegistration {
+    registration: ProviderCredentialProfileRegistrationV1,
+    directory: marker::ProfileDirectoryObservation,
+    marker_generation: Option<String>,
+}
+
 #[derive(Clone)]
 pub struct ResolvedProviderCredentialProfileV1 {
     profile: ProviderCredentialProfileV1,
@@ -110,6 +117,15 @@ pub(crate) trait ProviderCredentialProfileLaunchPreparer: Send + Sync {
             Ok(false) => Err("schedule_claude_project_trust_required"),
             Err(_) => Err("schedule_claude_trust_unavailable"),
         }
+    }
+
+    /// Check the shared links without preparing the account or starting the provider.
+    fn check_links(
+        &self,
+        _provider_id: &ProviderIdV1,
+        _directory: &Path,
+    ) -> Result<(), ProviderCredentialLaunchFailureV1> {
+        Ok(())
     }
 
     /// Prepare one profile directory. A refusal's detail names only the failed
@@ -244,6 +260,21 @@ impl ProviderCredentialProfileLaunchPreparer for NativeProviderCredentialProfile
         dure_provider_profile::workspace_trusted(provider_id.as_str(), root, workspace)
             .ok_or("workspace_trust_unavailable")?
             .map_err(|_| "workspace_trust_unavailable")
+    }
+
+    fn check_links(
+        &self,
+        provider_id: &ProviderIdV1,
+        directory: &Path,
+    ) -> Result<(), ProviderCredentialLaunchFailureV1> {
+        let home = self
+            .platform_home
+            .as_deref()
+            .ok_or(ProviderCredentialProfileErrorV1::Unavailable)?;
+        dure_provider_profile::check_provider_profile_links(provider_id.as_str(), home, directory)
+            .map_err(|error| {
+                ProviderCredentialLaunchFailureV1::unavailable(public_preparation_check(&error))
+            })
     }
 
     fn prepare(
@@ -1168,6 +1199,23 @@ where
         Ok(final_registration.profile)
     }
 
+    /// A Run can check for conflicts before it acquires a workspace. This
+    /// does not grant launch authority: preparation resolves the account again.
+    pub(crate) async fn check_launch_links(
+        &self,
+        provider_id: &ProviderIdV1,
+        execution_profile: &AgentExecutionProfileV1,
+    ) -> Result<(), ProviderCredentialLaunchFailureV1> {
+        if let Some(profile) = self
+            .inspect_registration(provider_id, execution_profile)
+            .await?
+        {
+            self.launch_preparer
+                .check_links(provider_id, &profile.directory.canonical_path)?;
+        }
+        Ok(())
+    }
+
     /// Resolve a public execution profile into a private, generation-fenced
     /// launch handle. Provider-default execution requires no registry entry.
     pub async fn resolve(
@@ -1180,13 +1228,11 @@ where
             .map_err(|failure| failure.error)
     }
 
-    /// `resolve`, keeping what an unavailable credential lacked.
-    async fn resolve_with_detail(
+    async fn inspect_registration(
         &self,
         provider_id: &ProviderIdV1,
         execution_profile: &AgentExecutionProfileV1,
-    ) -> Result<Option<ResolvedProviderCredentialProfileV1>, ProviderCredentialLaunchFailureV1>
-    {
+    ) -> Result<Option<ObservedRegistration>, ProviderCredentialLaunchFailureV1> {
         let AgentExecutionProfileV1::CredentialReference {
             reference_id,
             credential_generation: Some(expected_generation),
@@ -1234,20 +1280,46 @@ where
             reference_id,
             ProviderCredentialProfileErrorV1::StaleGeneration,
         )?;
-        match marker_generation.as_deref() {
-            Some(generation)
-                if generation == registration.profile.credential_generation.as_str() => {}
-            Some(_) => return Err(ProviderCredentialProfileErrorV1::StaleGeneration.into()),
-            None if observation.inode == registration.profile_inode => {
-                publish_profile_generation(
-                    &observation,
-                    provider_id,
-                    reference_id,
-                    &registration.profile.credential_generation,
-                    ProviderCredentialProfileErrorV1::StaleGeneration,
-                )?;
-            }
-            None => return Err(ProviderCredentialProfileErrorV1::StaleGeneration.into()),
+        let same_generation = match marker_generation.as_deref() {
+            Some(generation) => generation == registration.profile.credential_generation,
+            None => observation.inode == registration.profile_inode,
+        };
+        if !same_generation {
+            return Err(ProviderCredentialProfileErrorV1::StaleGeneration.into());
+        }
+        Ok(Some(ObservedRegistration {
+            registration,
+            directory: observation,
+            marker_generation,
+        }))
+    }
+
+    /// `resolve`, keeping what an unavailable credential lacked.
+    async fn resolve_with_detail(
+        &self,
+        provider_id: &ProviderIdV1,
+        execution_profile: &AgentExecutionProfileV1,
+    ) -> Result<Option<ResolvedProviderCredentialProfileV1>, ProviderCredentialLaunchFailureV1>
+    {
+        let Some(ObservedRegistration {
+            registration,
+            directory: observation,
+            marker_generation,
+        }) = self
+            .inspect_registration(provider_id, execution_profile)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let reference_id = &registration.profile.reference_id;
+        if marker_generation.is_none() {
+            publish_profile_generation(
+                &observation,
+                provider_id,
+                reference_id,
+                &registration.profile.credential_generation,
+                ProviderCredentialProfileErrorV1::StaleGeneration,
+            )?;
         }
         let final_observation = reobserve_same_profile_directory(
             &self.home,
@@ -2762,14 +2834,18 @@ mod tests {
 
         let reopened = Arc::new(SqliteDomainStore::open(&database).await.unwrap());
         let registry = ProviderCredentialProfileRegistry::new(home.to_path_buf(), reopened);
+        let selected = AgentExecutionProfileV1::CredentialReference {
+            reference_id: profile.reference_id.clone(),
+            credential_generation: Some(profile.credential_generation.clone()),
+        };
+        let provider = ProviderIdV1::new("claude").unwrap();
+        registry
+            .check_launch_links(&provider, &selected)
+            .await
+            .unwrap();
+        assert!(!profile_generation_path(&profile_path).exists());
         let resolved = registry
-            .resolve(
-                &ProviderIdV1::new("claude").unwrap(),
-                &AgentExecutionProfileV1::CredentialReference {
-                    reference_id: profile.reference_id.clone(),
-                    credential_generation: Some(profile.credential_generation.clone()),
-                },
-            )
+            .resolve(&provider, &selected)
             .await
             .unwrap()
             .unwrap();

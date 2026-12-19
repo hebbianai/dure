@@ -270,6 +270,27 @@ describe("agent spawn query contract", () => {
       "provider_credential_profile_unavailable\nthe backend rejected the request");
   });
 
+  it.each(["credential_overlay_wrong_type", "credential_overlay_wrong_target"])(
+    "explains a blocked account in text and JSON for %s", async (code) => {
+      const report = await collectAgentSpawnQuery({
+        action: "status",
+        idempotencyKey: "spawn-request-1",
+        backend: { profile: profile() },
+        requestBackend: async () => {
+          throw new BackendTransportError("backend_transport_remote_error", {
+            details: { code, message: "private locator" },
+          });
+        },
+      });
+      expect(report.error.remoteCode).toBe(code);
+      expect(report.error.message).toContain("dure accounts add PROVIDER --name NEW_NAME");
+      expect(report.error.message).toContain("Leave it intact");
+      expect(report.error.message).toContain("omit --idempotency-key or use a new key");
+      expect(formatAgentSpawnQuery(report)).toContain(report.error.message);
+      expect(JSON.stringify(report)).not.toContain("private locator");
+    },
+  );
+
   it("presents a completed structured Run through the provider-neutral client route", async () => {
     const requests = [];
     const value = succeededStructuredReceipt();
