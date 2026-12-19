@@ -27,7 +27,6 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Mutex;
 use std::time::Duration;
 
 use dure_app::{
@@ -40,7 +39,6 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use super::WIRE;
-use super::budget::Budgets;
 use super::deliver::{
     Decision, Held, Lane, MAX_QUEUED_PER_RECIPIENT, MAX_UNREAD_PER_RECIPIENT, RECHECK, RETRY,
     UNREAD_COUNTS_FOR_MS, keep, lock,
@@ -223,7 +221,10 @@ impl RemoteInboxes for SshInboxes {
 }
 
 /// Decides a relay `held` from the link reading `consent`'s profile (A) at
-/// its gate's `generation`: to `relay`'s agent on its profile (B).
+/// its gate's `generation`: to `relay`'s agent on its profile (B). It goes by
+/// the relay consent for those two backends, whichever of their profiles the
+/// link reads and the sender names ([`super::holding_relay`]): over the
+/// profiles that one was given for, with their gates and budget.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn decide(
     state: &ServiceState,
@@ -233,17 +234,16 @@ pub(crate) async fn decide(
     key: &EntryKey,
     entry: &ClientOutboxEntryV1,
     relay: &ClientOutboxRelayV1,
-    budgets: &Mutex<Budgets>,
     waiting: &HashMap<Lane, Instant>,
     now: Instant,
 ) -> Decision {
-    let from = consent.profile_id.as_str();
-    let to = relay.profile_id.as_str();
+    let read_over = consent.profile_id.as_str();
+    let named = relay.profile_id.as_str();
     held.recipient = Some(relay.agent_id.clone());
     let lane = Lane {
         kind: Kind::Relay,
         agent: relay.agent_id.clone(),
-        on: Some(to.to_owned()),
+        on: Some(named.to_owned()),
     };
     let wait = |until: Instant| Decision::Wait {
         recipient: Some(lane.clone()),
@@ -263,29 +263,39 @@ pub(crate) async fn decide(
     // A relay to the backend it came from is no relay: no consent can hold
     // for it. It settles before any gate or budget is touched, so A's gate
     // is never asked for twice.
-    if to == from {
+    if named == read_over {
         return not_delivered().await;
-    }
-    // The relay's budget is spent on every attempt, delivered or not: it
-    // bounds how often this computer reaches B for A.
-    let ready = lock(budgets).relay_ready_at(to, now);
-    if ready > now {
-        return wait(ready);
     }
     // A child's result is never relayed.
     let ClientOutboxContentV1::Message { text } = &entry.content else {
         return not_delivered().await;
     };
+    // Which gates to hold is known only once the consent is.
+    let given = match super::holding_relay(state, consent, named).await {
+        Ok(Some(given)) => given,
+        Ok(None) => return not_delivered().await,
+        Err(()) => return wait(now + RETRY),
+    };
+    let (from, to) = (given.from.profile_id.as_str(), given.to.profile_id.as_str());
+    // The relay's budget is spent on every attempt, delivered or not: it
+    // bounds how often this computer reaches B for A, over whichever profile
+    // it reads A.
+    let budgets = state.client_links.budgets(from);
+    let ready = lock(&budgets).relay_ready_at(to, now);
+    if ready > now {
+        return wait(ready);
+    }
     let Ok(client) = this_client(state).await else {
         return wait(now + RETRY);
     };
-    // The barrier: A's, B's and the relay's gates are held, taken in their
-    // sorted order as every holder of more than one takes them, from the
-    // check of the relay consent to the delivery's end. A withdrawal of any
-    // of them keeps its gate closed until the store changed, so nothing is
-    // relayed under a consent withdrawn.
+    // The barrier: the gates of the link, of A, of B and of the relay are
+    // held, taken in their sorted order as every holder of more than one takes
+    // them, from the check of the relay consent to the delivery's end. A
+    // withdrawal of any of them keeps its gate closed until the store changed,
+    // so nothing is relayed under a consent withdrawn.
     let mut gates = vec![
-        (from.to_owned(), Gate::clone(gate)),
+        (read_over.to_owned(), Gate::clone(gate)),
+        (from.to_owned(), state.client_links.gate(from)),
         (to.to_owned(), state.client_links.gate(to)),
         (
             relay_gate_key(from, to),
@@ -302,14 +312,16 @@ pub(crate) async fn decide(
     }
     if !open
         .iter()
-        .any(|(name, guard)| name == from && **guard == generation)
+        .any(|(name, guard)| name == read_over && **guard == generation)
     {
         return Decision::Stop;
     }
-    let relayed = match super::holding_relay(state, from, to).await {
-        Ok(Some(relayed)) => relayed,
+    // Asked again now that nothing can change it: another one than before has
+    // other gates.
+    let relayed = match super::holding_relay(state, consent, named).await {
+        Ok(Some(relayed)) if relayed.consent_id == given.consent_id => relayed,
         Ok(None) => return not_delivered().await,
-        Err(()) => return wait(now + RETRY),
+        Ok(Some(_)) | Err(()) => return wait(now + RETRY),
     };
     // Each agent on B, at the place of the backend it runs on, whichever
     // profile reaches that backend and whoever relays to it.
@@ -321,7 +333,7 @@ pub(crate) async fn decide(
     if ready > now {
         return wait(ready);
     }
-    lock(budgets).spend_relay(to, now);
+    lock(&budgets).spend_relay(to, now);
     let request = ClientLinkRelayDeliverV1 {
         schema_version: CLIENT_LINK_SCHEMA_VERSION_V1,
         client,

@@ -6,7 +6,7 @@ import { useAgentsActivityAt } from "@/components/agents/useAgentActivityAt";
 import { useAgentRelations } from "@/components/agents/useAgentRelations";
 import { useAgentRowTitles } from "@/components/agents/useAgentRowFacts";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
-import { agentManagerBackendProfileId } from "@/lib/agents/agentManagerLinkSync";
+import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import {
 	type AgentManagerCandidateDetail,

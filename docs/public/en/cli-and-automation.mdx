@@ -213,7 +213,7 @@ dure profiles messages <A> relay <B>       # whether it holds
 dure profiles messages <A> relay <B> off   # withdraw it
 ```
 
-You give it as you give consent for a backend, at the Mac's prompt or by typing B's host in a terminal, and only while messages from both A and B are on. It goes one way: B to A is a relay of its own. A and B must be two backends, not two profiles of one.
+You give it as you give consent for a backend, at the Mac's prompt or by typing B's host in a terminal, and only while messages from both A and B are on. It goes one way: B to A is a relay of its own. A and B must be two backends, not two profiles of one. If you added one of the servers as two SSH hosts, the relay covers both profiles: an agent may name either, and `off` for either turns it off.
 
 An agent on A sends with `dure send --to-client --via <B> <agent-id> <text>`, naming B by your computer's profile ID for it and the agent there by its Agent ID; names on B aren't looked up. Your computer passes it to that agent through B's own delivery, and B writes the words itself: untrusted text that names the agent on A and your computer, answers and approves nothing, and says how to answer the same way. A terminal agent finds it in its inbox; a Chat agent gets it in a turn of its own and is never interrupted. A relayed message is never relayed again. A backend from before relays reports them unsupported.
 

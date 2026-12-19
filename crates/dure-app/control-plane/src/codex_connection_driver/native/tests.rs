@@ -249,6 +249,29 @@ fn private_native_endpoint_cannot_be_replaced_by_user_flags() {
     }
 }
 
+/// A driver whose Host takes no report.
+fn managed_lifecycle(directory: &Path, guidance: Option<String>) -> ManagedLifecycle {
+    ManagedLifecycle {
+        guidance,
+        resume_permissions: None,
+        reporter: ManagedAgentStateReporter::new("/usr/bin/false", directory),
+        request: ManagedAttachRequest::new("fixture-session", "fixture-workspace").unwrap(),
+        fence: SessionFence {
+            session_id: "fixture-session".into(),
+            workspace_id: "fixture-workspace".into(),
+            runner_principal: "fixture".into(),
+            runner_instance: "fixture-runner".into(),
+            channel_epoch: 1,
+            host_instance_id: "fixture-host".into(),
+            terminal_epoch: "fixture-terminal".into(),
+        },
+        diagnostics: None,
+        projection: Lifecycle::default(),
+        recovery: None,
+        recovery_changed: Arc::default(),
+    }
+}
+
 #[tokio::test]
 async fn picker_connections_can_overlap_reopen_and_close_without_stopping_the_tui() {
     use tokio::io::AsyncReadExt;
@@ -289,25 +312,7 @@ async fn picker_connections_can_overlap_reopen_and_close_without_stopping_the_tu
     let upstream = connect_upstream(&upstream_path, &mut server).await.unwrap();
     let endpoint = directory.path().join("client.sock");
     let listener = bind_endpoint(&endpoint).unwrap();
-    let lifecycle = ManagedLifecycle {
-        guidance: None,
-        resume_permissions: None,
-        reporter: ManagedAgentStateReporter::new("/usr/bin/false", directory.path()),
-        request: ManagedAttachRequest::new("fixture-session", "fixture-workspace").unwrap(),
-        fence: SessionFence {
-            session_id: "fixture-session".into(),
-            workspace_id: "fixture-workspace".into(),
-            runner_principal: "fixture".into(),
-            runner_instance: "fixture-runner".into(),
-            channel_epoch: 1,
-            host_instance_id: "fixture-host".into(),
-            terminal_epoch: "fixture-terminal".into(),
-        },
-        diagnostics: None,
-        projection: Lifecycle::default(),
-        recovery: None,
-        recovery_changed: Arc::default(),
-    };
+    let lifecycle = managed_lifecycle(directory.path(), None);
     let driver = tokio::spawn(async move {
         let result = serve(
             listener,
@@ -423,6 +428,63 @@ fn other_methods_and_shapeless_requests_keep_their_payload() {
     }
 }
 
+/// Codex's question about hooks stays with the person when the Host cannot
+/// record it, and recovery goes on until the Host knows that it is over.
+#[tokio::test]
+async fn a_question_about_hooks_outlives_a_host_that_takes_no_report() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut lifecycle = managed_lifecycle(directory.path(), None);
+    let asked = json!({"id": 1, "method": "hooks/list", "params": {}});
+    let hooks = json!({"id": 1, "result": {"data": [{"hooks": [{"trustStatus": "untrusted"}]}]}});
+    lifecycle.client(1, &asked).await.unwrap();
+    lifecycle.provider(1, &hooks).await.unwrap();
+
+    // Not before its time, then again and later each time.
+    let first = lifecycle.recovery.as_ref().unwrap().after;
+    assert_eq!(lifecycle.recover(1).await.unwrap(), None);
+    assert_eq!(lifecycle.recovery_deadline(1), Some(first));
+    lifecycle.recovery.as_mut().unwrap().after = Instant::now();
+    assert_eq!(lifecycle.recover(1).await.unwrap(), None);
+    let again = lifecycle.recovery.as_ref().unwrap();
+    assert!(again.after > first && again.delay > Duration::from_secs(1));
+
+    let start = json!({"id": 2, "method": "thread/start", "params": {}});
+    let thread = json!({"id": "thread-main", "status": {"type": "idle"}});
+    lifecycle.client(1, &start).await.unwrap();
+    let started = json!({"id": 2, "result": {"thread": thread}});
+    lifecycle.provider(1, &started).await.unwrap();
+    // Now Codex says where its conversation stands, and only the connection
+    // that can ask for it uses up the deadline.
+    lifecycle.recovery.as_mut().unwrap().after = Instant::now();
+    assert_eq!(lifecycle.recovery_deadline(2), None);
+    assert_eq!(lifecycle.recover(2).await.unwrap(), None);
+    let request = lifecycle.recover(1).await.unwrap().unwrap();
+    assert_eq!(request["method"], "thread/read");
+    let reply = json!({"id": request["id"], "result": {"thread": thread}});
+    let rest = lifecycle
+        .projection
+        .provider(1, &reply, &lifecycle.fence)
+        .unwrap()
+        .unwrap();
+
+    // A Host that took the work and then not the rest does not end Codex.
+    let reports = lifecycle
+        .projection
+        .host_reports(rest.clone(), &lifecycle.fence);
+    assert_eq!(reports.len(), 2);
+    lifecycle.projection.admitted(&reports[0]);
+    lifecycle.recovery = None;
+    assert!(!lifecycle.publish(&json!({}), rest).await.unwrap());
+    assert!(lifecycle.recovery.is_some());
+
+    // Without that question a fresh Codex still needs its Host.
+    let mut lifecycle = managed_lifecycle(directory.path(), None);
+    let initialize = json!({"id": 1, "method": "initialize", "params": {}});
+    lifecycle.client(1, &initialize).await.unwrap();
+    let ready = json!({"id": 1, "result": {}});
+    assert!(lifecycle.provider(1, &ready).await.is_err());
+}
+
 #[tokio::test]
 async fn relay_forwards_thread_start_with_the_checkout_guidance() {
     let directory = tempfile::tempdir().unwrap();
@@ -454,25 +516,7 @@ async fn relay_forwards_thread_start_with_the_checkout_guidance() {
     let upstream = connect_upstream(&upstream_path, &mut server).await.unwrap();
     let endpoint = directory.path().join("client.sock");
     let listener = bind_endpoint(&endpoint).unwrap();
-    let lifecycle = ManagedLifecycle {
-        guidance: Some("keep main".into()),
-        resume_permissions: None,
-        reporter: ManagedAgentStateReporter::new("/usr/bin/false", directory.path()),
-        request: ManagedAttachRequest::new("fixture-session", "fixture-workspace").unwrap(),
-        fence: SessionFence {
-            session_id: "fixture-session".into(),
-            workspace_id: "fixture-workspace".into(),
-            runner_principal: "fixture".into(),
-            runner_instance: "fixture-runner".into(),
-            channel_epoch: 1,
-            host_instance_id: "fixture-host".into(),
-            terminal_epoch: "fixture-terminal".into(),
-        },
-        diagnostics: None,
-        projection: Lifecycle::default(),
-        recovery: None,
-        recovery_changed: Arc::default(),
-    };
+    let lifecycle = managed_lifecycle(directory.path(), Some("keep main".into()));
     let driver = tokio::spawn(async move {
         let result = serve(
             listener,

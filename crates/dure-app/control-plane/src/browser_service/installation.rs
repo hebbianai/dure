@@ -1,6 +1,7 @@
 //! Explicit, backend-owned installation. Requests start or observe one task;
 //! a lost response never starts another download or creates a browser resource.
 use super::*;
+use crate::browser_engine::require_platform;
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
@@ -46,6 +47,7 @@ impl Drop for State {
 pub(super) struct Installer(Mutex<State>);
 
 pub(super) fn config(path: &Path) -> Result<NativeBrowserEngineConfig, BackendDispatchError> {
+    require_platform().map_err(|error| BackendDispatchError::terminal(error.code))?;
     let source = crate::private_record::read_bounded(path, 16 * 1024)
         .map_err(|_| BackendDispatchError::terminal("browser_installation_invalid"))?
         .ok_or_else(|| BackendDispatchError::terminal("browser_engine_not_installed"))?;
@@ -60,7 +62,7 @@ pub(super) fn config(path: &Path) -> Result<NativeBrowserEngineConfig, BackendDi
 
 impl Installer {
     pub(super) async fn status(&self, path: &Path, start: bool) -> Value {
-        if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        if require_platform().is_err() {
             return json!({"state":"unsupported"});
         }
         let mut state = self.0.lock().await;

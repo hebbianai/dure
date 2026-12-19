@@ -64,8 +64,8 @@ mod transport;
 pub use attach::{
     AttachError, OutputBudget, OutputStop, RelayReceipt, RemoteAttach,
     attach_agent_prompt_over_ssh, attach_controller_over_ssh, attach_observer_over_ssh,
-    attach_over_ssh, attach_terminal_surface_over_ssh, depart_gracefully_over_ssh,
-    describe_attestation, relay_output,
+    attach_over_ssh, attach_terminal_surface_over_ssh, connect_resizer_over_ssh,
+    depart_gracefully_over_ssh, describe_attestation, relay_output,
 };
 pub use catalog::{
     CatalogError, FAILURE_CATALOG_VERSION, FAILURE_LISTING_REQUEST_VERSION, FileDiffBody,
