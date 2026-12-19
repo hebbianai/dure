@@ -293,14 +293,14 @@ describe.skipIf(process.platform === "win32")("the removal that runs on the serv
     expect(tree(there.home)).toEqual(before);
   });
 
-  it("names the one process to end when the backend hangs", async () => {
+  it("says where to see the process to end when the backend hangs", async () => {
     const there = server();
     there.file("held");
     const error = await there.remove({ onStep: (step) => {
       if (step === "backend") there.file("previous", '{"state":"hung","process":"linux-proc-start-v2:7:1"}');
     } }).catch((failure) => failure);
     expect(error.code).toBe("backend_remove_still_runs");
-    expect(error.message).toContain("dure backend end-previous --process linux-proc-start-v2:7:1 there, then look at the plan again");
+    expect(error.message).toContain("It hung. dure backend previous on that server shows its process");
     expect(existsSync(there.at(".dure/runtimes/claude-code"))).toBe(true);
   });
 
