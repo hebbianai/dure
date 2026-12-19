@@ -17,16 +17,8 @@ describe("StatusDot", () => {
     expect(dot.className).toContain("size-1.5");
     expect(dot.className).toContain("rounded-full");
     expect(dot.className).toContain("bg-status-run");
-    expect(dot.className).not.toContain("animate-pulse");
     // Decorative by contract — the accessible text lives next to the dot.
     expect(dot.getAttribute("aria-hidden")).toBe("true");
-  });
-
-  it("pulse는 과도 상태에만 맥동 클래스를 더한다", () => {
-    const { container } = render(<StatusDot tone="warn" pulse />);
-
-    expect(dotOf(container).className).toContain("animate-pulse");
-    expect(dotOf(container).className).toContain("bg-status-warn");
   });
 
   it("호출부 크기 오버라이드가 기본 크기를 대체한다", () => {

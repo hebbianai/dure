@@ -28,45 +28,12 @@ fn socket_owner_absent(
 
 #[cfg(target_os = "macos")]
 fn process_has_socket(pid: u32) -> Option<bool> {
-    use std::mem::{self, MaybeUninit};
-    let pid = i32::try_from(pid).ok()?;
-    let record_size = mem::size_of::<libc::proc_fdinfo>();
-    let mut capacity = 64;
-    while capacity <= 16_384 {
-        let mut records: Vec<_> = (0..capacity)
-            .map(|_| MaybeUninit::<libc::proc_fdinfo>::uninit())
-            .collect();
-        let bytes = i32::try_from(capacity * record_size).ok()?;
-        // SAFETY: records owns bytes of writable memory; only complete records
-        // reported initialized by the kernel are inspected below.
-        let written = unsafe {
-            libc::proc_pidinfo(
-                pid,
-                libc::PROC_PIDLISTFDS,
-                0,
-                records.as_mut_ptr().cast(),
-                bytes,
-            )
-        };
-        if written <= 0 || written as usize % record_size != 0 {
-            return None;
-        }
-        let count = written as usize / record_size;
-        if count > capacity {
-            return None;
-        }
-        for record in records.iter().take(count) {
-            // SAFETY: this record is within the initialized kernel response.
-            if unsafe { record.assume_init_ref().proc_fdtype } == libc::PROX_FDTYPE_SOCKET as u32 {
-                return Some(true);
-            }
-        }
-        if count < capacity {
-            return Some(false);
-        }
-        capacity *= 2;
-    }
-    None
+    let files = crate::held_process::open_files(i32::try_from(pid).ok()?).ok()?;
+    Some(
+        files
+            .iter()
+            .any(|file| file.proc_fdtype == libc::PROX_FDTYPE_SOCKET as u32),
+    )
 }
 
 #[cfg(target_os = "linux")]

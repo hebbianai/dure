@@ -109,7 +109,7 @@ fn paired<'a>(
 
 /// A removed token is kept only as this digest. It no longer opens anything,
 /// but there is no reason to keep the secret itself.
-fn token_digest(token: &str) -> String {
+pub(super) fn token_digest(token: &str) -> String {
     ring::digest::digest(&ring::digest::SHA256, token.as_bytes())
         .as_ref()
         .iter()
@@ -301,23 +301,32 @@ impl DeviceRegistry {
     ///
     /// The list remembers the removal ([`DeviceList::removed`]), so the hub can
     /// tell that phone it was removed.
-    pub fn revoke(&self, device_id: &str) -> Result<bool, IdentityError> {
-        let guard = self.writer()?;
+    pub fn revoke(&self, device_id: &str) -> Result<Option<DeviceToken>, IdentityError> {
+        let removed = self.remove(|device| device.device_id == device_id)?;
+        Ok(removed.into_iter().next())
+    }
+
+    /// Remove every device, all in one write, and answer them.
+    pub fn revoke_all(&self) -> Result<Vec<DeviceToken>, IdentityError> {
+        self.remove(|_| true)
+    }
+
+    fn remove(
+        &self,
+        whom: impl Fn(&DeviceToken) -> bool,
+    ) -> Result<Vec<DeviceToken>, IdentityError> {
+        let _guard = self.writer()?;
         let mut list = self.snapshot()?;
-        let (removed, remaining): (Vec<DeviceToken>, Vec<DeviceToken>) = list
-            .devices
-            .into_iter()
-            .partition(|device| device.device_id == device_id);
+        let (removed, remaining): (Vec<DeviceToken>, Vec<DeviceToken>) =
+            list.devices.into_iter().partition(whom);
         list.devices = remaining;
-        let changed = !removed.is_empty();
-        if changed {
+        if !removed.is_empty() {
             for device in &removed {
                 list.remember_removal(&device.token);
             }
             self.save(&list)?;
         }
-        drop(guard);
-        Ok(changed)
+        Ok(removed)
     }
 
     /// Recheck pairing under the same writer lock as revocation. An older
@@ -659,7 +668,7 @@ mod tests {
                 .unwrap();
             std::thread::sleep(std::time::Duration::from_millis(5 + round % 7));
 
-            assert!(registry.revoke(&device.device_id).unwrap());
+            assert!(registry.revoke(&device.device_id).unwrap().is_some());
             assert!(writer.wait().unwrap().success(), "round {round}");
             assert!(
                 registry
@@ -718,7 +727,7 @@ mod tests {
         let phone = registry.register("폰".into()).unwrap();
         let tablet = registry.register("태블릿".into()).unwrap();
 
-        assert!(registry.revoke(&phone.device_id).unwrap());
+        assert!(registry.revoke(&phone.device_id).unwrap().is_some());
 
         assert_eq!(registry.load().unwrap(), vec![tablet]);
     }
@@ -732,7 +741,7 @@ mod tests {
         let phone = registry.register("폰".into()).unwrap();
         let tablet = registry.register("태블릿".into()).unwrap();
 
-        assert!(registry.revoke(&phone.device_id).unwrap());
+        assert!(registry.revoke(&phone.device_id).unwrap().is_some());
 
         let list = registry.snapshot().unwrap();
         assert!(list.removed(&phone.token));
@@ -771,7 +780,7 @@ mod tests {
         let registry = DeviceRegistry::new(root.path());
         let phone = registry.register("폰".into()).unwrap();
         let tablet = registry.register("태블릿".into()).unwrap();
-        assert!(registry.revoke(&phone.device_id).unwrap());
+        assert!(registry.revoke(&phone.device_id).unwrap().is_some());
 
         registry.register("노트북".into()).unwrap();
         registry
@@ -780,7 +789,7 @@ mod tests {
         registry
             .retire_push(&tablet.device_id, &subscription())
             .unwrap();
-        assert!(!registry.revoke(&phone.device_id).unwrap());
+        assert!(registry.revoke(&phone.device_id).unwrap().is_none());
 
         assert!(registry.snapshot().unwrap().removed(&phone.token));
         let written = std::fs::read_to_string(root.path().join(DEVICES_FILE)).unwrap();
@@ -796,7 +805,7 @@ mod tests {
         let mut removed = Vec::new();
         for _ in 0..=REMEMBERED_REMOVALS {
             let phone = registry.register("폰".into()).unwrap();
-            assert!(registry.revoke(&phone.device_id).unwrap());
+            assert!(registry.revoke(&phone.device_id).unwrap().is_some());
             removed.push(phone.token);
         }
 
@@ -833,7 +842,7 @@ mod tests {
         let registry = DeviceRegistry::new(root.path());
         registry.register("폰".into()).unwrap();
 
-        assert!(!registry.revoke("device_없음").unwrap());
+        assert!(registry.revoke("device_없음").unwrap().is_none());
         assert_eq!(registry.load().unwrap().len(), 1);
     }
 

@@ -27,6 +27,7 @@ import { openExternalUrl } from "@/lib/platform/externalOpen";
 import { useStore } from "@/store";
 import type { SshHostConfig } from "@/types";
 import { BackendsPage } from "./BackendsPage";
+import { setDesktopPlatform } from "@/test/desktopPlatform";
 import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
 
 vi.mock("@/lib/platform/externalOpen", () => ({
@@ -44,15 +45,6 @@ vi.mock("@/lib/ssh/sshHostTrust", () => ({
 	sshKeyCardAnswered: vi.fn(),
 }));
 import { askOnSshKeyCard, sshKeyCardAnswered } from "@/lib/ssh/sshHostTrust";
-// The platform comes from its one adapter, never the test machine's own
-// navigator: jsdom names the OS it runs on in its user agent.
-const platform = vi.hoisted(() => ({
-	current: "linux" as "macos" | "linux" | "windows" | "unknown",
-}));
-vi.mock("@/lib/workspace/desktop/desktopPlatform", async (importOriginal) => ({
-	...(await importOriginal<typeof import("@/lib/workspace/desktop/desktopPlatform")>()),
-	detectDesktopPlatform: () => platform.current,
-}));
 const catalog = vi.hoisted(() => ({
 	read: vi.fn(async (): Promise<unknown[]> => []),
 }));
@@ -121,9 +113,6 @@ const row = (profileId: string) =>
 
 beforeEach(() => {
 	setLang("en");
-	// The Windows app lists no Host: the page reads as on Linux, wherever the
-	// test runs.
-	platform.current = "linux";
 });
 afterEach(() => {
 	cleanup();
@@ -139,6 +128,33 @@ const COPY_LINGERING = "Copy sudo loginctl enable-linger $USER";
 
 const hostRow = (hostId: string) =>
 	document.querySelector<HTMLElement>(`[data-backend-host-row="${hostId}"]`);
+
+describe("a backend another page sent the person to", () => {
+	const two = ["build-vm", "gpu-box"].map((profileId) => ({
+		profileId,
+		remote,
+		kind: "current" as const,
+		version: "0.2.117",
+	}));
+
+	it("is brought into view and takes the focus, once the list names it", () => {
+		const seen: (string | null)[] = [];
+		const original = Element.prototype.scrollIntoView;
+		Element.prototype.scrollIntoView = function scroll(this: Element) {
+			seen.push(this.getAttribute("data-backend-row"));
+		};
+		try {
+			useBackendCompatibilityStore.setState({ backends: [] });
+			render(<BackendsPage onClose={() => {}} shown="gpu-box" />);
+			expect(seen).toEqual([]);
+			act(() => useBackendCompatibilityStore.setState({ backends: two }));
+			expect(seen).toEqual(["gpu-box"]);
+			expect(document.activeElement?.getAttribute("data-backend-row")).toBe("gpu-box");
+		} finally {
+			Element.prototype.scrollIntoView = original;
+		}
+	});
+});
 
 describe("BackendsPage", () => {
 	it("says how each backend stands, with its release and where it runs", () => {
@@ -246,6 +262,47 @@ describe("BackendsPage", () => {
 		);
 		expect(openExternalUrl).toHaveBeenLastCalledWith(
 			"https://docs.dureai.dev/en/cli-and-automation#add-a-remote-backend",
+		);
+	});
+
+	it("names the jump host that stopped the way to a backend, and why, instead of the pin", () => {
+		const reasons = {
+			refused:
+				"Couldn't reach the server through ops@bastion-2: the connection was refused.",
+			timedOut:
+				"Couldn't reach the server through ops@bastion-2: it didn't answer in time.",
+			notFound:
+				"no address was found for that name. Check the name in your SSH config.",
+			// What to do names the machine, never the server's by mistake.
+			untrusted: "Connect to ops@bastion-2 once with ssh",
+			hostKey: "Ask whoever runs ops@bastion-2 whether the key was changed.",
+			signIn: "the user and key your SSH config uses for ops@bastion-2.",
+		} as const;
+		const failures = Object.keys(reasons) as (keyof typeof reasons)[];
+		show(
+			[
+				...[...failures, "other" as const].map((failure) => ({
+					name: "ops@bastion-2",
+					failure,
+				})),
+				{ failure: "unclear" as const },
+			].map((jumpHost) => ({
+				profileId: jumpHost.failure,
+				remote,
+				kind: "unreachable",
+				jumpHost,
+			})),
+		);
+
+		for (const failure of failures) {
+			expect(row(failure)?.textContent).toContain(reasons[failure]);
+			expect(row(failure)?.textContent).not.toContain("pin it again");
+		}
+		expect(row("other")?.textContent).toContain(
+			"Couldn't reach the server through ops@bastion-2. The app asks again",
+		);
+		expect(row("unclear")?.textContent).toContain(
+			"Dure can't tell whether one of them or the server itself stopped the connection.",
 		);
 	});
 
@@ -657,6 +714,33 @@ describe("BackendsPage with SSH Hosts", () => {
 		expect(screen.getByRole("button", { name: "Set up…" })).toBeTruthy();
 	});
 
+	it("offers Set up, as the profile it has, on a Host whose backend is gone, and no messages", async () => {
+		vi.mocked(checkDureBackendSetup).mockReturnValue(new Promise(() => {}));
+		const stray = testDureBackendProfile("stray", "ssh");
+		await showRead(
+			[pinned(), stray],
+			[
+				{ profileId: "build", remote, kind: "gone" },
+				{ profileId: "stray", remote, kind: "gone" },
+			],
+			[build],
+		);
+
+		expect(hostRow("ssh-build")?.textContent).toBe(
+			"Build boxNo backend there any moreSet up…The server answers, but Dure isn't installed on it. Set it up again to use it here.",
+		);
+		expect(row("build")).toBeNull();
+		// A profile of no Host here says the same, with the steps instead.
+		expect(row("stray")?.textContent).toContain("No backend there any more");
+		expect(row("stray")?.textContent).not.toContain("essages");
+		expect(
+			within(row("stray") as HTMLElement).getAllByRole("button"),
+		).toHaveLength(1);
+
+		fireEvent.click(screen.getByRole("button", { name: "Set up…" }));
+		expect(checkDureBackendSetup).toHaveBeenCalledWith("ssh-build", "build");
+	});
+
 	it("never says a Host has no backend before the catalog is read, or when it can't be", async () => {
 		catalog.read.mockReturnValue(new Promise(() => {}));
 		show([linked], [build, gpu]);
@@ -964,7 +1048,7 @@ describe("BackendsPage with SSH Hosts", () => {
 	});
 
 	it("lists no Host in the Windows app", async () => {
-		platform.current = "windows";
+		setDesktopPlatform("windows");
 		await showRead([], [], [gpu]);
 		expect(hostRow("ssh-gpu")).toBeNull();
 	});

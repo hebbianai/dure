@@ -123,6 +123,40 @@ pub fn exact_local_process_generation(process_id: u32) -> Result<ProcessDescript
     })
 }
 
+/// When the kernel started exactly `process`, by the wall clock.
+pub(crate) fn exact_process_start_unix_ms(process: &ProcessDescriptor) -> Result<u64, ClientError> {
+    observe_process(process.process_id)
+        .and_then(|observed| verify_process(process, observed))
+        .map(|observed| observed.start_unix_ms)
+        .map_err(|reason| verification_refused("process", reason))
+}
+
+/// The unique ID in an exact macOS start marker.
+#[cfg(target_os = "macos")]
+fn exact_unique_id(process: &ProcessDescriptor) -> io::Result<u64> {
+    match parse_start_marker(&process.start_marker)? {
+        ProcessStartMarker::MacOsUnique { unique_id, .. } => Ok(unique_id),
+        _ => Err(io::Error::other("process start marker is not exact")),
+    }
+}
+
+/// Whether exactly `process` still has its PID.
+#[cfg(target_os = "macos")]
+pub(crate) fn exact_generation_is_current(process: &ProcessDescriptor) -> io::Result<bool> {
+    process_unique_generation_is_current(process.process_id, exact_unique_id(process)?)
+}
+
+/// Signals exactly `process`; false when it has ended.
+#[cfg(target_os = "macos")]
+pub(crate) fn signal_exact_generation(
+    process: &ProcessDescriptor,
+    signal: libc::c_int,
+) -> io::Result<bool> {
+    // A process that is gone reads as signalled below, so ask first.
+    Ok(exact_generation_is_current(process)?
+        && signal_process_generation(process.process_id, exact_unique_id(process)?, signal)?)
+}
+
 fn platform_start_marker(identity: PlatformStartIdentity) -> String {
     match identity {
         #[cfg(any(target_os = "macos", target_os = "ios"))]

@@ -113,11 +113,14 @@ describe("pairingCodeState", () => {
 
 	it("stops looking once nothing can change, or the phone stayed quiet", () => {
 		const used = { kind: "used" as const, device: device(false) };
-		expect(pairingCodeSettled({ kind: "open" }, 9e12)).toBe(false);
-		expect(pairingCodeSettled({ kind: "expired" }, 0)).toBe(true);
-		expect(pairingCodeSettled({ kind: "paired", device: device(true) }, 0)).toBe(true);
-		expect(pairingCodeSettled(used, 900 + 10 * 60_000)).toBe(false);
-		expect(pairingCodeSettled(used, 901 + 10 * 60_000)).toBe(true);
+		const seen = { spent: false, usedForMs: 0 };
+		expect(pairingCodeSettled({ kind: "open" }, { spent: true, usedForMs: 9e12 })).toBe(false);
+		// A phone may still use a code the page no longer shows.
+		expect(pairingCodeSettled({ kind: "expired" }, seen)).toBe(false);
+		expect(pairingCodeSettled({ kind: "expired" }, { ...seen, spent: true })).toBe(true);
+		expect(pairingCodeSettled({ kind: "paired", device: device(true) }, seen)).toBe(true);
+		expect(pairingCodeSettled(used, { ...seen, usedForMs: 10 * 60_000 })).toBe(false);
+		expect(pairingCodeSettled(used, { ...seen, usedForMs: 10 * 60_000 + 1 })).toBe(true);
 	});
 });
 

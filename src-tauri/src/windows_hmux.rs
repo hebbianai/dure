@@ -47,7 +47,7 @@ use crate::structured_terminal_access::{
     RequestedTerminalSurfaceAccess, StructuredTerminalDelivery,
 };
 use crate::windows_managed_provider_launch::{
-    apply_terminal_environment, prepare_windows_managed_provider_command,
+    apply_terminal_environment, command_processor, prepare_windows_managed_provider_command,
     resolve_windows_command, windows_command_line,
 };
 
@@ -562,7 +562,7 @@ impl WindowsHmuxState {
             "local-shell",
             PermissionMode::Default,
             &cwd,
-            Vec::new(),
+            vec![command_processor().to_string_lossy().into_owned()],
             rows,
             columns,
         )
@@ -1274,10 +1274,7 @@ fn run_provider_preflight(
     let cwd = canonical_directory(&cwd, "provider preflight cwd")?;
     let terminal_environment = TerminalEnvironment::new(terminal_env.unwrap_or_default())
         .map_err(|error| error.to_string())?;
-    let shell = std::env::var_os("COMSPEC")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Windows\System32\cmd.exe"));
+    let shell = command_processor();
     let inherited_no_color = std::env::var("NO_COLOR").ok();
     let effective_no_color = terminal_environment
         .values()

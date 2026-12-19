@@ -8,11 +8,12 @@ import {
   readFileSync,
   readlinkSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -34,6 +35,7 @@ import {
   stepRefusal,
   stepRollsBack,
 } from "../cli/lib/backend-install-host.mjs";
+import { BOOT_SERVICE_SCRIPT } from "../cli/lib/backend-boot-service.mjs";
 import { stopsAtLogout } from "../cli/lib/host-lingering.mjs";
 import { BACKEND_PAYLOAD_ROOT, LINUX_DEB_DURE_CLI_PAYLOAD } from "../cli/lib/release-assets.mjs";
 import { writeGzipTar } from "./lib/gzip-tar.mjs";
@@ -139,9 +141,12 @@ describe("what the host says about itself", () => {
     expect(assessHost(linux({ running: running("0.2.80") }), { packageVersion: VERSION })).toMatchObject({
       runningVersion: "0.2.80",
     });
+    const installed = JSON.stringify({ packageVersion: "0.2.90" });
+    expect(assessHost(linux({ installed }), { packageVersion: VERSION }).refusal.detail).toMatch(/^that host has Dure 0\.2\.90, newer/);
+    // Only the record of what it ran is left there, as after its backend was removed.
     expect(assessHost(linux({ running: running("0.2.90") }), { packageVersion: VERSION }).refusal).toEqual({
       code: "backend_install_downgrade_refused",
-      detail: `that host has Dure 0.2.90, newer than this computer's ${VERSION}; pass --allow-downgrade to install ${VERSION} there anyway`,
+      detail: `that host last ran Dure 0.2.90, newer than this computer's ${VERSION}; pass --allow-downgrade to install ${VERSION} there anyway`,
     });
     // A source build's path names no release.
     expect(assessHost(linux({ running: "/opt/dure/bin/dure-control-plane" }), { packageVersion: VERSION })).toMatchObject({
@@ -430,6 +435,94 @@ esac
       lingers: false,
       said: "Could not enable linger: Access denied",
     });
+  });
+});
+
+describe("the record that Dure turned lingering on", () => {
+  const recordOf = (home) => join(home, ".dure", "backend", "lingering-turned-on");
+  const pendingOf = (home) => join(home, ".cache", "dure-backend-install-lingering");
+  const TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\n$/;
+  const EARLIER = "2026-01-01T00:00:00Z\n";
+  /** What the host printed for the install's step, and for the boot service's
+   * once the backend it started has its folder. */
+  const ask = (home) => hostShell(home, undefined, HOST_LINGERING_SCRIPT).stdout.toString();
+  const boot = (home) => {
+    mkdirSync(dirname(recordOf(home)), { recursive: true });
+    return hostShell(home, undefined, BOOT_SERVICE_SCRIPT).stdout.toString();
+  };
+  const newHome = (options) =>
+    hostHome(scratch("dure-backend-install-linger-"), { killUserProcesses: "yes", ...options });
+
+  it("waits outside Dure's folder, which only the backend makes, then is kept there with when", () => {
+    const home = newHome();
+
+    expect(ask(home)).toBe("Linger=yes\n");
+
+    const asked = readFileSync(pendingOf(home), "utf8");
+    expect(asked).toMatch(TIME);
+    expect(statSync(pendingOf(home)).mode & 0o777).toBe(0o600);
+    expect(existsSync(join(home, ".dure"))).toBe(false);
+    expect(boot(home)).toContain("Linger=yes\n");
+    expect(readFileSync(recordOf(home), "utf8")).toBe(asked);
+    expect(existsSync(pendingOf(home))).toBe(false);
+    // Another install finds a user who lingers, and leaves the record.
+    writeFileSync(recordOf(home), EARLIER);
+    ask(home);
+    boot(home);
+    expect(readFileSync(recordOf(home), "utf8")).toBe(EARLIER);
+  });
+
+  it("is kept where only the boot service asks", () => {
+    const home = newHome({ killUserProcesses: "no" });
+    boot(home);
+    expect(readFileSync(recordOf(home), "utf8")).toMatch(TIME);
+  });
+
+  it("is not kept for a user who lingered before, or whose state logind didn't give", () => {
+    const lingered = newHome();
+    writeFileSync(join(lingered, "lingering"), "");
+    const unknown = newHome();
+    const loginctl = join(unknown, "bin", "loginctl");
+    const answers = readFileSync(loginctl, "utf8");
+    const silent = answers.replace("echo Linger=no;", 'echo "not logged in or lingering" >&2; exit 1;');
+    expect(silent).not.toBe(answers);
+    writeFileSync(loginctl, silent, { mode: 0o755 });
+
+    for (const home of [lingered, unknown]) {
+      expect(ask(home)).toBe("Linger=yes\n");
+      boot(home);
+      expect([existsSync(pendingOf(home)), existsSync(recordOf(home))]).toEqual([false, false]);
+    }
+  });
+
+  it("goes when the user no longer lingers and the host refuses it now", () => {
+    const home = newHome({ allowLingering: false });
+    for (const path of [recordOf(home), pendingOf(home)]) {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, EARLIER);
+    }
+
+    expect(ask(home)).toBe("Could not enable linger: Access denied\nLinger=no\n");
+    expect([existsSync(pendingOf(home)), existsSync(recordOf(home))]).toEqual([false, false]);
+  });
+
+  it("is not kept when another turned lingering on while Dure was refused", () => {
+    const home = newHome({ allowLingering: false });
+    const loginctl = join(home, "bin", "loginctl");
+    writeFileSync(
+      loginctl,
+      readFileSync(loginctl, "utf8").replace("exit 1 ;;", ': > "$HOME/lingering"; exit 1 ;;'),
+      { mode: 0o755 },
+    );
+
+    expect(ask(home)).toBe("Could not enable linger: Access denied\nLinger=yes\n");
+    expect(existsSync(pendingOf(home))).toBe(false);
+  });
+
+  it("is left out without a word where it can't be written", () => {
+    const home = newHome();
+    writeFileSync(join(home, ".cache"), "in the way");
+    expect(ask(home)).toBe("Linger=yes\n");
   });
 });
 

@@ -13,6 +13,9 @@ pub(crate) struct CodexHistoryWindow {
     turns: Vec<Value>,
     /// Older turns precede the window that the timeline does not hold.
     omits_older: bool,
+    /// Incoming messages that arrived before the reply carrying the window's
+    /// newest turn ([`crate::json_rpc_socket_client::OrderedReply`]).
+    incoming_before: u64,
 }
 
 impl CodexHistoryWindow {
@@ -26,18 +29,21 @@ where
     S: AgentTimelineStore + 'static,
 {
     /// Seeds the timeline from a `thread/resume` reply (or the driver's
-    /// refresh of one) and returns the turns it seeded.
+    /// refresh of one), which `incoming_before` incoming messages preceded,
+    /// and returns the turns it seeded.
     pub(crate) async fn reconcile_history(
         &self,
         response: Value,
+        incoming_before: u64,
     ) -> Result<CodexHistoryWindow, AgentProviderCommandErrorV1> {
-        self.reconcile_history_within(response, MAX_HISTORY_WINDOW_BYTES)
+        self.reconcile_history_within(response, incoming_before, MAX_HISTORY_WINDOW_BYTES)
             .await
     }
 
     pub(super) async fn reconcile_history_within(
         &self,
         mut response: Value,
+        incoming_before: u64,
         max_window_bytes: usize,
     ) -> Result<CodexHistoryWindow, AgentProviderCommandErrorV1> {
         let mut projection = self.read_timeline_projection().await?;
@@ -64,6 +70,7 @@ where
             CodexHistoryWindow {
                 turns: whole_thread,
                 omits_older: false,
+                incoming_before,
             }
         };
         if window.omits_older
@@ -83,12 +90,15 @@ where
             };
             self.commit_history_boundary(oldest, boundary).await?;
         }
+        // The text this replay appends to each stream while its turn runs.
+        let mut appended = std::collections::BTreeMap::<String, String>::new();
         for turn in &window.turns {
             let provider_turn_id = field_string(turn, "id")?;
             let provider_turn = provider_turn_identity(provider_turn_id);
             let (client_message_id, turn_id) = projection.history_turn_identity(turn)?;
             let started_at_ms = provider_timestamp_ms(turn, "startedAt")?.unwrap_or(now_ms()?);
             let terminal_state = terminal_turn_state(turn);
+            let running = terminal_state.is_none();
             let completed_at_ms =
                 provider_timestamp_ms(turn, "completedAt")?.unwrap_or(started_at_ms);
             let turn_context = CodexTurnContext {
@@ -201,12 +211,29 @@ where
                 });
                 projection.observe_turn_lifecycle(&turn_id, state, provider_turn.as_ref());
             }
+            if running {
+                for mutation in &mutations {
+                    if let AgentTimelineMutationV1::AppendText { fragment } = mutation {
+                        appended
+                            .entry(fragment.stream_id.as_str().to_owned())
+                            .or_default()
+                            .push_str(&fragment.fragment);
+                    }
+                }
+            }
             if !mutations.is_empty() {
                 self.commit_history_turn(provider_turn_id, turn, mutations)
                     .await?;
             }
         }
+        let mut cover = ReplayCover::new(window.incoming_before);
+        for (stream_id, text) in appended {
+            if projection.holds_live_stream(&stream_id) {
+                cover.replayed(stream_id, text);
+            }
+        }
         *self.timeline_projection.lock().await = projection;
+        *self.replay_cover.lock().await = cover;
         self.commit(
             "thread/history/settled",
             &json!({ "threadId": self.thread_id }),
@@ -232,15 +259,19 @@ where
         let mut window_bytes = 0_usize;
         let mut cursor = None::<String>;
         let mut reached_held_history = false;
+        let mut incoming_before = None;
         loop {
-            let mut page = self
+            let reply = self
                 .client
-                .request(
+                .request_ordered(
                     "thread/turns/list",
                     thread_turns_page_params(&self.thread_id, cursor.as_deref()),
                 )
                 .await
                 .map_err(provider_client_error)?;
+            // The first page holds the newest turn, which alone can still run.
+            incoming_before.get_or_insert(reply.incoming_before);
+            let mut page = reply.result;
             let Some(Value::Array(turns)) = page.get_mut("data").map(Value::take) else {
                 return Err(AgentProviderCommandErrorV1::new(
                     "event_invalid",
@@ -264,6 +295,7 @@ where
         Ok(CodexHistoryWindow {
             turns: newest_first,
             omits_older: cursor.is_some() && !reached_held_history,
+            incoming_before: incoming_before.unwrap_or_default(),
         })
     }
 

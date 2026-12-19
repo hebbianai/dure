@@ -34,7 +34,8 @@ const MAX_REMOTE_COMMAND_LENGTH = 4096;
 const MAX_PATH_LENGTH = 1_024;
 const MAX_CLOCK_SKEW_MS = 60_000;
 const MAX_BACKEND_TRANSPORT_LARGE_RESPONSE_BYTES = 2 * 1024 * 1024;
-const DURE_CONTROL_PLANE_GATEWAY = "~/.local/bin/dure-control-plane";
+/** The command a host's backend is reached through. */
+export const DURE_CONTROL_PLANE_GATEWAY = "~/.local/bin/dure-control-plane";
 export const SSH_GATEWAY_CAPABILITY = "backend.transport.ssh_gateway";
 /** What the gateway on a profile's host exits with when another generation of
  * the backend replaced the one the profile pins (#1932). dure-app-protocol
@@ -486,6 +487,12 @@ function sshForwardTarget(endpoint) {
   return `${host}:${endpoint.port}`;
 }
 
+/** How many seconds longer `ssh` waits for a server it reaches through a
+ * route than the route does itself. A route nothing comes through then ends
+ * first, and says at which jump host it stopped. The app waits as much
+ * longer. */
+const ROUTE_REPORT_SECONDS = 1;
+
 /** The argv that reaches `profile`'s host at the address, port and account
  * it was saved with, through `proxyCommand` where its profile follows an SSH
  * config alias (`backend-ssh-route-command.mjs`). The saved name is what its
@@ -510,6 +517,9 @@ function buildSshTransportArgv(
   if (!boundedPath(knownHostsFile)) {
     fail("backend_transport_reference_unavailable");
   }
+  const connectTimeout =
+    Math.max(1, Math.ceil(profile.transport.connectTimeoutMs / 1_000)) +
+    (proxyCommand === undefined ? 0 : ROUTE_REPORT_SECONDS);
   const argv = [
     sshCommand,
     "-F",
@@ -517,10 +527,7 @@ function buildSshTransportArgv(
     "-T",
     ...PROFILE_SSH_OPTIONS.flatMap((option) => ["-o", option]),
     "-o",
-    `ConnectTimeout=${Math.max(
-      1,
-      Math.ceil(profile.transport.connectTimeoutMs / 1_000),
-    )}`,
+    `ConnectTimeout=${connectTimeout}`,
     "-o",
     `UserKnownHostsFile=${knownHostsFile}`,
   ];
@@ -871,6 +878,7 @@ export function backendTransportErrorReport(error, profile) {
       ...(validToken(typed.details?.reasonCode)
         ? { reasonCode: typed.details.reasonCode }
         : {}),
+      ...(typed.details?.jumpHost ? { jumpHost: typed.details.jumpHost } : {}),
       ...integrationRefusalDetails(typed.details),
       ...(validOperationDisposition(typed.details?.disposition)
         ? { disposition: typed.details.disposition }

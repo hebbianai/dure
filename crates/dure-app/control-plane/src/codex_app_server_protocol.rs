@@ -88,6 +88,14 @@ pub(super) fn thread_turns_page_params(thread_id: &str, cursor: Option<&str>) ->
 
 use crate::provider_turn_settings::ProviderTurnSettings;
 
+/// Whom auto-edit asks: edits in the workspace run inside Codex's write
+/// sandbox without a question, and what has to leave it waits for the
+/// person's yes. The terminal launch passes the same
+/// (`dure_provider_adapter`), and `testdata/codex-permission-settings-v1.json`
+/// holds both to one list, which `scripts/qa/codex-permission-settings.mjs`
+/// asks a real Codex to accept.
+const AUTO_EDIT_APPROVAL_POLICY: &str = "on-request";
+
 impl ProviderTurnSettings {
     pub(super) fn thread_start_params(&self, cwd: &Path) -> Value {
         let mut params = Map::from_iter([(
@@ -122,10 +130,8 @@ impl ProviderTurnSettings {
             // Structured admission refuses plan mode for Codex (its adapter
             // declares no plan launch), so it never reaches a thread here.
             ProviderPermissionModeV1::Default | ProviderPermissionModeV1::Plan => {}
-            // Codex's full-auto shape: workspace edits run inside the
-            // write sandbox and only an escape or failure asks.
             ProviderPermissionModeV1::AutoEdit => {
-                params.insert("approvalPolicy".into(), Value::String("on-failure".into()));
+                params.insert("approvalPolicy".into(), AUTO_EDIT_APPROVAL_POLICY.into());
                 params.insert("sandbox".into(), Value::String("workspace-write".into()));
             }
             ProviderPermissionModeV1::SkipPermissions => {
@@ -164,7 +170,7 @@ impl ProviderTurnSettings {
         match self.permission_mode {
             ProviderPermissionModeV1::Default | ProviderPermissionModeV1::Plan => {}
             ProviderPermissionModeV1::AutoEdit => {
-                params.insert("approvalPolicy".into(), Value::String("on-failure".into()));
+                params.insert("approvalPolicy".into(), AUTO_EDIT_APPROVAL_POLICY.into());
                 params.insert("sandboxPolicy".into(), json!({ "type": "workspaceWrite" }));
             }
             ProviderPermissionModeV1::SkipPermissions => {
@@ -338,7 +344,7 @@ mod tests {
             settings.thread_start_params(Path::new("/workspace")),
             json!({
                 "cwd": "/workspace",
-                "approvalPolicy": "on-failure",
+                "approvalPolicy": "on-request",
                 "sandbox": "workspace-write",
             })
         );
@@ -352,10 +358,62 @@ mod tests {
                     "text": "Inspect the workspace",
                     "text_elements": [],
                 }],
-                "approvalPolicy": "on-failure",
+                "approvalPolicy": "on-request",
                 "sandboxPolicy": { "type": "workspaceWrite" },
             })
         );
+    }
+
+    /// A Chat and a terminal agent get the same from one permission mode, and
+    /// a real Codex is asked to accept exactly this list.
+    #[test]
+    fn every_permission_mode_sends_what_a_real_codex_is_checked_for() {
+        let listed: Value = serde_json::from_str(include_str!(
+            "../../testdata/codex-permission-settings-v1.json"
+        ))
+        .unwrap();
+        assert_eq!(listed["schemaVersion"], 1);
+        assert_eq!(listed["modes"].as_object().unwrap().len(), 3);
+        let registry = crate::provider_extension::test_local_agent_provider_registry();
+        let codex = dure_app::ProviderIdV1::new("codex").unwrap();
+        let terminal = |mode: &ProviderPermissionModeV1| {
+            registry
+                .launch_plan(&codex, mode, None, None, None)
+                .unwrap()
+                .unwrap()
+                .arguments
+        };
+        let default = terminal(&ProviderPermissionModeV1::Default);
+        for (name, mode) in [
+            ("default", ProviderPermissionModeV1::Default),
+            ("auto_edit", ProviderPermissionModeV1::AutoEdit),
+            (
+                "skip_permissions",
+                ProviderPermissionModeV1::SkipPermissions,
+            ),
+        ] {
+            let settings = ProviderTurnSettings::new(mode.clone(), None, None);
+            let sent = |params: Value| {
+                let mut params = params.as_object().unwrap().clone();
+                for own in ["cwd", "threadId", "clientUserMessageId", "input"] {
+                    params.remove(own);
+                }
+                Value::Object(params)
+            };
+            let arguments: Vec<String> = terminal(&mode)
+                .into_iter()
+                .filter(|argument| !default.contains(argument))
+                .collect();
+            assert_eq!(
+                json!({
+                    "terminal": arguments,
+                    "thread": sent(settings.thread_start_params(Path::new("/workspace"))),
+                    "turn": sent(settings.turn_start_params("thread-1", &start_intent())),
+                }),
+                listed["modes"][name],
+                "{name}"
+            );
+        }
     }
 
     #[test]

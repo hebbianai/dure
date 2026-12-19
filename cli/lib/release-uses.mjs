@@ -14,7 +14,7 @@
 // is gone (`current_managed_launch` in crates/dure-app/provider-adapter).
 
 import { lstatSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { HOST_INSTALL_BACKUP } from "./backend-install-host.mjs";
 import { readIntegrationFolders } from "./integration-folders.mjs";
 import {
@@ -30,6 +30,8 @@ const MAX_RELEASE_USE_BYTES = 16 * 1024 * 1024;
 /** Dure's own files at the top of its home that start programs: the hooks and
  * launchers the backend or the app publishes, and the app's SSH bridges. */
 const PUBLISHED = /^(managed-|\.command-bridges-)/;
+/** The descriptor of a backend that another one still waits to replace. */
+const REPLACED = /^control-plane\..+\.replaced\.json$/;
 /** Something that may name a release could not be read, so nothing may be
  * removed. `what` is for a person: a path, or what Hmux or the kernel said. */
 export class ReleaseUseUnknownError extends Error {
@@ -154,6 +156,7 @@ const SOURCES = Object.freeze([
     for (const dureHome of dureHomes) {
       yield* files("backend_record", [
         backendRecord(dureHome),
+        ...filesIn(join(dureHome, "backend")).filter((path) => REPLACED.test(basename(path))),
         ...filesIn(join(dureHome, "backend", "replacement-intents")),
       ]);
     }

@@ -1475,6 +1475,31 @@ describe("media capture scenarios", () => {
     expect(mock).toContain('case "list_remote_provider_conversations"');
   });
 
+  it("records a window in front, so what moves in the app moves", async () => {
+    const mockSource = await readFile(
+      resolve(repoRoot, "tools/media-capture/tauri-mock.js"),
+      "utf8",
+    );
+    const window = {
+      __DURE_MEDIA_CAPTURE_CONFIG__: {
+        terminalSurfaceSelectors: TERMINAL_SURFACE_SELECTORS,
+        fixture: structuredClone(scenarioById("headless-spawn")).fixture,
+      },
+    };
+    vm.runInNewContext(mockSource, {
+      TextDecoder,
+      TextEncoder,
+      atob,
+      btoa,
+      structuredClone,
+      window,
+    });
+
+    await expect(
+      window.__TAURI_INTERNALS__.invoke("plugin:window|is_focused"),
+    ).resolves.toBe(true);
+  });
+
   it("shares one Host-atomic prompt receipt and journal projection", async () => {
     const mockSource = await readFile(
       resolve(repoRoot, "tools/media-capture/tauri-mock.js"),

@@ -19,7 +19,12 @@
 //   agents run builds.
 // - Restart: a slow boot can outlast the time activation waits for the backend.
 
-import { ENABLE_LINGERING, LINGERING_FIX_COMMAND, LINGERING_STATE } from "./host-lingering.mjs";
+import {
+  DEFINE_ENABLE_LINGERING,
+  KEEP_LINGERING_RECORD,
+  LINGERING_FIX_COMMAND,
+  LINGERING_STATE,
+} from "./host-lingering.mjs";
 
 export const SERVICE = "dure-backend.service";
 /** Where the user's services lie, as the host's shell expands it. */
@@ -76,7 +81,8 @@ if [ "\${system:-offline}" != offline ]; then
   cat > "$units/${SERVICE}" <<'UNIT'
 ${UNIT}
 UNIT
-  [ -L "$enabled" ] && ${ENABLE_LINGERING}
+  ${DEFINE_ENABLE_LINGERING}  [ -L "$enabled" ] && enable_lingering
+  ${KEEP_LINGERING_RECORD}
   ${LINGERING_STATE}
   tries=0
   until user_systemctl daemon-reload 2>/dev/null || [ "$tries" -ge 10 ]; do

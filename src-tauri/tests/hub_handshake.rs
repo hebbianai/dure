@@ -381,7 +381,7 @@ fn revoking_a_device_takes_effect_without_restarting_the_hub() {
     let mut before = connect(hub.port, &hub.fingerprint, &phone.token).expect("붙는다");
     assert!(read_frame(&mut before).is_ok());
 
-    assert!(hub.registry.revoke(&phone.device_id).expect("취소"));
+    assert!(hub.registry.revoke(&phone.device_id).expect("취소").is_some());
 
     let mut after = connect(hub.port, &hub.fingerprint, &phone.token).expect("TLS 는 선다");
     assert!(read_frame(&mut after).is_err(), "취소된 토큰이 아직 통한다");

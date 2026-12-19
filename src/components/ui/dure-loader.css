@@ -49,6 +49,8 @@
 .dure-loader > i:nth-child(4) > span { animation-name: dure-loader-fill-3; }
 .dure-loader > i:nth-child(5) > span { animation-name: dure-loader-fill-4; }
 .dure-loader > i:nth-child(6) > span { animation-name: dure-loader-fill-5; }
+/* At rest in a window that is not in front (endless-motion.ts). */
+.dure-loader[data-still] > i > span { animation: none; }
 }
 @keyframes dure-loader-fill-0 {
     0% { transform: scale(1); animation-timing-function: cubic-bezier(0.45, 0, 0.15, 1); }

@@ -1,5 +1,8 @@
 use super::*;
 
+/// How long a question waits for the places of the files it is about.
+const PLACE_FILES_TIMEOUT: Duration = Duration::from_secs(3);
+
 impl<S> CodexTimelineBridge<S>
 where
     S: AgentTimelineStore + 'static,
@@ -104,15 +107,37 @@ where
                     return Ok(());
                 }
             };
+        let (file_changes, files) = {
+            let projection = self.timeline_projection.lock().await;
+            let (thread_id, method) = (&self.thread_id, &event.method);
+            (
+                projection
+                    .file_approval_input(thread_id, method, &event.params)
+                    .cloned(),
+                projection.approval_files(thread_id, method, &event.params),
+            )
+        };
+        let files = match files {
+            Some(files) => {
+                let workspace = self.workspace.clone();
+                // It reads where links lead, which a disk that does not answer
+                // must not keep from asking.
+                let presentation =
+                    tokio::task::spawn_blocking(move || files_presentation(&files, &workspace));
+                let presentation = timeout(PLACE_FILES_TIMEOUT, presentation).await;
+                Some(match presentation {
+                    Ok(Ok(presentation)) => presentation,
+                    _ => json!({ "files": [] }),
+                })
+            }
+            None => None,
+        };
         let payload = pending_payload(
             &event.method,
             &id,
             &event.params,
-            self.timeline_projection.lock().await.file_approval_input(
-                &self.thread_id,
-                &event.method,
-                &event.params,
-            ),
+            file_changes.as_ref(),
+            files,
         );
         let created_at_ms = event
             .params
@@ -182,6 +207,10 @@ where
                 turn.limit_resets_at_ms = turn.limit_resets_at_ms.max(Some(reset));
             }
             return Ok(());
+        }
+        if matches!(method, "item/started" | "item/completed") {
+            let mut projection = self.timeline_projection.lock().await;
+            projection.observe_edit(method, params);
         }
         let active = self.active_turn.lock().await.clone();
         if method != "serverRequest/resolved"
@@ -369,9 +398,7 @@ where
                     projection.observe_turn_lifecycle(turn_id, state, provider_turn.as_ref());
                 }
             }
-            "item/agentMessage/delta"
-            | "item/reasoning/summaryTextDelta"
-            | "item/reasoning/textDelta" => {
+            method if TEXT_DELTA_METHODS.contains(&method) => {
                 let item_id = field_string(params, "itemId")?;
                 let provider_message_id = provider_message_id(item_id)?;
                 let provider_key = provider_message_id.as_str().to_owned();

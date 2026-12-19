@@ -102,6 +102,7 @@ mod phone_hub;
 pub mod pi_connection_driver;
 mod pi_session_client;
 mod pi_timeline_bridge;
+mod previous_backend;
 mod primary_checkout;
 mod private_driver_socket;
 mod private_record;
@@ -136,6 +137,7 @@ mod client_link;
 mod client_outbox;
 mod service_lifecycle;
 mod session_chat_runtime;
+mod start_gate;
 mod storage_api;
 mod storage_pressure;
 mod storage_warning;
@@ -234,6 +236,10 @@ use hmux_session_inspection::{
 };
 pub use hub_run_record::{HubLaunch, HubLaunchReason, LAUNCH_REASON_ENVIRONMENT};
 use orchestration_session_observation::verify_exact_orchestration_session;
+pub use previous_backend::{
+    EndPreviousBackendOptions, EndPreviousOutcomeV1, EndRefusal, EndStage, PreviousBackendOptions,
+    PreviousBackendV1, end_previous_backend, previous_backend,
+};
 pub use service_lifecycle::{
     ActivateStagedOptions, ControlPlaneEndpoint, PreparedControlPlane, activate_staged,
     prepare_with_agent_conversation_runtimes, serve,
@@ -350,6 +356,9 @@ pub enum ControlPlaneError {
     /// one a serve was started for (#2119), or the source of a staged
     /// activation that has to have stopped (#1995).
     GenerationRunning,
+    /// Another process held the descriptor transition for longer than this
+    /// command waits.
+    TransitionBusy,
 }
 
 impl ControlPlaneError {
@@ -358,7 +367,7 @@ impl ControlPlaneError {
         match self {
             Self::BackendReplaced => dure_app_protocol::BACKEND_GATEWAY_REPLACED_EXIT_STATUS_V1,
             Self::GenerationRunning => dure_app_protocol::SERVICE_GENERATION_RUNNING_EXIT_STATUS_V1,
-            Self::Io(_) | Self::Invalid(_) | Self::Message(_) => 1,
+            Self::Io(_) | Self::Invalid(_) | Self::Message(_) | Self::TransitionBusy => 1,
         }
     }
 }
@@ -374,6 +383,9 @@ impl std::fmt::Display for ControlPlaneError {
             }
             Self::GenerationRunning => {
                 formatter.write_str("control-plane generation is already running")
+            }
+            Self::TransitionBusy => {
+                formatter.write_str("another control-plane transition is under way")
             }
         }
     }
@@ -1080,12 +1092,6 @@ fn valid_generation(value: &str) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b':' | b'-'))
-}
-
-#[cfg(test)]
-fn generation_socket_path(root: &Path, generation: &str) -> PathBuf {
-    let digest = format!("{:x}", Sha256::digest(generation.as_bytes()));
-    root.join(format!("cp.{}.sock", &digest[..32]))
 }
 
 fn candidate_descriptor_path(root: &Path, generation: &str) -> PathBuf {

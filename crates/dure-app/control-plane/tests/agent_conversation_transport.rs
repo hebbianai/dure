@@ -569,5 +569,20 @@ fn persistent_transport_fences_actions_and_streams_durable_invalidations() {
     );
     assert_eq!(stopped["kind"], "dure.backend.response");
     server.join().unwrap().unwrap();
-    drop(saturated_subscriptions);
+    // Each subscription under way ends with its connection, as before the
+    // backend let go of its listener first.
+    for mut connection in saturated_subscriptions {
+        connection
+            .get_ref()
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut rest = Vec::new();
+        connection
+            .read_to_end(&mut rest)
+            .expect("a subscription ends with the backend");
+    }
+    assert!(
+        UnixStream::connect(&descriptor.socket_path).is_err(),
+        "nothing answers on a stopped backend's socket"
+    );
 }

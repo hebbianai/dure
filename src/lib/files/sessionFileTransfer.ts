@@ -15,22 +15,33 @@ import {
 import type { HmuxPaneBindingV1 } from "@/lib/terminal/terminalBinding";
 import { useStore } from "@/store";
 
+/** Why a session's route refused its files, as the person reads it. A code
+ * that is not here is an internal failure and stays as it was thrown. */
+const ROUTE_REFUSALS: readonly (readonly [code: RegExp, message: string])[] = [
+	[/session_file_remote_update_required/, "files.transfer.remoteUpdateRequired"],
+	[
+		/session_file_(ssh|session|process)_changed/,
+		"files.transfer.sessionChanged",
+	],
+	[/session_file_process_unavailable/, "files.transfer.processUnavailable"],
+	[
+		/session_file_ssh_(options|remote_command)_unsupported/,
+		"files.transfer.sshRouteUnsupported",
+	],
+	[
+		/session_file_ssh_transfer_unsupported/,
+		"files.transfer.sshTransferUnsupported",
+	],
+];
+
 async function routePreparedFiles(
 	request: Parameters<typeof routeSessionFiles>[0],
 ) {
 	try {
 		return await routeSessionFiles(request);
 	} catch (cause) {
-		const message = String(cause);
-		if (message.includes("session_file_remote_update_required"))
-			throw new Error(t("files.transfer.remoteUpdateRequired"));
-		if (/session_file_(ssh|session|process)_changed/.test(message))
-			throw new Error(t("files.transfer.sessionChanged"));
-		if (message.includes("session_file_process_unavailable"))
-			throw new Error(t("files.transfer.processUnavailable"));
-		if (/session_file_ssh_(options|remote_command)_unsupported/.test(message))
-			throw new Error(t("files.transfer.sshRouteUnsupported"));
-		throw cause;
+		const refusal = ROUTE_REFUSALS.find(([code]) => code.test(String(cause)));
+		throw refusal ? new Error(t(refusal[1])) : cause;
 	}
 }
 

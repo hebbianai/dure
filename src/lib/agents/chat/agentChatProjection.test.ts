@@ -82,6 +82,36 @@ describe("agent chat projection", () => {
 		).toBeNull();
 	});
 
+	it("keeps the objects a read only says again", () => {
+		const identity = { agentId: "agent-1", interactionSessionId: "interaction-1" };
+		const head = (text: string) => ({
+			streamId: "stream-1",
+			itemId: "live-1",
+			kind: "assistant" as const,
+			text,
+			turnId: "turn-1",
+			clientMessageId: "message-1",
+			providerMessageId: "provider-1",
+			updatedAtMs: 1,
+		});
+		const turn = () => ({ turnId: "turn-1", clientMessageId: "message-1" });
+		const current = { ...page(), activeTurn: turn(), liveText: [head("a")] };
+		const grown = convergeAgentChatDelta(
+			current,
+			{ ...page(), activeTurn: turn(), liveText: [head("a b")] },
+			identity,
+		);
+		const { liveText, ...rest } = grown;
+		expect(liveText[0]?.text).toBe("a b");
+		for (const [key, value] of Object.entries(rest)) {
+			expect(value, key).toBe(current[key as keyof typeof rest]);
+		}
+		const ended = convergeAgentChatDelta(grown, page(), identity);
+		expect(ended.activeTurn).toBeNull();
+		expect(ended.liveText).toEqual([]);
+		expect(ended.binding).toBe(current.binding);
+	});
+
 	it("ignores an older complete snapshot and accepts a runtime replacement", () => {
 		const current = page(4);
 		expect(

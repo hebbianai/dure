@@ -3,7 +3,7 @@
 use super::child_result_delivery_tests::{chat_coordinator, spawn_linked_child};
 use super::*;
 use crate::agent_conversation::{AgentProviderCommandFuture, AgentProviderCommands};
-use crate::phone_hub::test_support::{Phone, relay, turn_on};
+use crate::phone_hub::test_support::{Phone, operation, relay, turn_on, wait_registered};
 use dure_app::{
     AgentClientMessageIdV1, AgentInputReceiptV1, AgentQueuedTurnStore as _, AgentStartTurnIntentV1,
     AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1, AgentTurnEffectStateV1,
@@ -61,6 +61,65 @@ async fn send_to(
             text: text.into(),
         })
         .await
+}
+
+/// A phone that has a chat open is cut off at once when it is removed, alone or
+/// with all of a server's phones.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_phones_open_watch_ends_at_once() {
+    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+    let (_conversation, _provider) = chat_coordinator(&state).await;
+    make_fixture_mutation_authority(&mut state);
+    let state = Arc::new(state);
+    state.phone_hub.host(Arc::downgrade(&state)).await.unwrap();
+    let hub = async |name: &str, body: Value| operation(&state.phone_hub, name, body).await;
+    let on = json!({ "schemaVersion": 1, "relayEndpoint": relay(), "host": true });
+    hub("phone_hub.enable", on).await;
+    let mut watches = Vec::new();
+    for name in ["Pixel", "iPhone"] {
+        let code = hub(
+            "phone_hub.draw_code",
+            json!({ "schemaVersion": 1, "label": name }),
+        )
+        .await;
+        wait_registered(&state.phone_hub).await;
+        let phone = Phone::redeeming(&code, name).await.unwrap();
+        let (opened, open) = tokio::sync::oneshot::channel();
+        let device_id = phone.field("deviceId").to_owned();
+        let watch = tokio::task::spawn_blocking(move || {
+            let mut stream = phone.connect(HubRequest::AgentChatWatchV1 {
+                box_id: THIS_BOX_ID.into(),
+                agent_id: AGENT.into(),
+            });
+            let first = test_phone::answer::<HubAgentChatWatchEvent>(&mut stream).unwrap();
+            opened.send(first.signal).unwrap();
+            while test_phone::answer::<HubAgentChatWatchEvent>(&mut stream).is_ok() {}
+        });
+        assert_eq!(open.await.unwrap(), WatchSignal::Watching);
+        watches.push((device_id, watch));
+    }
+    let (last, (one, watch)) = (watches.pop().unwrap().1, watches.pop().unwrap());
+    let soon = Duration::from_secs(5);
+    hub(
+        "phone_hub.revoke",
+        json!({ "schemaVersion": 1, "deviceId": one }),
+    )
+    .await;
+    tokio::time::timeout(soon, watch)
+        .await
+        .expect("cut off")
+        .unwrap();
+    assert!(!last.is_finished(), "the other one goes on");
+    hub(
+        "phone_hub.disable",
+        json!({ "schemaVersion": 1, "host": true }),
+    )
+    .await;
+    tokio::time::timeout(soon, last)
+        .await
+        .expect("cut off")
+        .unwrap();
+    state.phone_hub.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
