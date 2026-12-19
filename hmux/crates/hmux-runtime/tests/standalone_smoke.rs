@@ -52,8 +52,8 @@ use terminal_state_protocol::{
 };
 
 #[cfg(feature = "terminal-state-stream")]
-#[path = "../../hmux-host/src/terminal_replay/view_projection/hostile_output.rs"]
-mod hostile_output;
+#[path = "../../hmux-host/src/terminal_replay/view_projection/random_output.rs"]
+mod random_output;
 
 const SEMANTIC_AGENT_SESSION_NAME: &str = "semantic-state-canary";
 const TERMINAL_TEXT_AUTHORITY_SESSION_NAME: &str = "terminal-text-authority-canary";
@@ -2276,7 +2276,7 @@ fn a_wide_terminal_keeps_its_view_through_long_links_and_long_scrolls() {
 }
 
 /// Whatever a program prints, a person who attaches sees the terminal. Every
-/// round prints hostile output and then a line that a new attach must show.
+/// round prints random output and then a line that a new attach must show.
 #[cfg(feature = "terminal-state-stream")]
 #[test]
 fn every_attach_shows_the_terminal_whatever_was_printed() {
@@ -2286,19 +2286,19 @@ fn every_attach_shows_the_terminal_whatever_was_printed() {
 
     let state = tempfile::tempdir().unwrap();
     let folder = state.path().canonicalize().unwrap();
-    let mut hostile = hostile_output::HostileOutput::new(2_522);
+    let mut random = random_output::RandomOutput::new(2_522);
     let marker = |round: usize| format!("SHOWN-{round}-END");
     for round in 0..ROUNDS {
         fs::write(
             folder.join(format!("output.{round}")),
-            hostile.round(6, (COLUMNS * ROWS) as usize, &marker(round)),
+            random.round(6, (COLUMNS * ROWS) as usize, &marker(round)),
         )
         .unwrap();
     }
     // The terminal answers some sequences, so something has to read them.
     let mut fixture = IdleRetirementFixture::create(
         &state,
-        "standalone-hostile-output",
+        "standalone-random-output",
         vec![
             "/bin/sh".into(),
             "-c".into(),

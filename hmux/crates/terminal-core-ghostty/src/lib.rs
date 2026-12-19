@@ -1294,7 +1294,8 @@ mod external {
             let mut pass = index.rows.len();
             while index.has_more_after && index.rows.len() < maximum_rows {
                 let forward = i64::try_from(pass).map_err(|_| CoreError(-100))?;
-                if self.move_rows(forward)? != forward {
+                // A pass without rows would be repeated forever.
+                if forward == 0 || self.move_rows(forward)? != forward {
                     return Err(CoreError(-100));
                 }
                 let next = self.index_rows_in_one_pass(maximum_rows - index.rows.len())?;

@@ -1392,9 +1392,9 @@ fn build_viewport_frame(
 }
 
 #[cfg(test)]
-mod hostile_output;
-#[cfg(test)]
 mod large_views;
+#[cfg(test)]
+mod random_output;
 
 #[cfg(test)]
 mod tests {

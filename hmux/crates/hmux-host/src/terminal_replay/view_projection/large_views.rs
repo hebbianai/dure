@@ -10,7 +10,7 @@ use terminal_state_protocol::{
 };
 
 use super::ViewProjection;
-use super::hostile_output::HostileOutput;
+use super::random_output::RandomOutput;
 use crate::local_protocol::SessionFence;
 use crate::terminal_replay::{TerminalReplay, TerminalReplayError, TerminalReplayLimits};
 
@@ -285,18 +285,18 @@ fn no_output_keeps_a_new_attach_from_showing_the_terminal() {
         for worker in 0..4 {
             scope.spawn(move || {
                 for seed in (1 + worker..=SEEDS).step_by(4) {
-                    let mut hostile = HostileOutput::new(seed);
-                    let mut columns = 20 + hostile.below(180);
-                    let mut rows = 3 + hostile.below(60);
+                    let mut random = RandomOutput::new(seed);
+                    let mut columns = 20 + random.below(180);
+                    let mut rows = 3 + random.below(60);
                     let mut replay = replay(columns as u16, rows as u16);
                     for round in 0..ROUNDS {
                         // Someone else's window decides the size.
                         if round % 4 == 3 {
-                            (columns, rows) = (20 + hostile.below(180), 3 + hostile.below(60));
+                            (columns, rows) = (20 + random.below(180), 3 + random.below(60));
                             replay.resize(rows as u16, columns as u16).unwrap();
                         }
                         let marker = format!("SHOWN-{seed}-{round}-END");
-                        let output = hostile.round(8, columns * rows, &marker);
+                        let output = random.round(8, columns * rows, &marker);
                         for chunk in output.chunks(32 * 1024) {
                             replay.ingest_output(chunk).unwrap();
                         }

@@ -1,11 +1,10 @@
-//! Output no program should print, and some that programs do: random bytes,
-//! broken and unfinished control sequences, links that aren't text, piles of
-//! combining marks, very long lines. The same seed gives the same bytes.
+//! Random output: text, control sequences, links, combining marks and long
+//! lines, whole or cut off anywhere. The same seed gives the same bytes.
 //!
 //! Also used by hmux-runtime's `standalone_smoke`, which sends it through a
 //! real Host, so this file depends on nothing but the standard library.
 
-pub struct HostileOutput {
+pub struct RandomOutput {
     state: u64,
 }
 
@@ -16,7 +15,7 @@ pub struct HostileOutput {
 const READABLE_AGAIN: &str = "\x18\x1b\\\x1b[!p\x1b[?1049l\x1b[?2026l\x1b[?69l\x1b[r\x1b(B\x0f\
                               \x1b[?7h\x1b[0m\x1b]8;;\x1b\\\x1b[999;1H\r\n";
 
-impl HostileOutput {
+impl RandomOutput {
     pub fn new(seed: u64) -> Self {
         Self {
             state: seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1,

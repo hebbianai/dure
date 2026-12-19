@@ -5,9 +5,7 @@
 //! The rule for everything a program can print: **a part that can't be kept or
 //! sent goes, never the view.** A cell always keeps its place and its first
 //! character. A link, a color or a long text is left out when it isn't valid
-//! or when its total limit here is used up. Returning an error for one cell
-//! instead would close the view of everyone attached, and refuse every new
-//! attach for as long as that cell is among the rows the Host copies.
+//! or when its total limit here is used up.
 
 use std::collections::HashMap;
 use std::sync::Arc;
