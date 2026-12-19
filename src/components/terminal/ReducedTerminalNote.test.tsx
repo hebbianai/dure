@@ -29,6 +29,7 @@ function pane(message = false) {
 		<SessionRegion>
 			<VisibilityRetainedStructuredTerminal
 				sessionId={SURFACE}
+				kind="pty"
 				binding={hmuxPaneBinding(SURFACE)}
 			/>
 			{message && <DockedSessionMessage>disconnected</DockedSessionMessage>}

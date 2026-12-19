@@ -90,7 +90,7 @@ async function attachLargePane(maxCells: number | undefined) {
 	await deliverViewportFrame(records[0], { columns: 80, texts: ["ready"] });
 	await flushFrames();
 	const settle = async (columns: number, rows: number, revision: bigint) => {
-		const resize = sentRecords("inputIntent").at(-1);
+		const [resize] = sentRecords("inputIntent").reverse();
 		await deliverRecords(
 			records[0],
 			resizeAppliedReceiptRecord(

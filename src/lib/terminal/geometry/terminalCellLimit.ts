@@ -114,6 +114,6 @@ export function dismissReducedTerminalNote(surfaceId: string): void {
 export function useReducedTerminalNote(surfaceId: string): boolean {
 	return useTerminalCellLimits(({ bySurface }) => {
 		const limit = bySurface.get(surfaceId);
-		return limit !== undefined && limit.reduced && !limit.dismissed;
+		return limit?.reduced === true && !limit.dismissed;
 	});
 }

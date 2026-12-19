@@ -7,7 +7,7 @@
 //! its caller how large the terminal may be from now on.
 
 use crate::local_session::resize_before;
-use crate::{ClientError, HostErrorCode, LocalConnection, TerminalSurfaceAttachment};
+use crate::{ClientError, LocalConnection, TerminalSurfaceAttachment};
 use std::time::{Duration, Instant};
 
 /// Tried first. Those Hosts spend 16 MiB on a view, 88 bytes and the text on
@@ -30,20 +30,28 @@ pub struct FittedTerminalSurface {
 
 impl ClientError {
     /// True when the Host refused a view only because this terminal is too
-    /// large for it. Those Hosts answer with the code of any other used-up
-    /// resource, so their message tells.
+    /// large for it. It closes an open view as it does for any other used-up
+    /// resource, and answers an attach as it does for any other view it can't
+    /// prepare, so only the message tells. The Hosts this is for are released:
+    /// their wording is final.
     #[must_use]
     pub fn is_terminal_too_large_to_show(&self) -> bool {
-        let message = match self {
-            Self::HostRefused {
-                code: HostErrorCode::ResourceLimit,
-                message,
-                ..
-            } => message,
-            Self::RelayedFailure { code, message, .. } if code == "hmux_resource_limit" => message,
+        let (code, message) = match self {
+            Self::HostRefused { message, .. } | Self::RelayedFailure { message, .. } => {
+                (self.code(), message)
+            }
             _ => return false,
         };
-        message.contains("complete viewport requires")
+        match code {
+            "hmux_resource_limit" => message.contains("complete viewport requires"),
+            "hmux_transport_closed" => message
+                .split_once("the initial terminal viewport: ")
+                .is_some_and(|(_, reason)| {
+                    reason.starts_with("terminal viewport capture requires")
+                        || reason.starts_with("terminal state frame is")
+                }),
+            _ => false,
+        }
     }
 }
 
@@ -114,7 +122,7 @@ fn fitted_grid(columns: u32, rows: u32, limit: u32) -> (u16, u16) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::RetryDirective;
+    use crate::{HostErrorCode, RetryDirective};
 
     fn refused(code: HostErrorCode, message: &str) -> ClientError {
         ClientError::HostRefused {
@@ -126,38 +134,58 @@ mod tests {
 
     #[test]
     fn only_a_view_refused_for_its_size_counts() {
-        for message in [
-            "complete viewport requires more than 16777216 capture bytes",
-            "complete viewport requires 4194400 encoded bytes, maximum is 4194304",
+        use HostErrorCode::{ResourceLimit, TransportClosed, UnsupportedCapability};
+
+        // As released Hosts word it: for an open view, then for an attach.
+        for (code, message) in [
+            (
+                ResourceLimit,
+                "complete viewport requires more than 16777216 capture bytes",
+            ),
+            (
+                ResourceLimit,
+                "complete viewport requires 4194400 encoded bytes, maximum is 4194304",
+            ),
+            (
+                TransportClosed,
+                "Hmux could not prepare the initial terminal viewport: \
+                 terminal viewport capture requires 16777217 bytes, maximum is 16777216",
+            ),
+            (
+                TransportClosed,
+                "Hmux could not prepare the initial terminal viewport: \
+                 terminal state frame is 4194400 bytes; maximum is 4194304",
+            ),
+        ] {
+            let error = refused(code, message);
+            let relayed = ClientError::RelayedFailure {
+                code: error.code().into(),
+                message: message.into(),
+                retry: RetryDirective::Never,
+            };
+            assert!(error.is_terminal_too_large_to_show(), "{message}");
+            assert!(relayed.is_terminal_too_large_to_show(), "{message}");
+        }
+        for (code, message) in [
+            (
+                ResourceLimit,
+                "Hmux subscriber output backlog requires snapshot recovery",
+            ),
+            (
+                UnsupportedCapability,
+                "complete viewport requires terminal_viewport_multipart_v1 capability",
+            ),
+            (
+                TransportClosed,
+                "Hmux could not prepare the initial terminal viewport: \
+                 structured terminal projection is inconsistent",
+            ),
         ] {
             assert!(
-                refused(HostErrorCode::ResourceLimit, message).is_terminal_too_large_to_show(),
-                "{message}"
-            );
-            assert!(
-                ClientError::RelayedFailure {
-                    code: "hmux_resource_limit".into(),
-                    message: message.into(),
-                    retry: RetryDirective::Never,
-                }
-                .is_terminal_too_large_to_show(),
+                !refused(code, message).is_terminal_too_large_to_show(),
                 "{message}"
             );
         }
-        assert!(
-            !refused(
-                HostErrorCode::ResourceLimit,
-                "Hmux subscriber output backlog requires snapshot recovery",
-            )
-            .is_terminal_too_large_to_show()
-        );
-        assert!(
-            !refused(
-                HostErrorCode::UnsupportedCapability,
-                "complete viewport requires terminal_viewport_multipart_v1 capability",
-            )
-            .is_terminal_too_large_to_show()
-        );
     }
 
     #[test]

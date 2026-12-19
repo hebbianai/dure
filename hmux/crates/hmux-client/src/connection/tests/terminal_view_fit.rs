@@ -9,11 +9,14 @@ use std::io::Write;
 use std::os::unix::net::UnixStream;
 use std::sync::mpsc;
 
+/// What a released Host answers an attach to a terminal it can't show.
 fn refusal() -> ClientError {
     ClientError::HostRefused {
-        code: crate::HostErrorCode::ResourceLimit,
-        message: "complete viewport requires more than 16777216 capture bytes".into(),
-        retry: crate::RetryDirective::Never,
+        code: crate::HostErrorCode::TransportClosed,
+        message: "Hmux could not prepare the initial terminal viewport: \
+                  terminal viewport capture requires 16777217 bytes, maximum is 16777216"
+            .into(),
+        retry: crate::RetryDirective::Reconnect,
     }
 }
 
@@ -37,16 +40,15 @@ fn writer(columns: u16, rows: u16, resized: mpsc::Sender<(u16, u16)>) -> LocalCo
             host.write_all(&codec().encode(&frame).unwrap()).unwrap();
         };
         codec().read_from(&mut host).unwrap();
-        let mut ack = hello_ack(&[
+        let ack = hello_ack(&[
             "screen_snapshot",
             "live_output",
             "terminal_input",
             "terminal_resize",
         ]);
-        ack.controller_generation = 1;
-        send(&mut host, 1, FrameBody::HelloAck(ack));
-        let mut screen = screen_snapshot(0);
+        let mut screen = screen_snapshot(ack.current_output_seq);
         (screen.columns, screen.rows) = (columns, rows);
+        send(&mut host, 1, FrameBody::HelloAck(ack));
         send(&mut host, 2, FrameBody::ScreenSnapshot(screen));
         // A terminal that is small already is left alone.
         let Ok(frame) = codec().read_from(&mut host) else {
