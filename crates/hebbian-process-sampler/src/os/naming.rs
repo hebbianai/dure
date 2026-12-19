@@ -3,10 +3,19 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use std::os::unix::ffi::OsStrExt as _;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use std::path::{Path, PathBuf};
 
 /// For each of `names`, the live processes of this machine that name it, as a
 /// folder a program runs from or a path on an agent's `PATH` does. A name no
 /// process holds is left out.
+///
+/// Two users can each have their own copy of what is named, under their homes.
+/// So another user's process doesn't count when it names it below that user's
+/// home alone. One of root always counts: it can run any copy, and in a
+/// container under any path.
 ///
 /// An error means the answer is unknown: the process table, or something a
 /// process shows this user, could not be read. What the kernel hides from this
@@ -25,6 +34,10 @@ pub fn processes_naming(names: &[String]) -> io::Result<BTreeMap<String, Vec<u32
 struct Read {
     shown: Vec<Vec<u8>>,
     ended: bool,
+    /// The home of the other user whose process it is, as that account spells
+    /// it and as it really is. Empty for this user's, for root's, and where the
+    /// home isn't known or holds this user's own.
+    others_home: Vec<PathBuf>,
 }
 
 /// How often the processes are listed while some end before they are read.
@@ -48,10 +61,17 @@ fn naming_among(
             if !met.insert(pid) {
                 continue;
             }
-            let Read { shown, ended } = read(pid)?;
+            let Read {
+                shown,
+                ended,
+                others_home,
+            } = read(pid)?;
             some_ended |= ended;
             for name in names {
-                if shown.iter().any(|bytes| contains(bytes, name.as_bytes())) {
+                if shown
+                    .iter()
+                    .any(|bytes| counts(bytes, name.as_bytes(), &others_home))
+                {
                     naming.entry(name.clone()).or_default().push(pid);
                 }
             }
@@ -73,9 +93,82 @@ pub fn processes_naming(_names: &[String]) -> io::Result<BTreeMap<String, Vec<u3
     ))
 }
 
+/// Whether `bytes` name it anywhere but below one of `homes`.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn contains(bytes: &[u8], name: &[u8]) -> bool {
-    !name.is_empty() && bytes.windows(name.len()).any(|window| window == name)
+fn counts(bytes: &[u8], name: &[u8], homes: &[PathBuf]) -> bool {
+    !name.is_empty()
+        && bytes
+            .windows(name.len())
+            .enumerate()
+            .filter(|(_, window)| *window == name)
+            .any(|(at, _)| !homes.iter().any(|home| is_below(&bytes[..at], home)))
+}
+
+/// Whether the path that `before` ends in leads below `home`.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn is_below(before: &[u8], home: &Path) -> bool {
+    let start = before
+        .iter()
+        .rposition(|byte| byte.is_ascii_whitespace() || b"\0:=\"'".contains(byte))
+        .map_or(0, |separator| separator + 1);
+    let path = &before[start..];
+    path.strip_prefix(home.as_os_str().as_bytes())
+        .is_some_and(|rest| rest.starts_with(b"/"))
+        && !path.windows(4).any(|step| step == b"/../")
+}
+
+/// The home of user `uid`, when a process of theirs can only mean their own
+/// copy by a path below it.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn others_home(uid: u32) -> Vec<PathBuf> {
+    // SAFETY: reads this process's own user.
+    let own = unsafe { libc::geteuid() };
+    if uid == 0 || uid == own {
+        return Vec::new();
+    }
+    let (Some(home), Some(own_home)) = (home_of(uid), home_of(own)) else {
+        return Vec::new();
+    };
+    let spellings = |home: PathBuf| {
+        let real = std::fs::canonicalize(&home).ok();
+        [Some(home), real].into_iter().flatten().collect::<Vec<_>>()
+    };
+    let (homes, own_homes) = (spellings(home), spellings(own_home));
+    // `starts_with` compares whole folder names.
+    if homes
+        .iter()
+        .any(|home| own_homes.iter().any(|own| own.starts_with(home)))
+    {
+        return Vec::new();
+    }
+    homes
+}
+
+/// The home that the account database gives user `uid`.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn home_of(uid: u32) -> Option<PathBuf> {
+    let mut entry = std::mem::MaybeUninit::<libc::passwd>::uninit();
+    let mut found = std::ptr::null_mut();
+    let mut text = vec![0 as libc::c_char; 64 * 1024];
+    // SAFETY: the call fills `entry`, whose pointers lead into `text`, and
+    // sets `found` to it, or leaves `found` null.
+    let answer = unsafe {
+        libc::getpwuid_r(
+            uid,
+            entry.as_mut_ptr(),
+            text.as_mut_ptr(),
+            text.len(),
+            &raw mut found,
+        )
+    };
+    if answer != 0 || found.is_null() {
+        return None;
+    }
+    // SAFETY: `found` is set, so `entry` is filled and its home is a string
+    // that ends within `text`, which lives until it is copied here.
+    let home = unsafe { std::ffi::CStr::from_ptr((*found).pw_dir) };
+    let home = PathBuf::from(std::ffi::OsStr::from_bytes(home.to_bytes()));
+    (home.is_absolute() && home.parent().is_some()).then_some(home)
 }
 
 #[cfg(target_os = "macos")]
@@ -119,6 +212,7 @@ mod imp {
 
     fn read_once(pid: u32) -> io::Result<Read> {
         let mut shown = Vec::with_capacity(3);
+        let mut others_home = Vec::new();
         // The kernel's own entry is no process.
         let whose = if pid == 0 { None } else { whose(pid)? };
         let ended = whose.is_none() && pid != 0;
@@ -126,7 +220,11 @@ mod imp {
             None => {}
             // The kernel hides another user's arguments and folder for as long
             // as it runs. Its program it shows.
-            Some(Whose::AnotherUsers) => shown.extend(program(pid)?),
+            Some(Whose::AnotherUsers) => {
+                shown.extend(program(pid)?);
+                others_home = crate::os::listing::table_state(pid)?
+                    .map_or_else(Vec::new, |state| super::others_home(state.uid));
+            }
             Some(Whose::Own) => {
                 // First, as it is what a process that is starting a program
                 // refuses: until then the rest is of the program before.
@@ -137,7 +235,11 @@ mod imp {
                 );
             }
         }
-        Ok(Read { shown, ended })
+        Ok(Read {
+            shown,
+            ended,
+            others_home,
+        })
     }
 
     enum Whose {
@@ -253,7 +355,32 @@ mod imp {
             ended = contents.as_ref().is_none_or(Vec::is_empty);
             shown.extend(contents);
         }
-        Ok(Read { shown, ended })
+        let others_home = if ended {
+            Vec::new()
+        } else {
+            user(pid)?.map_or_else(Vec::new, super::others_home)
+        };
+        Ok(Read {
+            shown,
+            ended,
+            others_home,
+        })
+    }
+
+    /// The user a process runs as, by all its IDs; `None` when they differ or
+    /// it ended. Not the owner of its folder: that is root for a process that
+    /// hides itself.
+    fn user(pid: u32) -> io::Result<Option<u32>> {
+        let status = readable(pid, "status", read_file(&format!("/proc/{pid}/status")))?;
+        let status = String::from_utf8_lossy(status.as_deref().unwrap_or_default());
+        let mut ids = status
+            .lines()
+            .find_map(|line| line.strip_prefix("Uid:"))
+            .unwrap_or_default()
+            .split_whitespace()
+            .map(|id| id.parse::<u32>().ok());
+        let first = ids.next().flatten();
+        Ok(first.filter(|_| ids.all(|id| id == first)))
     }
 
     fn read_file(path: &str) -> io::Result<Vec<u8>> {
