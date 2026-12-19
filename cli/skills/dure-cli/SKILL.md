@@ -41,7 +41,9 @@ driving and waiting on a session. Parse `--json` — `dure.sessions/v1`,
 
 Showing the person a result needs no identifier: present the file you made
 with `dure client pane open file PATH --window` (MCP: `app_file_present`). It
-opens one large window in front of them instead of leaving a path to find.
+opens one large window in front of them instead of leaving a path to find. On a
+server without the app (`client_unavailable`), link the file in your answer:
+`[/path/report.csv](/path/report.csv)` opens from Chat.
 
 ```sh
 dure ls   # SESSION WORKSPACE PROVIDER PID LIVE CWD AGENTS ACCOUNT FAILURE
@@ -299,7 +301,8 @@ stays at the limit until recovery or someone sends it input after the reset.
 `dure ls` observes Sessions. `dure runs list --json` reads durable Run records,
 including headless Runs after an app restart. Follow `nextCursor` with `--cursor`
 until null, keeping the same backend. `launchState` records the original launch;
-it does not prove that a process is still running.
+it does not prove that a process is still running. For a Run that did not launch,
+`dure runs show` names the stage and the error (`launch` in `--json`).
 
 ```sh
 dure runs show worker --json

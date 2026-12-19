@@ -265,6 +265,71 @@ describe("the personal workspace's watch", () => {
 		stop();
 	});
 
+	it("asks again at once after one gap, and a while later, longer each time, while gaps go on", async () => {
+		vi.useFakeTimers();
+		const asked: (string | undefined)[] = [];
+		const answers: unknown[] = [
+			page("k1", { gap: true }),
+			page("k2", { gap: true }),
+			page("k3", { gap: true }),
+			page("k4"),
+			page("k5", { gap: true }),
+			page("k6", { gap: true }),
+		];
+		const watch = vi.fn((cursor: string | undefined) => {
+			asked.push(cursor);
+			return answers.length ? Promise.resolve(answers.shift()) : new Promise<unknown>(() => {});
+		});
+		const told: unknown[] = [];
+		const stop = client(calls({ watch }), [], { restartMs: 100, maxRestartMs: 1_000 }).watch("org-mine", (watched) =>
+			told.push(watched),
+		);
+		// The first gap is a watch beginning: asked again at once.
+		await vi.advanceTimersByTimeAsync(0);
+		expect(asked).toEqual([undefined, "k1"]);
+		// Another gap: a while later.
+		await vi.advanceTimersByTimeAsync(99);
+		expect(asked).toHaveLength(2);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(asked).toEqual([undefined, "k1", "k2"]);
+		// And twice as long the time after.
+		await vi.advanceTimersByTimeAsync(199);
+		expect(asked).toHaveLength(3);
+		await vi.advanceTimersByTimeAsync(1);
+		// A page that is no gap is followed at once, and a single gap after
+		// it is too.
+		expect(asked).toEqual([undefined, "k1", "k2", "k3", "k4", "k5"]);
+		// The page that was no gap made the wait short again.
+		await vi.advanceTimersByTimeAsync(99);
+		expect(asked).toHaveLength(6);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(asked).toEqual([undefined, "k1", "k2", "k3", "k4", "k5", "k6"]);
+		// Each gap was told: the store reads again.
+		expect(told).toHaveLength(5);
+		stop();
+	});
+
+	it("takes the gap that starts a watch over after a refusal as a first one", async () => {
+		vi.useFakeTimers();
+		const asked: (string | undefined)[] = [];
+		const answers: unknown[] = [
+			page("k1", { gap: true }),
+			{ schemaVersion: 1, refused: { refused: "cursor_expired" } },
+			page("k2", { gap: true }),
+		];
+		const watch = vi.fn((cursor: string | undefined) => {
+			asked.push(cursor);
+			return answers.length ? Promise.resolve(answers.shift()) : new Promise<unknown>(() => {});
+		});
+		const stop = client(calls({ watch }), [], { restartMs: 100, maxRestartMs: 1_000 }).watch("org-mine", () => {});
+		await vi.advanceTimersByTimeAsync(0);
+		expect(asked).toEqual([undefined, "k1"]);
+		// The refusal waits; the gap that starts over from now does not.
+		await vi.advanceTimersByTimeAsync(100);
+		expect(asked).toEqual([undefined, "k1", undefined, "k2"]);
+		stop();
+	});
+
 	it("watches no other workspace", () => {
 		const watch = vi.fn(() => new Promise<unknown>(() => {}));
 		client(calls({ watch })).watch("org-other", () => {})();

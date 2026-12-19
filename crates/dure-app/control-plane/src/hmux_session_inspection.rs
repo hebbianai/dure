@@ -256,9 +256,20 @@ impl HmuxSessionInspection {
     /// provider here: it is idle, its turn settled on an error, or it is
     /// stopped at its sign-in, so a fenced stop ends it without losing work.
     /// A Host admits that stop at any settled error only when it says so; an
-    /// older Host only at a typed failure. Idle-only consumers (hibernation,
-    /// child results) keep using [`Self::is_agent_quiescent`].
+    /// older Host only at a typed failure. Typed input that was not sent is
+    /// work a stop would lose, so it is no boundary either, as for the Host's
+    /// own boundary and the stop fence (`managed_stop_fence`): a transition
+    /// refuses it up front as `controller_input_pending` instead of a
+    /// reasonless retained source (#2694). Consumers that need an idle
+    /// provider, such as child results, use [`Self::is_agent_quiescent`].
     pub(crate) fn is_stop_boundary(&self) -> bool {
+        self.controller_input_pending != Some(true) && self.is_stop_boundary_state()
+    }
+
+    /// The provider's state at a stop boundary, before typed input is asked
+    /// about: the stop fence names that input itself, after this, so its
+    /// refusals keep their order.
+    fn is_stop_boundary_state(&self) -> bool {
         self.is_agent_quiescent()
             || self.settled_turn_failure().is_some()
             || (self
@@ -304,7 +315,8 @@ impl HmuxSessionInspection {
     pub(crate) fn managed_stop_quiescence_fence(
         &self,
     ) -> Result<ManagedStopQuiescenceFence, &'static str> {
-        self.managed_stop_fence(|_| self.is_stop_boundary())
+        // The fence names typed input itself, after the provider's state.
+        self.managed_stop_fence(|_| self.is_stop_boundary_state())
     }
 
     /// Whether only prompts the provider scheduled to run later keep it busy,
@@ -1151,8 +1163,13 @@ mod tests {
                 "input is not provider activity"
             );
             assert_eq!(parsed.controller_input_pending, pending);
+            // Unsent text is work a stop would lose: no stop boundary, and the
+            // refusal names it. Input a Host leaves unknown keeps the idle
+            // boundary, as the stop fence does (#2694).
+            assert_eq!(parsed.is_stop_boundary(), pending != Some(true));
             let result = parsed.managed_stop_quiescence_fence();
             if pending == Some(true) {
+                assert_eq!(parsed.busy_reason().code(), "controller_input_pending");
                 assert_eq!(result.unwrap_err(), "hmux_controller_input_pending");
             } else {
                 assert_eq!(result.unwrap().observed_through_output_seq(), 9);

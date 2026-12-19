@@ -19,7 +19,7 @@ import type { Provider } from "@/types";
  */
 export type BackendLoginRegistry = Pick<
 	RecoverySettingsSnapshot,
-	"profiles" | "policy" | "logins"
+	"profiles" | "policy" | "logins" | "names"
 >;
 
 interface Entry {
@@ -87,6 +87,7 @@ function readBackendLogins(place: Place, observe: boolean): Promise<void> {
 						profiles: snapshot.profiles,
 						policy: snapshot.policy,
 						logins: snapshot.logins,
+						names: snapshot.names,
 					},
 					loading: false,
 					observing: false,

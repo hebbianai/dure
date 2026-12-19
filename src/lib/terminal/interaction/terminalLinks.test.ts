@@ -9,11 +9,10 @@ import {
 	TerminalRowSchema,
 	TerminalTablesSchema,
 } from "@/contracts/terminalStateProtocol";
+import type { FileLocationContext } from "@/lib/files/fileLocation";
 import {
 	isTerminalLinkGesture,
 	isTerminalLinkModifier,
-	resolveTerminalLinkPath,
-	type TerminalLinkContext,
 	terminalLinkDestination,
 	terminalTextLinkAt,
 	terminalViewportLinkAt,
@@ -228,6 +227,30 @@ describe("terminal viewport links", () => {
 	});
 });
 
+describe("a Markdown link printed as it was written", () => {
+	it("opens the path under the pointer, in its text and in its destination", () => {
+		const text = "See [/srv/a.csv](/srv/out/b.csv:12).";
+		expect(linkAt(text, "a.csv")).toEqual({
+			kind: "path",
+			path: "/srv/a.csv",
+			start: 5,
+			end: 15,
+		});
+		expect(linkAt(text, "b.csv")).toEqual({
+			kind: "path",
+			path: "/srv/out/b.csv",
+			line: 12,
+			start: 17,
+			end: 34,
+		});
+		expect(linkAt(text, "](")).toBeNull();
+		// Brackets inside a path stay part of it.
+		expect(linkAt("app/(shop)/[id]/page.tsx", "page")).toMatchObject({
+			path: "app/(shop)/[id]/page.tsx",
+		});
+	});
+});
+
 describe("terminal link gestures", () => {
 	const pointer = {
 		button: 0,
@@ -284,42 +307,9 @@ describe("terminal link gestures", () => {
 	});
 });
 
-describe("terminal link paths", () => {
-	const local = { backend: { source: "local" as const } };
-	const remote = { backend: { source: "ssh" as const, hostId: "h1" } };
-
-	it("resolves relative paths against the working folder", () => {
-		expect(
-			resolveTerminalLinkPath("../lib/a.ts", {
-				...local,
-				workingDirectory: "/repo/src/app/",
-			}),
-		).toBe("/repo/src/lib/a.ts");
-		expect(
-			resolveTerminalLinkPath("./a.ts", {
-				...local,
-				workingDirectory: "C:\\repo",
-			}),
-		).toBe("C:\\repo\\a.ts");
-		expect(resolveTerminalLinkPath("a.ts", local)).toBeNull();
-		expect(resolveTerminalLinkPath("/a/./b//c.ts", local)).toBe("/a/b/c.ts");
-	});
-
-	it("expands ~/ with the local home and leaves it to an SSH Host's shell", () => {
-		expect(
-			resolveTerminalLinkPath("~/n.md", {
-				...local,
-				homeDirectory: "/Users/me",
-			}),
-		).toBe("/Users/me/n.md");
-		expect(resolveTerminalLinkPath("~/n.md", local)).toBeNull();
-		expect(resolveTerminalLinkPath("~/n.md", remote)).toBe("~/n.md");
-	});
-});
-
 describe("terminal link destinations", () => {
 	const path = { kind: "path", path: "src/a.ts", start: 0, end: 8 } as const;
-	const context: TerminalLinkContext = {
+	const context: FileLocationContext = {
 		backend: { source: "local" },
 		workingDirectory: "/repo",
 	};
@@ -367,7 +357,7 @@ describe("terminal link destinations", () => {
 	});
 
 	it("opens a machine-local address printed on an SSH Host in that Host's Browser", () => {
-		const ssh: TerminalLinkContext = {
+		const ssh: FileLocationContext = {
 			...context,
 			backend: { source: "ssh", hostId: "h1" },
 		};

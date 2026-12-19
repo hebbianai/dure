@@ -344,8 +344,11 @@ the tracking issue still shows that item as in progress.
   Do not pick a login `dure recovery get` shows as `signed out` for new workers
   until it is signed in again.
 - **Worker asks a question** (`attention: input_required` after it had been
-  working, or a question in its final comment). Read the screen. Answer in one
-  message only when the goal already answers it. Otherwise label the issue
+  working, or a question in its final comment). Read the screen, or a chat
+  worker's `dure transcript AGENT_ID`. When the goal already answers a question
+  in its final comment, answer in one message. A question it still holds open
+  takes no message: a person answers it, a chat worker's in the Dure app. For
+  that one, and for any the goal doesn't answer, label the issue
   `needs:founder`, put the question in a comment, and continue with other
   items. Product decisions, scope changes and anything that spends money or
   touches users' data are never yours to decide.

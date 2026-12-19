@@ -90,6 +90,9 @@ fn busy_cases() -> Vec<(Value, bool, &'static str)> {
             true,
             "controller_input_pending",
         ),
+        // Unsent text beside an idle prompt: a stop would lose it, so the
+        // switch says so instead of retaining the source unsaid (#2694).
+        (json!({}), true, "controller_input_pending"),
         (json!({"lifecycle": "starting"}), false, "agent_starting"),
     ]
 }
@@ -131,10 +134,13 @@ async fn active_switch(state: &ServiceState) -> Option<AgentRuntimeTransitionRec
         .unwrap()
 }
 
+/// An account switch and a hibernation refuse a busy source up front, each
+/// with the reason the Host shows, and stop nothing.
 #[tokio::test]
-async fn account_switch_busy_refusal_names_the_host_evidence_and_changes_nothing() {
+async fn switch_and_hibernate_busy_refusals_name_the_host_evidence_and_change_nothing() {
     for (runtime, pending, expected) in busy_cases() {
         let (_root, _destination, mut state, launcher) = setup(Vec::new()).await;
+        make_fixture_mutation_authority(&mut state);
         write_runtime_inspection(&mut state, runtime.clone(), pending);
         let error = agent_runtime_transition_apply::apply(
             &state,
@@ -143,6 +149,24 @@ async fn account_switch_busy_refusal_names_the_host_evidence_and_changes_nothing
         )
         .await
         .unwrap_err();
+        let mut hibernate = orchestration_backend_request(
+            &state,
+            &format!("busy-hibernate-{expected}"),
+            "",
+            Value::Null,
+        );
+        hibernate.operation = "agent_runtime.hibernate".into();
+        hibernate.expected.required_capabilities.clear();
+        hibernate.body =
+            json!({ "schemaVersion": 1, "agentId": "coordinator-1", "expectedSourceRevision": 1 });
+        let hibernated = dispatch(&state, &hibernate).await.unwrap_err();
+        assert_eq!(hibernated.code, "agent_runtime_source_busy", "{runtime}");
+        assert_eq!(
+            reason(&hibernated),
+            Some(expected),
+            "{runtime}: {hibernated:?}"
+        );
+        assert!(active_switch(&state).await.is_none(), "{runtime}");
         assert_eq!(error.code, "agent_runtime_source_busy", "{runtime}");
         assert_eq!(reason(&error), Some(expected), "{runtime}: {error:?}");
         assert_eq!(
@@ -164,7 +188,6 @@ async fn account_switch_busy_refusal_names_the_host_evidence_and_changes_nothing
 #[tokio::test]
 async fn project_move_preview_names_why_a_live_source_is_not_idle() {
     let mut cases = busy_cases();
-    cases.push((json!({}), true, "controller_input_pending"));
     cases.push((only_scheduled(), false, "agent_background_work"));
     for (runtime, pending, expected) in cases {
         let (_root, _destination, mut state, launcher) = setup(Vec::new()).await;
