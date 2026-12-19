@@ -30,6 +30,12 @@ function permissionAttribution(controlDirectory) {
   }
 }
 
+/** The permission whose absence this osascript error reports, if any. */
+function missingPermission(stderr) {
+  if (/\(-1743\)/.test(stderr)) return "Automation";
+  return /\(-25211\)|assistive access/i.test(stderr) ? "Accessibility" : undefined;
+}
+
 /** Runs the command and answers what it prints. */
 function runSubcommand(options, controlDirectory) {
   const { sub, app } = options;
@@ -37,7 +43,11 @@ function runSubcommand(options, controlDirectory) {
   const osa = (script, language = []) => {
     const result = spawnSync("osascript", [...language, "-e", script], { encoding: "utf8", timeout: 15_000 });
     if (result.status !== 0) {
-      throw denied(`${(result.stderr || "osascript failed").trim()}\n(Accessibility permission may be required: System Settings > Privacy & Security > Accessibility)`);
+      const cause = result.stderr?.trim() || `osascript failed${result.error?.code ? ` (${result.error.code})` : ""}`;
+      const permission = missingPermission(cause);
+      throw permission === undefined
+        ? new Error(cause)
+        : denied(`${cause}\n(${permission} permission is required: System Settings > Privacy & Security > ${permission})`);
     }
     return result.stdout.trim();
   };

@@ -1,6 +1,10 @@
 // What `dure computer` reads of the macOS desktop: the displays, and where the
 // windows of one app are.
 
+// The window level of the Dock. Normal, floating and panel windows are below
+// it; the menu bar, its items and open menus above.
+const DOCK_LEVEL = 20;
+
 // Runs in osascript's JavaScript (JXA), not in Node, so it must stay
 // self-contained. All bounds are in the desktop's global coordinates.
 function readDesktopFacts(request) {
@@ -31,15 +35,11 @@ function readDesktopFacts(request) {
   function windowsOnScreen(pids) {
     var ON_SCREEN_ONLY = 1;
     var WITHOUT_DESKTOP = 16;
-    // Normal, floating and panel windows; from the Dock's level up come the
-    // menu bar, its items and open menus.
-    var DOCK_LEVEL = 20;
     return (ObjC.deepUnwrap($.CGWindowListCopyWindowInfo(ON_SCREEN_ONLY | WITHOUT_DESKTOP, 0)) || []).filter(function (entry) {
-      return pids.indexOf(entry.kCGWindowOwnerPID) >= 0 && entry.kCGWindowAlpha > 0 &&
-        entry.kCGWindowLayer >= 0 && entry.kCGWindowLayer < DOCK_LEVEL;
+      return pids.indexOf(entry.kCGWindowOwnerPID) >= 0 && entry.kCGWindowAlpha > 0;
     }).map(function (entry) {
       var bounds = entry.kCGWindowBounds;
-      return { x: bounds.X, y: bounds.Y, width: bounds.Width, height: bounds.Height };
+      return { level: entry.kCGWindowLayer, x: bounds.X, y: bounds.Y, width: bounds.Width, height: bounds.Height };
     });
   }
   // All windows of these processes with their titles, shown now or not, each
@@ -130,9 +130,12 @@ export function displayToCapture(request, osa) {
     if (request.display <= displays.length) return request.display;
     throw new Error(`computer_display_not_found: There is no display ${request.display}. This Mac has ${displays.length}; dure computer state lists them.`);
   }
-  const number = onScreen.map((window) => displayNumber(window, displays)).find((shown) => shown !== undefined);
+  // An app's menu bar item is on every display, so it says nothing about where
+  // the app is.
+  const number = onScreen.filter(({ level }) => level < DOCK_LEVEL)
+    .map((window) => displayNumber(window, displays)).find((shown) => shown !== undefined);
   if (number === undefined) {
-    throw new Error(`computer_window_not_on_display: ${request.app} has no window on a display. It may be minimized, hidden or in another Space.`);
+    throw new Error(`computer_window_not_on_display: No display shows a window of ${request.app}. It may be minimized, hidden or in another Space. If dure computer state names its display, use --display.`);
   }
   return number;
 }

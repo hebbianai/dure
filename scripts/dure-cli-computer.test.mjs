@@ -53,6 +53,7 @@ cp.spawnSync = (command, args) => {
     const apps = fixture.desktop?.apps ?? [];
     // As JXA: a filter answers for all its matches, and index 0 is the first.
     const matching = (selector) => {
+      if (fixture.desktop.automation === false) throw new Error("Not authorized to send Apple events to System Events. (-1743)");
       const matches = apps.filter((app) => Object.entries(selector).every(([key, value]) => app[key] === value));
       const first = matches[0] && { name: () => matches[0].name, unixId: () => matches[0].unixId,
         // As the real list: only a window picked by its index answers for itself.
@@ -88,15 +89,19 @@ cp.spawnSync = (command, args) => {
         // An ID says nothing about the display's number.
         ids.values = fixture.desktop.displays.map((_display, index) => 90 - index);
         count[0] = ids.values.length;
-        return 0;
+        return fixture.desktop.displayListError ?? 0;
       },
       CGDisplayBounds: (id) => {
         const [x, y, width, height] = fixture.desktop.displays[90 - id];
         return { origin: { x, y }, size: { width, height } };
       },
-      CGWindowListCopyWindowInfo: () => fixture.desktop.onScreen.map(([pid, [X, Y, Width, Height], window = {}]) => ({
-        kCGWindowOwnerPID: pid, kCGWindowBounds: { X, Y, Width, Height }, kCGWindowLayer: 0, kCGWindowAlpha: 1, ...window,
-      })),
+      CGWindowListCopyWindowInfo: (options) => {
+        // Without the on-screen-only option (1), also windows nothing shows.
+        const all = apps.flatMap((app) => app.windows.map(({ position, size }) => [app.unixId, [...position, ...size]]));
+        return [...(options & 1 ? [] : all), ...fixture.desktop.onScreen].map(([pid, [X, Y, Width, Height], window = {}]) => ({
+          kCGWindowOwnerPID: pid, kCGWindowBounds: { X, Y, Width, Height }, kCGWindowLayer: 0, kCGWindowAlpha: 1, ...window,
+        }));
+      },
       responsibility_get_pid_responsible_for_pid: (pid) => (fixture.responsible ?? {})[pid] ?? pid,
       NSWorkspace: { sharedWorkspace: { frontmostApplication: { get processIdentifier() { return activePid; } } } },
       NSProcessInfo: { processInfo: { systemUptime: 0 } },
@@ -528,7 +533,7 @@ describe("dure computer state", () => {
     expect(result.stdout).toContain('display 1 (main, 1920x1080): "New Tab"\ndisplay 2 (1728x1117): "New Tab"\n');
   });
 
-  it("places only one of two windows with the same bounds when one is in another Space", () => {
+  it("places only one of two windows with the same bounds when one is not shown", () => {
     const result = run(["computer", "state"], desktop({ safari: [["Here", ON_MAIN], ["Elsewhere", ON_MAIN]], onScreen: [[41, ON_MAIN]] }));
     expect(result.stdout).toContain('display 1 (main, 1920x1080): "Here"\n');
     expect(result.stdout).toContain('on no display: "Elsewhere"\n');
@@ -554,6 +559,12 @@ describe("dure computer state", () => {
     expect(result.stdout).toContain('on no display: "Hidden"\n');
   });
 
+  it("places a window at any level, as one kept above the Dock", () => {
+    const result = run(["computer", "state"], desktop({ safari: [["Movie", ON_MAIN]], onScreen: [[41, ON_MAIN, { kCGWindowLayer: 25 }]] }));
+    expect(result.stdout).toContain('display 1 (main, 1920x1080): "Movie"\n');
+    expect(result.stdout).not.toContain("on no display");
+  });
+
   it("lists the displays also when the app has no window", () => {
     const result = run(["computer", "state"], desktop({ safari: [] }));
     expect(result.stdout).toBe("frontmost: Safari\ndisplay 1 (main, 1920x1080)\ndisplay 2 (1728x1117)\ndisplay 3 (1920x1080)\n");
@@ -570,6 +581,20 @@ describe("dure computer state", () => {
     expect(result).toMatchObject({ status: 1, stdout: "" });
     expect(result.stderr).toContain("assistive access");
     expect(result.stderr).toContain("Accessibility permission");
+  });
+
+  it("names Automation when macOS refuses System Events itself", () => {
+    const result = run(["computer", "screenshot", "--app", "Notes"], desktop({ automation: false }));
+    expect(result).toMatchObject({ status: 1, stdout: "" });
+    expect(result.stderr).toContain("Automation permission");
+    expect(result.stderr).not.toContain("Accessibility");
+  });
+
+  it("asks for no permission when the failure is another one", () => {
+    const result = run(["computer", "screenshot", "--display", "2"], desktop({ displayListError: 1001 }));
+    expect(result).toMatchObject({ status: 1, stdout: "" });
+    expect(result.stderr).toContain("The displays could not be read.");
+    expect(result.stderr).not.toContain("permission");
   });
 });
 

@@ -27,8 +27,8 @@ running, and use a session started from the installed app for desktop control.
   the System Events work in `menu` and `state`'s window query. Name lookup and
   System Events commands may also need Automation consent. `activate` selects an
   existing process through AppKit; it does not send a launch event to an app.
-  The older `apps`, `state` and `menu` error path still appends an Accessibility
-  hint regardless of cause. A denied `state` exits 1 without state output.
+  When macOS refused a permission, the error names it: Accessibility or
+  Automation. A denied `state` exits 1 without state output.
 - **Screen Recording** is required by `screenshot` (`--app` also looks the name
   up in System Events, as `apps` does), and a denial is not reliably
   an error: macOS can return a capture with the windows omitted while
@@ -60,8 +60,8 @@ display 2 (1728x1117)
 display 3 (1920x1080): "Docs"
 ```
 
-`on no display` lists windows that aren't shown: minimized, hidden or in
-another Space. A window across two displays counts for the one with most of it.
+`on no display` lists windows that no display shows now, such as those of a
+hidden app. A window across two displays counts for the one with most of it.
 Both commands are read-only and steal no focus.
 
 ## Acting on an app
@@ -175,8 +175,8 @@ One whole display is captured silently: the main one, the one `--display`
 numbers as `state` does, or the one that shows the front window of `--app`.
 On a Mac with several displays a plain `screenshot` can miss the app you are
 checking, so name the app. Other windows can still cover it: look at the image.
-Without a window on any display the command captures nothing and answers
-`computer_window_not_on_display`. The path is the only positional argument, so
+When no display shows a window of the app, the command captures nothing and
+answers `computer_window_not_on_display`. The path is the only positional argument, so
 the app always needs `--app` here. With no path the file lands under the
 app-channel directory (`~/.dure`, or `~/.dure/channels/<channel>`) as
 `screenshot-<epoch-ms>.png`, and the only output is that path — read it back
