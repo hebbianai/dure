@@ -217,16 +217,21 @@ fn unread(content: &[u8]) -> Value {
     }
 }
 
-/// Every single setting in `digests`.
+/// Every single setting in `digests`, and every entry of a list.
 fn single_settings(digests: &Value) -> Settings {
     match digests {
         Value::Object(entries) => entries.values().flat_map(single_settings).collect(),
+        Value::Array(list) => list.iter().flat_map(single_settings).collect(),
         single => single.as_str().map(String::from).into_iter().collect(),
     }
 }
 
 /// What two [`digests`] have in common.
 fn common(one: &Value, other: &Value) -> Value {
+    if let (Value::Array(one), Value::Array(other)) = (one, other) {
+        let both = one.iter().filter(|entry| other.contains(entry));
+        return both.cloned().collect();
+    }
     let (Value::Object(one), Value::Object(other)) = (one, other) else {
         return if one == other {
             one.clone()

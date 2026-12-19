@@ -753,6 +753,23 @@ fn the_record_names_no_setting_and_holds_no_value() {
     );
 }
 
+/// A list is as many settings as it has entries.
+#[test]
+fn an_entry_added_to_a_list_is_a_loss_and_another_order_is_none() {
+    for (own, copies) in [(r#"["Edit","Read"]"#, 0), (r#"["Read","Edit","Bash"]"#, 1)] {
+        let account = Account::new("claude");
+        let settings = |allow: &str| format!(r#"{{"permissions":{{"allow":{allow}}}}}"#);
+        let home = settings(r#"["Read","Edit"]"#);
+        std::fs::write(account.shared("settings.json"), &home).unwrap();
+        account.launch();
+        std::fs::write(account.own("settings.json"), settings(own)).unwrap();
+        account.launch();
+        assert_eq!(account.kept("settings.json").len(), copies, "{own}");
+        let launched = std::fs::read_to_string(account.own("settings.json")).unwrap();
+        assert_eq!(launched, home);
+    }
+}
+
 #[test]
 fn an_earlier_builds_record_goes() {
     let account = Account::new("codex");

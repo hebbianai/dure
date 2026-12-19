@@ -29,6 +29,7 @@ pub(super) trait Document: Clone + PartialEq + Serialize {
     fn entries(&self) -> Option<Vec<(&String, &Self)>>;
     fn table(entries: Vec<(String, Self)>) -> Self;
     fn text(&self) -> Option<String>;
+    fn list(&self) -> Option<&Vec<Self>>;
 
     fn entry(&self, name: &str) -> Option<&Self> {
         let entries = self.entries()?;
@@ -58,6 +59,10 @@ impl Document for toml::Value {
     fn text(&self) -> Option<String> {
         self.as_str().map(String::from)
     }
+
+    fn list(&self) -> Option<&Vec<Self>> {
+        self.as_array()
+    }
 }
 
 impl Document for Value {
@@ -80,17 +85,25 @@ impl Document for Value {
     fn text(&self) -> Option<String> {
         self.as_str().map(String::from)
     }
+
+    fn list(&self) -> Option<&Vec<Self>> {
+        self.as_array()
+    }
 }
 
-/// The settings of a document as digests: the same tables, with the digest of
-/// each name, and of each value together with its place.
+/// The settings of a document as digests: the same tables and lists, with the
+/// digest of each name, and of each value together with its place.
 pub(super) fn digests(document: &impl Document) -> Value {
     digests_at(&mut Vec::new(), document)
 }
 
 fn digests_at(place: &mut Vec<String>, value: &impl Document) -> Value {
+    let single = |value| digest(serde_json::json!([place, value]).to_string().as_bytes());
+    if let Some(list) = value.list() {
+        return list.iter().map(single).collect();
+    }
     let Some(entries) = value.entries() else {
-        return digest(serde_json::json!([place, value]).to_string().as_bytes()).into();
+        return single(value).into();
     };
     let entries = entries.into_iter().map(|(name, value)| {
         place.push(name.clone());
