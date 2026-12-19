@@ -96,8 +96,8 @@ pub(crate) enum LaunchPromptObservation {
     /// The provider started a turn: it took the prompt up.
     TakenUp,
     /// The provider asks a person for input before its first turn, so it is
-    /// stopped ahead of the prompt.
-    InputRequired,
+    /// stopped ahead of the prompt, at the gate it names.
+    InputRequired(Option<hmux_client::AgentStartupGate>),
     /// The Host raised a first-run question the launch asked for, which holds
     /// the provider before it reads anything (`first_run_prompt`).
     FirstRunPrompt,
@@ -437,7 +437,7 @@ fn launch_prompt_state(
             .input_reason
             .is_none_or(|reason| reason == hmux_client::AgentInputReason::Unknown)
     {
-        LaunchPromptState::Settled(LaunchPromptObservation::InputRequired)
+        LaunchPromptState::Settled(LaunchPromptObservation::InputRequired(state.startup_gate))
     } else {
         LaunchPromptState::Pending
     }
@@ -527,6 +527,25 @@ mod launch_prompt_tests {
         }
     }
 
+    /// Codex's driver names its sign-in screen and not its question about
+    /// hooks, which is how a launch tells them apart.
+    #[test]
+    fn input_before_any_turn_keeps_the_gate_the_provider_names() {
+        let mut signed_out = state(
+            Lifecycle::Running,
+            Activity::Waiting,
+            Attention::InputRequired,
+            "0",
+        );
+        signed_out.startup_gate = Some(hmux_client::AgentStartupGate::Login);
+        assert_eq!(
+            read(&signed_out),
+            Some(Some(LaunchPromptObservation::InputRequired(Some(
+                hmux_client::AgentStartupGate::Login
+            ))))
+        );
+    }
+
     #[test]
     fn a_turn_takes_the_prompt_up_and_input_before_any_turn_stops_ahead_of_it() {
         use LaunchPromptObservation::{InputRequired, TakenUp};
@@ -551,7 +570,7 @@ mod launch_prompt_tests {
                 Activity::Waiting,
                 Attention::InputRequired,
                 "0",
-                Some(Some(InputRequired)),
+                Some(Some(InputRequired(None))),
             ),
             (
                 Lifecycle::Running,
@@ -668,7 +687,7 @@ mod launch_prompt_tests {
                 Attention::InputRequired,
                 "0"
             ),
-            LaunchPromptStep::Settled(Some(InputRequired))
+            LaunchPromptStep::Settled(Some(InputRequired(None)))
         );
         // Stop: a finished turn took the prompt up.
         for activity in [Activity::Waiting, Activity::Working] {
@@ -1870,9 +1889,12 @@ mod prompt_delivery_integration_tests {
             .stop(stop)
             .unwrap();
         assert_eq!(stopped.outcome(), ManagedStopOutcome::Stopped);
-        assert_eq!(signed_out, Some(LaunchPromptObservation::InputRequired));
+        assert_eq!(
+            signed_out,
+            Some(LaunchPromptObservation::InputRequired(None))
+        );
         assert_eq!(signed_in, Some(LaunchPromptObservation::TakenUp));
-        assert_eq!(refused, Some(LaunchPromptObservation::InputRequired));
+        assert_eq!(refused, Some(LaunchPromptObservation::InputRequired(None)));
         assert_eq!(unrefused, Some(LaunchPromptObservation::TakenUp));
     }
 

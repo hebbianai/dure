@@ -797,6 +797,11 @@ pub enum AgentSpawnStartupGateKindV1 {
     /// Claude Code asks once per account whether to turn on Code Mode, which
     /// the launch asked for, before it reads anything.
     CodeMode,
+    /// A gate a later build records. Released readers up to v0.2.148 refuse a
+    /// receipt with a gate they do not know, so a new question is named by the
+    /// prompt delivery it stopped instead, as Codex's about its hooks is.
+    #[serde(other)]
+    Unknown,
 }
 
 /// A first-run prompt the launched provider is stopped at. Behind it the
@@ -3008,6 +3013,12 @@ mod tests {
         assert_eq!(
             serde_json::to_value(AgentSpawnStartupGateKindV1::CodeMode).unwrap(),
             serde_json::json!("code_mode")
+        );
+        // One that a later build records costs no reader the whole receipt.
+        assert_eq!(
+            serde_json::from_value::<AgentSpawnStartupGateKindV1>(serde_json::json!("later"))
+                .unwrap(),
+            AgentSpawnStartupGateKindV1::Unknown
         );
 
         let mut accepted_behind_gate = completed_events(&plan);
