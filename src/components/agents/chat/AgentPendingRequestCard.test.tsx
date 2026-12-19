@@ -72,6 +72,52 @@ describe("AgentPendingRequestCard", () => {
 		vi.useRealTimers();
 	});
 
+	it("names the files it changes, those outside the working folder first and under words of their own", () => {
+		const card = (presentation: object) => {
+			cleanup();
+			render(
+				<AgentPendingRequestCard
+					pending={pending("permission", { presentation })}
+					busy={false}
+					onAnswer={vi.fn()}
+				/>,
+			);
+			return screen.getByRole("region");
+		};
+		const outside = {
+			path: "/Users/someone/notes/today.md",
+			change: "add",
+			outsideWorkspace: true,
+		};
+		const inside = { path: "/work/a.ts", change: "update" };
+		const both = card({ files: [outside, inside], moreFilesOutside: 2 });
+		const said = both.textContent ?? "";
+		const order = [
+			t("agents.chat.files.outside"),
+			`${t("agents.chat.files.add")}${outside.path}`,
+			t("agents.chat.files.more", { count: 2 }),
+			t("agents.chat.files.inside"),
+			`${t("agents.chat.files.update")}${inside.path}`,
+		].map((text) => said.indexOf(text));
+		expect(order).toEqual([...order].sort((a, b) => a - b));
+		expect(order).not.toContain(-1);
+
+		const linked = card({
+			files: [{ ...outside, path: "/work/link", target: "/etc/hosts" }],
+		});
+		expect(linked.textContent).toContain(
+			`/work/link${t("agents.chat.files.actualLocation")} /etc/hosts`,
+		);
+		const moved = card({ files: [{ ...inside, movedTo: "/work/b.ts" }] });
+		expect(moved.textContent).toContain(t("agents.chat.files.move"));
+		expect(moved.textContent).toContain("/work/b.ts");
+		// Nothing lies outside, so it needs no heading.
+		expect(moved.textContent).not.toContain(t("agents.chat.files.inside"));
+		expect(card({ files: [] }).textContent).toContain(
+			t("agents.chat.files.unknown"),
+		);
+	});
+
 	it.each(["permission", "question"] as const)(
 		"defers a collapsed %s payload across 20 updates and shows current JSON when expanded",
 		async (kind) => {

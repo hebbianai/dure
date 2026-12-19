@@ -19,6 +19,7 @@ import { useBackendsPageState } from "@/components/settings/useBackendsPageState
 import { Button } from "@/components/ui/button";
 import { DureLoader } from "@/components/ui/dure-loader";
 import { currentLang, t } from "@/lib/i18n";
+import type { FailedJumpHost } from "@/lib/ipc/dureBackendJumpHost";
 import {
 	type BackendAction,
 	type BackendActionFailure,
@@ -64,8 +65,27 @@ import type { SshHostConfig } from "@/types";
  * or off, and which other backend's agents they may message through this
  * computer (#1799). Each also has its own launch features, such as Code
  * Mode (#2263). */
-export function BackendsPage({ onClose }: { onClose: () => void }) {
+export function BackendsPage({
+	onClose,
+	shown,
+}: {
+	onClose: () => void;
+	/** The backend profile whose row the person was sent to, if any. */
+	shown?: string;
+}) {
 	const { rows, backends, settled, appVersion } = useBackendsPageState();
+	const listed = rows.some(
+		(row) => row.kind === "backend" && row.backend.profileId === shown,
+	);
+	useEffect(() => {
+		if (shown === undefined || !listed) return;
+		const row = document.querySelector<HTMLElement>(
+			`[data-backend-row="${CSS.escape(shown)}"]`,
+		);
+		row?.scrollIntoView({ block: "center" });
+		// So the keyboard goes on from there.
+		row?.focus({ preventScroll: true });
+	}, [shown, listed]);
 	const { read, reload } = useClientLinkConsents();
 	const [settingUp, setSettingUp] = useState<{
 		readonly host: SshHostConfig;
@@ -118,8 +138,9 @@ export function BackendsPage({ onClose }: { onClose: () => void }) {
 								onKeyCard={onClose}
 							>
 								{/* Its agents can't be reached while its profile must
-								    be pinned again: nothing to let them message. */}
-								{!mustPinAgain(row.backend) && (
+								    be pinned again, and one that is gone has none:
+								    nothing to let them message. */}
+								{!mustPinAgain(row.backend) && row.backend.kind !== "gone" && (
 									<>
 										<BackendMessages
 											backend={row.backend}
@@ -186,7 +207,7 @@ interface RowLine {
 	readonly tone?: "progress" | "done" | "waiting" | "failed";
 	/** A command `text` names, set whole in the code face. */
 	readonly code?: string;
-	/** A Host `text` names, kept on one line. */
+	/** A Host or jump host `text` names, kept on one line. */
 	readonly host?: string;
 	/** A command to run next, on its own line to copy, after `text`. */
 	readonly command?: string;
@@ -302,6 +323,14 @@ function replacedLine(failed: BackendFailedCheck | undefined): string {
 	return t(`settings.backends.next.replacedCheck.${failed.check}`);
 }
 
+/** Which jump host stopped the way to a backend, and why. */
+function jumpHostLine(jumpHost: FailedJumpHost): RowLine {
+	const key = `settings.backends.next.jumpHost.${jumpHost.failure}`;
+	if (jumpHost.failure === "unclear") return { text: t(key) };
+	const { name } = jumpHost;
+	return { text: t(key, { jumpHost: name }), host: name };
+}
+
 /** What to do about a backend. */
 function nextStep(
 	backend: BackendStatus,
@@ -331,7 +360,15 @@ function nextStep(
 				text: t("settings.backends.next.notPinned"),
 				link: actionSteps("pinAgain", "settings.backends.repinSteps"),
 			};
+		// Its profile serves no Host here, so there is none to set it up on.
+		case "gone":
+			return {
+				text: t("settings.backends.host.gone"),
+				link: actionSteps("setup", "settings.backends.setupSteps"),
+			};
 		case "unreachable":
+			// The way out is at the jump host, not in the pin.
+			if (backend.jumpHost) return jumpHostLine(backend.jumpHost);
 			return {
 				text: t("settings.backends.next.unreachable"),
 				link: actionSteps("repin", "settings.backends.repinSteps"),
@@ -341,7 +378,8 @@ function nextStep(
 	}
 }
 
-/** A row's line under its title: what it says, the docs it links to, and
+/** A row's line, under its title, status and button at the row's full width:
+ * what it says, the docs it links to, and
  * the command it says to run. */
 function StepLine({ step }: { step: RowLine }) {
 	const { link, command } = step;
@@ -360,6 +398,7 @@ function StepLine({ step }: { step: RowLine }) {
 		<span
 			aria-live={step.tone ? "polite" : undefined}
 			className={cn(
+				"text-xs text-muted-foreground",
 				step.tone === "done" && "text-foreground",
 				step.tone === "failed" && "text-destructive",
 			)}
@@ -494,6 +533,7 @@ function BackendRow({
 	return (
 		<div
 			data-backend-row={backend.profileId}
+			tabIndex={-1}
 			data-status={kind}
 			data-action={run?.action}
 			data-action-phase={run?.phase}
@@ -510,8 +550,14 @@ function BackendRow({
 								)}
 								{version && remote && <span aria-hidden>·</span>}
 								{remote && (
-									<span className="truncate">
-										{`${remote.user}@${remote.host}:${remote.port}`}
+									<span className="min-w-0">
+										<KeepWhole
+											text={`${remote.user}@${remote.host}:${remote.port}`}
+											name={`${remote.host}:${remote.port}`}
+											// On its own line when it doesn't fit beside the
+											// user, and broken only when no line holds it.
+											className="inline-block max-w-full whitespace-normal wrap-anywhere"
+										/>
 									</span>
 								)}
 							</span>
@@ -524,7 +570,6 @@ function BackendRow({
 								})}
 							</span>
 						)}
-						{step && <StepLine step={step} />}
 					</span>
 				}
 			>
@@ -542,6 +587,7 @@ function BackendRow({
 					}}
 				/>
 			</SettingRow>
+			{step && <StepLine step={step} />}
 			<RunDetails run={run} />
 			{children}
 		</div>
@@ -552,13 +598,13 @@ function BackendRow({
  * why there is none to set up; a Set up under way or refused says so below
  * it. */
 /** The key of a Host row's state word; none where its line says it all:
- * while it is set up (the button and the stage say so), and when the
- * catalog can't be read (no one can tell whether it has a backend). */
+ * while it is set up and once it is (the button, the stage and the result say
+ * so), and when the catalog can't be read (no one can tell whether it has a backend). */
 function hostStatus(
 	setup: HostSetup,
 	run: BackendActionRun | undefined,
 ): string | null {
-	if (run?.phase === "running") return null;
+	if (run?.phase === "running" || run?.phase === "done") return null;
 	switch (setup.kind) {
 		case "checking":
 			return "settings.backends.status.checking";
@@ -621,10 +667,7 @@ function HostRow({
 			data-action-phase={run?.phase}
 			className="flex flex-col gap-2"
 		>
-			<SettingRow
-				title={host.name}
-				desc={step ? <StepLine step={step} /> : undefined}
-			>
+			<SettingRow title={host.name}>
 				<RowControls
 					status={status && t(status)}
 					warns={false}
@@ -635,6 +678,7 @@ function HostRow({
 					}}
 				/>
 			</SettingRow>
+			{step && <StepLine step={step} />}
 			<RunDetails run={run} />
 		</div>
 	);

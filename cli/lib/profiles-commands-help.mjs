@@ -106,7 +106,8 @@ Removing a profile with dure profiles remove drops its consent and every relay
 to or from it, even while this computer's backend is down: added again under
 the same ID, it starts with none. Should this computer's backend be unable to
 read its record of removed profiles, no consent or relay holds until you run
-dure profiles messages --reset, which drops them all so you give each again.`,
+dure profiles messages --reset, which drops them all so you give each again,
+and forgets which agents this computer introduced to each backend.`,
     },
   ],
 });

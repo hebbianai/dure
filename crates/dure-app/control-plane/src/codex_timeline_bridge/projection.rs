@@ -10,7 +10,102 @@ use dure_app::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use super::edited_files::{EditedFile, edited_files};
 use crate::agent_conversation::AgentProviderCommandErrorV1;
+use crate::json_rpc_socket_client::JsonRpcSocketIncomingV1;
+
+/// The methods that stream a text item's deltas, each into its own stream.
+pub(super) const TEXT_DELTA_METHODS: [&str; 3] = [
+    "item/agentMessage/delta",
+    "item/reasoning/summaryTextDelta",
+    "item/reasoning/textDelta",
+];
+
+/// What a history replay left in a running turn's live streams, which the
+/// notifications that arrived before the snapshot's reply may repeat: the
+/// connection driver replays what it kept while no backend was attached, and
+/// Codex's snapshot already holds an answer that finished meanwhile (#2467).
+#[derive(Debug, Default)]
+pub(super) struct ReplayCover {
+    /// Incoming messages with a sequence up to this arrived before the reply.
+    incoming_before: u64,
+    /// Per live stream, the text the replay appended to it.
+    replayed: BTreeMap<String, String>,
+}
+
+impl ReplayCover {
+    pub(super) fn new(incoming_before: u64) -> Self {
+        Self {
+            incoming_before,
+            replayed: BTreeMap::new(),
+        }
+    }
+
+    pub(super) fn incoming_before(&self) -> u64 {
+        self.incoming_before
+    }
+
+    /// Records the text the replay appended to the live stream `stream_id`.
+    pub(super) fn replayed(&mut self, stream_id: String, text: String) {
+        self.replayed.insert(stream_id, text);
+    }
+
+    /// `arrived`, the messages that arrived before the snapshot's reply, in
+    /// order, without the deltas that repeat text the replay already holds.
+    /// For each replayed stream that is the longest run of its first deltas
+    /// whose text ends what the replay appended to it. They all reached
+    /// this backend after the one before it let go, so none is in the text
+    /// that one stored, only in what the snapshot added. A delta the old
+    /// backend took and never stored is missing before them, and one Codex
+    /// sent after it took the snapshot follows them, so neither a prefix
+    /// match nor arrival order alone tells which deltas the snapshot holds.
+    pub(super) fn without_repeats(
+        &self,
+        arrived: Vec<JsonRpcSocketIncomingV1>,
+    ) -> Vec<JsonRpcSocketIncomingV1> {
+        let mut runs = BTreeMap::<String, Vec<(usize, &str)>>::new();
+        for (index, event) in arrived.iter().enumerate() {
+            if let Some((stream_id, delta)) = text_delta(event)
+                && self.replayed.contains_key(&stream_id)
+            {
+                runs.entry(stream_id).or_default().push((index, delta));
+            }
+        }
+        let mut repeats = BTreeSet::new();
+        for (stream_id, run) in &runs {
+            let text = &self.replayed[stream_id];
+            let mut joined = String::new();
+            let mut longest = 0;
+            for (count, (_, delta)) in run.iter().enumerate() {
+                joined.push_str(delta);
+                if joined.len() > text.len() {
+                    break;
+                }
+                if text.ends_with(joined.as_str()) {
+                    longest = count + 1;
+                }
+            }
+            repeats.extend(run[..longest].iter().map(|(index, _)| *index));
+        }
+        arrived
+            .into_iter()
+            .enumerate()
+            .filter(|(index, _)| !repeats.contains(index))
+            .map(|(_, event)| event)
+            .collect()
+    }
+}
+
+/// The live stream and text of a text delta notification.
+fn text_delta(event: &JsonRpcSocketIncomingV1) -> Option<(String, &str)> {
+    if event.id.is_some() || !TEXT_DELTA_METHODS.contains(&event.method.as_str()) {
+        return None;
+    }
+    let item_id = event.params.get("itemId")?.as_str()?;
+    let delta = event.params.get("delta")?.as_str()?;
+    let stream_id = timeline_stream_id(item_id, &event.method).ok()?;
+    Some((stream_id.as_str().to_owned(), delta))
+}
 
 #[derive(Clone)]
 pub(super) struct CodexTurnContext {
@@ -59,6 +154,10 @@ pub(super) struct CodexTimelineProjection {
     pub(super) text: BTreeMap<String, ProjectedText>,
     text_provider_ids_by_turn: BTreeMap<String, Vec<AgentProviderMessageIdV1>>,
     pub(super) tools: BTreeMap<String, AgentTimelineItemBodyV1>,
+    /// The files of the edits under way, by thread and item: also those of
+    /// child agents, which never reach the timeline, and those of an edit too
+    /// large for it.
+    edits: BTreeMap<(String, String), Vec<EditedFile>>,
     pub(super) turn_by_client_message: BTreeMap<String, AgentTurnIdV1>,
     turn_lifecycle: BTreeMap<String, AgentTimelineLifecycleStateV1>,
     /// The provider turn that the newest turn lifecycle row names: the turn
@@ -68,7 +167,70 @@ pub(super) struct CodexTimelineProjection {
     conversation_title: Option<String>,
 }
 
+/// The most edits under way whose files are kept.
+const MAX_EDITS: usize = 256;
+
+fn edit_key(thread_id: Option<&Value>, item_id: Option<&Value>) -> Option<(String, String)> {
+    Some((thread_id?.as_str()?.into(), item_id?.as_str()?.into()))
+}
+
 impl CodexTimelineProjection {
+    /// Whether `stream_id` is a live stream that can take more text.
+    pub(super) fn holds_live_stream(&self, stream_id: &str) -> bool {
+        self.text.values().any(|text| match text {
+            ProjectedText::Live(streams) => streams.contains_key(stream_id),
+            ProjectedText::Completed { .. } => false,
+        })
+    }
+
+    /// Keeps the files of an edit that starts, until it ends.
+    pub(super) fn observe_edit(&mut self, method: &str, params: &Value) {
+        let Some(item) = params
+            .get("item")
+            .filter(|item| item.get("type").and_then(Value::as_str) == Some("fileChange"))
+        else {
+            return;
+        };
+        let Some(key) = edit_key(params.get("threadId"), item.get("id")) else {
+            return;
+        };
+        match method {
+            "item/started" => {
+                if self.edits.len() >= MAX_EDITS {
+                    self.edits.pop_first();
+                }
+                let files = item.get("changes").map(edited_files).unwrap_or_default();
+                self.edits.insert(key, files);
+            }
+            "item/completed" => {
+                self.edits.remove(&key);
+            }
+            _ => {}
+        }
+    }
+
+    /// The files of the edit that a file approval is about; none when Codex
+    /// did not say. `None` for any other request.
+    pub(super) fn approval_files(
+        &self,
+        thread_id: &str,
+        method: &str,
+        params: &Value,
+    ) -> Option<Vec<EditedFile>> {
+        if method != "item/fileChange/requestApproval" {
+            return None;
+        }
+        let kept = edit_key(params.get("threadId"), params.get("itemId"))
+            .and_then(|key| self.edits.get(&key).cloned());
+        Some(kept.unwrap_or_else(|| {
+            // One that started before this backend attached.
+            self.file_approval_input(thread_id, method, params)
+                .and_then(|input| input.get("changes"))
+                .map(edited_files)
+                .unwrap_or_default()
+        }))
+    }
+
     pub(super) fn file_approval_input(
         &self,
         thread_id: &str,

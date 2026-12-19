@@ -120,6 +120,14 @@ const NAMED_BY = {
     ({ write, path, old }) =>
       write(".dure/backend/replacement-intents/local-v1-a.json", JSON.stringify({ target: path(old) })),
   ],
+  "a backend that another one still waits to replace": [
+    "backend_record",
+    ({ write, path, old }) =>
+      write(
+        ".dure/backend/control-plane.generation-1.replaced.json",
+        JSON.stringify({ controlPlaneIdentity: { executablePath: path(old, "bin/dure-control-plane") } }),
+      ),
+  ],
   "an install that can still be undone": [
     "install_backup",
     ({ home, write, old }) => {

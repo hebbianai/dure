@@ -313,7 +313,7 @@ fn a_refused_route_is_told_before_any_login() {
     let untrusted = said(&lab.refused("second-hop-unknown", &pins));
     assert!(
         untrusted.contains("hmux_ssh_jump_host_untrusted")
-            && untrusted.contains("the jump host stranger-trust"),
+            && untrusted.contains("the jump host stranger has no enrolled known_hosts key"),
         "{untrusted}"
     );
     let lost = said(&lab.refused("gone", &pins));
@@ -323,6 +323,33 @@ fn a_refused_route_is_told_before_any_login() {
         assert!(refused.contains("hmux_ssh_route_unavailable"), "{refused}");
     }
     assert_eq!(lab.route.logins(), 0);
+}
+
+#[test]
+fn a_jump_host_that_stops_the_route_is_named() {
+    let lab = AttachLab::start();
+    let pins = lab.route.pins("127.0.0.1");
+    for (alias, words) in [
+        (
+            "second-closed",
+            "the connection to the jump host closed was refused",
+        ),
+        (
+            "first-locked",
+            "the jump host locked refused the sign-in. Check the user and key your SSH config uses for locked",
+        ),
+        (
+            "second-changed",
+            "the host key of the jump host changed doesn't match the one this computer trusts. Ask whoever runs changed whether the key was changed",
+        ),
+        (
+            "second-silent",
+            "the jump host silent didn't answer in time",
+        ),
+    ] {
+        let refused = said(&lab.refused(alias, &pins));
+        assert!(refused.contains(words), "{alias}: {refused}");
+    }
 }
 
 #[test]

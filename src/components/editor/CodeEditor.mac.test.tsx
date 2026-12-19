@@ -4,11 +4,9 @@ import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 
 // CodeMirror reads the platform as it loads.
-vi.hoisted(() => {
-	Object.defineProperty(navigator, "platform", {
-		value: "MacIntel",
-		configurable: true,
-	});
+await vi.hoisted(async () => {
+	const { setDesktopPlatform } = await import("@/test/desktopPlatform");
+	setDesktopPlatform("macos");
 });
 
 import { CodeEditor } from "@/components/editor/CodeEditor";

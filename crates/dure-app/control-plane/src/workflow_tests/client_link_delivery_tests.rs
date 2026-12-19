@@ -2,7 +2,7 @@
 //! agents' inboxes (#1799, slice 3c).
 
 use super::child_result_delivery_tests::{ChatConversation, chat_coordinator, parent_message};
-use super::client_link_tests::{HOST, give, link_request, profiles, put};
+use super::client_link_tests::{HOST, give, link_request, profiles, put, record_removals};
 use super::*;
 use crate::client_link::{Budgets, Decision, EntryKey, Held, Kind, Rates, decide};
 use dure_app::{
@@ -554,6 +554,182 @@ async fn the_introduced_scope_opens_up_only_agents_introduced_to_that_profile() 
         ),
         "client_link_profile_not_remote"
     );
+}
+
+/// Introduces `coordinator-1` to `profile`'s backend and records a Run it
+/// starts there.
+async fn introduce_and_start_a_run(state: &ServiceState, profile: &str) {
+    link_request(
+        state,
+        "client_link.introduce",
+        json!({
+            "schemaVersion": 1,
+            "profileId": profile,
+            "agent": { "agentId": "coordinator-1" },
+        }),
+    )
+    .await
+    .unwrap();
+    record_run(state, profile, "coordinator-1").await;
+}
+
+/// What becomes of a message for `coordinator-1` and of its Run's result,
+/// the `n`th and the next entry, read over `profile` under a consent given
+/// now.
+async fn message_and_result(state: &ServiceState, profile: &str, n: u64) -> [Decision; 2] {
+    give(state, put(profile, Some(HOST))).await.unwrap();
+    let consent = state
+        .store
+        .client_link_consents()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|consent| consent.profile_id == profile)
+        .unwrap();
+    let budgets = budgets();
+    [
+        decided(
+            state,
+            &consent,
+            &entry(n, to(&coordinator()), "hi"),
+            &budgets,
+        )
+        .await,
+        decided(
+            state,
+            &consent,
+            &result(n + 1, RUN, CHILD, to(&coordinator()), None),
+            &budgets,
+        )
+        .await,
+    ]
+}
+
+/// A profile's ID can be used again for another server. Whoever was
+/// introduced to the one it named before isn't introduced to the new one, and
+/// no Run started there has a result to take from it, also where the profile
+/// never had consent, and where no consent is kept at all. What is kept for
+/// the new one while the removal still waits to be handled stays.
+#[tokio::test]
+async fn a_removed_profile_takes_its_introductions_and_runs_with_it() {
+    let listing = json!({ "schemaVersion": 1 });
+    for some_consent_is_kept in [true, false] {
+        let (_root, state, _deliverer, _context, _) = consented("introduced").await;
+        if !some_consent_is_kept {
+            withdraw(&state).await;
+        }
+        for profile in ["remote-a", "remote-b"] {
+            introduce_and_start_a_run(&state, profile).await;
+        }
+        record_removals(&state.home, &["remote-a", "remote-b"]);
+        link_request(&state, "client_link.consents", listing.clone())
+            .await
+            .unwrap();
+        for (profile, n) in [("remote-a", 1), ("remote-b", 3)] {
+            assert_eq!(
+                message_and_result(&state, profile, n).await,
+                [NOT_DELIVERED, NOT_DELIVERED],
+                "{profile}, {some_consent_is_kept}"
+            );
+        }
+
+        // Both have consent now, which the next change takes out.
+        record_removals(&state.home, &["remote-a", "remote-b"]);
+        tokio::time::sleep(Duration::from_millis(2)).await;
+        for profile in ["remote-a", "remote-b"] {
+            introduce_and_start_a_run(&state, profile).await;
+        }
+        for (profile, n) in [("remote-a", 5), ("remote-b", 7)] {
+            assert_eq!(
+                message_and_result(&state, profile, n).await,
+                [DELIVERED, DELIVERED],
+                "{profile}, {some_consent_is_kept}"
+            );
+        }
+    }
+}
+
+/// The repair of a record that can't say which profiles were removed forgets
+/// the introductions and Runs of every one.
+#[tokio::test]
+async fn the_repair_forgets_every_introduction_and_run() {
+    let (_root, state, _deliverer, _context, _) = consented("introduced").await;
+    introduce_and_start_a_run(&state, "remote-b").await;
+    link_request(
+        &state,
+        "client_link.consents.reset",
+        json!({ "schemaVersion": 1 }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        message_and_result(&state, "remote-b", 1).await,
+        [NOT_DELIVERED, NOT_DELIVERED]
+    );
+}
+
+/// What a profile left that went before a removal forgot it, or out of a
+/// catalog edited by hand, goes when the backend starts, also where the last
+/// profile took the catalog with it. A catalog that can't be read says
+/// nothing is gone.
+#[tokio::test]
+async fn what_profiles_that_are_gone_left_goes_at_the_start() {
+    let (_root, mut state, _deliverer, _context, _) = consented("introduced").await;
+    make_fixture_mutation_authority(&mut state);
+    for profile in ["remote-a", "remote-b"] {
+        introduce_and_start_a_run(&state, profile).await;
+    }
+    let state = Arc::new(state);
+    // Whose introductions are left, and whose Runs.
+    let left = async || {
+        let mut left = [Vec::new(), Vec::new()];
+        for profile in ["remote-a", "remote-b"] {
+            let introduced = state
+                .store
+                .client_link_introduced(profile, &format!("backend-{profile}"), &coordinator())
+                .await
+                .unwrap();
+            let run = dure_app::OperationIdV1::new(RUN).unwrap();
+            let run = state
+                .store
+                .client_link_run(profile, &format!("backend-{profile}"), &run)
+                .await
+                .unwrap();
+            for (kept, is_left) in left.iter_mut().zip([introduced, run.is_some()]) {
+                if is_left {
+                    kept.push(profile);
+                }
+            }
+        }
+        left
+    };
+    let catalog = state.home.join("backend-profiles.json");
+    let whole = std::fs::read(&catalog).unwrap();
+    std::fs::write(&catalog, b"{").unwrap();
+    crate::client_link::forget_missing_profiles(&state).await;
+    let both = vec!["remote-a", "remote-b"];
+    assert_eq!(left().await, [both.clone(), both]);
+
+    let mut without_b: Value = serde_json::from_slice(&whole).unwrap();
+    without_b["profiles"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|profile| profile["id"] != "remote-b");
+    std::fs::write(&catalog, serde_json::to_vec(&without_b).unwrap()).unwrap();
+    let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
+    let only_a = [vec!["remote-a"], vec!["remote-a"]];
+    for _ in 0..200 {
+        if left().await == only_a {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    keeper.abort();
+    assert_eq!(left().await, only_a);
+
+    std::fs::remove_file(&catalog).unwrap();
+    crate::client_link::forget_missing_profiles(&state).await;
+    assert_eq!(left().await, [Vec::<&str>::new(), Vec::new()]);
 }
 
 /// Each message given spends its recipient's budget: past 6 its next

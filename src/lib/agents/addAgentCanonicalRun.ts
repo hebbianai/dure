@@ -305,8 +305,10 @@ export async function prepareCanonicalAddAgentRun(
 	return {
 		input,
 		routeAuthority,
-		request: await onHostBackend(host, () =>
-			buildCanonicalRunRequest(input, routeAuthority, permission),
+		request: await onHostBackend(
+			host,
+			() => buildCanonicalRunRequest(input, routeAuthority, permission),
+			routeAuthority.profileId,
 		),
 	};
 }
@@ -535,8 +537,10 @@ export async function runPreparedCanonicalAddAgentPresenting(
 	const { input, routeAuthority: route } = prepared;
 	let executed: ExecutedCanonicalAddAgentRun;
 	try {
-		executed = await onHostBackend(projectSshHost(input.project), () =>
-			executePreparedCanonicalAddAgentRun(prepared),
+		executed = await onHostBackend(
+			projectSshHost(input.project),
+			() => executePreparedCanonicalAddAgentRun(prepared),
+			route.profileId,
 		);
 	} catch (cause) {
 		const launchedRun = launchedRunFromAgentRunError(cause);

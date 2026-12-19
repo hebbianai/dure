@@ -194,7 +194,7 @@ use server::{
     ProviderStopSender, ProviderTermination, ProviderWake, attach_reply,
     cleanup_unproven_provider_child, expected_provider_identity_program, process_proof,
     provider_exit_status, provider_stop_channel, resolve_command, run_subscriber_outbound,
-    send_body, wait_for_provider, write_error, write_error_before,
+    send_body, wait_for_provider, write_error, write_error_within,
 };
 #[cfg(feature = "terminal-state-stream")]
 use server::{prepare_terminal_viewport, refuse_terminal_viewport_attach, seed_terminal_delivery};
@@ -440,6 +440,7 @@ const HOST_MAX_PENDING_CONNECTIONS: usize = 16;
 const HOST_MAX_ACTIVE_CONNECTIONS: usize = 64;
 const HOST_RESERVED_PRIORITY_CONNECTIONS: usize = 8;
 const HOST_MAX_SUBSCRIBER_QUEUED_BYTES: usize = 16 * 1024 * 1024;
+/// How long a refused client without room for the reason may hold the Host.
 const HOST_OVERLOAD_WRITE_TIMEOUT: Duration = Duration::from_millis(50);
 const SUBSCRIBER_OUTBOUND_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -4448,13 +4449,13 @@ fn reject_overloaded_connection(
     };
     let writer = transport.writer();
     let codec = FrameCodec::new(FrameLimits::default());
-    let _ = write_error_before(
+    let _ = write_error_within(
         &codec,
         &writer,
         ErrorCode::ResourceLimit,
         "Hmux Host connection capacity is exhausted",
         RetryPosture::Reconnect,
-        Some(Instant::now() + HOST_OVERLOAD_WRITE_TIMEOUT),
+        HOST_OVERLOAD_WRITE_TIMEOUT,
     );
     transport.interrupt();
 }
@@ -4573,13 +4574,13 @@ fn serve_client(
             || RuntimeDiagnosticFields::attach_failed(rejection.diagnostic_code()),
             &state.resources,
         );
-        write_error_before(
+        write_error_within(
             &codec,
             &writer,
             ErrorCode::ResourceLimit,
             "Hmux Host active connection capacity is exhausted",
             RetryPosture::Reconnect,
-            Some(Instant::now() + HOST_OVERLOAD_WRITE_TIMEOUT),
+            HOST_OVERLOAD_WRITE_TIMEOUT,
         )?;
         return Ok(());
     }

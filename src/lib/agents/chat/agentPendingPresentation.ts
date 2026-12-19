@@ -5,6 +5,8 @@ export {
 	presentPendingAnswer,
 } from "../../../../cli/lib/contracts/agent-pending-presentation.mjs";
 
+export type { PendingPermissionFiles } from "../../../../cli/lib/contracts/agent-pending-presentation.mjs";
+
 import {
 	isPendingPlanApproval,
 	parsePendingQuestions,

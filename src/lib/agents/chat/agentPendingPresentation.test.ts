@@ -37,6 +37,54 @@ describe("agent pending-request presentation", () => {
 		});
 	});
 
+	it("sorts the files a request changes as the backend placed them", () => {
+		const files = (presentation: object) =>
+			parsePendingPermissionPresentation({ presentation }).files;
+		const none = { outside: [], inside: [], moreOutside: 0, moreInside: 0 };
+		expect(files({})).toBeUndefined();
+		expect(files({ files: [] })).toEqual(none);
+		// A backend that predates the list: nobody can tell the files.
+		const old = parsePendingPermissionPresentation({
+			presentation: { whole: true },
+			providerRequest: { method: "item/fileChange/requestApproval" },
+		});
+		expect(old).toEqual({ files: none });
+		expect(
+			files({
+				files: [
+					{
+						path: "/w/link",
+						target: "/etc/a",
+						change: "add",
+						outsideWorkspace: true,
+					},
+					{
+						path: "/w/b",
+						change: "rewrite",
+						movedTo: "/w/c",
+						movedToTarget: "/w/d",
+					},
+					{ path: " " },
+				],
+				moreFilesOutside: 2,
+				moreFilesInside: "7",
+			}),
+		).toEqual({
+			outside: [{ path: "/w/link", target: "/etc/a", change: "add" }],
+			inside: [
+				{
+					path: "/w/b",
+					change: "update",
+					movedTo: "/w/c",
+					movedToTarget: "/w/d",
+				},
+			],
+			// One without a path is one nobody could place.
+			moreOutside: 3,
+			moreInside: 0,
+		});
+	});
+
 	it("says that a request is whole, and how long Allow holds, only when the backend does", () => {
 		const parse = (presentation: unknown) =>
 			parsePendingPermissionPresentation({ presentation });
@@ -45,6 +93,7 @@ describe("agent pending-request presentation", () => {
 			allowScope: "turn",
 		});
 		expect(parse({ whole: "yes", allowScope: "session" })).toEqual({});
+		expect(parse({ files: [], wholeWithFiles: true }).whole).toBe(true);
 		expect(parse({})).toEqual({});
 	});
 

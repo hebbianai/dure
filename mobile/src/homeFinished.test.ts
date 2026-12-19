@@ -825,8 +825,9 @@ describe("Recently finished in the app", () => {
 			if (id === "qa-hub")
 				return {
 					...probe([chat({ runs_on: "ssh:build" })]),
-					// Away, the computer can't read the box either, so it names none.
-					boxes: away ? undefined : [{ ...account, box_id: "ssh:build" }],
+					// Away, the computer can't read the box either: the phone adds what
+					// it last said of it (Rust `HubProbe::teach`).
+					boxes: [{ ...account, box_id: "ssh:build" }],
 				};
 			if (away) throw { code: "connect_failed", message: "away" };
 			return { ...probe([chat({})]), id: "host-hub", layout: null };

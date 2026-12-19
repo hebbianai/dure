@@ -43,8 +43,9 @@ export function WorkBackgroundWork({
 			// pieces of work, and the summary beside it names them.
 			dot={<ActivityDot activity="working" still decorative />}
 			summary={sessionWorkSummary(list, rows)}
-			// A short column keeps room for the conversation below.
-			rowsClassName="max-h-[min(12rem,30cqh)]"
+			// A short column keeps room for the conversation below. The 4px at the
+			// left, which move no row, keep a working mark's ring from being cut.
+			rowsClassName="-ml-1 max-h-[min(12rem,30cqh)] pl-1"
 		>
 			<div className="pb-0.5">
 				<ul>

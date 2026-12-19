@@ -131,6 +131,9 @@ mod tests {
             push_registration: Some(dure_hub_protocol::push::PUSH_REGISTRATION_VERSION),
             account: None,
             device_id: None,
+            boxes: Vec::new(),
+            held_hosts: false,
+            told_hosts: Vec::new(),
         }
     }
 

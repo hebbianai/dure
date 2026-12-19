@@ -40,25 +40,10 @@ interface HostBox extends HostAccount {
 }
 
 /** What a computer's listing says of its boxes, beside its sessions
- *  (`HubProbe`). Missing from older computers. */
+ *  (`HubProbe`), with what it last said of one it could not read now (Rust
+ *  `hub_store::learn`). Missing from older computers. */
 export interface ListedBoxes {
   readonly boxes?: readonly HostBox[];
-}
-
-/**
- * The boxes a computer names now, with what it last said of the others its
- * sessions are on (`sessions`). A computer names a box only when it could read
- * it, and it lists the box's chat agents also when it could not: one failed
- * read says nothing new about whose box it is.
- */
-export function rememberedBoxes(
-  now: readonly HostBox[] = [],
-  before: readonly HostBox[] = [],
-  sessions: readonly (RunsOn & { readonly box_id: string })[] = [],
-): readonly HostBox[] {
-  const named = new Set(now.map((box) => box.box_id));
-  const used = new Set(sessions.flatMap((session) => [session.box_id, session.runs_on]));
-  return [...now, ...before.filter((box) => used.has(box.box_id) && !named.has(box.box_id))];
 }
 
 /** Where a computer's chat agent runs: the box's id, when it runs on one

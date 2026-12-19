@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { readFileSync } from "node:fs";
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ActivityDot } from "@/components/agents/StatusBits";
@@ -73,6 +74,24 @@ describe("ActivityDot", () => {
     expect(screen.getByRole("img", { name: "입력 대기" }).className).toContain(
       "ring-2",
     );
+  });
+
+  it("strengthens both rings for someone who asked for more contrast", () => {
+    render(<ActivityDot activity="working" unread />);
+    expect(screen.getByRole("img").className).toContain("contrast-more:ring-foreground");
+
+    const numbers = (file: string, declaration: RegExp) =>
+      [...readFileSync(file, "utf8").matchAll(declaration)].map(([, value]) => Number(value));
+    const usual = /--agent-status-breath: ([\d.]+);/g;
+    const [desktop] = numbers(
+      "src/components/agents/agent-status-mark.css",
+      /prefers-contrast: more\) \{\s*\.agent-status-dot \{ --agent-status-breath: var\(--agent-status-breath-contrast, ([\d.]+)\)/g,
+    );
+    // The phone tunes its own.
+    const [phone] = numbers("mobile/src/styles.css", /--agent-status-breath-contrast: ([\d.]+);/g);
+
+    expect(desktop).toBeGreaterThan(Math.max(...numbers("src/index.css", usual)));
+    expect(phone).toBeGreaterThan(Math.max(...numbers("mobile/src/styles.css", usual)));
   });
 
   it("상태가 없으면 색·라벨 없는 자리 표시 점만 남는다", () => {

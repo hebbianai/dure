@@ -522,6 +522,10 @@ export type PushServiceInUse =
 
 export const hubPushService = () => invoke<PushServiceInUse | null>("hub_push_service");
 
+/** Whether phones can reach this computer now. Pairing one turns it on, and it
+ * ends a moment after the last one is removed (#2485). */
+export const hubConnectionOn = () => invoke<boolean>("hub_connection_on");
+
 /** Remove one device. Its open connections close, and it is refused from then on. */
 export const hubDeviceRevoke = (deviceId: string, forgetUnreachable = false) =>
 	invoke<HubDeviceRevokeOutcome>("hub_device_revoke", { deviceId, forgetUnreachable });

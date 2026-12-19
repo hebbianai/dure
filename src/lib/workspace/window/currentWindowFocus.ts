@@ -1,3 +1,5 @@
+import { detectDesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
+
 export interface CurrentWindowFocusBackend {
 	listen(listener: (focused: boolean) => void): Promise<() => void>;
 	read(): Promise<boolean>;
@@ -121,7 +123,13 @@ function authority(): CurrentWindowFocusAuthority {
 		},
 		read: async () => {
 			const { getCurrentWindow } = await import("@tauri-apps/api/window");
-			return getCurrentWindow().isFocused();
+			const focused = await getCurrentWindow().isFocused();
+			// A Windows window says no while its web view holds the keyboard, and
+			// nothing corrects that until the person leaves and comes back.
+			return (
+				focused ||
+				(detectDesktopPlatform() === "windows" && document.hasFocus())
+			);
 		},
 	});
 	owner[CURRENT_WINDOW_FOCUS_AUTHORITY_KEY] = sharedAuthority;
