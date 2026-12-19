@@ -15,19 +15,24 @@ import type { Provider } from "@/types";
  * app's accounts, and hands an account's name over once when the backend
  * registered its login without one (#2659), so a name given in the app
  * before the backend kept names is kept. A name another login already has
- * stays the account's in the app alone until it is renamed. */
+ * stays the account's in the app alone until it is renamed. An account
+ * renamed while the registry was read (`namesAtRead`) keeps its new name. */
 function syncAccountNames(
 	profileId: string,
 	provider: Provider,
 	snapshot: RecoverySettingsSnapshot,
+	namesAtRead: ReadonlyMap<string, string>,
 ) {
 	if (!snapshot.names) return;
+	const accounts = useStore.getState().accounts;
 	const { adopt, handOver } = accountNameSync({
 		provider,
 		profiles: snapshot.profiles,
 		names: snapshot.names,
-		accounts: useStore.getState().accounts,
+		accounts,
 	});
+	for (const { id, name } of accounts)
+		if (namesAtRead.get(id) !== name) adopt.delete(id);
 	if (adopt.size) useStore.getState().nameAccounts(adopt);
 	for (const { account, referenceId } of handOver)
 		void renameDureProviderCredentialProfile(
@@ -52,6 +57,9 @@ export async function syncRegisteredAccounts(): Promise<
 	);
 	if (!local) return [];
 	const providers = accountProviders();
+	const namesAtRead = new Map(
+		useStore.getState().accounts.map(({ id, name }) => [id, name]),
+	);
 	const [read, home] = await Promise.all([
 		// A client fences its reads to answer in order. Each provider's
 		// registry is its own read, so one answering after another's must
@@ -77,7 +85,7 @@ export async function syncRegisteredAccounts(): Promise<
 			names: snapshot.names,
 			accountsRoot,
 		});
-		syncAccountNames(local.id, providers[index], snapshot);
+		syncAccountNames(local.id, providers[index], snapshot, namesAtRead);
 	});
 	return snapshots;
 }

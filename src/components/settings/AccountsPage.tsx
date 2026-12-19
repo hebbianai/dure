@@ -41,7 +41,7 @@ import { useOnShown } from "@/components/usage/useOnShown";
 import { useRecentUsage } from "@/components/usage/useRecentUsage";
 import { accountsWithoutAgentRuns } from "@/lib/agents/accountAgentRuns";
 import { preflightAccountProfileCreation } from "@/lib/agents/accountProfilePreflight";
-import { renameAccount } from "@/lib/agents/accountRename";
+import { accountNameTaken, renameAccount } from "@/lib/agents/accountRename";
 import { useAvailableProviders } from "@/lib/agents/agentInstalls";
 import type { CredentialProfileRecovery } from "@/lib/agents/credentialSwitchRecovery";
 import { useLoginIdentity } from "@/lib/agents/loginIdentity";
@@ -524,6 +524,9 @@ export function AccountsPage({
 		onSignIn: () => signIn(provider, name, account),
 	});
 
+	const nameTakenMessage = (provider: Provider, name: string) =>
+		t("settings.accounts.nameTaken", { provider: PROVIDERS[provider].label, name });
+
 	// The name is kept on this computer's backend, for the CLI and the phone
 	// too (#2659); a refusal keeps the old name and says why.
 	const commitRename = () => {
@@ -531,18 +534,18 @@ export function AccountsPage({
 		const name = renameDraft.trim();
 		setRenaming(null);
 		if (!account || !name) return;
+		const { provider } = account;
 		void renameAccount(account.id, name).then((outcome) =>
-			setError(
+			setError((current) =>
 				outcome === "renamed"
-					? null
+					? current?.provider === provider
+						? null
+						: current
 					: {
-							provider: account.provider,
+							provider,
 							message:
 								outcome === "taken"
-									? t("settings.accounts.nameTaken", {
-											provider: PROVIDERS[account.provider].label,
-											name,
-										})
+									? nameTakenMessage(provider, name)
 									: t("settings.accounts.renameFailed"),
 						},
 			),
@@ -554,6 +557,11 @@ export function AccountsPage({
 		// create_account_dir는 같은 이름에 같은 디렉터리를 되돌려 준다 — 왕복 중에
 		// 한 번 더 누르면 같은 자격 증명을 가리키는 계정이 둘 생긴다.
 		if (!name || submitting) return;
+		// Two accounts of one provider never share a name (#2659).
+		if (accountNameTaken(provider, name)) {
+			setError({ provider, message: nameTakenMessage(provider, name) });
+			return;
+		}
 		setSubmitting(true);
 		setError(null);
 		try {

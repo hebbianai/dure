@@ -1,16 +1,16 @@
 import { providerAccountDirectoryName } from "@/lib/agents/providers";
 import {
+	DureBackendRequestError,
 	dureBackendCapabilityMissing,
 	dureBackendRefused,
-	dureBackendUnreachable,
 } from "@/lib/ipc/dureBackend";
 import {
 	ACCOUNT_NAME_CAPABILITY,
 	registerDureProviderCredentialProfile,
 	renameDureProviderCredentialProfile,
-	supportsDureProviderCredentialSpawn,
 } from "@/lib/ipc/dureProviderCredentialProfile";
 import { useStore } from "@/store";
+import type { Provider } from "@/types";
 
 /** What became of a rename: done, refused because another account of the
  * provider has the name, or not saved. */
@@ -18,17 +18,33 @@ type AccountRenameOutcome = "renamed" | "taken" | "failed";
 
 const NAME_TAKEN = "provider_credential_profile_name_taken";
 
-/** Whether another account of the provider has the name, in any case, as
- * the backend compares them. */
-function nameTaken(id: string, name: string): boolean {
-	const { accounts } = useStore.getState();
-	const account = accounts.find((entry) => entry.id === id);
-	const key = name.toLowerCase();
-	return accounts.some(
-		(other) =>
-			other.id !== id &&
-			other.provider === account?.provider &&
-			other.name.trim().toLowerCase() === key,
+/** Whether another of this computer's accounts of `provider` has the name,
+ * in any case, as the backend compares them. */
+export function accountNameTaken(
+	provider: Provider,
+	name: string,
+	exceptId?: string,
+): boolean {
+	const key = name.trim().toLowerCase();
+	return useStore
+		.getState()
+		.accounts.some(
+			(other) =>
+				other.id !== exceptId &&
+				other.provider === provider &&
+				other.name.trim().toLowerCase() === key,
+		);
+}
+
+/** The backend will never register the login: it refused it for good, or
+ * its folder is not one a backend registers. A failure it may get past
+ * (no answer, a busy queue, a restart) is not. */
+function unregistrable(error: unknown): boolean {
+	if (!(error instanceof DureBackendRequestError)) return true;
+	const { failure } = error;
+	return (
+		failure.kind === "contract" ||
+		(failure.kind === "operation" && failure.disposition === "terminal")
 	);
 }
 
@@ -36,10 +52,11 @@ function nameTaken(id: string, name: string): boolean {
  * Renames one of this computer's accounts where its name is kept (#2659): on
  * this computer's backend, which registers the account's login first, so
  * the CLI and the phone show the new name and `--account` takes it. A login
- * the backend does not register, or a backend that keeps no names, keeps it
- * in the app alone, as before. A name another account of the provider has
- * is refused, and so is a rename the backend did not save: the account then
- * keeps its name rather than one the next sync would take back.
+ * the backend will never register, or a backend that keeps no names, keeps
+ * it in the app alone, as before; the sync then has no name to take back. A
+ * name another account of the provider has is refused, and so is a rename
+ * the backend did not save: the account then keeps its name rather than one
+ * the next sync would take back.
  */
 export async function renameAccount(
 	id: string,
@@ -48,12 +65,11 @@ export async function renameAccount(
 	const name = requested.trim();
 	const account = useStore.getState().accounts.find((entry) => entry.id === id);
 	if (!account || !name || name === account.name) return "renamed";
-	if (nameTaken(id, name)) return "taken";
+	if (accountNameTaken(account.provider, name, id)) return "taken";
 	const renameInApp = () => {
 		useStore.getState().renameAccount(id, name);
 		return "renamed" as const;
 	};
-	if (!supportsDureProviderCredentialSpawn(account.provider)) return renameInApp();
 	try {
 		await registerDureProviderCredentialProfile({
 			providerId: account.provider,
@@ -61,7 +77,7 @@ export async function renameAccount(
 			profileDirectoryName: providerAccountDirectoryName(account),
 		});
 	} catch (error) {
-		return dureBackendUnreachable(error) ? "failed" : renameInApp();
+		return unregistrable(error) ? renameInApp() : "failed";
 	}
 	try {
 		const kept = await renameDureProviderCredentialProfile({

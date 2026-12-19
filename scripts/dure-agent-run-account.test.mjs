@@ -46,8 +46,10 @@ describe("Run account selection on the backend registry", () => {
   it("selects a login by the name its backend keeps for it", async () => {
     const named=vi.fn(async () => ({result:{schemaVersion:1,profiles:[registered],
       policy:{accounts:[{profile:registered,name:"Work"}]},names:[{credentialGeneration:"generation-2",name:"Office"}]}}));
-    expect(await resolveAgentRunAccount({descriptor,providerId:"codex",account:"Office",backend,requestBackend:named,
-      requestClient:unknownToApp})).toEqual({kind:"credential_reference",reference_id:"recovery-ref",credential_generation:"generation-2"});
+    for (const account of ["Office","office"]) {
+      expect(await resolveAgentRunAccount({descriptor,providerId:"codex",account,backend,requestBackend:named,
+        requestClient:unknownToApp})).toEqual({kind:"credential_reference",reference_id:"recovery-ref",credential_generation:"generation-2"});
+    }
     const error=await resolveAgentRunAccount({descriptor,providerId:"codex",account:"Work",backend,requestBackend:named,
       requestClient:unknownToApp}).catch((caught) => caught);
     expect(error).toMatchObject({code:"agent_launch_account_unavailable"});

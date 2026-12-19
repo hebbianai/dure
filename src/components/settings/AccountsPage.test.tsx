@@ -698,6 +698,25 @@ describe("AccountsPage account rows", () => {
 		).toBeTruthy();
 	});
 
+	it("never adds a second account of a provider under a name one has, in any case (#2659)", async () => {
+		const [provider] = accountProviders();
+		useStore.setState({
+			accounts: [{ id: "acc-work", provider, name: "Work", dir: `/tmp/${provider}-work` }],
+		});
+		render(<AccountsPage onClose={() => {}} />);
+		submitFirstProvider("work");
+		expect(
+			await screen.findByText(
+				t("settings.accounts.nameTaken", {
+					provider: PROVIDERS[provider].label,
+					name: "work",
+				}),
+			),
+		).toBeTruthy();
+		expect(createAccountDirMock).not.toHaveBeenCalled();
+		expect(useStore.getState().accounts).toHaveLength(1);
+	});
+
 	it("lists a login registered from the CLI without offering to remove it", async () => {
 		const dir = "/Users/test/.dure/accounts/claude-cli";
 		useStore.setState({

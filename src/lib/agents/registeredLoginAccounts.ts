@@ -284,7 +284,9 @@ export function accountChoices({
  * (#2659): the backend owns a login's name, so an account whose login it
  * named takes that name (`adopt`, by account ID). An account whose login it
  * registered without a name hands its own name over (`handOver`, with the ID
- * the login is registered under), once: after that the backend has one. */
+ * the login is registered under), once: after that the backend has one. The
+ * name the app made up for a login the CLI registered (its folder's) is no
+ * one's, so it is not handed over. */
 export function accountNameSync({
 	provider,
 	profiles,
@@ -310,9 +312,12 @@ export function accountNameSync({
 			registered.find(({ referenceId }) => referenceId === directory);
 		if (!profile) continue;
 		const name = names.get(profile.credentialGeneration);
-		if (name === undefined)
-			handOver.push({ account, referenceId: profile.referenceId });
-		else if (name !== account.name) adopt.set(account.id, name);
+		const madeUp =
+			registeredOutsideApp(account) &&
+			account.name === account.id.slice(provider.length + 1);
+		if (name === undefined) {
+			if (!madeUp) handOver.push({ account, referenceId: profile.referenceId });
+		} else if (name !== account.name) adopt.set(account.id, name);
 	}
 	return { adopt, handOver };
 }

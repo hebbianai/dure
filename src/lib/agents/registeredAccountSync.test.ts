@@ -106,6 +106,23 @@ it("takes the names the backend keeps, and hands an unnamed login its account's 
 	);
 });
 
+it("keeps a rename made while the registry was read", async () => {
+	const work = { id: "acc-work", provider: "claude" as const, name: "Work", dir: "/Users/me/.dure/accounts/claude-work" };
+	useStore.setState({ accounts: [work] });
+	get.mockImplementation(async (_backend: string, provider: string) => {
+		if (provider !== "claude") return snapshot(provider, []);
+		// The person renames it on the Accounts page as the old name is read.
+		useStore.getState().renameAccount("acc-work", "Office");
+		return {
+			...snapshot("claude", [profile("acc-work")]),
+			names: new Map([["generation-acc-work", "Work"]]),
+		};
+	});
+	await syncRegisteredAccounts();
+	expect(useStore.getState().accounts.map(({ name }) => name)).toEqual(["Office"]);
+	expect(rename).not.toHaveBeenCalled();
+});
+
 it("renames nothing on a backend that keeps no names", async () => {
 	useStore.setState({
 		accounts: [

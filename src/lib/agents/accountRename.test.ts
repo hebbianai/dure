@@ -33,6 +33,11 @@ const home: AccountProfile = {
 const names = () => useStore.getState().accounts.map(({ name }) => name);
 const refusal = (code: string, details?: Record<string, unknown>) =>
 	new DureBackendRequestError(code, code, { kind: "transport" }, details);
+const refusedForGood = (code: string) =>
+	new DureBackendRequestError(code, code, {
+		kind: "operation",
+		disposition: "terminal",
+	});
 
 beforeEach(() => {
 	useStore.setState({ accounts: [work, home] });
@@ -68,12 +73,45 @@ it("refuses a name another account of the provider has, in any case", async () =
 });
 
 it("keeps the old name when the backend did not save the new one", async () => {
-	register.mockRejectedValue(refusal("backend_transport_unavailable"));
+	// No answer, or a busy queue: the backend may still hold the old name,
+	// which the next sync would take back.
+	for (const code of ["backend_transport_unavailable", "backend_transport_queue_timeout"]) {
+		register.mockRejectedValueOnce(refusal(code));
+		expect(await renameAccount("acc-work", "Office")).toBe("failed");
+	}
+	register.mockRejectedValueOnce(
+		new DureBackendRequestError("busy", "busy", {
+			kind: "operation",
+			disposition: "retry_same",
+		}),
+	);
 	expect(await renameAccount("acc-work", "Office")).toBe("failed");
 	register.mockResolvedValue({});
 	rename.mockRejectedValue(refusal("provider_credential_profile_store_failed"));
 	expect(await renameAccount("acc-work", "Office")).toBe("failed");
 	expect(names()).toEqual(["Work", "Home"]);
+});
+
+it("names a login of every provider on the backend, and in the app alone one it never registers", async () => {
+	const agy: AccountProfile = {
+		id: "acc-agy",
+		provider: "antigravity",
+		name: "Agy",
+		dir: "/Users/me/.dure/accounts/antigravity-agy",
+	};
+	useStore.setState({ accounts: [work, home, agy] });
+	expect(await renameAccount("acc-agy", "Personal")).toBe("renamed");
+	expect(rename).toHaveBeenCalledWith({
+		providerId: "antigravity",
+		referenceId: "acc-agy",
+		name: "Personal",
+	});
+	register.mockRejectedValueOnce(
+		refusedForGood("provider_credential_profile_unavailable"),
+	);
+	expect(await renameAccount("acc-work", "Office")).toBe("renamed");
+	expect(rename).toHaveBeenCalledTimes(1);
+	expect(names()).toEqual(["Office", "Home", "Personal"]);
 });
 
 it("renames in the app alone on a backend that keeps no names", async () => {

@@ -333,6 +333,18 @@ describe("names a backend keeps (#2659)", () => {
 		expect([...adopt]).toEqual([["acc-1", "Office"]]);
 		expect(handOver).toEqual([{ account: accounts[1], referenceId: "claude-home" }]);
 	});
+
+	it("hand over no name the app made up for a login the CLI registered", () => {
+		const madeUp = { ...account("claude-cli", "claude-cli"), name: "cli" };
+		const given = { ...account("claude-team", "claude-team"), name: "Team" };
+		const { handOver } = accountNameSync({
+			provider: "claude",
+			profiles: [profile("claude-cli"), profile("claude-team")],
+			names: new Map(),
+			accounts: [madeUp, given],
+		});
+		expect(handOver).toEqual([{ account: given, referenceId: "claude-team" }]);
+	});
 });
 
 describe("registeredLoginProfile", () => {
