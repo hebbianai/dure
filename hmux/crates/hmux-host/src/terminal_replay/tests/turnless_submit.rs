@@ -712,7 +712,8 @@ fn a_prompt_waits_for_the_persons_turn_only_where_its_provider_takes_input_meanw
 
 /// Whatever else holds a prompt back during the person's Enter refuses it at
 /// once, as it did before senders could wait: text typed since, a dialog,
-/// another conversation.
+/// another conversation, and an Enter that is a fresh brief's, which the
+/// program may never have read.
 #[test]
 fn whatever_else_holds_a_prompt_refuses_it_at_once_during_the_persons_enter() {
     let mut replay = resting_after_a_turn();
@@ -745,6 +746,17 @@ fn whatever_else_holds_a_prompt_refuses_it_at_once_during_the_persons_enter() {
         replay.agent_prompt_admission(&another),
         AgentPromptAdmission::Refused,
         "another conversation"
+    );
+
+    let mut replay = resting_after_a_turn();
+    replay
+        .record_controller_submit(SubmitWrite::Brief, ProgramStatusRead::Settled)
+        .unwrap();
+    assert!(replay.has_pending_controller_input());
+    assert_eq!(
+        replay.agent_prompt_admission(&takes_input_while_working()),
+        AgentPromptAdmission::Refused,
+        "a fresh brief's Enter"
     );
 }
 

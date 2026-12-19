@@ -37,13 +37,13 @@ const MAX_PENDING_SURFACE_EVENTS: usize = 64;
 const MAX_BUFFERED_SURFACE_STEPS_PER_PASS: usize = 64;
 const MAX_BUFFERED_SURFACE_PAYLOAD_BYTES_PER_PASS: usize =
     MAX_VIEWPORT_FRAME_BYTES + DEFAULT_MAX_FRAME_BYTES;
-/// Bounds of `agent_prompt_receipt_margin`.
 /// How long a prompt the person sends from elsewhere waits for their own
 /// last Enter in the terminal to settle, at most. The Host settles an Enter
 /// that began no turn once its prompt shows again for three seconds, and an
 /// answer three seconds after its dialog closed; a turn the Enter began is
 /// reported within moments.
 const OWN_ENTER_WAIT: Duration = Duration::from_secs(6);
+/// Bounds of `agent_prompt_receipt_margin`.
 const AGENT_PROMPT_RECEIPT_MARGIN_MIN: Duration = Duration::from_millis(500);
 const AGENT_PROMPT_RECEIPT_MARGIN_MAX: Duration = Duration::from_secs(1);
 /// What a confirmed agent prompt or draft-guarded write keeps of its
