@@ -438,10 +438,10 @@ export function parseBackendTransportResponse(
     if (disposition !== undefined && !validOperationDisposition(disposition)) {
       fail("backend_transport_malformed_response");
     }
+    const remoteMessage = sharingRefusalSentence(response.error);
     const backgroundWork = normalizeBackgroundWork(
       response.error.details?.backgroundWork,
     );
-    const remoteMessage = sharingRefusalSentence(response.error);
     const details = {
       code: response.error.code,
       ...(disposition ? { disposition } : {}),
