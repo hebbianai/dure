@@ -359,7 +359,7 @@ export function formatBackendRemovalPlan({ profileId, destination, refusal, stop
         ? ["  a release that a program there still runs from by then stays until a later cleanup"]
         : []),
       ...(removes.chatRuntime
-        ? [`the Claude chat runtime (${megabytes(removes.chatRuntime.bytes)}); a later install downloads it again`]
+        ? [`the Claude chat runtime (${megabytes(removes.chatRuntime.bytes)}); the next Claude chat there downloads it again`]
         : []),
       ...(removes.commands.length > 0 ? [`the ${removes.commands.length === 1 ? "command" : "commands"} ${removes.commands.join(", ")}`] : []),
       ...(removes.service ? ["the dure-backend service, which starts it when the server starts"] : []),
