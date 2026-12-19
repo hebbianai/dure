@@ -56,7 +56,8 @@ export const SKILLS_COMMANDS = Object.freeze({
     },
     {
       about: ["status", "update"],
-      text: `Each skill has one of these states for each provider:
+      text: `Each bundled skill has one of these states for each provider. A provider without a
+folder (~/.claude, ~/.codex) is skipped.
   current     the installed file is the one this CLI ships
   outdated    this CLI ships another version than the one installed
   modified    the installed file was changed after Dure installed it
@@ -65,7 +66,8 @@ export const SKILLS_COMMANDS = Object.freeze({
     },
     {
       about: ["list", "status"],
-      text: `dure-orchestration is shipped separately; dure integration install installs it.`,
+      text: `dure-orchestration is shipped separately: status shows only whether it is there,
+and dure integration install installs it.`,
     },
     {
       about: ["install"],

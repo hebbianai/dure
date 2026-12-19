@@ -3375,7 +3375,7 @@ function cmdSkills(opts) {
   }
   if (sub === "update") {
     const explicitName = opts.rest[1];
-    if (!opts.all && !explicitName) {
+    if (Boolean(opts.all) === Boolean(explicitName)) {
       skillUsageError(usage);
       return;
     }

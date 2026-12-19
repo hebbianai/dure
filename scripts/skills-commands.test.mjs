@@ -158,6 +158,14 @@ function runCli(args, options = {}) {
 	});
 }
 
+/** A disposable working folder that is also HOME, and no Dure settings of the
+ *  caller: what a command under test writes, it writes there. */
+function isolated() {
+	const root = mkdtempSync(join(tmpdir(), "dure-skill-guide-"));
+	cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+	return { cwd: root, env: scriptTestEnvironment({ HOME: root, DURE_HOME: join(root, "dure-home"), HMUX_DISCOVERY_ROOT: join(root, "discovery"), DURE_APP_CHANNEL: "stable" }) };
+}
+
 const cliSource = readFileSync(cliPath, "utf8");
 const commands = dispatchedCommands(cliSource);
 const retired = retiredCommands(cliSource);
@@ -263,6 +271,12 @@ describe("dure skills list", () => {
 	});
 });
 
+describe("dure skills path", () => {
+	it("prints the folder that holds the bundled skills", () => {
+		expect(runCli(["skills", "path"], isolated())).toBe(`${skillsRoot}\n`);
+	});
+});
+
 describe("dure skills install", () => {
 	it("installs each bundled skill into the working directory", () => {
 		const scratch = mkdtempSync(join(tmpdir(), "dure-skills-install-"));
@@ -277,12 +291,6 @@ describe("dure skills install", () => {
 });
 
 describe("dure skills get", () => {
-	function isolated() {
-		const root = mkdtempSync(join(tmpdir(), "dure-skill-guide-"));
-		cleanups.push(() => rmSync(root, { recursive: true, force: true }));
-		return { cwd: root, env: scriptTestEnvironment({ HOME: root, DURE_HOME: join(root, "dure-home"), HMUX_DISCOVERY_ROOT: join(root, "discovery"), DURE_APP_CHANNEL: "stable" }) };
-	}
-
 	it.each(["dure", "dure-browser"])("reads %s from the selected CLI, not the provider or working directory", (name) => {
 		const options = isolated();
 		for (const directory of [join(options.cwd, ".codex", "skills", name), join(options.cwd, "cli", "skills", name)]) {
@@ -314,7 +322,7 @@ describe("dure skills help", () => {
 	const NOTES = {
 		get: "also when an installed copy is older",
 		states: "outdated",
-		separate: "dure integration install",
+		separate: "dure-orchestration is shipped separately",
 		folder: "Without --global, install copies one skill",
 		providers: "then install creates the folder",
 		first: "It doesn't install a skill for the first time",
@@ -330,7 +338,7 @@ describe("dure skills help", () => {
 		{ name: "update", has: ["states", "first"] },
 		{ name: "remove", has: ["removes"] },
 	])("$name --help holds only the notes about it: $has", ({ name, has }) => {
-		const [, ...paragraphs] = runCli(["skills", name, "--help"]).trim().split("\n\n");
+		const [, ...paragraphs] = runCli(["skills", name, "--help"], isolated()).trim().split("\n\n");
 		const notes = paragraphs.join("\n\n");
 		for (const [key, text] of Object.entries(NOTES)) {
 			if (has.includes(key)) expect(notes).toContain(text);

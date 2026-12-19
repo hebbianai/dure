@@ -500,8 +500,12 @@ describe("dure skills with more arguments than it takes", () => {
 	it.each([
 		["remove", "dure", "dure-cli"],
 		["update", "dure", "dure-cli", "--global"],
+		["update", "dure", "--all", "--global"],
 		["install", "dure", "dure-cli", "--global"],
-	].map((args) => ({ args })))("$args is refused before it changes the first one", ({ args }) => {
+		["status", "dure"],
+		["list", "dure"],
+		["path", "dure"],
+	].map((args) => ({ args })))("$args is refused before it runs", ({ args }) => {
 		const home = makeTempHome();
 		markProviderPresent(home, "claude");
 		expect(runCli(["skills", "install", "dure", "--global"], home).status).toBe(0);
@@ -511,7 +515,7 @@ describe("dure skills with more arguments than it takes", () => {
 		const result = runCli(["skills", ...args], home);
 
 		expect(result.status).toBe(2);
-		expect(result.stderr).toMatch(new RegExp(`^Usage: dure skills ${args[0]} `));
+		expect(result.stderr).toMatch(new RegExp(`^Usage: dure skills ${args[0]}\\b`));
 		expect(result.stdout).toBe("");
 		expect(readFileSync(target, "utf8")).toBe("edited by hand\n");
 	});
