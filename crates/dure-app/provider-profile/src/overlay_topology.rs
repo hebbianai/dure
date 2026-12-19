@@ -1,10 +1,14 @@
 //! Reviewed provider-profile overlay topology.
 
-use super::{OverlayPolicy, require_canonical_entry, sync_parent_directory, typed_error};
+use super::{
+    FaultInjection, OverlayPolicy, OverlayTransaction, PublishedPath, canonical_entry_exists,
+    ensure_overlay_parent_directories, require_canonical_entry, require_owned_real_directory,
+    reviewed_overlay_policy, sync_parent_directory, typed_error,
+};
 use std::fs::{DirBuilder, OpenOptions};
 use std::io::ErrorKind;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
-use std::path::Path;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 
 pub(super) fn reserve_reviewed_sources(
     canonical: &Path,
@@ -19,8 +23,111 @@ pub(super) fn reserve_reviewed_sources(
     Ok(())
 }
 
+/// Check the links a registered account needs before acquiring a checkout.
+/// No home, file or lock is created here. Launch repeats the same inspection
+/// under the profile lock before it publishes any links.
+pub fn check_provider_profile_links(
+    provider: &str,
+    home: &Path,
+    account: &Path,
+) -> Result<(), String> {
+    let Ok(policy) = reviewed_overlay_policy(provider) else {
+        return Ok(());
+    };
+    let account = require_owned_real_directory(account, "profile directory")?;
+    let home = std::fs::canonicalize(home).map_err(|_| {
+        typed_error(
+            "credential_directory_untrusted",
+            "provider home is unavailable",
+        )
+    })?;
+    let canonical = home.join(policy.canonical_directory_name);
+    if canonical_entry_exists(&canonical)? {
+        require_canonical_entry(&canonical, true)?;
+    }
+    SharedEntries::inspect(&canonical, &account, policy).map(|_| ())
+}
+
+fn existing_canonical_directory(
+    canonical: &Path,
+    relative_path: &Path,
+) -> Result<Option<PathBuf>, String> {
+    let mut source = canonical.to_path_buf();
+    let mut has_component = false;
+    for component in relative_path.components() {
+        let std::path::Component::Normal(name) = component else {
+            return Err(typed_error(
+                "credential_overlay_policy_invalid",
+                "shared tooling path must be relative",
+            ));
+        };
+        has_component = true;
+        source.push(name);
+        match std::fs::symlink_metadata(&source) {
+            Ok(_) => require_canonical_entry(&source, true)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => {
+                return Err(typed_error(
+                    "credential_overlay_io",
+                    format!("inspect canonical shared tooling path: {error}"),
+                ));
+            }
+        }
+    }
+    if !has_component {
+        return Err(typed_error(
+            "credential_overlay_policy_invalid",
+            "shared tooling path must not be empty",
+        ));
+    }
+    Ok(Some(source))
+}
+
+#[derive(Clone, Copy)]
+enum Link {
+    Directory,
+    AppendFile,
+}
+
+impl Link {
+    fn inspect(self, source: &Path, destination: &Path) -> Result<SharedEntry, String> {
+        let entry = match std::fs::symlink_metadata(destination) {
+            Ok(entry) => entry,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(SharedEntry::Missing),
+            Err(error) => {
+                return Err(typed_error(
+                    "credential_overlay_io",
+                    format!("inspect shared entry: {error}"),
+                ));
+            }
+        };
+        let matches = match self {
+            Self::Directory if entry.is_symlink() => {
+                std::fs::read_link(destination).map_err(|error| {
+                    typed_error(
+                        "credential_overlay_io",
+                        format!("read shared directory target: {error}"),
+                    )
+                })? == source
+            }
+            Self::AppendFile if entry.is_file() => {
+                // Before a first launch the shared file might not exist yet.
+                std::fs::symlink_metadata(source)
+                    .is_ok_and(|shared| (entry.dev(), entry.ino()) == (shared.dev(), shared.ino()))
+            }
+            _ => return Ok(SharedEntry::Blocked("credential_overlay_wrong_type")),
+        };
+        Ok(if matches {
+            SharedEntry::Shared
+        } else {
+            SharedEntry::Blocked("credential_overlay_wrong_target")
+        })
+    }
+}
+
 /// What the overlay found at one reviewed shared entry of a profile.
-pub(super) enum SharedEntry {
+enum SharedEntry {
+    Missing,
     /// The shared link is in place, published now or before.
     Shared,
     /// The profile's own entry, or a link elsewhere, holds the place, as after
@@ -33,17 +140,51 @@ pub(super) enum SharedEntry {
 /// it stays a short line within the backend's public check of 240 bytes.
 const LISTED_NAME_BYTES: usize = 80;
 
-/// The shared entries one preparation found blocked. Every entry is inspected before refusing, so one refusal names each folder
-/// or file to move, not only the first.
+/// Inspect the whole layout before publishing anything, so one refusal
+/// names every conflict and a blocked account keeps all its own entries.
 #[derive(Default)]
 pub(super) struct SharedEntries {
+    missing: Vec<(&'static str, Link)>,
     blocked: Vec<&'static str>,
     blocked_code: Option<&'static str>,
 }
 
 impl SharedEntries {
-    pub(super) fn record(&mut self, name: &'static str, entry: SharedEntry) {
-        match entry {
+    pub(super) fn inspect(
+        canonical: &Path,
+        account: &Path,
+        policy: &OverlayPolicy,
+    ) -> Result<Self, String> {
+        let mut entries = Self::default();
+        for &name in policy.shared_directories {
+            entries.record(name, Link::Directory, canonical, account)?;
+        }
+        for &name in policy.shared_tooling_directories {
+            let path = Path::new(name);
+            if existing_canonical_directory(canonical, path)?.is_some() {
+                if let Some(parent) = path.parent() {
+                    // Never look through a symlink in an account's tooling path.
+                    existing_canonical_directory(account, parent)?;
+                }
+                entries.record(name, Link::Directory, canonical, account)?;
+            }
+        }
+        for &name in policy.append_files {
+            entries.record(name, Link::AppendFile, canonical, account)?;
+        }
+        entries.refuse_blocked()?;
+        Ok(entries)
+    }
+
+    fn record(
+        &mut self,
+        name: &'static str,
+        link: Link,
+        canonical: &Path,
+        account: &Path,
+    ) -> Result<(), String> {
+        match link.inspect(&canonical.join(name), &account.join(name))? {
+            SharedEntry::Missing => self.missing.push((name, link)),
             SharedEntry::Shared => {}
             SharedEntry::Blocked(code) => {
                 self.blocked_code.get_or_insert(code);
@@ -55,11 +196,41 @@ impl SharedEntries {
                 }
             }
         }
+        Ok(())
+    }
+
+    pub(super) fn publish(
+        self,
+        canonical: &Path,
+        account: &Path,
+        transaction: &mut OverlayTransaction,
+        fault: &mut FaultInjection,
+    ) -> Result<(), String> {
+        for (name, link) in self.missing {
+            let source = canonical.join(name);
+            let destination = account.join(name);
+            require_canonical_entry(&source, matches!(link, Link::Directory))?;
+            ensure_overlay_parent_directories(account, Path::new(name), transaction, fault)?;
+            match link {
+                Link::Directory => std::os::unix::fs::symlink(&source, &destination),
+                Link::AppendFile => std::fs::hard_link(&source, &destination),
+            }
+            .map_err(|error| {
+                typed_error(
+                    "credential_overlay_io",
+                    format!("create shared link: {error}"),
+                )
+            })?;
+            transaction.record_created(PublishedPath::observe(destination.clone())?);
+            sync_parent_directory(&destination)?;
+            fault.after_mutation()?;
+        }
+        Ok(())
     }
 
     /// One refusal naming every blocked entry under the first one's code,
     /// which the app's account recovery reads, when there is any.
-    pub(super) fn refuse_blocked(self) -> Result<(), String> {
+    fn refuse_blocked(&self) -> Result<(), String> {
         let Some(code) = self.blocked_code else {
             return Ok(());
         };
@@ -204,6 +375,27 @@ mod tests {
     }
 
     #[test]
+    fn preflight_reads_all_conflicts_without_creating_the_overlay() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let account = home.join(".dure/accounts/codex-work");
+        std::fs::create_dir_all(account.join("sessions")).unwrap();
+        std::fs::write(account.join("sessions/own"), b"private").unwrap();
+        std::fs::write(account.join("history.jsonl"), b"own history").unwrap();
+        let check = || super::check_provider_profile_links("codex", home, &account);
+        let refusal = check().unwrap_err();
+        assert!(refusal.contains("sessions and history.jsonl"), "{refusal}");
+        assert!(!home.join(".codex").exists());
+        assert!(!home.join(".dure/accounts/.overlay-locks").exists());
+        assert!(has_no_entry(&account.join("plugins")));
+        assert_eq!(
+            prepare_codex_overlay_for_test(home, &account, None).unwrap_err(),
+            refusal
+        );
+        assert_eq!(check().unwrap_err(), refusal);
+    }
+
+    #[test]
     fn empty_canonical_profile_reserves_exact_topology_before_provider_launch() {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("home");
@@ -214,6 +406,7 @@ mod tests {
 
         prepare_codex_overlay_for_test(&home, &account, None).unwrap();
 
+        super::check_provider_profile_links("codex", &home, &account).unwrap();
         let canonical = std::fs::canonicalize(canonical).unwrap();
         for name in CODEX_SHARED_DIRECTORIES {
             let source = canonical.join(name);

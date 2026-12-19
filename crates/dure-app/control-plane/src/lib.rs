@@ -2467,6 +2467,16 @@ async fn apply_agent_spawn(
     };
     if requires_external_context {
         validate_agent_spawn_source_authority(state, &receipt).await?;
+        // Both launch modes acquire the workspace first. Refuse a blocked
+        // account before that stage, without interfering with later replays.
+        if receipt.completed.is_empty() {
+            let request = &receipt.plan.request;
+            state
+                .credential_profiles
+                .check_launch_links(&request.provider_id, &request.execution_profile)
+                .await
+                .map_err(|failure| agent_spawn_apply::spawn_preparation_error(&failure))?;
+        }
     }
     let applied = agent_spawn_apply::apply(&state.store, receipt, &body, execution).await?;
     if applied.state == dure_app::AgentSpawnJournalStateV1::Succeeded {

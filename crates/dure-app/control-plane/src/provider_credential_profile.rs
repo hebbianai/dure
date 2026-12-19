@@ -112,6 +112,15 @@ pub(crate) trait ProviderCredentialProfileLaunchPreparer: Send + Sync {
         }
     }
 
+    /// Check the shared links without preparing the account or starting the provider.
+    fn check_links(
+        &self,
+        _provider_id: &ProviderIdV1,
+        _directory: &Path,
+    ) -> Result<(), ProviderCredentialLaunchFailureV1> {
+        Ok(())
+    }
+
     /// Prepare one profile directory. A refusal's detail names only the failed
     /// check, never the directory, which stays private to this backend.
     fn prepare(
@@ -244,6 +253,21 @@ impl ProviderCredentialProfileLaunchPreparer for NativeProviderCredentialProfile
         dure_provider_profile::workspace_trusted(provider_id.as_str(), root, workspace)
             .ok_or("workspace_trust_unavailable")?
             .map_err(|_| "workspace_trust_unavailable")
+    }
+
+    fn check_links(
+        &self,
+        provider_id: &ProviderIdV1,
+        directory: &Path,
+    ) -> Result<(), ProviderCredentialLaunchFailureV1> {
+        let home = self
+            .platform_home
+            .as_deref()
+            .ok_or(ProviderCredentialProfileErrorV1::Unavailable)?;
+        dure_provider_profile::check_provider_profile_links(provider_id.as_str(), home, directory)
+            .map_err(|error| {
+                ProviderCredentialLaunchFailureV1::unavailable(public_preparation_check(&error))
+            })
     }
 
     fn prepare(
@@ -1166,6 +1190,20 @@ where
             return Err(ProviderCredentialProfileErrorV1::Conflict);
         }
         Ok(final_registration.profile)
+    }
+
+    /// A Run can check for conflicts before it acquires a workspace. This
+    /// does not grant launch authority: preparation resolves the account again.
+    pub(crate) async fn check_launch_links(
+        &self,
+        provider_id: &ProviderIdV1,
+        execution_profile: &AgentExecutionProfileV1,
+    ) -> Result<(), ProviderCredentialLaunchFailureV1> {
+        if let Some(profile) = self.resolve(provider_id, execution_profile).await? {
+            self.launch_preparer
+                .check_links(provider_id, profile.directory())?;
+        }
+        Ok(())
     }
 
     /// Resolve a public execution profile into a private, generation-fenced

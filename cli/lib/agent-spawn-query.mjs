@@ -7,7 +7,7 @@ import { CLIENT_OUTBOX_CAPABILITY } from "./client-outbox-send.mjs";
 import { isDureDomainIdV1, isDureProviderConversationRefV1, isDureSlugV1 } from "./contracts/protocol-identity.mjs";
 import { boundedText, exactKeys, exactKeysWithOptional, record } from "./contracts/wire-validation.mjs";
 import { terminalIntegrationGuidance } from "./provider-runtime-integration.mjs";
-import { spawnUnavailableText } from "./spawn-credential-refusal.mjs";
+import { accountRefusal, spawnUnavailableText } from "./spawn-credential-refusal.mjs";
 import { validProjectPath } from "./project-contract.mjs";
 import { spawnParentRequestFields, validRecordedSpawnParents, validSpawnParentClaim } from "./contracts/spawn-parent.mjs";
 import { projectRootRefusal } from "./project-root-refusal.mjs";
@@ -1224,7 +1224,7 @@ function spawnFailureDetail(detail, request) {
       "then retry with the same idempotency key. Keep the same --backend selection for every command. " +
       "--path selects a containing registered project; it does not register one.";
   }
-  Object.assign(detail, projectRootRefusal(detail.remoteCode));
+  Object.assign(detail, projectRootRefusal(detail.remoteCode), accountRefusal(detail.remoteCode));
   if (detail.remoteCode === "agent_spawn_worktree_branch_exists") {
     detail.disposition = "terminal";
     detail.message =
