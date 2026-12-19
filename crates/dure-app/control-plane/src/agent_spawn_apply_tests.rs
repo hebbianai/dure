@@ -2868,7 +2868,9 @@ async fn claude_spawn_whose_first_turn_failed_at_sign_in_does_not_claim_the_prom
         .unwrap();
     let planned = planned_native_claude_prompt_spawn(&store).await;
     let body = apply_body(&planned, "private prompt");
-    let launcher = RecordingLauncher::showing(LaunchPromptObservation::InputRequired);
+    let launcher = RecordingLauncher::showing(LaunchPromptObservation::InputRequired(Some(
+        hmux_client::AgentStartupGate::Login,
+    )));
     let prompt_deliverer = FixturePromptDeliverer {
         calls: Arc::new(AtomicUsize::new(0)),
         uncertain: false,
@@ -2973,7 +2975,9 @@ async fn codex_spawn_stopped_at_the_sign_in_screen_does_not_claim_the_prompt() {
         .unwrap();
     let planned = planned_prompt_spawn(&store).await;
     let body = apply_body(&planned, "private prompt");
-    let launcher = RecordingLauncher::showing(LaunchPromptObservation::InputRequired);
+    let launcher = RecordingLauncher::showing(LaunchPromptObservation::InputRequired(Some(
+        hmux_client::AgentStartupGate::Login,
+    )));
     let prompt_deliverer = FixturePromptDeliverer {
         calls: Arc::new(AtomicUsize::new(0)),
         uncertain: false,
@@ -3065,6 +3069,80 @@ async fn codex_spawn_stopped_at_the_sign_in_screen_does_not_claim_the_prompt() {
     assert_eq!(prompt_deliverer.calls.load(Ordering::SeqCst), 0);
 }
 
+/// Codex asks about hooks that are new or changed before it reads the prompt
+/// its launch command carried (#2613). The Run says so by the delivery's error
+/// code alone: the launch stage keeps the shape released readers know.
+#[tokio::test]
+async fn codex_spawn_stopped_at_its_question_about_hooks_neither_claims_nor_retypes_the_prompt() {
+    let root = tempfile::tempdir().unwrap();
+    let store = SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
+        .await
+        .unwrap();
+    let planned = planned_prompt_spawn(&store).await;
+    let launcher = RecordingLauncher::showing(LaunchPromptObservation::InputRequired(None));
+    let prompt_deliverer = FixturePromptDeliverer {
+        calls: Arc::new(AtomicUsize::new(0)),
+        uncertain: false,
+    };
+    let observer = FixturePromptActivityObserver::observed();
+    let mut expected_last_sequence = None;
+    let mut applied = None;
+    // The second time is a retry of the same Run.
+    for _ in 0..2 {
+        let mut body = apply_body(&planned, "private prompt");
+        body.expected_last_sequence = expected_last_sequence.unwrap_or(body.expected_last_sequence);
+        let receipt = apply(
+            &store,
+            authorize(&store, "dure-local", &body).await.unwrap(),
+            &body,
+            Some(execution_with_prompt_target(
+                &launcher,
+                &prompt_deliverer,
+                &FIXTURE_PROVIDER_STATE_PREPARER,
+                &observer,
+                dure_app::AgentProviderPromptTargetV1::LaunchArgument,
+            )),
+        )
+        .await
+        .unwrap();
+        assert!(applied.is_none() || applied.as_ref() == Some(&receipt));
+        expected_last_sequence = Some(receipt.last_sequence);
+        applied = Some(receipt);
+    }
+    let applied = applied.unwrap();
+    assert_eq!(launcher.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(prompt_deliverer.calls.load(Ordering::SeqCst), 0);
+    assert!(applied.completed.iter().any(|stage| matches!(
+        &stage.evidence,
+        AgentSpawnStageEvidenceV1::RuntimeLaunch {
+            initial_prompt_accepted: false,
+            startup_gate: None,
+            ..
+        }
+    )));
+    assert_eq!(
+        applied.state,
+        AgentSpawnJournalStateV1::PromptDeliveryUncertain
+    );
+    let AgentSpawnRecoveryDirectiveV1::DoNotReplayPrompt {
+        error_code,
+        error_detail,
+        ..
+    } = &applied.recovery
+    else {
+        panic!("a prompt behind the question must never be replayed, got {applied:?}");
+    };
+    assert_eq!(
+        error_code.as_deref(),
+        Some("agent_spawn_prompt_behind_hook_review")
+    );
+    let detail = error_detail.as_deref().unwrap();
+    assert!(
+        detail.contains("hooks") && detail.contains("must not be sent again"),
+        "{detail}"
+    );
+}
+
 /// A Codex that starts its first turn took the brief up. A Host that shows
 /// neither a turn nor the sign-in screen in time proves nothing either way,
 /// so the receipt keeps the launch's own claim rather than inventing a gate.
@@ -3124,7 +3202,9 @@ async fn codex_spawn_without_a_carried_prompt_does_not_wait_on_the_host() {
         .unwrap();
     let planned = planned_prompt_spawn(&store).await;
     let body = apply_body(&planned, "private prompt");
-    let launcher = RecordingLauncher::showing(LaunchPromptObservation::InputRequired);
+    let launcher = RecordingLauncher::showing(LaunchPromptObservation::InputRequired(Some(
+        hmux_client::AgentStartupGate::Login,
+    )));
     let prompt_deliverer = FixturePromptDeliverer {
         calls: Arc::new(AtomicUsize::new(0)),
         uncertain: false,
@@ -3226,6 +3306,18 @@ fn a_refused_account_login_names_its_check() {
     assert_eq!(
         crate::BackendDispatchError::from(error).code,
         "provider_account_login_exposed"
+    );
+    // As the backend reports it, with the account in front of the check.
+    let unwritable = "credential_overlay_unwritable: write the new file: No space left on device";
+    let unwritable_account = ProviderCredentialLaunchFailureV1 {
+        error: ProviderCredentialProfileErrorV1::Unavailable,
+        detail: Some(format!(
+            "codex account codex-work could not be prepared for launch: {unwritable}"
+        )),
+    };
+    assert_eq!(
+        super::spawn_preparation_error(&unwritable_account),
+        unwritable
     );
     let other = ProviderCredentialLaunchFailureV1 {
         error: ProviderCredentialProfileErrorV1::Unavailable,

@@ -301,19 +301,7 @@ pub(super) async fn preflight(
     let Some(movement) = &intent.workspace_move else {
         return Ok(());
     };
-    let catalog = crate::projects_catalog(state).await?;
-    let project = catalog
-        .project(movement.target_project.project_id.as_str())
-        .ok_or("agent_project_move_project_not_registered")?;
-    crate::project_catalog::validate_project_root(&project).map_err(str::to_owned)?;
-    if project.root().to_str() != Some(movement.target_workspace.root_path.as_str())
-        || crate::project_catalog::observed_project_root_identity(&project)?
-            != movement.observed_root_id
-        || project.projection().root_id != movement.registered_root_id
-        || project.projection().repository_id != movement.registered_repository_id
-    {
-        return Err("agent_project_move_project_changed".into());
-    }
+    verify_target_project(state, intent).await?;
     // Verify the same provider adapter contract before stopping the source.
     // Launch and recovery will consume this shared renderer again.
     if intent.target_interaction_profile == AgentInteractionProfileV1::StructuredProtocol {
@@ -394,6 +382,32 @@ pub(super) async fn preflight(
     .await
     .map_err(|_| "agent_project_move_history_unavailable")?
     .map_err(str::to_owned)
+}
+
+/// Whether a move's target is still the project it was admitted for. This is
+/// all a target that already runs needs: that its provider started proves the
+/// rest, and an upgrade may take the provider's program away for a moment.
+pub(super) async fn verify_target_project(
+    state: &ServiceState,
+    intent: &AgentRuntimeTransitionIntentV1,
+) -> Result<(), String> {
+    let Some(movement) = &intent.workspace_move else {
+        return Ok(());
+    };
+    let catalog = crate::projects_catalog(state).await?;
+    let project = catalog
+        .project(movement.target_project.project_id.as_str())
+        .ok_or("agent_project_move_project_not_registered")?;
+    crate::project_catalog::validate_project_root(&project).map_err(str::to_owned)?;
+    if project.root().to_str() != Some(movement.target_workspace.root_path.as_str())
+        || crate::project_catalog::observed_project_root_identity(&project)?
+            != movement.observed_root_id
+        || project.projection().root_id != movement.registered_root_id
+        || project.projection().repository_id != movement.registered_repository_id
+    {
+        return Err("agent_project_move_project_changed".into());
+    }
+    Ok(())
 }
 
 /// Rejected targets retain their exact authority and placement across restarts.

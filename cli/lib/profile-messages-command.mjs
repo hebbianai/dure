@@ -229,14 +229,20 @@ const LAPSES = {
   removals_unreadable: "this computer's backend can't read its record of removed backend profiles, so no consent holds",
 };
 
+/** The other profiles of the backend `profileId` reaches, as the consents that
+ * hold say. */
+function othersOfTheBackend(profileId, consents) {
+  const all = consents.filter((entry) => entry.holds).map((entry) => [entry.consent.profileId, ...entry.alsoFor ?? []]);
+  return [...new Set(all.filter((ids) => ids.includes(profileId)).flat())].filter((id) => id !== profileId);
+}
+
 /** What the consents say of the backend `profileId` reaches: its own, and
  * those that other profiles of that backend have, which are for it too. */
 function describeBackend(profileId, consents, keyUsable) {
   const own = consents.find((entry) => entry.consent.profileId === profileId);
   const through = consents.filter((entry) => entry.holds && entry.alsoFor?.includes(profileId));
   const ids = through.map((entry) => entry.consent.profileId);
-  const others = [...new Set([own, ...through].flatMap((entry) =>
-    entry?.holds ? [entry.consent.profileId, ...entry.alsoFor ?? []] : []))].filter((id) => id !== profileId);
+  const others = othersOfTheBackend(profileId, consents);
   const together = others.length === 0
     ? ""
     : `Turning them off on ${profileId} also turns them off on ${others.join(" and ")}, which ` +
@@ -392,16 +398,30 @@ async function runRelay({ profileId: from, relayTo: to, action }, {
     return 0;
   }
   if (action === "show") {
-    const { relays = [], keyUsable } = await call(backend, request, "client_link.consents", { schemaVersion: 1 });
-    stdout(describeRelay(from, to, relays.find((entry) =>
-      entry.relay?.from?.profileId === from && entry.relay?.to?.profileId === to), keyUsable));
+    const { consents = [], relays = [], keyUsable } =
+      await call(backend, request, "client_link.consents", { schemaVersion: 1 });
+    const of = (profileId) => [profileId, ...othersOfTheBackend(profileId, consents)];
+    // The one for these two profiles, or for others of the same two backends.
+    const given = of(from).flatMap((source) => of(to).flatMap((target) => relays.filter((entry) =>
+      entry.relay?.from?.profileId === source && entry.relay?.to?.profileId === target)));
+    const found = given.find((entry) => entry.holds) ?? given[0];
+    stdout(describeRelay(found?.relay.from.profileId ?? from, found?.relay.to.profileId ?? to, found, keyUsable));
     return 0;
   }
   let asks;
+  let consents;
   try {
-    ({ asks } = await call(backend, request, "client_link.consents", { schemaVersion: 1 }));
+    ({ asks, consents = [] } = await call(backend, request, "client_link.consents", { schemaVersion: 1 }));
   } catch (error) {
     throw platform === "darwin" ? beforeAnyPrompt(error) : error;
+  }
+  // It is given for the profiles that messages are on through.
+  const [source, target] = [from, to].map((profileId) =>
+    (consents.find((entry) => entry.holds && entry.consent.profileId === profileId) ??
+      consents.find((entry) => entry.holds && entry.alsoFor?.includes(profileId)))?.consent.profileId ?? profileId);
+  if (source !== from || target !== to) {
+    throw refusal(`Messages from these backends are on through ${source} and ${target}, so the relay is given for those: ` +
+      `dure profiles messages ${source} relay ${target} on. Nothing was changed.`, "profile_messages_relay_other_profile");
   }
   let recorded;
   if (asks === "presence") {

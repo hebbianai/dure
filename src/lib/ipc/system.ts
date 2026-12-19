@@ -668,17 +668,11 @@ export interface HubAlertRules {
 export const hubPublishAlertRules = (rules: HubAlertRules) =>
 	invoke<void>("hub_publish_alert_rules", { ...rules });
 
-/** The alert choices a full Host's own phone hub follows (#2247). */
-export interface HostAlertChoices extends HubAlertRules {
-	/** The agents of that Host the person muted, by agent id. */
-	readonly muted: readonly string[];
-}
-
 /** Tells the phone hub of the Host that `profileId` reaches the person's
  * alert choices. One without a hub of its own is told nothing. */
 export const hubTellHostAlertChoices = (
 	profileId: string,
-	choices: HostAlertChoices,
+	choices: HubAlertRules,
 ) => invoke<void>("hub_tell_host_alert_choices", { profileId, choices });
 
 /**

@@ -189,6 +189,27 @@ describe("BackendRelays", () => {
 		).toBeNull();
 	});
 
+	it("offers one on the row of a Host whose backend's messages are on through another, for that one", async () => {
+		vi.mocked(askClientLinkRelay).mockResolvedValue({ askId: "a".repeat(32), code: "4821" });
+		vi.mocked(waitClientLinkConsent).mockReturnValue(new Promise(() => {}));
+		show(
+			consents({
+				consents: [{ ...on("gpu-box"), alsoFor: ["build-box"] }, on("ci-box")],
+			}),
+			BUILD,
+			[BUILD, GPU, CI],
+		);
+		fireEvent.click(add());
+		await act(async () =>
+			fireEvent.click(
+				screen.getByRole("button", {
+					name: t("settings.backends.messages.presence.continue"),
+				}),
+			),
+		);
+		expect(askClientLinkRelay).toHaveBeenCalledWith("gpu-box", "ci-box");
+	});
+
 	it("names the one backend a relay can go to, and asks at this Mac's prompt for it", async () => {
 		let answer: (given: { othersDropped: boolean }) => void = () => {};
 		vi.mocked(askClientLinkRelay).mockResolvedValue({

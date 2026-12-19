@@ -140,6 +140,12 @@ shows `signed_out`. Someone
 has to sign the account in, in that session or before the next Run; once
 signed in Codex submits the carried prompt itself, so never send it again.
 
+With a hook that is new or changed Codex asks about it first ("Hooks need
+review"), and the receipt ends the same way with
+`agent_spawn_prompt_behind_hook_review` (`summary.startupGate: "hook_review"`).
+`dure ls` shows `input_required`. The person answers in that session; Codex
+then submits the prompt, so never send it again and never answer for them.
+
 A Claude Run on such an account ends the same way, but Claude has already read
 the prompt and failed that turn at sign-in (`Not logged in`, `Login reached its
 time limit`). Claude does not retry it: after someone signs in with `/login` in
@@ -203,10 +209,10 @@ name is refused with a command for each candidate; use `project/name`.
 Accounts must be
 registered for that provider on the owning backend; display names are not IDs.
 An unregistered account needs preparation through Dure's account settings first.
-On a headless backend, sign in on that host with the provider's own CLI pointed
-at a directory like `~/.dure/accounts/codex-work`, then run
-`dure accounts register codex --dir codex-work --backend ID`. The directory name
-is the account ID, and running the command again keeps it. `dure accounts list
+On a headless backend, `dure accounts add codex --name work --backend ID` signs
+one in on that host and registers it as `codex-work`. It prints a page for the
+person to open and waits; stopping it cancels the sign-in. A backend too old for
+it prints the commands that do it by hand. `dure accounts list
 --backend ID` then shows whether each login is signed in on that host, how
 much of its limits it has used, and whether no agent has run on it through
 Dure yet: a Terminal session switched there may open on a one-time provider
@@ -220,7 +226,11 @@ commands. The apply/retry command pins the Agent, current mode, source revision,
 account generation and request key. After response loss, inspect status before
 retrying that command; do not repeat the name-based command with a new key.
 The backend protects busy turns and unsubmitted input. A switch does not resend
-failed work or enable automatic switching. A busy refusal is `refused`: nothing
+failed work or enable automatic switching. When the Agent stopped on a failure, for
+example at a usage limit, the preview and the result say so and print the `dure send`
+that continues its work after the switch (`accountSwitch.lastTurnFailure`: `reason` and
+`continueWith`); the Agent stays idle until you send it. Codex in a terminal reports
+only a stop at its sign-in, so after any other failure read it with `dure read`. A busy refusal is `refused`: nothing
 changed, and `error.reasonCode` says why (`agent_working`, `agent_background_work`,
 `agent_attention_required`, `controller_input_pending`). For Claude,
 `error.backgroundWork` lists the background shells, monitors, subagents and

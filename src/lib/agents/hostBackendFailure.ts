@@ -26,7 +26,7 @@ const SENTENCES: Record<HostBackendFailure, string> = {
 /** A Host's backend never took the request. It says so in words that name the
  * Host and the way out; the code and details stay the transport's, so callers
  * retry and report as they do for the original. */
-class HostBackendUnavailableError extends Error {
+export class HostBackendUnavailableError extends Error {
 	readonly code: unknown;
 	readonly details: unknown;
 

@@ -575,7 +575,7 @@ async fn drive_observed(
                 return Ok(RecoveryStep::Complete);
             }
             match super::agent_runtime_close_apply::drive_locked(state, &close).await {
-                Ok(CloseDriveOutcome::Stopped) | Ok(CloseDriveOutcome::SourceRetained) => {
+                Ok(CloseDriveOutcome::Stopped) | Ok(CloseDriveOutcome::SourceRetained(_)) => {
                     Ok(RecoveryStep::Continue)
                 }
                 Err(_) => Err(()),

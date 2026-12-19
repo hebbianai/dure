@@ -19,6 +19,13 @@ use crate::dure_cli_install::{BackendReconcileError, ReconciledBackendAuthority}
 const STABLE_RESET_AFTER: Duration = Duration::from_secs(30);
 const RECOVERY_JOIN_TIMEOUT: Duration = Duration::from_secs(45);
 const RETRY_DELAYS: [u64; 6] = [1, 2, 4, 8, 16, 30];
+/// When the releases nothing uses are cleaned up after the app's start, each
+/// counted from the one before. The panes come back first, and a backend an
+/// update replaced has ended by then. On a Mac the first cleanup sets releases
+/// aside, and only one at least ten minutes later deletes them (`ASIDE_MS` in
+/// cli/lib/installed-releases.mjs): the second, or a later start's first.
+const RELEASE_CLEANUP_DELAYS: [Duration; 2] =
+    [Duration::from_secs(120), Duration::from_secs(12 * 60)];
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct RecoveryTicket {
@@ -600,6 +607,32 @@ async fn prepare_and_publish_startup<F, Fut, After, AfterFut>(
     handle.publish(Phase::Ready(startup.managed_authority, 0));
 }
 
+/// A development channel's install has hooks the cleanup does not read, and on
+/// Windows it cannot tell what is in use.
+fn cleans_up_releases(channel: &str) -> bool {
+    cfg!(unix) && channel == "stable"
+}
+
+/// Removes the installed releases nothing uses, as each update leaves one. It
+/// runs after every start, so that what one start could not read or finish,
+/// the next one does. The CLI notes what it removed in the backend's logs; the
+/// rest is only printed.
+async fn clean_up_releases(channel: &'static str) {
+    if !cleans_up_releases(channel) {
+        return;
+    }
+    for delay in RELEASE_CLEANUP_DELAYS {
+        tokio::time::sleep(delay).await;
+        let said = tauri::async_runtime::spawn_blocking(move || {
+            crate::dure_cli_install::remove_unused_releases(channel)
+        })
+        .await
+        .unwrap_or_else(|error| Err(format!("the Dure release cleanup task failed: {error}")))
+        .unwrap_or_else(|error| error);
+        eprintln!("dure: installed releases: {said}");
+    }
+}
+
 /// Puts this app's own backend in the place of `authority` when a person
 /// asked for it. Otherwise, or when it could not take over, follows whichever
 /// compatible backend now runs there.
@@ -654,6 +687,8 @@ async fn run(
     let after_failure = |attempt| handle.look(Some(attempt), read_older_backend);
     let mut failures = 0;
     prepare_and_publish_startup(&handle, &mut failures, attempt, after_failure, on_ready).await;
+    // The start has worked by now, and no request waits for the cleanup.
+    tokio::spawn(clean_up_releases(&instance.channel().name));
     let mut ready_since = Instant::now();
     while let Some(request) = receiver.recv().await {
         failures = if ready_since.elapsed() >= STABLE_RESET_AFTER {
@@ -784,6 +819,12 @@ mod tests {
         );
         assert!(handle.wait_for_startup().await.is_ok());
         assert_eq!(publications.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn only_the_stable_app_removes_releases() {
+        assert!(!cleans_up_releases("dev-qa"));
+        assert_eq!(cleans_up_releases("stable"), cfg!(unix));
     }
 
     fn failed() -> BackendReconcileError {

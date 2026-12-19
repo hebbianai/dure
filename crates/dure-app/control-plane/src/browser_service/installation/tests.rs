@@ -22,6 +22,26 @@ fn rejects_truncated_and_same_size_corrupt_downloads() {
 }
 
 #[tokio::test]
+async fn a_computer_that_cannot_run_the_browser_is_refused_before_an_installation_is_looked_for() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("installation.json");
+    let able = require_platform().is_ok();
+    let refusal = config(&path).err().unwrap().code;
+    let state = Installer::default().status(&path, false).await["state"].clone();
+    if able {
+        assert_eq!(refusal, "browser_engine_not_installed");
+        assert_eq!(state, "missing");
+    } else {
+        assert_eq!(refusal, "browser_engine_platform_unavailable");
+        assert_eq!(state, "unsupported");
+        // An install asked for all the same starts nothing.
+        let installer = Installer::default();
+        assert_eq!(installer.status(&path, true).await["state"], "unsupported");
+        assert!(installer.0.lock().await.task.is_none());
+    }
+}
+
+#[tokio::test]
 async fn duplicate_install_and_status_observe_the_same_task_and_shutdown_cancels_it() {
     if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         return;

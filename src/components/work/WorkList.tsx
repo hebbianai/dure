@@ -34,12 +34,14 @@ import {
 import { Segmented } from "@/components/ui/segmented";
 import { SidebarScrollArea } from "@/components/ui/scroll-area";
 import { Disclosure } from "@/components/ui/disclosure";
+import { useWorkStarts } from "@/components/work/useWorkStarts";
 import {
 	useWorkView,
 	type WorkShellEntry,
 	type WorkView,
 	workShellRowFacts,
 } from "@/components/work/useWorkView";
+import { WorkStarts } from "@/components/work/WorkStarts";
 import { agentRowModel } from "@/lib/agents/agentRowModel";
 import { t } from "@/lib/i18n";
 import { useHeldWhilePresent } from "@/lib/ui/heldWhilePresent";
@@ -135,6 +137,7 @@ export function WorkList({ className }: { className?: string }) {
 	const scroller = useRef<HTMLDivElement>(null);
 	const root = useRef<HTMLDivElement>(null);
 	const empty = list.groups.length === 0;
+	const starts = useWorkStarts();
 	// Closing the side panel closes the list, and opening it brings the list
 	// back where it was scrolled; a grouping is its own list, as in Spaces.
 	useSidebarScrollMemory(root, `work:${grouping}`, !empty);
@@ -238,10 +241,13 @@ export function WorkList({ className }: { className?: string }) {
 				label={t("work.title")}
 			/>
 			<WorkListOptions />
+			<WorkStarts starts={starts} />
 			{empty ? (
-				<p className="px-3 py-2 text-meta text-muted-foreground">
-					{t("work.list.empty")}
-				</p>
+				starts.length === 0 && (
+					<p className="px-3 py-2 text-meta text-muted-foreground">
+						{t("work.list.empty")}
+					</p>
+				)
 			) : (
 				<SidebarScrollArea
 					edgeFade

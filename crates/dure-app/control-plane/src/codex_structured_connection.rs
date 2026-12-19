@@ -255,6 +255,9 @@ impl<S: AgentTimelineStore + 'static> ManagedProviderConnection for CodexTimelin
     fn cancel_drain(&self) {
         self.cancel_drain();
     }
+    fn provider_started(self: Arc<Self>) {
+        tokio::spawn(async move { self.record_skipped_hooks().await });
+    }
     fn detach(
         &self,
     ) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>>> {

@@ -601,10 +601,7 @@ fn converge_once(
     )?;
 
     let mut transaction = OverlayTransaction::default();
-    let mut fault = FaultInjection {
-        fail_after,
-        mutations: 0,
-    };
+    let mut fault = FaultInjection::after(fail_after);
     for write in writes.into_iter().chain(manifest_write) {
         let code = if write.path.ends_with(MANIFEST_FILE) {
             "credential_shared_state_storage_untrusted"

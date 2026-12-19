@@ -13,6 +13,12 @@ pub(crate) trait ManagedProviderConnection: AgentProviderCommands {
     fn begin_idle_drain(&self) -> Pin<Box<dyn Future<Output = bool> + Send + '_>>;
     fn cancel_drain(&self);
 
+    /// The provider process of this attached connection has just started,
+    /// where an attach may also find one that runs since an earlier backend.
+    /// What a provider decides as it starts can be asked for from here on;
+    /// the launch doesn't wait for it.
+    fn provider_started(self: Arc<Self>) {}
+
     /// Lets go of the provider as a backend that goes away, leaving it
     /// running for the next backend, and resolves once what reached this
     /// backend is handled (#2467). `None` for a connection that can't: it

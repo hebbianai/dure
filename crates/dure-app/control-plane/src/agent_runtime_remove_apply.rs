@@ -38,9 +38,9 @@ pub(super) async fn apply(
     state.agent_runtime_recovery_wake.notify_one();
     match agent_runtime_close_apply::drive_locked(state, &close).await? {
         CloseDriveOutcome::Stopped => Ok(json!({ "schemaVersion": 1, "stopped": true })),
-        CloseDriveOutcome::SourceRetained => Err(BackendDispatchError::terminal(
-            crate::agent_runtime_stop_boundary::SOURCE_RETAINED_CODE,
-        )),
+        CloseDriveOutcome::SourceRetained(reason) => {
+            Err(agent_runtime_close_apply::source_retained(reason))
+        }
     }
 }
 

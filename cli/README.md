@@ -359,13 +359,15 @@ without root. On a host that ends a user's processes at logout (logind's
 `KillUserProcesses`), the backend needs lingering to outlive the install's SSH
 login, so there the install asks for it before the activation and, where the host
 refuses it, installs nothing and names `sudo loginctl enable-linger $USER`. It
-then downloads the Claude chat runtime and lists what is not ready yet, from
+then lists what is not ready yet, from
 `dure doctor` on the host; if the host will not start its backend at boot,
 that is listed too (`start-at-boot` with `--json`), with the command to run there.
 Setting up or stopping the service leaves a running backend and its agents alone,
 and a service you disable stays disabled. Run the install again after an update to move the host to the
-new release. On the host, `dure backend prepare` downloads the Claude chat runtime
-ahead of the first chat turn.
+new release. The host downloads the Claude chat runtime (about 290 MiB) when its first
+Claude chat starts, not at install; `dure doctor` there says so when its home has no
+room for it. A host that already has one gets the new one during an update, and
+`dure backend prepare` on the host does it by hand.
 
 Add `--register-backend` to make a new repository usable by `dure run` and
 `dure schedule` in the same command: when that backend (local, or the SSH profile

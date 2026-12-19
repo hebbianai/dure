@@ -41,3 +41,22 @@ export function readQueueState({ graphql, repository, number }) {
 
 /** The last removal from the queue in a state from readQueueState, or null. */
 export const lastQueueRemoval = (pull) => pull.timelineItems.nodes.at(-1) ?? null;
+
+/** The state of an entry that no run checks yet. Every other state is further on. */
+export const WAITING_ENTRY = "QUEUED";
+
+const QUEUE_ENTRIES = `query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    mergeQueue(branch: "main") {
+      entries(first: 100) { nodes { state pullRequest { id number headRefOid } } }
+    }
+  }
+}`;
+
+/** The entries of main's merge queue in their order: `{ state, id, number, headRefOid }`. */
+export function readQueueEntries({ graphql, repository }) {
+  const [owner, name] = repository.split("/");
+  const queue = graphql(QUEUE_ENTRIES, { owner, name }).repository?.mergeQueue;
+  if (!queue) throw new Error("the merge queue is unreadable");
+  return queue.entries.nodes.map(({ state, pullRequest }) => ({ state, ...pullRequest }));
+}

@@ -29,6 +29,14 @@ Installation changes provider configuration. Review the reported changes and use
 
 In Codex's `config.toml`, Dure changes only its own server and leaves every other line as it is. Before its first change it keeps a copy of that file beside it, named `config.toml.before-dure-` with the date.
 
+To take the entries out again:
+
+```sh
+dure integration uninstall --global --approve-global-config
+```
+
+This also takes them out of the copy of those settings that each account has in `~/.dure/accounts`, and leaves everything else in the files as it was. If a file that holds the entries can't be read or changed, nothing is removed and the command names that file.
+
 ## Use the right interaction
 
 | Interaction | Purpose |

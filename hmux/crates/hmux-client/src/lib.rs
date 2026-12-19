@@ -89,6 +89,8 @@ mod standalone_terminate;
 mod state_gc;
 #[cfg(feature = "terminal-state-stream")]
 mod terminal_surface;
+#[cfg(feature = "terminal-state-stream")]
+mod terminal_view_fit;
 
 pub use catalog::{
     DISCOVERY_ROOT_ENV, LocalSessionCatalog, SESSION_CATALOG_QUERY_SCHEMA_VERSION,
@@ -164,6 +166,11 @@ pub use terminal_surface::{
     TerminalAgentPromptReceipt, TerminalCommandInputError, TerminalCommandInputReceipt,
     TerminalIntentReceipt, TerminalSurfaceAccess, TerminalSurfaceAttachment, TerminalSurfaceEvent,
     TerminalSurfaceFrame, agent_prompt_receipt_margin,
+};
+#[cfg(feature = "terminal-state-stream")]
+pub use terminal_view_fit::{
+    FittedTerminalSurface, OLDER_HOST_TERMINAL_CELLS, attach_fitted_terminal_surface,
+    smaller_terminal_cells,
 };
 pub mod transport;
 

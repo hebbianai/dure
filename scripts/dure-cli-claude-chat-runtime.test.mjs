@@ -2,18 +2,22 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { runBackendPrepareCommand } from "../cli/lib/backend-setup-command.mjs";
 import {
   claudeChatRuntimeDependency,
   inspectClaudeChatRuntime,
   prepareClaudeChatRuntime,
 } from "../cli/lib/claude-chat-runtime.mjs";
+import { environmentDoctorLines } from "../cli/lib/environment-doctor-lines.mjs";
 
 const DRIVER_SOURCE = fileURLToPath(
   new URL("../crates/dure-app/control-plane/provider-drivers/claude/", import.meta.url),
 );
 const SDK_VERSION = "0.3.234";
 const CLAUDE_CODE_VERSION = "2.1.234";
+
+const MB = 1024 * 1024;
 
 const roots = [];
 afterEach(() => {
@@ -24,7 +28,7 @@ afterEach(() => {
  * A CLI payload with the real runtime-artifact contract and stand-ins for the
  * SDK loader and the npm download: `provision` decides what the download does.
  */
-function payload(provision) {
+function payload(provision, { freeBytes = 4096 * MB } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-claude-chat-runtime-"));
   roots.push(root);
   const cliRoot = path.join(root, "version", "bin");
@@ -54,6 +58,7 @@ function payload(provision) {
   fs.writeFileSync(
     path.join(driverRoot, "sdk-runtime.mjs"),
     `import { claudeRuntimeTarget } from "./claude-runtime-artifact.mjs";
+export const pinnedClaudeRuntimeSource = () => ({ executableSize: ${292 * MB} });
 export async function loadPinnedClaudeSdkRuntime() {
   return {
     metadata: { claudeCodeVersion: "${CLAUDE_CODE_VERSION}", sdkVersion: "${SDK_VERSION}" },
@@ -66,7 +71,10 @@ export async function loadPinnedClaudeSdkRuntime() {
   fs.writeFileSync(source, `#!/bin/sh\necho "${CLAUDE_CODE_VERSION} (Claude Code)"\n`, { mode: 0o755 });
   fs.writeFileSync(
     path.join(driverRoot, "claude-runtime-provision.mjs"),
-    provision === "download"
+    `export const claudeRuntimeRoom = ({ executableSize }) => ({ freeBytes: ${freeBytes}, neededBytes: executableSize });
+export const lacksRoom = ({ freeBytes, neededBytes }) => freeBytes !== null && freeBytes < neededBytes;
+` +
+    (provision === "download"
       ? `import { installClaudeRuntimeArtifact } from "./claude-runtime-artifact.mjs";
 export function ensureClaudeRuntimeArtifact(configuration) {
   return installClaudeRuntimeArtifact({
@@ -83,7 +91,7 @@ export function ensureClaudeRuntimeArtifact(configuration) {
   error.reason = "download_failed";
   throw error;
 }
-`,
+`),
   );
   const home = path.join(root, "dure-home");
   fs.mkdirSync(home, { mode: 0o700 });
@@ -91,19 +99,85 @@ export function ensureClaudeRuntimeArtifact(configuration) {
 }
 
 describe("Claude chat runtime readiness", () => {
-  it("reports a host that has not downloaded the runtime yet and names the command", async () => {
+  it("has nothing to fix on a host whose first Claude chat will download it", async () => {
     const options = payload("download");
 
     const runtime = await inspectClaudeChatRuntime(options);
     const dependency = claudeChatRuntimeDependency(runtime);
 
-    expect(runtime).toMatchObject({ state: "not_provisioned", sdkVersion: SDK_VERSION });
-    expect(dependency).toMatchObject({
-      id: "claude-chat-runtime",
-      ok: false,
-      fixCommand: "dure backend prepare",
+    expect(runtime).toMatchObject({
+      state: "not_provisioned",
+      sdkVersion: SDK_VERSION,
+      room: { enough: true, neededBytes: 292 * MB },
     });
+    expect(dependency).toMatchObject({ id: "claude-chat-runtime", ok: true });
+    expect(dependency.fixCommand).toBeUndefined();
+    expect(dependency.guidance).toBe(
+      "Not here yet: the first Claude chat on this host downloads it, which takes 292 MB in its home.",
+    );
     expect(fs.readdirSync(options.environment.DURE_HOME)).toEqual([]);
+    expect(environmentDoctorLines({ dependencies: [dependency] })).toEqual([
+      expect.stringContaining("✓"),
+      `    ${dependency.guidance}`,
+    ]);
+  });
+
+  it("says how much room is missing, and that no command can fix it", async () => {
+    const dependency = claudeChatRuntimeDependency(
+      await inspectClaudeChatRuntime(payload("download", { freeBytes: 120 * MB })),
+    );
+
+    expect(dependency).toMatchObject({ ok: false, state: "not_provisioned" });
+    expect(dependency.fixCommand).toBeUndefined();
+    expect(dependency.guidance).toContain("It takes 292 MB in this host's home, where 120 MB is free.");
+  });
+
+  it("doesn't call a home too small whose free room is unknown", async () => {
+    const runtime = await inspectClaudeChatRuntime(payload("download", { freeBytes: null }));
+
+    expect(claudeChatRuntimeDependency(runtime).ok).toBe(true);
+  });
+
+  it("downloads only where an earlier one is, when asked to", async () => {
+    const options = payload("download");
+    const runtimes = path.join(options.environment.DURE_HOME, "runtimes", "claude-code");
+    fs.mkdirSync(runtimes, { recursive: true, mode: 0o700 });
+
+    expect(await prepareClaudeChatRuntime({ ...options, onlyIfPresent: true })).toMatchObject({
+      state: "not_provisioned",
+    });
+    expect(fs.readdirSync(runtimes)).toEqual([]);
+
+    const earlier = path.join(runtimes, "sdk-0.3.100", "cli-2.1.100", `${process.platform}-any`);
+    fs.mkdirSync(earlier, { recursive: true, mode: 0o700 });
+    expect(await prepareClaudeChatRuntime({ ...options, onlyIfPresent: true })).toMatchObject({
+      state: "not_provisioned",
+    });
+
+    fs.writeFileSync(path.join(earlier, "manifest.json"), "{}");
+    expect(await prepareClaudeChatRuntime({ ...options, onlyIfPresent: true })).toMatchObject({ state: "current" });
+  });
+
+  it("takes --if-present on the command, and nothing else", async () => {
+    const { cliScriptPath, environment } = payload("download");
+    vi.stubEnv("DURE_HOME", environment.DURE_HOME);
+    const written = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    const fail = (message) => {
+      throw new Error(message);
+    };
+    const prepare = async (...rest) => {
+      written.mockClear();
+      await runBackendPrepareCommand({ rest: ["prepare", ...rest], json: true }, { cliScriptPath, fail });
+      return JSON.parse(written.mock.calls[0][0]).dependencies[0].state;
+    };
+    try {
+      expect(await prepare("--if-present")).toBe("not_provisioned");
+      expect(await prepare()).toBe("current");
+      await expect(prepare("--if-absent")).rejects.toThrow("Usage: dure backend prepare [--if-present] [--json]");
+    } finally {
+      written.mockRestore();
+      vi.unstubAllEnvs();
+    }
   });
 
   it("downloads it with the payload's own driver, after which the check passes", async () => {
@@ -120,8 +194,8 @@ describe("Claude chat runtime readiness", () => {
 
     const dependency = claudeChatRuntimeDependency(await prepareClaudeChatRuntime(options));
 
-    expect(dependency).toMatchObject({ ok: false, state: "not_provisioned" });
-    expect(dependency.guidance).toContain("downloading it here failed (download_failed)");
+    expect(dependency).toMatchObject({ ok: false, state: "not_provisioned", fixCommand: "dure backend prepare" });
+    expect(dependency.guidance).toContain("Downloading it here failed (download_failed).");
   });
 
   it("says a CLI without the Claude driver cannot run Claude chat at all", async () => {

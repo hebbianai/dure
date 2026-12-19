@@ -381,26 +381,97 @@ it("shows a remote Markdown image as a placeholder that opens in the browser, ne
   expect(readFile).toHaveBeenCalledTimes(1);
 });
 
-it("loads an inline PDF from a blob URL kept while it is shown, never a data: URI", async () => {
+describe("PDFs", () => {
+  const pdf = (overrides: Partial<FileContent> = {}): FileContent => ({
+    path: "/work/brief.pdf", name: "brief.pdf", kind: "pdf", mime: "application/pdf",
+    content: "JVBERi0=", size: 5, truncated: false, ...overrides,
+  });
+  const frame = () => screen.queryByTitle("brief.pdf") as HTMLIFrameElement | null;
+  const sentence = () => screen.queryByText(t("panels.fileViewer.pdfNotDisplayable"));
+  const opener = () => screen.queryByRole("button", { name: t("panels.fileViewer.openInDefaultApp") });
   // jsdom has no object URLs.
   const original = { create: URL.createObjectURL, revoke: URL.revokeObjectURL };
+  const createObjectURL = vi.fn((blob: Blob) => `blob:pdf-${blob.size}-${blob.type}`);
   const revokeObjectURL = vi.fn();
-  URL.createObjectURL = (blob: Blob) => `blob:pdf-${blob.size}-${blob.type}`;
-  URL.revokeObjectURL = revokeObjectURL;
-  try {
-    vi.mocked(readFile).mockResolvedValue({
-      path: "/work/brief.pdf", name: "brief.pdf", kind: "pdf", mime: "application/pdf",
-      content: "JVBERi0=", size: 5, truncated: false,
-    });
+  beforeEach(() => {
+    URL.createObjectURL = createObjectURL;
+    URL.revokeObjectURL = revokeObjectURL;
+  });
+  afterEach(() => {
+    URL.createObjectURL = original.create;
+    URL.revokeObjectURL = original.revoke;
+    createObjectURL.mockClear();
+    revokeObjectURL.mockReset();
+  });
+
+  it("shows inline bytes in a frame from a blob URL kept while it is shown, never a data: URI", async () => {
+    vi.mocked(readFile).mockResolvedValue(pdf());
     const { unmount } = render(<FileViewerPanel {...panelProps({ path: "/work/brief.pdf", source: "local" })} />);
-    await waitFor(() => expect(document.querySelector("object")?.getAttribute("data")).toBe("blob:pdf-5-application/pdf"));
+    await waitFor(() => expect(frame()?.getAttribute("src")).toBe("blob:pdf-5-application/pdf"));
+    expect(document.querySelector("object")).toBeNull();
     expect(revokeObjectURL).not.toHaveBeenCalled();
     unmount();
     expect(revokeObjectURL).toHaveBeenCalledExactlyOnceWith("blob:pdf-5-application/pdf");
-  } finally {
-    URL.createObjectURL = original.create;
-    URL.revokeObjectURL = original.revoke;
-  }
+  });
+
+  it("puts the sentence under the frame once it loads, where a drawn page covers it, and offers the default app", async () => {
+    vi.mocked(readFile).mockResolvedValue(pdf());
+    render(<FileViewerPanel {...panelProps({ path: "/work/brief.pdf", source: "local" })} />);
+    await waitFor(() => expect(frame()).toBeTruthy());
+    expect(sentence()).toBeNull();
+    expect(screen.getByText(t("common.loading")).closest("[aria-hidden=true]")).toBeTruthy();
+    expect(opener()).toBeTruthy();
+
+    fireEvent.load(frame() as HTMLIFrameElement);
+    expect(screen.queryByText(t("common.loading"))).toBeNull();
+    expect(sentence()?.closest("[aria-hidden=true]")).toBeTruthy();
+    expect(frame()?.getAttribute("src")).toBe("blob:pdf-5-application/pdf");
+  });
+
+  it("puts the sentence there after a while when the frame fires no load event, as WebKitGTK's PDF frames don't", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      vi.mocked(readFile).mockResolvedValue(pdf());
+      render(<FileViewerPanel {...panelProps({ path: "/work/brief.pdf", source: "local" })} />);
+      await waitFor(() => expect(frame()).toBeTruthy());
+      // The 6 s starts in an effect, which React may run a task after the
+      // frame is in the document (#2697). Moving the clock before it runs
+      // would start the timer late; let it run first.
+      await act(async () => {});
+      expect(sentence()).toBeNull();
+      act(() => {
+        vi.advanceTimersByTime(5_000);
+      });
+      expect(sentence()).toBeNull();
+      act(() => {
+        vi.advanceTimersByTime(1_000);
+      });
+      expect(sentence()?.closest("[aria-hidden=true]")).toBeTruthy();
+      expect(screen.queryByText(t("common.loading"))).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ["cut off at the read limit", { truncated: true, size: 30 * 1024 * 1024 }],
+    ["empty", { content: "", size: 0 }],
+  ])("says a PDF %s cannot be displayed, without a frame", async (_case, overrides) => {
+    vi.mocked(readFile).mockResolvedValue(pdf(overrides));
+    render(<FileViewerPanel {...panelProps({ path: "/work/brief.pdf", source: "local" })} />);
+    await waitFor(() => expect(sentence()).toBeTruthy());
+    expect(sentence()?.closest("[aria-hidden]")).toBeNull();
+    expect(frame()).toBeNull();
+    expect(createObjectURL).not.toHaveBeenCalled();
+    expect(opener()).toBeTruthy();
+  });
+
+  it("offers no local opener for a PDF read over SSH", async () => {
+    mocks.sshReadFile.mockResolvedValue(pdf({ path: "/srv/out/brief.pdf" }));
+    render(<FileViewerPanel {...panelProps({ path: "/srv/out/brief.pdf", source: "ssh", hostId: "ssh-1" })} />);
+    await waitFor(() => expect(frame()?.getAttribute("src")).toBe("blob:pdf-5-application/pdf"));
+    expect(opener()).toBeNull();
+  });
 });
 
 describe("HTML pages", () => {
@@ -477,7 +548,7 @@ describe("streamed presented media", () => {
         <FileViewerPanel {...panelProps({ path: "/work/report.pdf", source: "local" })} />
       </FileDocumentIOContext.Provider>,
     );
-    await waitFor(() => expect(document.querySelector("object")?.getAttribute("data")).toBe("dure-media://localhost/token-pdf"));
+    await waitFor(() => expect(screen.getByTitle("report.pdf").getAttribute("src")).toBe("dure-media://localhost/token-pdf"));
     expect(read).toHaveBeenCalledWith(expect.objectContaining({ path: "/work/report.pdf", source: "local" }));
     expect(readFile).not.toHaveBeenCalled();
   });

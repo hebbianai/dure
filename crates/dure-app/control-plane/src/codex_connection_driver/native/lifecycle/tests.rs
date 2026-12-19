@@ -518,6 +518,249 @@ fn only_an_explicit_signed_out_reading_before_a_session_claims_the_sign_in_scree
     );
 }
 
+/// A `hooks/list` reply with one hook of each `trust`, in the fields that
+/// Codex 0.142.5 and 0.179.0 share.
+fn listed_hooks(id: u64, trust: &[&str]) -> Value {
+    let hooks: Vec<Value> = trust
+        .iter()
+        .map(|trust| json!({"key": "hooks.json:stop:0:0", "eventName": "stop", "enabled": true, "trustStatus": trust}))
+        .collect();
+    json!({"id": id, "result": {"data": [{"cwd": "/project", "hooks": hooks, "warnings": [], "errors": []}]}})
+}
+
+/// A Codex that has listed its hooks at its start, as its screen asks for them.
+fn listing(trust: &[&str]) -> (Lifecycle, Option<AgentStateReport>) {
+    let mut projection = Lifecycle::default();
+    projection
+        .client(
+            1,
+            &json!({"id": 1, "method": "hooks/list", "params": {"cwds": ["/project"]}}),
+        )
+        .unwrap();
+    let report = projection
+        .provider(1, &listed_hooks(1, trust), &fence())
+        .unwrap();
+    (projection, report)
+}
+
+/// With a hook that is new or changed Codex asks about it and reads no input,
+/// not even the prompt its launch command carried (#2613). It starts its
+/// conversation once the person has answered, also without a prompt.
+#[test]
+fn hooks_to_review_before_a_session_report_that_codex_needs_a_person_until_it_starts() {
+    for (trust, method) in [
+        (&["trusted", "untrusted"][..], "thread/start"),
+        (&["modified"], "thread/resume"),
+        (&["untrusted"], "thread/fork"),
+    ] {
+        let (mut projection, report) = listing(trust);
+        let question = report.expect("the question must reach the Host");
+        assert_eq!(question.activity, AgentRuntimeActivity::Waiting);
+        assert_eq!(question.attention, AgentRuntimeAttention::InputRequired);
+        // No sign-in, and a Host names no other gate.
+        assert_eq!(question.startup_gate, None);
+        assert!(!question.identity_only && !question.turn_completed);
+        // The Host takes the question, and recovery can repeat it until then.
+        assert_eq!(
+            projection.unsettled_hook_review(&fence()).as_ref(),
+            Some(&question)
+        );
+        assert_eq!(
+            projection.host_reports(question.clone(), &fence()),
+            std::slice::from_ref(&question)
+        );
+        projection.admitted(&question);
+        assert!(projection.hook_review_is_unsettled(), "{method}");
+
+        projection
+            .client(1, &json!({"id": 2, "method": method, "params": {}}))
+            .unwrap();
+        let rest = projection
+            .provider(
+                1,
+                &json!({"id": 2, "result": {"thread": {"id": "thread-main"}}}),
+                &fence(),
+            )
+            .unwrap()
+            .expect("the answer must reach the Host");
+        // Recovery asks Codex about the selected conversation, including a fork.
+        assert_eq!(projection.unsettled_hook_review(&fence()), None);
+        let read = projection.reconciliation_request(1).unwrap();
+        assert_eq!(read["params"]["threadId"], "thread-main");
+        // The Host keeps a question open over a report that only rests, so one
+        // of work goes ahead, and both go again when it took only that one.
+        for _ in 0..2 {
+            let reports = projection.host_reports(rest.clone(), &fence());
+            let said: Vec<_> = reports
+                .iter()
+                .map(|report| (report.activity, report.attention))
+                .collect();
+            assert_eq!(
+                said,
+                [
+                    (AgentRuntimeActivity::Working, AgentRuntimeAttention::None),
+                    (AgentRuntimeActivity::Waiting, AgentRuntimeAttention::None),
+                ],
+                "{method}"
+            );
+            assert!(
+                reports
+                    .iter()
+                    .all(|report| !report.identity_only && !report.turn_completed)
+            );
+            projection.admitted(&reports[0]);
+            assert!(projection.hook_review_is_unsettled(), "{method}");
+        }
+        projection.admitted(&rest);
+        assert!(!projection.hook_review_is_unsettled(), "{method}");
+        assert_eq!(projection.unsettled_hook_review(&fence()), None);
+        assert_eq!(projection.host_reports(rest.clone(), &fence()), [rest]);
+
+        // From now on a list is the person's own look at the hooks (`/hooks`).
+        projection
+            .client(1, &json!({"id": 3, "method": "hooks/list", "params": {}}))
+            .unwrap();
+        assert_eq!(
+            projection
+                .provider(1, &listed_hooks(3, &["untrusted"]), &fence())
+                .unwrap(),
+            None,
+            "{method}"
+        );
+    }
+}
+
+/// A resumed conversation that already works says itself that the question is
+/// over, and nothing may repeat it later.
+#[test]
+fn a_resumed_turn_settles_the_question_about_hooks() {
+    let (mut projection, question) = listing(&["untrusted"]);
+    projection.admitted(&question.unwrap());
+    projection
+        .client(
+            1,
+            &json!({"id": 2, "method": "thread/resume", "params": {"threadId": "thread-main"}}),
+        )
+        .unwrap();
+    let reply = json!({"id": 2, "result": {"thread": {
+        "id": "thread-main",
+        "status": {"type": "active", "activeFlags": []},
+        "turns": [{"id": "turn-1", "status": "inProgress"}]
+    }}});
+    let working = projection.provider(1, &reply, &fence()).unwrap().unwrap();
+    assert_eq!(working.activity, AgentRuntimeActivity::Working);
+    assert_eq!(projection.unsettled_hook_review(&fence()), None);
+    assert_eq!(
+        projection.host_reports(working.clone(), &fence()),
+        std::slice::from_ref(&working)
+    );
+    projection.admitted(&working);
+    assert!(!projection.hook_review_is_unsettled());
+}
+
+/// The driver follows no subagent's conversation, but resuming one ends the
+/// question as well.
+#[test]
+fn a_resumed_subagent_ends_the_question_about_hooks() {
+    let (mut projection, question) = listing(&["untrusted"]);
+    projection.admitted(&question.unwrap());
+    projection
+        .client(
+            1,
+            &json!({"id": 2, "method": "thread/resume", "params": {}}),
+        )
+        .unwrap();
+    let reply = json!({"id": 2, "result": {"thread": {"id": "thread-sub", "parentThreadId": "thread-main"}}});
+    let rest = projection.provider(1, &reply, &fence()).unwrap().unwrap();
+    assert_eq!(rest.activity, AgentRuntimeActivity::Waiting);
+    assert_eq!(rest.attention, AgentRuntimeAttention::None);
+    assert_eq!(projection.host_reports(rest, &fence()).len(), 2);
+}
+
+/// The Host missed the answer and the whole first turn. What it learns later is
+/// that the turn finished, and a side conversation in between claims nothing.
+#[test]
+fn a_turn_the_host_missed_after_the_question_is_still_reported_as_finished() {
+    let (mut projection, question) = listing(&["untrusted"]);
+    projection.admitted(&question.unwrap());
+    for (id, method, reply) in [
+        (2, "thread/start", json!({"id": "thread-main"})),
+        (
+            3,
+            "thread/fork",
+            json!({"id": "thread-side", "ephemeral": true}),
+        ),
+    ] {
+        projection
+            .client(1, &json!({"id": id, "method": method, "params": {}}))
+            .unwrap();
+        let reply = json!({"id": id, "result": {"thread": reply}});
+        let report = projection.provider(1, &reply, &fence()).unwrap();
+        assert_eq!(report.is_some(), method == "thread/start");
+        if method == "thread/start" {
+            let started = json!({"method": "turn/started", "params": {"threadId": "thread-main", "turn": {"id": "turn-1"}}});
+            projection.provider(1, &started, &fence()).unwrap().unwrap();
+        }
+    }
+    let completed = json!({"method": "turn/completed", "params": {"threadId": "thread-main", "turn": {"id": "turn-1", "status": "completed"}}});
+    projection.provider(1, &completed, &fence()).unwrap();
+
+    assert_eq!(projection.unsettled_hook_review(&fence()), None);
+    let request = projection.reconciliation_request(1).unwrap();
+    let reply = json!({"id": request["id"], "result": {"thread": {"id": "thread-main", "status": {"type": "idle"}}}});
+    let finished = projection.provider(1, &reply, &fence()).unwrap().unwrap();
+    assert_eq!(finished.turn_completion_id.as_deref(), Some("turn-1"));
+    let reports = projection.host_reports(finished.clone(), &fence());
+    assert_eq!(reports.len(), 2);
+    assert_eq!(reports[1], finished);
+}
+
+/// Codex lists its hooks right after the person signed in.
+#[test]
+fn hooks_to_review_after_a_sign_in_replace_the_sign_in_gate() {
+    let mut projection = Lifecycle::default();
+    let mut answer = |id: u64, method: &str, reply: Value| {
+        projection
+            .client(1, &json!({"id": id, "method": method, "params": {}}))
+            .unwrap();
+        projection.provider(1, &reply, &fence()).unwrap()
+    };
+    let signed_out = answer(1, "account/read", signed_out_account(1)).unwrap();
+    assert_eq!(signed_out.startup_gate, Some(AgentStartupGate::Login));
+    let account =
+        json!({"id": 2, "result": {"account": {"type": "apiKey"}, "requiresOpenaiAuth": true}});
+    assert_eq!(answer(2, "account/read", account), None);
+    let question = answer(3, "hooks/list", listed_hooks(3, &["untrusted"])).unwrap();
+    assert_eq!(question.attention, AgentRuntimeAttention::InputRequired);
+    assert_eq!(question.startup_gate, None);
+}
+
+#[test]
+fn only_hooks_to_review_before_a_session_claim_the_question() {
+    for trust in [&[][..], &["trusted", "managed"]] {
+        assert_eq!(listing(trust).1, None, "{trust:?}");
+    }
+    // A reply that says nothing about trust claims nothing.
+    let mut projection = Lifecycle::default();
+    projection
+        .client(1, &json!({"id": 1, "method": "hooks/list", "params": {}}))
+        .unwrap();
+    let untold = json!({"id": 1, "result": {"data": [{"hooks": [{"eventName": "stop"}]}]}});
+    assert_eq!(projection.provider(1, &untold, &fence()).unwrap(), None);
+
+    // The person's own look at the hooks, in a running conversation.
+    let mut projection = selected();
+    projection
+        .client(1, &json!({"id": 9, "method": "hooks/list", "params": {}}))
+        .unwrap();
+    assert_eq!(
+        projection
+            .provider(1, &listed_hooks(9, &["untrusted"]), &fence())
+            .unwrap(),
+        None
+    );
+}
+
 fn event(method: &str, id: &str, status: &str) -> Value {
     json!({"method": method, "params": {"threadId": "thread-main", "turn": {"id": id, "status": status}}})
 }
@@ -769,6 +1012,77 @@ fn late_goal_read_cannot_replace_a_newer_goal_notification() {
         .unwrap();
     assert_eq!(report.activity, AgentRuntimeActivity::Working);
     assert!(!report.turn_completed);
+}
+
+#[test]
+fn native_fork_reports_the_child_turn_without_a_goal_read() {
+    // The fork reply includes history in Codex 0.142.5 and omits it in 0.179.0.
+    for turns in [json!([{"id": "past", "status": "completed"}]), json!([])] {
+        let mut projection = Lifecycle::default();
+        let request = json!({"id": 1, "method": "thread/fork", "params": {"threadId": "source"}});
+        projection.client(1, &request).unwrap();
+        let reply = json!({"id": 1, "result": {"thread": {
+            "id": "thread-main", "forkedFromId": "source", "path": durable_thread_path(),
+            "status": {"type": "idle"}, "turns": turns
+        }}});
+        let fork = projection.provider(1, &reply, &fence()).unwrap();
+        let started = event("turn/started", "new", "inProgress");
+        let completed = event("turn/completed", "new", "completed");
+        let working = projection.provider(1, &started, &fence()).unwrap();
+        let finished = projection.provider(1, &completed, &fence()).unwrap();
+        assert_eq!(
+            working.map(|report| report.activity),
+            Some(AgentRuntimeActivity::Working)
+        );
+        let fork = fork.unwrap();
+        assert!(fork.identity_only);
+        let identity = fork.conversation_identity.unwrap();
+        assert_eq!(identity.conversation_id, "thread-main");
+        assert_eq!(identity.expected_fence, Some(fence()));
+        let finished = finished.unwrap();
+        assert_eq!(finished.activity, AgentRuntimeActivity::Waiting);
+        assert_eq!(finished.turn_completion_id.as_deref(), Some("new"));
+    }
+}
+
+#[test]
+fn a_later_fork_cannot_replace_the_host_conversation_mid_turn() {
+    let mut projection = selected();
+    let started = event("turn/started", "original", "inProgress");
+    projection.provider(1, &started, &fence()).unwrap().unwrap();
+    let request = json!({"id": 2, "method": "thread/fork", "params": {"threadId": "thread-main"}});
+    projection.client(1, &request).unwrap();
+    let reply = json!({"id": 2, "result": {"thread": {
+        "id": "fork", "forkedFromId": "thread-main", "path": durable_thread_path()
+    }}});
+    assert!(projection.provider(1, &reply, &fence()).unwrap().is_none());
+    let completed = event("turn/completed", "original", "completed");
+    let report = projection
+        .provider(1, &completed, &fence())
+        .unwrap()
+        .unwrap();
+    assert_eq!(report.turn_completion_id.as_deref(), Some("original"));
+    assert_eq!(
+        report.conversation_identity.unwrap().conversation_id,
+        "thread-main"
+    );
+}
+
+#[test]
+fn ephemeral_fork_cannot_displace_a_pending_selection() {
+    let mut projection = Lifecycle::default();
+    let start = json!({"id": 1, "method": "thread/start", "params": {}});
+    let side = json!({"id": 2, "method": "thread/fork", "params": {
+        "threadId": "source", "ephemeral": true
+    }});
+    projection.client(1, &start).unwrap();
+    projection.client(1, &side).unwrap();
+    let reply = json!({"id": 2, "result": {"thread": {"id": "side", "ephemeral": true}}});
+    assert!(projection.provider(1, &reply, &fence()).unwrap().is_none());
+    let reply = json!({"id": 1, "result": {"thread": {"id": "thread-main"}}});
+    projection.provider(1, &reply, &fence()).unwrap();
+    let read = projection.reconciliation_request(1).unwrap();
+    assert_eq!(read["params"]["threadId"], "thread-main");
 }
 
 #[test]

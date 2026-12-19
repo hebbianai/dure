@@ -13,8 +13,8 @@ const VERSION_PATTERN = /^\d+\.\d+\.\d+$/u;
 const DIGEST_PATTERN = /^sha256:[0-9a-f]{64}$/u;
 const capabilities = new WeakMap();
 
-function runtimeError(reason) {
-	const error = new Error(`dure_claude_runtime_${reason}`);
+function runtimeError(reason, cause) {
+	const error = new Error(`dure_claude_runtime_${reason}`, cause === undefined ? {} : { cause });
 	error.code = "DURE_CLAUDE_RUNTIME_CONTRACT";
 	error.eligibility = "chat_ineligible";
 	error.reason = reason;
@@ -431,6 +431,27 @@ export function attestClaudeRuntimeArtifact(artifact) {
 	return descriptor;
 }
 
+/** Whether some version of the runtime is installed under `runtimeRoot`. */
+export function hasClaudeRuntimeArtifact(runtimeRoot) {
+	const inside = (directory, prefix) => {
+		try {
+			return fs
+				.readdirSync(directory)
+				.filter((name) => name.startsWith(prefix))
+				.map((name) => path.join(directory, name));
+		} catch {
+			return [];
+		}
+	};
+	return inside(runtimeRoot, "sdk-")
+		.flatMap((sdk) => inside(sdk, "cli-"))
+		.flatMap((version) => inside(version, `${process.platform}-`))
+		.some((installed) => fs.existsSync(path.join(installed, MANIFEST_FILE)));
+}
+
+/** Installs `sourceExecutable` for its version tuple. With `moveSource`, a file
+ * of this account's on the runtime root's own file system is moved into place,
+ * so a second copy never takes room; otherwise the source stays as it is. */
 export async function installClaudeRuntimeArtifact(configuration) {
 	const configurationKeys = [
 		"claudeCodeVersion",
@@ -441,6 +462,9 @@ export async function installClaudeRuntimeArtifact(configuration) {
 	];
 	if (configuration?.sourceSha256 !== undefined) {
 		configurationKeys.push("sourceSha256");
+	}
+	if (configuration?.moveSource !== undefined) {
+		configurationKeys.push("moveSource");
 	}
 	configuration = exactKeys(
 		configuration,
@@ -500,7 +524,8 @@ export async function installClaudeRuntimeArtifact(configuration) {
 	ensureOwnerDirectory(staging, "staging_directory_unsafe");
 	try {
 		const stagedExecutable = path.join(staging, EXECUTABLE_FILE);
-		fs.copyFileSync(source, stagedExecutable, fs.constants.COPYFILE_EXCL);
+		if (configuration.moveSource === true) fs.renameSync(source, stagedExecutable);
+		else fs.copyFileSync(source, stagedExecutable, fs.constants.COPYFILE_EXCL);
 		fs.chmodSync(stagedExecutable, 0o500);
 		const stagedIdentity = await hashExecutable(stagedExecutable, {
 			managed: true,
@@ -537,7 +562,7 @@ export async function installClaudeRuntimeArtifact(configuration) {
 		syncDirectory(paths.versionDirectory);
 	} catch (error) {
 		if (error?.code === "DURE_CLAUDE_RUNTIME_CONTRACT") throw error;
-		throw runtimeError("install_failed");
+		throw runtimeError("install_failed", error);
 	} finally {
 		safeRemoveStaging(staging);
 	}

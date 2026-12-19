@@ -1,5 +1,5 @@
+import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
 import { agentSshHostId } from "@/lib/agents/agentHostReferences";
-import { agentManagerBackendProfileId } from "@/lib/agents/agentManagerLinkSync";
 import type { AlertingHost } from "@/lib/ipc/notifications";
 import type { Agent, Project } from "@/types";
 

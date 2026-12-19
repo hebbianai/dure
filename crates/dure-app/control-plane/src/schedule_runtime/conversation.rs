@@ -2,8 +2,9 @@
 //! terminal state. Its committed conversation timeline is the activity
 //! authority instead: a running or queued turn or an open question keeps it
 //! awake, and idle time is measured from the newest committed fact, so a
-//! backend restart does not reset it. Every stop still goes through the
-//! fenced hibernation that preserves active work.
+//! backend restart does not reset it. A stop goes through the fenced
+//! hibernation that preserves active work; only a Chat that is not busy and
+//! whose folder is gone, so that nothing could wake it, is stopped for good.
 use dure_app::{
     AgentIdV1, AgentInteractionBindingV1, AgentRuntimeBindingAuthorityV1, AgentTimelinePageV1,
 };
@@ -14,7 +15,9 @@ use crate::agent_runtime_transition_apply::deferred::idle::{
     conversation_position, lock_stable_source,
 };
 use crate::agent_runtime_transition_apply::deferred::{HibernateBodyV1, hibernate};
-use crate::agent_runtime_transition_apply::source_background_work::pending_scheduled_prompts;
+use crate::agent_runtime_transition_apply::source_background_work::{
+    pending_scheduled_prompts, refuse_busy_structured_source,
+};
 
 /// The idle reason of a Chat whose conversation scheduled prompts for itself
 /// that are still pending (#2576). Asleep, it would miss them; a recurring
@@ -91,6 +94,30 @@ pub(crate) async fn hibernate_if_idle(
             now,
         );
         return Ok(());
+    }
+    // A Chat whose folder is gone can't start there again: it stops for good
+    // rather than sleep to be woken, and its next message says why (#2639).
+    // This stop takes running work along, so a busy one goes on to the
+    // hibernation, which refuses it and records why.
+    if matches!(
+        crate::agent_runtime_transition_apply::runtime_workspace(state, &selection).await,
+        Err(crate::agent_runtime_transition_apply::RuntimeWorkspaceError::FolderRemoved(_))
+    ) && refuse_busy_structured_source(state, &selection, &binding)
+        .await
+        .is_ok()
+    {
+        state.runtime_idle.clear_scheduled_refusal(agent_id);
+        return crate::agent_runtime_close_apply::apply(
+            state,
+            &format!("{attempt}-folder-gone"),
+            crate::agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+                schema_version: dure_app::AGENT_RUNTIME_CLOSE_SCHEMA_VERSION_V1,
+                agent_id: agent_id.clone(),
+            },
+        )
+        .await
+        .map(|_| ())
+        .map_err(|error| error.code);
     }
     // The structured stop refuses a source that became busy after this read.
     match hibernate(
