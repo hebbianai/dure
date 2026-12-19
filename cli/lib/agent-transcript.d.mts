@@ -138,6 +138,14 @@ export type AgentTranscriptEntryV1 =
   | {
       id: string;
       createdAtMs: number;
+      /** What the agent waits for a person to answer now. */
+      kind: "pending_request";
+      request: "permission" | "question";
+      text: string;
+    }
+  | {
+      id: string;
+      createdAtMs: number;
       kind: "tool";
       name: string;
       state: "running" | "completed" | "failed" | "canceled";

@@ -1354,18 +1354,34 @@ pub(crate) fn result_message(
             "Read why in its {record} with `{command} {target}`. Start it again with `dure runs resume {} --confirm-restart`, then send it work with `dure send {name} <text>`.",
             agent_id.as_str()
         ),
-        // Guarded input waits while the dialog is open; only an explicit
-        // `--ignore-draft` answers it from outside the terminal.
-        ChildOutcomeV1::DialogOpen => format!(
-            "Read its {record} with `{command} {target}`. `dure send {name}` and `dure send-keys {name}` with Enter or a digit are refused until it closes; `dure send-keys {name} <key...> --ignore-draft` answers it, so use that only when the user asks."
-        ),
+        // What it asks is the person's to answer.
+        ChildOutcomeV1::InputRequired
+        | ChildOutcomeV1::DialogOpen
+        | ChildOutcomeV1::ApprovalRequired => match interface {
+            // Guarded input waits while the prompt is open; only an explicit
+            // `--ignore-draft` answers it from outside the terminal.
+            AgentInterface::Terminal => format!(
+                "Read its {record} with `{command} {target}`. `dure send {name}` and `dure send-keys {name}` with Enter or a digit are refused until it closes; `dure send-keys {name} <key...> --ignore-draft` answers it, so use that only when the user asks."
+            ),
+            // A message joins its turn, which goes on waiting, and no command
+            // answers the request.
+            AgentInterface::Chat => {
+                let mut next = format!(
+                    "Read what it asks with `{command} {target}`. `dure send` doesn't answer it: ask the user to answer it in the Dure app, in this agent's chat."
+                );
+                if outcome == ChildOutcomeV1::ApprovalRequired {
+                    next.push_str(" A user without the app can have you stop it and start the work again in a Run that asks for less: `dure run --help` says what each `--permission-override` allows, and the user chooses it.");
+                }
+                next
+            }
+        },
         // Tracked and inbox messages are agent prompts the text holds, and
         // each one sent again joins them. A plain guarded send is refused
         // and kept nowhere. Dure never sends or clears a person's text.
         ChildOutcomeV1::HeldPrompts => format!(
             "Read its {record} with `{command} {target}`. Tracked and inbox messages to it are held until a person sends or clears that text, so don't send those again; ask the user to send or clear it. A plain `dure send {name}` that failed with `hmux_input_draft_pending` was not kept: send it again once the text is cleared, or with `--track` to have it delivered then."
         ),
-        _ => format!(
+        ChildOutcomeV1::TurnCompleted | ChildOutcomeV1::Error => format!(
             "Read its {record} with `{command} {target}`, or answer it with `dure send {name} <text>`."
         ),
     };
@@ -1925,6 +1941,65 @@ mod tests {
             "Your child Run **fix-12** has unsent text at its prompt that holds the tracked and inbox messages sent to it; only a person can send or clear it in its terminal.\n\
              \nRead its terminal with `dure read fix-12`. Tracked and inbox messages to it are held until a person sends or clears that text, so don't send those again; ask the user to send or clear it. A plain `dure send fix-12` that failed with `hmux_input_draft_pending` was not kept: send it again once the text is cleared, or with `--track` to have it delivered then.\n\
              Agent `agent-1` · Run `operation-1` · outcome `held_prompts`.\n"
+        );
+    }
+
+    /// Guarded input waits while a terminal child shows a question, an
+    /// approval or a dialog, so the parent is told the one way past it.
+    #[test]
+    fn what_a_terminal_child_asks_is_not_answered_with_a_plain_send() {
+        let agent = AgentIdV1::new("agent-1").unwrap();
+        let operation = OperationIdV1::new("operation-1").unwrap();
+        for outcome in [
+            ChildOutcomeV1::InputRequired,
+            ChildOutcomeV1::DialogOpen,
+            ChildOutcomeV1::ApprovalRequired,
+        ] {
+            let (_, body) = result_message(
+                "fix-12",
+                &agent,
+                &operation,
+                outcome,
+                AgentInterface::Terminal,
+                None,
+            );
+            assert!(
+                body.contains(
+                    "\nRead its terminal with `dure read fix-12`. `dure send fix-12` and `dure send-keys fix-12` with Enter or a digit are refused until it closes; `dure send-keys fix-12 <key...> --ignore-draft` answers it, so use that only when the user asks.\n"
+                ),
+                "{body}"
+            );
+        }
+    }
+
+    /// A chat child's turn takes `dure send` as more input and goes on
+    /// waiting, and no command answers it, so the parent is sent to the
+    /// person (#2722).
+    #[test]
+    fn what_a_chat_child_asks_is_answered_by_a_person_in_the_app() {
+        let agent = AgentIdV1::new("agent-1").unwrap();
+        let operation = OperationIdV1::new("operation-1").unwrap();
+        let message = |outcome| {
+            result_message(
+                "fix-12",
+                &agent,
+                &operation,
+                outcome,
+                AgentInterface::Chat,
+                None,
+            )
+        };
+        assert_eq!(
+            message(ChildOutcomeV1::InputRequired).1,
+            "Your child Run **fix-12** is waiting for input.\n\
+             \nRead what it asks with `dure transcript agent-1`. `dure send` doesn't answer it: ask the user to answer it in the Dure app, in this agent's chat.\n\
+             Agent `agent-1` · Run `operation-1` · outcome `input_required`.\n"
+        );
+        assert_eq!(
+            message(ChildOutcomeV1::ApprovalRequired).1,
+            "Your child Run **fix-12** is waiting for an approval.\n\
+             \nRead what it asks with `dure transcript agent-1`. `dure send` doesn't answer it: ask the user to answer it in the Dure app, in this agent's chat. A user without the app can have you stop it and start the work again in a Run that asks for less: `dure run --help` says what each `--permission-override` allows, and the user chooses it.\n\
+             Agent `agent-1` · Run `operation-1` · outcome `approval_required`.\n"
         );
     }
 
