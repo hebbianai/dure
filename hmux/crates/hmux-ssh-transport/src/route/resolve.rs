@@ -46,12 +46,16 @@ impl Proxy {
 pub(super) struct Resolution {
     pub(super) host_name: String,
     pub(super) port: u16,
-    user: String,
+    pub(super) user: String,
     pub(super) host_key_alias: Option<String>,
     pub(super) user_known_hosts: Vec<PathBuf>,
     pub(super) global_known_hosts: Vec<PathBuf>,
     pub(super) revoked_host_keys: Option<PathBuf>,
     pub(super) known_hosts_command: bool,
+    /// Where `ssh` looks for a connection that is open already.
+    pub(super) control_path: Option<String>,
+    #[cfg_attr(not(unix), allow(dead_code))]
+    identity_agent: Option<String>,
     /// The options that undo what would keep `ssh` from checking the key.
     pub(super) checks_again_with: Vec<&'static str>,
     /// Whether the host name may have been completed from a search list.
@@ -59,6 +63,50 @@ pub(super) struct Resolution {
     pub(super) proxy: Option<Proxy>,
     /// Whether the `ProxyCommand` hands back a connected descriptor.
     passes_descriptor: bool,
+}
+
+impl Resolution {
+    pub(super) fn endpoint(&self) -> SshEndpoint {
+        SshEndpoint {
+            host: self.host_name.clone(),
+            port: self.port,
+        }
+    }
+
+    /// The options whose value can depend on the hop before this host (`%j`,
+    /// and `%C`, which hashes it), as configuration lines that hold what `ssh`
+    /// made of them. `ControlPath` is the one people set that way: it names the
+    /// connection a hop can share. A value no quoted word can hold is left to
+    /// the configuration.
+    #[cfg(unix)]
+    pub(super) fn tied_to_the_way(&self) -> Vec<String> {
+        let quoted = |value: &str| {
+            (!value.contains(['"', '\\']) && !value.contains(char::is_control))
+                .then(|| format!("\"{}\"", value.replace('%', "%%")))
+        };
+        let path = |path: &PathBuf| path.to_str().and_then(quoted);
+        let known_hosts: Option<Vec<String>> = self.user_known_hosts.iter().map(path).collect();
+        [
+            ("ControlPath", self.control_path.as_deref().and_then(quoted)),
+            (
+                "IdentityAgent",
+                self.identity_agent.as_deref().and_then(quoted),
+            ),
+            (
+                "UserKnownHostsFile",
+                known_hosts
+                    .map(|files| files.join(" "))
+                    .filter(|files| !files.is_empty()),
+            ),
+            (
+                "RevokedHostKeys",
+                self.revoked_host_keys.as_ref().and_then(path),
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(option, value)| Some(format!("{option} {}", value?)))
+        .collect()
+    }
 }
 
 /// Reads `ssh -G` output for a route Dure follows itself.
@@ -82,6 +130,8 @@ pub(super) fn read(output: &str) -> Result<Resolution, String> {
     let mut global_known_hosts = Vec::new();
     let mut revoked_host_keys = None;
     let mut known_hosts_command = false;
+    let mut control_path = None;
+    let mut identity_agent = None;
     let mut checks_again_with = Vec::new();
     let mut canonicalizes = false;
     let mut jump = None;
@@ -111,7 +161,12 @@ pub(super) fn read(output: &str) -> Result<Resolution, String> {
                 checks_again_with.push("NoHostAuthenticationForProxyCommand=no");
             }
             // A connection shared with an earlier `ssh` checks no key at all.
-            "controlpath" if set => checks_again_with.push("ControlPath=none"),
+            "controlpath" if set => {
+                control_path = Some(value.to_string());
+                checks_again_with.push("ControlPath=none");
+            }
+            // `none` turns the agent off, so it is a value like another.
+            "identityagent" => identity_agent = Some(value.to_string()),
             // A server proved by Kerberos alone shows no host key to check.
             // Only builds that offer GSSAPI key exchange print the option.
             "gssapikeyexchange" if is_on(value) => {
@@ -146,6 +201,8 @@ pub(super) fn read(output: &str) -> Result<Resolution, String> {
         global_known_hosts,
         revoked_host_keys,
         known_hosts_command,
+        control_path,
+        identity_agent,
         checks_again_with,
         canonicalizes,
         proxy,
@@ -175,10 +232,7 @@ impl PrintedConfig {
             known_as: entry_of(&resolution),
             route_digest: RouteDigest::of(&resolution),
             user: resolution.user.clone(),
-            configured: SshEndpoint {
-                host: resolution.host_name.clone(),
-                port: resolution.port,
-            },
+            configured: resolution.endpoint(),
             canonicalizes: resolution.canonicalizes,
             route: resolution.proxy.as_ref().map(Proxy::route),
             resolution,
@@ -314,9 +368,9 @@ fn expand(file: &str) -> PathBuf {
 }
 
 /// One question after another to the same client, all within one limit.
-struct Questions<'a> {
-    openssh: &'a OpenSsh,
-    profile: Profile,
+pub(super) struct Questions<'a> {
+    pub(super) openssh: &'a OpenSsh,
+    pub(super) profile: Profile,
     deadline: Instant,
 }
 
@@ -341,6 +395,22 @@ impl<'a> Questions<'a> {
         let output = process::output_within(command, left)
             .map_err(|error| format!("`ssh -G {destination}` failed: {error}"))?;
         parse(&output)
+    }
+
+    /// Asks about a jump host as the `ssh` that follows the route does, with
+    /// the hop's own account and port, and the hops before it.
+    pub(super) fn about_hop(&self, hop: &JumpHost) -> Result<Resolution, String> {
+        let mut options = Vec::new();
+        if let Some(port) = &hop.port {
+            options.extend(["-p", port.as_str()]);
+        }
+        if let Some(user) = &hop.user {
+            options.extend(["-l", user.as_str()]);
+        }
+        if let Some(earlier) = &hop.through {
+            options.extend(["-J", earlier.as_str()]);
+        }
+        self.ask(&options, &hop.destination)
     }
 
     /// The host name the configuration gives `destination`, where `resolution`
@@ -374,25 +444,13 @@ pub(super) fn alias(
         host: questions.configured_host(&resolution, &[], alias)?,
         port: resolution.port,
     };
-    let endpoint = SshEndpoint {
-        host: resolution.host_name.clone(),
-        port: resolution.port,
-    };
+    let endpoint = resolution.endpoint();
     let route_digest = RouteDigest::of(&resolution);
     let route = resolution.proxy.as_ref().map(Proxy::route);
     let proxy = resolution
         .proxy
         .take()
-        .map(|proxy| {
-            PendingProxy::new(
-                proxy,
-                alias,
-                &endpoint,
-                &resolution.user,
-                openssh,
-                questions.profile,
-            )
-        })
+        .map(|proxy| PendingProxy::new(proxy, alias, &endpoint, &resolution.user, questions))
         .transpose()?;
     let destination = Destination {
         endpoint,
@@ -435,29 +493,20 @@ pub(super) fn address(
     Ok(KnownHost::new(&resolution, connect).with_accepted_in_dure(openssh.accepted_keys()))
 }
 
-/// Where the key of a jump host is trusted, within `limit`. It is asked for as
-/// the `ssh` that follows the route asks, with the hop's own account and port,
-/// and, as there, no key a person accepted in Dure counts for it.
+/// Where the key of a jump host is trusted, within `limit`, by the files the
+/// `ssh` that follows the route reads. As there, no key a person accepted in
+/// Dure counts for it.
 pub(super) fn jump_host(
     openssh: &OpenSsh,
     hop: &JumpHost,
     limit: Duration,
 ) -> Result<KnownHost, String> {
-    let questions = Questions::within(openssh, limit)?;
-    let mut options = Vec::new();
-    if let Some(port) = &hop.port {
-        options.extend(["-p", port.as_str()]);
-    }
-    if let Some(user) = &hop.user {
-        options.extend(["-l", user.as_str()]);
-    }
+    let resolution = Questions::within(openssh, limit)?.about_hop(hop)?;
     let mut connect =
         ConnectCommand::to(&hop.destination, hop.port.as_deref(), hop.user.as_deref());
     if let Some(earlier) = &hop.through {
-        options.extend(["-J", earlier.as_str()]);
         connect = connect.through(earlier);
     }
-    let resolution = questions.ask(&options, &hop.destination)?;
     Ok(KnownHost::new(&resolution, connect))
 }
 
@@ -465,12 +514,21 @@ pub(super) fn jump_host(
 /// `ssh://` hop is already a destination `ssh` accepts as written.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct JumpHost {
+    /// The hop as the configuration names it, to be shown: without control
+    /// characters, which `ssh` refuses in one anyway.
+    pub(super) written: String,
     pub(super) user: Option<String>,
     pub(super) destination: String,
     pub(super) port: Option<String>,
     /// The hops before it, as `ProxyJump` lists them. It may be reachable
     /// only through those.
     pub(super) through: Option<String>,
+    /// Whether its `ssh` may ride on a connection that is open already.
+    #[cfg(unix)]
+    pub(super) may_share: bool,
+    /// [`Resolution::tied_to_the_way`], for a hop reached through another.
+    #[cfg(unix)]
+    pub(super) tied_options: Vec<String>,
 }
 
 /// Only a platform that follows proxies reads hops.
@@ -495,10 +553,13 @@ impl JumpHost {
         let invalid = || format!("the ProxyJump hop {hop:?} is not [user@]host[:port]");
         if hop.starts_with("ssh://") {
             return Ok(Self {
+                written: hop.chars().filter(|c| !c.is_control()).collect(),
                 user: None,
                 destination: hop.into(),
                 port: None,
                 through: None,
+                may_share: false,
+                tied_options: Vec::new(),
             });
         }
         let (user, address) = match hop.rsplit_once('@') {
@@ -526,10 +587,13 @@ impl JumpHost {
             return Err(invalid());
         }
         Ok(Self {
+            written: hop.chars().filter(|c| !c.is_control()).collect(),
             user: user.map(String::from),
             destination: host.into(),
             port: port.map(String::from),
             through: None,
+            may_share: false,
+            tied_options: Vec::new(),
         })
     }
 }
@@ -560,6 +624,8 @@ mod tests {
                 ],
                 revoked_host_keys: None,
                 known_hosts_command: false,
+                control_path: None,
+                identity_agent: None,
                 checks_again_with: Vec::new(),
                 canonicalizes: false,
                 proxy: None,
@@ -588,6 +654,27 @@ mod tests {
             ]
         );
         assert!(parse("user ops\nport 22\n").is_err());
+    }
+
+    /// As `ssh -G` prints them, with the tokens replaced.
+    #[cfg(unix)]
+    #[test]
+    fn options_that_can_name_the_way_are_kept_as_resolved() {
+        let shared =
+            format!("{RESOLVED}controlpath /home/me/my sockets/5b9a-100%\nidentityagent none\n");
+        assert_eq!(
+            parse(&shared).unwrap().tied_to_the_way(),
+            [
+                "ControlPath \"/home/me/my sockets/5b9a-100%%\"",
+                "IdentityAgent \"none\"",
+                "UserKnownHostsFile \"/home/me/.ssh/known_hosts\"",
+            ]
+        );
+        let unquotable = format!("{RESOLVED}controlpath /home/me/\"sockets\"/cm\n");
+        assert_eq!(
+            parse(&unquotable).unwrap().tied_to_the_way(),
+            ["UserKnownHostsFile \"/home/me/.ssh/known_hosts\""]
+        );
     }
 
     #[test]

@@ -8,8 +8,10 @@
 //! record without an ending; the next hub to start marks it `unrecorded`,
 //! bounded by its last heartbeat.
 //!
-//! The records are diagnostics only. Failing to write one never stops the hub
-//! and never changes how it serves or how a signal ends it.
+//! Failing to write a record never stops the hub and never changes how it
+//! serves or how a signal ends it. `dure diagnostics` shows them, and the one
+//! of an older hub that hung helps tell which process it is
+//! (`previous_backend`), so the record of a hub that still runs is kept.
 
 use std::fs;
 use std::io;
@@ -22,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use tokio::task::JoinHandle;
 
 use crate::backend_log::{self, event};
+use crate::previous_backend::EndedBackendV1;
 use crate::{
     ControlPlaneError, ensure_owner_subdirectory, generation_lock, now_ms, private_record,
 };
@@ -132,8 +135,15 @@ pub(crate) struct HubRunRecordV1 {
     pub(crate) generation: String,
     pub(crate) build_id: String,
     pub(crate) started_at_ms: i64,
+    /// The kernel's own identity of when this process started, as
+    /// `hmux_client::HeldLocalProcess` reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) start_marker: Option<String>,
     pub(crate) last_alive_at_ms: i64,
     pub(crate) launch: HubLaunch,
+    /// The hung backend a person ended so that this one could take over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) ended_previous: Option<EndedBackendV1>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) last_panic: Option<HubPanicRecordV1>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -163,8 +173,12 @@ impl HubRunRecorder {
             generation: generation.into(),
             build_id: build_id.into(),
             started_at_ms,
+            start_marker: hmux_client::exact_local_process_generation(process_id)
+                .ok()
+                .map(|process| process.start_marker),
             last_alive_at_ms: started_at_ms,
             launch,
+            ended_previous: None,
             last_panic: None,
             exit: None,
         };
@@ -175,7 +189,7 @@ impl HubRunRecorder {
             record: Mutex::new(record),
         };
         recorder.settle_predecessors(backend_root, &directory);
-        prune(&directory, &recorder.path);
+        prune(backend_root, &directory, &recorder.path);
         Ok(recorder)
     }
 
@@ -195,6 +209,12 @@ impl HubRunRecorder {
             return Ok(());
         }
         record.last_alive_at_ms = now_ms()?;
+        self.persist(&record)
+    }
+
+    fn record_ended_previous(&self, ended: EndedBackendV1) -> Result<(), ControlPlaneError> {
+        let mut record = self.lock();
+        record.ended_previous = Some(ended);
         self.persist(&record)
     }
 
@@ -297,6 +317,26 @@ impl HubRunRecorder {
     }
 }
 
+/// The record process `process_id` wrote when it started serving
+/// `generation`, while it has no ending. None when several fit.
+pub(crate) fn running_record(
+    backend_root: &Path,
+    generation: &str,
+    process_id: u32,
+) -> Option<HubRunRecordV1> {
+    let mut running = record_paths(&backend_root.join(RUNS_DIRECTORY))
+        .into_iter()
+        .filter_map(|path| private_record::read_bounded(&path, MAX_RECORD_BYTES).ok()?)
+        .filter_map(|source| serde_json::from_slice::<HubRunRecordV1>(&source).ok())
+        .filter(|record| {
+            record.schema_version == RECORD_SCHEMA_VERSION
+                && record.process_id == process_id
+                && record.generation == generation
+                && record.exit.is_none()
+        });
+    running.next().filter(|_| running.next().is_none())
+}
+
 /// A run has ended when its process is gone and no process holds its
 /// generation lock. The process check alone could be fooled by a reused
 /// process id (which only delays settling); the lock check alone could race
@@ -346,11 +386,11 @@ fn record_paths(directory: &Path) -> Vec<PathBuf> {
     paths
 }
 
-fn prune(directory: &Path, own_path: &Path) {
+fn prune(backend_root: &Path, directory: &Path, own_path: &Path) {
     let paths = record_paths(directory);
     let excess = paths.len().saturating_sub(RETAINED_RECORDS);
     for path in paths.into_iter().take(excess) {
-        if path == own_path {
+        if path == own_path || may_still_run(backend_root, &path) {
             continue;
         }
         match fs::remove_file(&path) {
@@ -361,6 +401,18 @@ fn prune(directory: &Path, own_path: &Path) {
             }
         }
     }
+}
+
+/// Whether the record at `path` has no ending and a process still serves its
+/// generation.
+fn may_still_run(backend_root: &Path, path: &Path) -> bool {
+    private_record::read_bounded(path, MAX_RECORD_BYTES)
+        .ok()
+        .flatten()
+        .and_then(|source| serde_json::from_slice::<HubRunRecordV1>(&source).ok())
+        .is_some_and(|record| {
+            record.exit.is_none() && !generation_lock::released(backend_root, &record.generation)
+        })
 }
 
 fn bounded_text(value: &str) -> String {
@@ -437,6 +489,21 @@ impl HubRun {
             recorder: Some(recorder),
             heartbeat: Some(heartbeat),
             finished: false,
+        }
+    }
+
+    /// Keeps how the backend this one replaced was ended, once `ended` has it.
+    pub(crate) fn record_ended_previous(
+        &self,
+        ended: impl Future<Output = Option<EndedBackendV1>> + Send + 'static,
+    ) -> impl Future<Output = ()> + Send + 'static {
+        let recorder = self.recorder.clone();
+        async move {
+            if let (Some(recorder), Some(ended)) = (recorder, ended.await)
+                && let Err(error) = recorder.record_ended_previous(ended)
+            {
+                eprintln!("dure-control-plane: the ended backend was not recorded: {error}");
+            }
         }
     }
 
@@ -574,11 +641,13 @@ mod tests {
             generation: generation.into(),
             build_id: "build-old".into(),
             started_at_ms: 1_000,
+            start_marker: None,
             last_alive_at_ms: 61_000,
             launch: HubLaunch {
                 reason: HubLaunchReason::FirstStart,
                 launcher_process_id: None,
             },
+            ended_previous: None,
             last_panic: None,
             exit: None,
         }

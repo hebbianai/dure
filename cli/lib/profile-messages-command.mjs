@@ -277,10 +277,12 @@ export async function runProfileMessages(rest, {
   const parsed = parseProfileMessagesArgs(rest);
   if (parsed.action === "reset") {
     const { removed } = await call(backend, request, "client_link.consents.reset", { schemaVersion: 1 });
-    stdout(removed
+    stdout((removed
       ? "Every consent to messages and every relay is dropped, and the record of removed backend profiles starts " +
         "again. Give each one again with dure profiles messages <ID> on.\n"
-      : "No consent to messages or relay was kept. The record of removed backend profiles starts again.\n");
+      : "No consent to messages or relay was kept. The record of removed backend profiles starts again.\n") +
+      "This computer also forgot which of its agents were introduced to each backend: consent for those alone " +
+      "reaches an agent again once it starts a Run or sends a message there.\n");
     return 0;
   }
   if (parsed.relayTo !== undefined) {

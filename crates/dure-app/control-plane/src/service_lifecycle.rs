@@ -4,6 +4,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use dure_app::ProviderIdV1;
 use dure_app_sqlite::SqliteDomainStore;
@@ -13,9 +14,9 @@ use tokio::sync::{Mutex, Notify, Semaphore, oneshot};
 use tokio::task::JoinSet;
 
 use crate::agent_runtime_transition_apply::deferred::idle;
-use crate::generation_lock;
 use crate::hub_run_record::{HubLaunch, HubRun};
 use crate::installation_identity::descriptor_records_installation;
+use crate::{generation_lock, previous_backend, private_record, start_gate};
 
 use crate::managed_structured_runtime;
 
@@ -32,6 +33,13 @@ use super::{
     structured_provider_composition, structured_provider_runtime, valid_generation,
     valid_replacement_direction, workflow_launch, workspace_git, write_descriptor,
 };
+
+/// How long a staged activation waits for another transition: less than the CLI
+/// gives the whole command (`activateStagedTarget`).
+const SWITCH_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long a backend that starts waits for one. It holds the start gate, so
+/// less than ending an older backend waits for that (`previous_backend`).
+pub(crate) const START_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The request endpoint projected by the descriptor publication transition.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -70,6 +78,38 @@ pub(crate) fn with_descriptor_transition<T>(
     if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
         return Err(io::Error::last_os_error().into());
     }
+    under_descriptor_transition(root, lock, transition)
+}
+
+/// [`with_descriptor_transition`] that gives up after `timeout`. A backend that
+/// hung inside a transition holds this lock until its process ends, and
+/// whoever waits without a limit may keep that process from being ended
+/// (`start_gate`).
+pub(crate) fn with_descriptor_transition_within<T>(
+    root: &Path,
+    timeout: Duration,
+    transition: impl FnOnce(&Path) -> Result<T, ControlPlaneError>,
+) -> Result<T, ControlPlaneError> {
+    let lock = owner_file(&root.join("descriptor.transition.lock"))?;
+    let deadline = Instant::now() + timeout;
+    while unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::WouldBlock {
+            return Err(error.into());
+        }
+        if Instant::now() >= deadline {
+            return Err(ControlPlaneError::TransitionBusy);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    under_descriptor_transition(root, lock, transition)
+}
+
+fn under_descriptor_transition<T>(
+    root: &Path,
+    lock: File,
+    transition: impl FnOnce(&Path) -> Result<T, ControlPlaneError>,
+) -> Result<T, ControlPlaneError> {
     let result = transition(&root.join("control-plane.json"));
     drop(lock);
     result
@@ -89,7 +129,8 @@ pub fn activate_staged(
     let backend_root = ensure_backend_root(&options.home)?;
     let root = backend_root.durable().to_path_buf();
     let candidate_path = candidate_descriptor_path(&root, &options.target_generation);
-    with_descriptor_transition(&root, |canonical_path| {
+    let switched = with_descriptor_transition_within(&root, SWITCH_TIMEOUT, |canonical_path| {
+        let _starting = start_gate::start(&root)?;
         let current = read_descriptor(canonical_path)?.ok_or(ControlPlaneError::Invalid(
             "control-plane descriptor generation conflicts",
         ))?;
@@ -140,14 +181,33 @@ pub fn activate_staged(
         } else {
             None
         };
+        // The switch overwrites what the source recorded about itself, which
+        // is what identifies its process if it hangs (previous_backend.rs).
+        private_record::write(
+            &previous_backend::replaced_descriptor_path(&root, &options.source_generation),
+            &current,
+        )?;
         fs::rename(&candidate_path, canonical_path)?;
         File::open(&root)?.sync_all()?;
         Ok(ControlPlaneEndpoint::from(&candidate))
-    })
+    });
+    match switched {
+        // The source may have hung inside a transition of its own.
+        Err(ControlPlaneError::TransitionBusy)
+            if !generation_lock::released(&root, &options.source_generation) =>
+        {
+            Err(ControlPlaneError::GenerationRunning)
+        }
+        switched => switched,
+    }
 }
 
+/// How long a backend that is told to go waits for its Chat providers'
+/// connections to let go. A handover waits 10 s for the generation lock.
+const SHUTDOWN_DETACH_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
+
 struct BoundSocket {
-    listener: UnixListener,
+    listener: Option<UnixListener>,
     path: Option<PathBuf>,
 }
 
@@ -161,7 +221,7 @@ impl BoundSocket {
         }
         let listener = UnixListener::bind(&path)?;
         let socket = Self {
-            listener,
+            listener: Some(listener),
             path: Some(path),
         };
         fs::set_permissions(socket.path(), fs::Permissions::from_mode(0o600))?;
@@ -169,7 +229,17 @@ impl BoundSocket {
     }
 
     fn listener(&self) -> &UnixListener {
-        &self.listener
+        self.listener
+            .as_ref()
+            .expect("bound control-plane socket listens while serving")
+    }
+
+    /// Stops listening and removes the socket's path, so a client finds no
+    /// backend here at once rather than waiting for this one's end. A path
+    /// that can't go yet stays for [`Self::cleanup`].
+    fn close(&mut self) {
+        self.listener = None;
+        let _ = self.cleanup();
     }
 
     fn path(&self) -> &Path {
@@ -217,7 +287,7 @@ impl DescriptorTarget {
                 root,
                 expected_generation,
             } => {
-                with_descriptor_transition(root, |canonical_path| {
+                with_descriptor_transition_within(root, START_TIMEOUT, |canonical_path| {
                     let current = read_descriptor(canonical_path)?;
                     let matches = match (current.as_ref(), expected_generation.as_deref()) {
                         (None, None) => true,
@@ -295,6 +365,8 @@ struct ControlPlaneRuntime {
 pub struct PreparedControlPlane {
     runtime: ControlPlaneRuntime,
     descriptor_target: DescriptorTarget,
+    /// Until it is published, so that no older backend is ended meanwhile.
+    starting: File,
 }
 
 impl PreparedControlPlane {
@@ -321,8 +393,10 @@ impl PreparedControlPlane {
         let Self {
             mut runtime,
             descriptor_target,
+            starting,
         } = self;
         let mut staged_publication = descriptor_target.publish(&runtime.state.descriptor)?;
+        drop(starting);
         on_published(ControlPlaneEndpoint::from(&runtime.state.descriptor));
 
         let state = Arc::clone(&runtime.state);
@@ -380,6 +454,12 @@ impl PreparedControlPlane {
                 () = state.shutdown.notified() => break,
             }
         }
+        // Before anything stops, a Chat provider whose connection ends is no
+        // longer this backend's to stop (#2467).
+        state.structured_runtimes.begin_ending();
+        // Requests stop first. A request under way ends as before, with its
+        // connection.
+        runtime.socket.close();
         connections.abort_all();
         while connections.join_next().await.is_some() {}
         background_tasks.abort_all();
@@ -393,6 +473,15 @@ impl PreparedControlPlane {
         let slack_retirement = state.slack.shutdown().await;
         let browser_retirement = state.browser.shutdown().await;
         state.credential_profiles.sign_ins().shutdown().await;
+        // A backend told to go lets go of its Chat providers last, before its
+        // store closes and its generation lock goes: what reached it is
+        // stored, and the providers run on for the next backend, which can't
+        // attach them before this one is gone (#2467). A signal ends the
+        // process without coming here.
+        state
+            .structured_runtimes
+            .detach_for_shutdown(tokio::time::Instant::now() + SHUTDOWN_DETACH_LIMIT)
+            .await;
         state.store.close().await;
 
         runtime.socket.cleanup()?;
@@ -446,6 +535,14 @@ pub async fn serve(options: ServeOptions, launch: HubLaunch) -> Result<(), Contr
             .unwrap_or(control_plane_build_id()),
         launch,
     );
+    if let Some(source) = descriptor.activation_source_generation.clone() {
+        let state = Arc::clone(&prepared.runtime.state);
+        tokio::spawn(run.record_ended_previous(async move {
+            state.wait_for_mutation_authority().await;
+            previous_backend::forget_replaced(&backend_root, &source);
+            previous_backend::take_ended(&backend_root, &source)
+        }));
+    }
     let result = prepared.serve().await;
     run.finish(&result);
     result
@@ -530,7 +627,11 @@ pub async fn prepare_with_agent_conversation_runtimes(
         assert_owner_regular_file(&intent_directory.join(format!("{source}.json")))?;
     }
 
+    let starting = start_gate::start(&root)?;
     let generation_lock = generation_lock::acquire(&root, &generation)?;
+    // It serves again, so how an earlier process of it was ended is no longer
+    // what makes way for the next backend.
+    previous_backend::forget_ended(&root, &generation);
     let descriptor_target = if options.staged {
         DescriptorTarget::Staged(candidate_descriptor_path(&root, &generation))
     } else {
@@ -784,6 +885,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
             _generation_lock: generation_lock,
         },
         descriptor_target,
+        starting,
     })
 }
 

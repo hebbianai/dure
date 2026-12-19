@@ -160,6 +160,7 @@ function FormPane() {
 }
 
 const ready = async () => {};
+const noLiveText: ReturnType<AgentChatSessionView["liveText"]["read"]> = [];
 const chatSession: AgentChatSessionView = {
 	draftIdentity: {
 		agentId: "chat-fixture",
@@ -189,13 +190,13 @@ const chatSession: AgentChatSessionView = {
 			updatedAtMs: 1,
 		},
 		rows: [],
-		liveText: [],
 		pendingRequests: [],
 		activeTurn: null,
 		latestFailure: null,
 		finalCursor: { epoch: "fixture", sequence: 0 },
 		hasMore: false,
 	},
+	liveText: { subscribe: () => noop, read: () => noLiveText },
 	retryConnection: noop,
 	loadOlder: ready,
 	send: ready,

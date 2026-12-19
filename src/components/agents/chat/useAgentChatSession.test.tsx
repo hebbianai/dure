@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 
-import { cleanup, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, render, renderHook, waitFor } from "@testing-library/react";
 import { type ReactNode, StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AgentChatTranscript } from "@/components/agents/chat/AgentChatTranscript";
 import { useAgentChatSession } from "@/components/agents/chat/useAgentChatSession";
 import type { AgentConversationInvalidationV1 } from "@/lib/ipc/dureAgentConversation";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
@@ -185,6 +186,90 @@ describe("useAgentChatSession", () => {
 		});
 		await waitFor(() => expect(hook.result.current.chat.phase).toBe("ready"));
 		expect(hook.result.current.rows[0]?.activityAt).toBe(100);
+	});
+
+	it("draws only the transcript for a word of a running answer", async () => {
+		const agentId = "agent-live";
+		const interactionSessionId = "interaction-live";
+		const turn = { turnId: "turn-1", clientMessageId: "message-1" };
+		let current = {
+			...initial.page,
+			binding: { ...initial.page.binding, agentId, interactionSessionId },
+			activeTurn: turn,
+			liveText: [] as unknown[],
+			rows: [] as unknown[],
+			finalCursor: { epoch: "timeline-1", sequence: 0 },
+		};
+		// As over the wire: every read makes every object anew.
+		const read = () => ({
+			type: "page" as const,
+			page: JSON.parse(JSON.stringify(current)),
+		});
+		const answer = (text: string) => ({
+			streamId: "stream-1",
+			itemId: "live-1",
+			kind: "assistant",
+			text,
+			...turn,
+			providerMessageId: "provider-1",
+			updatedAtMs: text.length,
+		});
+		mocks.inspect.mockResolvedValue({ backend, routeAuthority, binding: current.binding });
+		mocks.read.mockImplementation(async () => ({ backend, routeAuthority, read: read() }));
+		mocks.subscribe.mockImplementation(async (_request, onInvalidation) => {
+			mocks.invalidation = onInvalidation;
+			return { subscriptionId: "live", backend, routeAuthority, initial: read(), close: mocks.close };
+		});
+		const changed = async (patch: Partial<typeof current>) => {
+			current = { ...current, ...patch };
+			const reads = mocks.read.mock.calls.length;
+			await act(async () => {
+				mocks.invalidation?.({
+					kind: "changed",
+					interactionSessionId,
+					timelineCursor: { epoch: "timeline-1", sequence: 0 },
+					kinds: ["timeline"],
+				});
+				await vi.waitFor(() => expect(mocks.read.mock.calls.length).toBeGreaterThan(reads));
+			});
+		};
+		const draws = { panel: 0, composer: 0 };
+		const Composer = () => {
+			draws.composer += 1;
+			return null;
+		};
+		const Panel = () => {
+			draws.panel += 1;
+			const session = useAgentChatSession(agentId, {
+				schemaVersion: 1,
+				kind: "structured_protocol",
+				backendProfileId: "live-profile",
+				interactionSessionId,
+			});
+			return (
+				<AgentChatTranscript session={session}>
+					<Composer />
+				</AgentChatTranscript>
+			);
+		};
+		vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(600);
+		const view = render(<Panel />);
+		await waitFor(() => expect(draws.composer).toBeGreaterThan(0));
+		await changed({ liveText: [answer("I read")] });
+		await waitFor(() => expect(view.container.textContent).toContain("I read"));
+		draws.panel = draws.composer = 0;
+
+		await changed({ liveText: [answer("I read the caller")] });
+		await waitFor(() =>
+			expect(view.container.textContent).toContain("I read the caller"),
+		);
+		expect(draws).toEqual({ panel: 0, composer: 0 });
+
+		// The turn's end is news to everything around it.
+		await changed({ liveText: [], activeTurn: null as never });
+		await waitFor(() => expect(draws.panel).toBeGreaterThan(0));
+		expect(view.container.textContent).not.toContain("I read");
+		vi.restoreAllMocks();
 	});
 
 	it("owns one StrictMode-safe runtime listener for each mounted view lease", async () => {

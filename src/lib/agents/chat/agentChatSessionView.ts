@@ -1,10 +1,13 @@
+import { shallow } from "zustand/shallow";
 import type { AgentChatDraftIdentity } from "@/lib/agents/chat/agentChatDraftStoreSlice";
 import type { AgentChatActiveTurnV1 } from "@/lib/agents/chat/agentChatProjection";
 import type {
 	AgentGoalUpdateV1,
 	AgentProviderRuntimeFenceV1,
 	AgentQueuedInputV1,
+	AgentTimelineLiveTextV1,
 	AgentTimelinePageV1,
+	AgentTimelineSettledPageV1,
 } from "@/lib/agents/chat/agentConversationContract";
 import type { ProviderConversationActivity } from "@/lib/ipc/conversations";
 
@@ -54,6 +57,35 @@ export interface AgentChatSessionSnapshot {
 	providerResume?: AgentChatProviderResume;
 }
 
+/** A session without the text its running turn is still writing, which changes
+ * several times a second and which only the transcript shows. */
+export interface AgentChatSettledSnapshot
+	extends Omit<AgentChatSessionSnapshot, "page"> {
+	page?: AgentTimelineSettledPageV1;
+}
+
+/** What `next` says without its live text: `previous` itself when nothing else
+ * changed, so its readers do not draw again for a streamed word. */
+export function settledAgentChatSnapshot(
+	previous: AgentChatSettledSnapshot | undefined,
+	next: AgentChatSessionSnapshot,
+): AgentChatSettledSnapshot {
+	const settled: AgentChatSettledSnapshot = { ...next };
+	if (next.page) {
+		const { liveText: _, ...page } = next.page;
+		settled.page =
+			previous?.page && shallow(previous.page, page) ? previous.page : page;
+	}
+	return previous && shallow(previous, settled) ? previous : settled;
+}
+
+/** The text a running turn is still writing, for the one component that
+ * shows it. */
+export interface AgentChatLiveText {
+	subscribe(listener: () => void): () => void;
+	read(): readonly AgentTimelineLiveTextV1[];
+}
+
 interface AgentChatSessionActions {
 	putGoal(update: AgentGoalUpdateV1): Promise<boolean>;
 	retryConnection(): void;
@@ -92,5 +124,8 @@ interface AgentChatSessionActions {
 }
 
 /** Stable presentation contract consumed by chat surfaces and composers. */
-export type AgentChatSessionView = AgentChatSessionSnapshot &
-	AgentChatSessionActions & { readonly draftIdentity: AgentChatDraftIdentity };
+export type AgentChatSessionView = AgentChatSettledSnapshot &
+	AgentChatSessionActions & {
+		readonly draftIdentity: AgentChatDraftIdentity;
+		readonly liveText: AgentChatLiveText;
+	};

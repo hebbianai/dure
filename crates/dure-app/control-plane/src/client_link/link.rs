@@ -42,9 +42,10 @@ use dure_app::{
     ClientOutboxSettleResultV1, ClientOutboxSettlementV1,
 };
 use dure_backend_client::{
-    BACKEND_ERROR_KIND, BACKEND_PROTOCOL_API, PersistentConnection, RuntimeConfig, SelectedProfile,
-    WireResponse, effective_connect_timeout_ms, parse_response, request_id, require_ssh_agent_at,
-    required_capabilities, selected_profile, serialize_request, validate_wire_backend,
+    BACKEND_ERROR_KIND, BACKEND_PROTOCOL_API, DureBackendTransportError, PersistentConnection,
+    RuntimeConfig, SelectedProfile, WireResponse, effective_connect_timeout_ms, parse_response,
+    request_id, require_ssh_agent_at, required_capabilities, selected_profile, serialize_request,
+    validate_wire_backend,
 };
 use futures_util::FutureExt as _;
 use serde::Serialize;
@@ -486,6 +487,7 @@ pub(crate) async fn keep(state: Arc<ServiceState>) {
     // A backend staged to replace another serves before it is the
     // authority; it links as soon as it is.
     state.wait_for_mutation_authority().await;
+    super::forget_missing_profiles(&state).await;
     let links = Arc::clone(&state.client_links);
     let mut running: HashMap<(String, String), Running> = HashMap::new();
     let mut fresh = true;
@@ -1061,6 +1063,12 @@ pub(crate) struct ProfileLink {
     released: bool,
 }
 
+/// What is kept and told of a backend that could not be reached: this one word.
+/// The error can name the person's jump hosts and addresses.
+fn unreachable(_: DureBackendTransportError) -> LinkFailure {
+    LinkFailure::Unreachable
+}
+
 /// How much longer than its wait a read may take to come back.
 const READ_SLACK: Duration = Duration::from_secs(15);
 
@@ -1082,8 +1090,7 @@ impl ProfileLink {
         holds: impl FnOnce(&ClientLinkDestinationV1, &str) -> bool,
         capability: &'static str,
     ) -> Result<Self, LinkFailure> {
-        let selected = selected_profile(home, config, Some(profile_id))
-            .map_err(|_| LinkFailure::Unreachable)?;
+        let selected = selected_profile(home, config, Some(profile_id)).map_err(unreachable)?;
         // Only where the consent was given for: the host, port and user, the
         // endpoint dialed there, or a later generation's in the same folder,
         // the backend expected, the key pinned.
@@ -1097,7 +1104,7 @@ impl ProfileLink {
             Instant::now() + Duration::from_millis(effective_connect_timeout_ms(&selected.profile));
         let connection = PersistentConnection::connect(&selected, config, deadline)
             .await
-            .map_err(|_| LinkFailure::Unreachable)?;
+            .map_err(unreachable)?;
         Ok(Self {
             selected,
             required,
@@ -1122,7 +1129,7 @@ impl ProfileLink {
             .connection
             .exchange(&source, deadline)
             .await
-            .map_err(|_| LinkFailure::Unreachable)?;
+            .map_err(unreachable)?;
         if answer.len() > MAX_ANSWER_BYTES {
             return Err(LinkFailure::Malformed);
         }
@@ -1221,6 +1228,27 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_links_failure_does_not_name_the_jump_host_that_stopped_it() {
+        let stopped = DureBackendTransportError::with_details(
+            "backend_transport_ssh_route_failed",
+            "the connection to the jump host bastion-2 was refused",
+            Some(json!({ "jumpHost": { "name": "bastion-2", "failure": "refused" } })),
+        );
+        let state = LinkState {
+            phase: LinkPhase::Retrying,
+            last_read_at_ms: None,
+            delivered: 0,
+            not_delivered: 0,
+            held: 0,
+            failures_in_a_row: 1,
+            last_failure: Some(unreachable(stopped)),
+        };
+        let kept = serde_json::to_value(&state).unwrap();
+        assert_eq!(kept["lastFailure"], "unreachable");
+        assert!(!kept.to_string().contains("bastion-2"), "{kept}");
+    }
 
     fn frame(selected: &SelectedProfile, kind: &str, code: &str) -> Vec<u8> {
         let expected = &selected.profile.expected;

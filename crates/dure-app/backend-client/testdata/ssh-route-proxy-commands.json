@@ -205,10 +205,42 @@
     "hmux_ssh_alias_moved": "backend_transport_ssh_route_refused",
     "hmux_ssh_alias_rerouted": "backend_transport_ssh_route_refused",
     "hmux_ssh_jump_host_untrusted": "backend_transport_jump_host_untrusted",
+    "hmux_ssh_jump_host_failed": "backend_transport_ssh_route_failed",
+    "hmux_ssh_route_unclear": "backend_transport_ssh_route_failed",
     "hmux_ssh_route_unavailable": "backend_transport_ssh_route_unresolved",
     "hmux_ssh_host_trust_unavailable": "backend_transport_ssh_route_unresolved",
     "hmux_ssh_unreachable": "backend_transport_ssh_route_failed",
     "hmux_ssh_runtime_unavailable": "backend_transport_ssh_route_failed",
     "anything else": "backend_transport_ssh_route_failed"
-  }
+  },
+  "reportedJumpHosts": [
+    {
+      "name": "the jump host that stopped the route",
+      "jumpHost": { "name": "ops@bastion-2:2200", "failure": "refused" },
+      "read": { "name": "ops@bastion-2:2200", "failure": "refused" }
+    },
+    {
+      "name": "a failure and a field a newer Hmux names",
+      "jumpHost": { "name": "bastion", "failure": "somethingNew", "since": 1 },
+      "read": { "name": "bastion", "failure": "somethingNew" }
+    },
+    { "name": "none", "read": null },
+    { "name": "one without a failure", "jumpHost": { "name": "bastion" }, "read": null },
+    { "name": "an empty name", "jumpHost": { "name": "", "failure": "refused" }, "read": null },
+    {
+      "name": "a name with control characters",
+      "jumpHost": { "name": "bas\u001btion\n", "failure": "refused" },
+      "read": { "name": "bastion", "failure": "refused" }
+    },
+    {
+      "name": "a name of control characters alone",
+      "jumpHost": { "name": "\u0007", "failure": "refused" },
+      "read": null
+    },
+    {
+      "name": "a failure that is no word",
+      "jumpHost": { "name": "bastion", "failure": "refused. Run this" },
+      "read": null
+    }
+  ]
 }

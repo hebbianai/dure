@@ -58,8 +58,8 @@ verification inputs. Design decisions and measurement receipts belong in Issues.
 | Ink on blocked utility | `--color-status-blocked-foreground` | `var(--status-blocked-foreground)` | same alias |
 | Error | `--status-error` | `#b91c1c` | `#ef4444` |
 | Done | `--status-done` | `#2563eb` | `#3b82f6` |
-| Working breath peak | `--agent-status-breath` | `0.22` | `0.14` |
-| Working breath size | `--agent-status-breath-scale` | `2.3` | `2` |
+| Working breath peak | `--agent-status-breath` | `0.22` | `0.28` |
+| Working breath size | `--agent-status-breath-scale` | `2.3` | `2.3` |
 | Finished-turn mark strength | `--agent-status-rest` | `75%` | `55%` |
 | Graph lane 0 | `--scm-lane-0` | `#64a6fc` | `#64a6fc` |
 | Graph lane 1 | `--scm-lane-1` | `#a78bfa` | `#b78ff0` |
