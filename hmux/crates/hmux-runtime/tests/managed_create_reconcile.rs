@@ -964,11 +964,9 @@ fn kill_unless_gone(target: libc::pid_t) {
         return;
     }
     let error = std::io::Error::last_os_error();
-    let nothing_to_signal = match error.raw_os_error() {
-        Some(libc::ESRCH) => true,
-        Some(libc::EPERM) => cfg!(target_os = "macos"),
-        _ => false,
-    };
+    let code = error.raw_os_error();
+    let nothing_to_signal =
+        code == Some(libc::ESRCH) || (cfg!(target_os = "macos") && code == Some(libc::EPERM));
     assert!(nothing_to_signal, "could not kill {target}: {error}");
 }
 
