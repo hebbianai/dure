@@ -4248,7 +4248,7 @@ async function main() {
           // come from the selected backend or else the default one, resolved
           // only when a wait reads them.
           const context = await sessionQueryContext(options, loadSessionClientProjection);
-          return { ...context, runBackend: async () => context.backend ?? await backendProfileQueryContext(options) };
+          return { ...context, localBackend: recordedLocalBackend, runBackend: async () => context.backend ?? await backendProfileQueryContext(options) };
         },
       });
     } finally {

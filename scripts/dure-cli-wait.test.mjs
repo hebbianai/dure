@@ -350,26 +350,77 @@ test("a prior Host completion cursor observes a fast response without reading te
   });
 });
 
-test.each([["agent-a"], ["a"]])("the real CLI finds a chat-runtime Run %s on the default backend without the app", (selector) => {
+// A Chat runtime's provider runs in a Session whose Host is never told when a
+// turn starts or ends, so that Session's own row can never complete a wait.
+const chatRun = {
+  agentId: "agent-a", operationId: "spawn-a", name: "a", providerId: "claude", workspaceId: "workspace-a",
+  projectId: "dure", launchState: "succeeded", createdAtMs: 1, updatedAtMs: 1,
+};
+const chatConversation = (turnCompletedSequence) => ({
+  state: "observed", interactionSessionId: "chat-a", timelineEpoch: "timeline-a",
+  activity: "working", attention: "none", quiescent: false, turnCompletedSequence,
+});
+const chatBackend = { profile: { id: "local", transport: { kind: "local" },
+  expected: { capabilities: [AGENT_SPAWN_CONVERSATION_OBSERVATION_CAPABILITY] } } };
+
+test("an exact Session a Chat runtime runs in waits for its agent's next finished turn", async () => {
+  const findChatAgent = vi.fn(async () => ({ agentId: "agent-a" }));
+  // The first reads the runtime the agent runs on; the wait starts from the second.
+  const { result, querySession } = observe([snapshot()], {
+    localBackend: async () => chatBackend, findChatAgent,
+    listRuns: async () => ({ page: { runs: [chatRun], nextCursor: null } }),
+    observeRun: sequence(["3", "3", "3", "4"].map(chatConversation)),
+  });
+  expect(await result).toMatchObject({ state: "completed", exitCode: 0, backendId: "local",
+    target: { agentId: "agent-a", operationId: "spawn-a", afterTurnSequence: "3" },
+    observation: { turnCompletedSequence: "4" } });
+  expect(findChatAgent).toHaveBeenCalledExactlyOnceWith({ sessionId: "session-1", workspaceId: "workspace-1" },
+    { backend: chatBackend, deadlineMs: 2500 });
+  expect(querySession).not.toHaveBeenCalled();
+});
+
+test.each([
+  ["no Chat runtime runs in", { findChatAgent: async () => ({ agentId: null }) }],
+  ["the backend did not answer about", { findChatAgent: async () => ({ error: { code: "backend_transport_timeout" } }) }],
+  ["no Run record names the Chat agent of", { findChatAgent: async () => ({ agentId: "agent-app" }) }],
+  ["no local backend is recorded for", { localBackend: async () => null }],
+])("an exact Session %s is read from its Host", async (_, adapters) => {
+  const { result, querySession } = observe([snapshot(), snapshot({ count: "1", revision: "2" })], {
+    localBackend: async () => chatBackend, findChatAgent: vi.fn(), observeRun: vi.fn(),
+    listRuns: async () => ({ page: { runs: [], nextCursor: null } }), ...adapters,
+  });
+  const report = await result;
+  expect(report).toMatchObject({ state: "completed", target: { sessionId: "session-1", afterTurn: "0" } });
+  expect(report).not.toHaveProperty("backendId");
+  expect(querySession).toHaveBeenCalledWith(expect.objectContaining({ action: "show", backend: undefined }));
+});
+
+test("a terminal's turn cursor resumes its Host's wait without asking about a Chat runtime", async () => {
+  const findChatAgent = vi.fn();
+  const { result } = observe([snapshot({ count: "1" })], { localBackend: async () => chatBackend, findChatAgent,
+    args: ["session-1", "--workspace", "workspace-1", "--after-turn", "0", "--terminal-epoch", "terminal-1"] });
+  expect(await result).toMatchObject({ state: "completed", target: { sessionId: "session-1", afterTurn: "0" } });
+  expect(findChatAgent).not.toHaveBeenCalled();
+});
+
+// No --backend and no DURE_BACKEND_PROFILE: the Run records come from the default backend.
+test.each([
+  ["Agent ID on the default backend", ["agent-a"], []],
+  ["name on the default backend", ["a"], []],
+  ["exact Session on a named backend", ["session-1", "--workspace", "workspace-1", "--backend", "remote-build"], ["sessions.show"]],
+])("the real CLI finds a chat-runtime Run by its %s without the app", (_, target, lookups) => {
   const { root } = fixture();
   fs.unlinkSync(path.join(root, "agents.json"));
-  const run = {
-    agentId: "agent-a", operationId: "spawn-a", name: "a", providerId: "claude", workspaceId: "workspace-a",
-    projectId: "dure", launchState: "succeeded", createdAtMs: 1, updatedAtMs: 1,
-  };
-  const conversation = {
-    state: "observed", interactionSessionId: "chat-a", timelineEpoch: "timeline-a",
-    activity: "working", attention: "none", quiescent: false, turnCompletedSequence: "3",
-  };
-  const remote = installRemoteBackendFixture(root, [], {
-    capabilities: ["agent_spawn.list", "agent_spawn.status", AGENT_SPAWN_CONVERSATION_OBSERVATION_CAPABILITY],
+  const row = hmuxSession(1, { agentRuntimeState: null, chatRuntime: { ...chatConversation("3"), agentId: "agent-a",
+    name: "a", lifecycle: "running", executionProfile: { kind: "provider_default" } } });
+  const remote = installRemoteBackendFixture(root, [row], {
+    capabilities: ["sessions.show", "agent_spawn.list", "agent_spawn.status", AGENT_SPAWN_CONVERSATION_OBSERVATION_CAPABILITY],
     results: {
-      "agent_spawn.list": { schemaVersion: 1, runs: [run], nextCursor: null },
-      "agent_spawn.status": { schemaVersion: 1, receipt: { operationId: "spawn-a" }, conversation },
+      "agent_spawn.list": { schemaVersion: 1, runs: [chatRun], nextCursor: null },
+      "agent_spawn.status": { schemaVersion: 1, receipt: { operationId: "spawn-a" }, conversation: chatConversation("3") },
     },
   });
-  // No --backend and no DURE_BACKEND_PROFILE: the Run records come from the default backend.
-  const result = spawnSync(process.execPath, [cli, "wait", selector, "--timeout", "0", "--json"], {
+  const result = spawnSync(process.execPath, [cli, "wait", ...target, "--timeout", "0", "--json"], {
     encoding: "utf8", timeout: 10000,
     env: {
       PATH: `${remote.bin}${path.delimiter}${process.env.PATH}`, HOME: root, DURE_HOME: root,
@@ -385,5 +436,5 @@ test.each([["agent-a"], ["a"]])("the real CLI finds a chat-runtime Run %s on the
     observation: { turnCompletedSequence: "3" },
   });
   const requests = fs.readFileSync(remote.requestLog, "utf8").trim().split("\n").map(JSON.parse);
-  expect(requests.map((request) => request.operation)).toEqual(["agent_spawn.list", "agent_spawn.status", "agent_spawn.status"]);
+  expect(requests.map((request) => request.operation)).toEqual([...lookups, "agent_spawn.list", "agent_spawn.status", "agent_spawn.status"]);
 });
