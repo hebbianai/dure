@@ -316,6 +316,26 @@ fn an_approved_tool_does_not_make_a_server_the_accounts_own() {
     assert_eq!(one(Some(last), "", &strict), "");
 }
 
+/// Dure's own server names a program of one release. An account in which a
+/// person switched it off gets the next release's all the same.
+#[test]
+fn dures_own_server_follows_every_update() {
+    let server =
+        |release: &str| format!("[mcp_servers.dure-orchestration]\ncommand = \"{release}\"\n");
+    let off = |release: &str| format!("{}enabled = false\n", server(release));
+    let last = server("1");
+    assert_eq!(one(Some(&last), &server("2"), &last), server("2").trim());
+    assert_eq!(one(Some(&last), &server("2"), &off("1")), off("2").trim());
+    assert_eq!(
+        one(Some(&last), &server("2"), ""),
+        "",
+        "removed in the account"
+    );
+    for account in [last.clone(), off("1")] {
+        assert_eq!(one(Some(&last), "", &account), "", "removed in the home");
+    }
+}
+
 /// A name a person chose can be that of a limit and still is none.
 #[test]
 fn a_chosen_name_is_no_limit() {

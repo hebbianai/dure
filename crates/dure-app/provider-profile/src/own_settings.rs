@@ -95,6 +95,10 @@ pub(super) struct Rules {
     /// Settings that are one value as a whole. `*` stands for a name a person
     /// chose.
     pub(super) whole: &'static [&'static [&'static str]],
+    /// The one of them that Dure writes and that names a program of its
+    /// release. Each of its settings is decided alone, so it follows every
+    /// update, and it goes when the home's goes.
+    pub(super) dures: &'static [&'static str],
     /// The tables whose entries' names a person chose.
     pub(super) named: &'static [&'static str],
     pub(super) limits: &'static [(&'static str, Limit)],
@@ -232,8 +236,12 @@ impl Rules {
             return if changed && stricter { account } else { home }.cloned();
         }
 
+        let is_dures = !place.is_empty() && place.iter().eq(self.dures);
+        if is_dures && home.is_none() && last.flatten().is_some() {
+            return None;
+        }
         let mut side = side;
-        if side.is_none() && self.is_whole(place) {
+        if side.is_none() && !is_dures && self.is_whole(place) {
             let chosen = self.own_side(place, home, account, last);
             // Its limits alone are no setting.
             match chosen {
@@ -373,6 +381,7 @@ pub(super) const CODEX_CONFIG: Rules = Rules {
         &["model_providers", "*"],
         &["marketplaces", "*"],
     ],
+    dures: &["mcp_servers", "dure-orchestration"],
     named: &[
         "mcp_servers",
         "model_providers",
@@ -425,6 +434,7 @@ pub(super) const CODEX_CONFIG: Rules = Rules {
 /// Codex's `hooks.json`: each event's list is one value.
 pub(super) const CODEX_HOOKS: Rules = Rules {
     whole: &[],
+    dures: &[],
     named: &[],
     limits: &[],
     limit_at: |_| None,
