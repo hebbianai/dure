@@ -292,6 +292,35 @@ export function approvedOrchestrationIntegrationRefreshProviders(options) {
   });
 }
 
+/** Checks the uninstall of every provider in `options` and changes nothing:
+ * throws when one can't be done whole. Returns the uninstall, which answers
+ * with the targets it took Dure out of. */
+export function prepareIntegrationUninstall(options) {
+  const removals = selectedProviders(options.provider).map(([provider, adapter]) => {
+    const target = targetFor({ ...options, provider, adapter });
+    assertSafeTarget(target.installRoot, target.providerRoot, options.installRoot !== undefined);
+    const remove = prepareIntegrationRemoval({
+      target,
+      global: Boolean(options.global),
+      dureHome: dureHomeOf(options),
+      timeoutMs: options.sharedStateLockTimeoutMs,
+    });
+    return { target, remove };
+  });
+  return () => {
+    const failed = [];
+    for (const { remove } of removals) {
+      try {
+        remove();
+      } catch (error) {
+        failed.push(error.message);
+      }
+    }
+    if (failed.length > 0) throw new Error(failed.join(". "));
+    return removals.map(({ target }) => target);
+  };
+}
+
 export function mutateOrchestrationIntegrations(options) {
   if (options.global && !options.approval && options.action !== "refresh") {
     throw new Error("global provider configuration requires --approve-global-config");
@@ -313,28 +342,7 @@ export function mutateOrchestrationIntegrations(options) {
     }
   }
   if (options.action === "uninstall") {
-    // Every provider is checked before the first one changes.
-    const removals = providers.map(([provider, adapter]) => {
-      const target = targetFor({ ...options, provider, adapter });
-      assertSafeTarget(target.installRoot, target.providerRoot, options.installRoot !== undefined);
-      const remove = prepareIntegrationRemoval({
-        target,
-        global: Boolean(options.global),
-        dureHome: dureHomeOf(options),
-        timeoutMs: options.sharedStateLockTimeoutMs,
-      });
-      return { target, remove };
-    });
-    const failed = [];
-    for (const { remove } of removals) {
-      try {
-        remove();
-      } catch (error) {
-        failed.push(error.message);
-      }
-    }
-    if (failed.length > 0) throw new Error(failed.join(". "));
-    return removals.map(({ target }) => {
+    return prepareIntegrationUninstall(options)().map((target) => {
       return publicStatus(target, {
         status: "removed",
         scope: options.global ? "global" : "workspace",

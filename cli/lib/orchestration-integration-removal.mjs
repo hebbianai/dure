@@ -9,6 +9,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { acquireAccountOverlayLock, holdingClaudeSharedState } from "./account-overlay-lock.mjs";
+import { CHECKPOINT_HOOK_COMMAND, HOOK_PROVIDERS } from "./checkpoint-hook.mjs";
 import { CODEX_MARK, withoutCodexBlock } from "./codex-dure-server.mjs";
 import { keepSettingsCopy, SETTINGS_COPY } from "./kept-settings-copy.mjs";
 import {
@@ -64,6 +65,28 @@ export function prepareIntegrationRemoval({ target, global, dureHome, timeoutMs 
     if (everywhere && target.adapter.nativeConfig === "claude-json") holdingClaudeSharedState({ dureHome, timeoutMs }, remove);
     else remove();
     for (const left of setAsidePayloads(target)) fs.rmSync(left, { recursive: true, force: true });
+  };
+}
+
+/** The same for the SessionStart hook an older CLI's `dure hooks install`
+ * registered in the person's own settings: checks each file that names it, and
+ * returns what takes it out. */
+export function prepareCheckpointHookRemoval({ homeDirectory }) {
+  const files = HOOK_PROVIDERS.map(({ directory, file }) => path.join(homeDirectory, directory, file));
+  const edit = (content) =>
+    editJson(content, (settings) => removeHooks(settings, (command) => command === CHECKPOINT_HOOK_COMMAND));
+  for (const file of files) {
+    try {
+      readEntries(file, edit);
+    } catch (error) {
+      throw new Error(`nothing was removed: Dure's hook can't be taken out of ${file} (${error.message})`);
+    }
+  }
+  return () => {
+    for (const file of files) {
+      replaceEntries(file, edit);
+      removeUnfinished(file);
+    }
   };
 }
 
@@ -336,7 +359,7 @@ function readEntries(file, edit) {
   const found = fs.statSync(file, { throwIfNoEntry: false });
   if (!found?.isFile()) return null;
   const before = contentOf(file);
-  if (!before || ![MCP_NAME, LIFECYCLE_SCRIPT, CODEX_MARK].some((name) => before.includes(name))) return null;
+  if (!before || ![MCP_NAME, LIFECYCLE_SCRIPT, CODEX_MARK, CHECKPOINT_HOOK_COMMAND].some((name) => before.includes(name))) return null;
   const content = before.toString("utf8");
   if (!Buffer.from(content).equals(before)) throw new Error("it is not UTF-8 text");
   const next = edit(content);
