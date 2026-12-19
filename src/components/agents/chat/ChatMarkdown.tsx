@@ -1,6 +1,6 @@
 import { type CSSProperties, useLayoutEffect, useRef, useState } from "react";
 import { SafeMarkdown } from "@/components/common/SafeMarkdown";
-import { useWorkspaceRuntimeActive } from "@/components/workspace/WorkspaceRuntimeContext";
+import { useWorkspaceVisible } from "@/components/workspace/useWorkspaceVisible";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
 
 const openChatExternal = (url: string) => void openExternalUrl(url);
@@ -26,7 +26,7 @@ export function ChatMarkdown({
 	markdown: string;
 	streaming?: boolean;
 }) {
-	const active = useWorkspaceRuntimeActive();
+	const active = useWorkspaceVisible();
 	const [presentation, setPresentation] = useState(() => ({
 		active,
 		markdown: active ? markdown : null,
