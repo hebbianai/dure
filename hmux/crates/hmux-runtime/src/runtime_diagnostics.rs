@@ -683,8 +683,8 @@ mod tests {
         }));
     }
 
-    /// A message built while the Host runs can carry a terminal's text. Cutting
-    /// a text in the wrong place puts the whole of it there (#2570).
+    /// A message built while the Host runs can carry data, so only the place of
+    /// such a panic is kept (#2570).
     #[test]
     fn a_panic_over_a_text_leaves_its_place_and_not_the_text() {
         let root = tempfile::tempdir().unwrap();
