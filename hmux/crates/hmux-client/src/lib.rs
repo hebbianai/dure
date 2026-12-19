@@ -72,6 +72,8 @@ mod session;
 pub mod session_files;
 /// CLI capability for resolving staged file paths through the session's SSH route.
 pub const SESSION_FILE_ROUTE_CAPABILITY: &str = "session_file_route_v1";
+#[cfg(feature = "local-runtime")]
+mod session_builds;
 mod session_liveness;
 mod shell_bridge;
 #[cfg(feature = "local-runtime")]
@@ -150,6 +152,8 @@ pub use exited_retirement::{
 #[cfg(feature = "local-runtime")]
 #[doc(hidden)]
 pub use managed_attach::prepare_managed_attach_receipt;
+#[cfg(feature = "local-runtime")]
+pub use session_builds::{SessionBuildUse, SessionBuilds, SessionBuildsError, safe_build_id};
 pub use session_liveness::{
     LivenessState, Recoverability, SessionLiveness, SessionLivenessInput, liveness_state_name,
     project_session_liveness, recoverability_name,

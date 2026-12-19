@@ -118,6 +118,8 @@ mod provider_executable;
 mod provider_login_observation;
 mod provider_recovery_api;
 mod provider_sign_in;
+mod release_use;
+pub use release_use::release_use;
 mod slack_connector;
 mod workspace_environment;
 use provider_executable::resolve_provider_executable;
