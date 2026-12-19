@@ -44,6 +44,15 @@ describe("what a person reads about a start that failed", () => {
 		}
 	});
 
+	it("says that this computer's backend isn't there, wherever the agent was to start", () => {
+		const none = Object.assign(new Error("the backend profile catalog is unavailable"), {
+			code: "backend_transport_profile_unavailable",
+		});
+		for (const host of [null, "build-box"]) {
+			expect(quickDispatchFailureMessage(none, host)).toBe(t("agents.quickDispatch.unreachableHere"));
+		}
+	});
+
 	it("keeps what a server's own failure says, with the way out", () => {
 		const gone = new HostBackendUnavailableError({ name: "build-box" }, "gone", { code: "backend_transport_ssh_failed" });
 

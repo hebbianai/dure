@@ -27,6 +27,10 @@ export function quickDispatchFailureCode(cause: unknown): string {
 	return "quick_dispatch_failed";
 }
 
+/** The file this computer's own backend keeps isn't there or can't be read: it
+ *  has not come up here yet, or could not. */
+const NO_BACKEND_HERE = "backend_transport_profile_unavailable";
+
 /** Whether the backend gave no answer: to this request, or to the start and
  *  then to the question what became of it. Trying again goes on with a start
  *  that the backend may have begun. */
@@ -47,6 +51,7 @@ export function quickDispatchFailureMessage(cause: unknown, hostName: string | n
 	// It names the Host and the way out already (hostBackendFailure.ts).
 	if (cause instanceof HostBackendUnavailableError) return message;
 	const code = quickDispatchFailureCode(cause);
+	if (code === NO_BACKEND_HERE) return t("agents.quickDispatch.unreachableHere");
 	if (typeof cause === "object" && cause !== null && gaveNoAnswer(cause)) {
 		return hostName === null
 			? t("agents.quickDispatch.unreachableHere")
