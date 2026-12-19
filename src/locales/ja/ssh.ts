@@ -145,6 +145,7 @@ export const ssh: Record<string, string> = {
 	"ssh.removeHost.keepsBackend": "バックエンドはそこで動き続けます。",
 	"ssh.removeHost.messagesStop": "そこのエージェントから手元のエージェントへのメッセージは止まります。",
 	"ssh.removeHost.messagesStopAlso": "そこのエージェントから手元のエージェントへのメッセージは止まり、{hosts} でも止まります。",
+	"ssh.removeHost.keyUsedBy": "{host} はこのホストで受け入れた鍵を使っています。そちらで鍵をもう一度受け入れるまで、そのバックエンドには接続しません。",
 	"ssh.removeHost.profileLeft": "ホストは削除しましたが、このコンピューターにそのバックエンドプロファイルが残っています（{error}）。dure profiles remove で削除してください。",
 	"ssh.ports.menu": "ポート…",
 	"ssh.ports.title": "{name} のポート",

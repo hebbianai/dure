@@ -7,62 +7,49 @@ export const useRemovedHostsStore = create<{
 	/** By the profile whose backend's messages stopped: the name of the Host
 	 * they were on through. */
 	readonly messages: Readonly<Record<string, string>>;
-	/** By the address whose key was taken back (`keyAddress`): the name of the
-	 * Host it was accepted for. */
+	/** By the profile that pins no host key any more: the name of the Host its
+	 * key was accepted for. */
 	readonly keys: Readonly<Record<string, string>>;
 }>(() => ({ messages: {}, keys: {} }));
 
-/** Messages from the backend of each profile stopped when `host` was removed. */
-export function noteMessagesStopped(
-	profileIds: readonly string[],
-	host: string,
-) {
-	useRemovedHostsStore.setState(({ messages }) => ({
-		messages: {
-			...messages,
+type Notes = "messages" | "keys";
+
+const note = (what: Notes, profileIds: readonly string[], host: string) =>
+	useRemovedHostsStore.setState((state) => ({
+		[what]: {
+			...state[what],
 			...Object.fromEntries(profileIds.map((profileId) => [profileId, host])),
 		},
 	}));
-}
+
+const forget = (what: Notes, profileIds: readonly string[]) =>
+	useRemovedHostsStore.setState((state) =>
+		profileIds.some((profileId) => profileId in state[what])
+			? {
+					[what]: Object.fromEntries(
+						Object.entries(state[what]).filter(
+							([profileId]) => !profileIds.includes(profileId),
+						),
+					),
+				}
+			: state,
+	);
+
+/** Messages from the backend of each profile stopped when `host` was removed. */
+export const noteMessagesStopped = (
+	profileIds: readonly string[],
+	host: string,
+) => note("messages", profileIds, host);
 
 /** Messages from the backend of each profile are on again, or the profile is
  * gone. */
-export function forgetMessagesStopped(profileIds: readonly string[]) {
-	useRemovedHostsStore.setState((state) =>
-		profileIds.some((profileId) => profileId in state.messages)
-			? { messages: without(state.messages, profileIds) }
-			: state,
-	);
-}
+export const forgetMessagesStopped = (profileIds: readonly string[]) =>
+	forget("messages", profileIds);
 
-/** What a server's key is trusted for: its address, whoever logs in. */
-interface KeyAddress {
-	readonly host: string;
-	readonly port: number;
-}
-export const keyAddress = ({ host, port }: KeyAddress) =>
-	`${host.toLowerCase()}:${port}`;
+/** Each profile lost its only host key when `host` was removed. */
+export const noteKeyLost = (profileIds: readonly string[], host: string) =>
+	note("keys", profileIds, host);
 
-/** `host`, whose key was accepted in Dure, was removed, and the key with it. */
-export function noteKeyRemoved(host: KeyAddress & { readonly name: string }) {
-	useRemovedHostsStore.setState(({ keys }) => ({
-		keys: { ...keys, [keyAddress(host)]: host.name },
-	}));
-}
-
-/** A key was accepted for that address again. */
-export function forgetKeyRemoved(address: KeyAddress) {
-	useRemovedHostsStore.setState((state) =>
-		keyAddress(address) in state.keys
-			? { keys: without(state.keys, [keyAddress(address)]) }
-			: state,
-	);
-}
-
-const without = (
-	notes: Readonly<Record<string, string>>,
-	gone: readonly string[],
-) =>
-	Object.fromEntries(
-		Object.entries(notes).filter(([name]) => !gone.includes(name)),
-	);
+/** Each profile pins a host key again, or is gone. */
+export const forgetKeyLost = (profileIds: readonly string[]) =>
+	forget("keys", profileIds);

@@ -914,6 +914,9 @@ export interface SshAcceptedKey {
 	hostId: string;
 	/** Backend profiles pinned to it, which lose it when it is taken back. */
 	pinnedByProfiles: string[];
+	/** Those of them that pin no other key: their backends connect no more then,
+	 * until they are pinned again. */
+	onlyKeyOfProfiles: string[];
 }
 
 /** Every key accepted in Dure. */

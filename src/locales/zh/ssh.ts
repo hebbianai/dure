@@ -145,6 +145,7 @@ export const ssh: Record<string, string> = {
 	"ssh.removeHost.keepsBackend": "它的后端会继续在那里运行。",
 	"ssh.removeHost.messagesStop": "那里的智能体发给你的智能体的消息会停止。",
 	"ssh.removeHost.messagesStopAlso": "那里的智能体发给你的智能体的消息会停止，{hosts} 也一样。",
+	"ssh.removeHost.keyUsedBy": "{host} 使用的是为这台主机接受的密钥。在那里重新接受密钥之前，它的后端不会连接。",
 	"ssh.removeHost.profileLeft": "已移除主机，但这台计算机上仍有它的后端配置（{error}）。请用 dure profiles remove 将其删除。",
 	"ssh.ports.menu": "端口…",
 	"ssh.ports.title": "{name} 上的端口",

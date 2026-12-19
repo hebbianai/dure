@@ -12,6 +12,7 @@ import {
   clearMaintenanceLaneInterval,
   setMaintenanceLaneInterval,
 } from "@/lib/scheduling/maintenanceLaneInterval";
+import { forgetKeyLost } from "@/lib/settings/removedHosts";
 
 /** 프론트↔백엔드 빌드 정합 상태 — 타이틀바 칩이 구독한다. */
 interface BackendCompatibilityState {
@@ -27,6 +28,21 @@ interface BackendCompatibilityState {
 export const useBackendCompatibilityStore = create<BackendCompatibilityState>(
   () => ({ compatibility: null, backends: [], localBackend: null }),
 );
+
+// A profile that pinned no host key does again, whoever pinned it: this window,
+// another, the phone or the CLI. Why it had none is over.
+useBackendCompatibilityStore.subscribe(({ backends }, before) => {
+  if (backends === before.backends) return;
+  const keyless = before.backends.filter(({ kind }) => kind === "notPinned");
+  forgetKeyLost(
+    backends
+      .filter(
+        ({ kind, profileId }) =>
+          kind !== "notPinned" && keyless.some((status) => status.profileId === profileId),
+      )
+      .map(({ profileId }) => profileId),
+  );
+});
 
 /** How often the watch makes a pass while the window is visible. */
 export const BACKEND_WATCH_INTERVAL_MS = 60_000;

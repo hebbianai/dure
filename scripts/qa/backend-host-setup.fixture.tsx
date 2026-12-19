@@ -16,6 +16,8 @@
 // page read them, so turning them on for the other Host is refused, and
 // `remove-shared` shows the SSH sidebar, where removing build-box stops them,
 // which `shared-stopped` says on the other Host's row afterwards.
+// `remove-key` shows that sidebar with build-box's backend pinned to the key
+// accepted for build-box-2, which removing that one takes along.
 // `shared-relay` has gpu-rig's messages on as well, and a relay to it from
 // build-box's backend, which both its Hosts' rows show.
 // `gone` has build-box's server answer without Dure on it, a
@@ -41,7 +43,7 @@ import {
 	useBackendActionStore,
 } from "@/lib/platform/backendActions";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
-import { noteKeyRemoved, noteMessagesStopped } from "@/lib/settings/removedHosts";
+import { noteKeyLost, noteMessagesStopped } from "@/lib/settings/removedHosts";
 import type { BackendFailedCheck } from "@/lib/platform/backendReleaseWatch";
 import type { BackendStatus } from "@/lib/platform/backendStatus";
 import { useStore } from "@/store";
@@ -59,6 +61,7 @@ const both = [
 	"remove-shared",
 	"shared-stopped",
 	"shared-relay",
+	"remove-key",
 ].includes(scene);
 const lang = (query.get("lang") ?? "en") as Lang;
 const VERSION = "0.2.131";
@@ -262,6 +265,24 @@ const bridge = (window as unknown as {
 }).__TAURI_INTERNALS__;
 const canned = bridge.invoke.bind(bridge);
 bridge.invoke = (cmd, args) => {
+	if (cmd === "app_caps" && scene === "remove-key")
+		return canned(cmd, args).then((answer) => {
+			const caps = answer as { features: string[] };
+			return { ...caps, features: [...caps.features, "ssh.host-accepted-keys-v1"] };
+		});
+	if (cmd === "ssh_dure_accepted_keys" && scene === "remove-key")
+		return Promise.resolve([
+			{
+				name: BUILD_KEY_ASK.name,
+				keyType: BUILD_KEY_ASK.keyType,
+				fingerprint: BUILD_KEY_ASK.fingerprint,
+				via: "app",
+				at: BUILD_KEY_ASK.since,
+				hostId: TWIN.id,
+				pinnedByProfiles: ["build-box"],
+				onlyKeyOfProfiles: ["build-box"],
+			},
+		]);
 	if (cmd === "dure_backend_setup_check") {
 		if (scene === "confirm-key")
 			return Promise.reject({
@@ -503,7 +524,7 @@ function seed() {
 		});
 	if (scene.startsWith("confirm-")) askBackendSetup(lab.id);
 	if (scene === "pins-one" && query.has("removed"))
-		noteKeyRemoved({ ...build, name: "build-box-2" });
+		noteKeyLost(["build-box"], "build-box-2");
 	if (scene === "shared-stopped") {
 		noteMessagesStopped(["build-box-2"], build.name);
 		useStore.setState({ sshHosts: [TWIN, gpu] });
@@ -523,7 +544,9 @@ async function render() {
 	createRoot(document.getElementById("root") as HTMLElement).render(
 		scene === "add-host" ? (
 			<AddSshHostDialog onClose={() => {}} />
-		) : scene === "remove-host" || scene === "remove-shared" ? (
+		) : scene === "remove-host" ||
+		scene === "remove-shared" ||
+		scene === "remove-key" ? (
 			<aside
 				className="bg-sidebar text-sidebar-foreground"
 				style={{ width: 300, height: 640, display: "flex" }}

@@ -14,6 +14,7 @@ const key = (hostId: string, fingerprint: string): SshAcceptedKey => ({
 	at: "2026-12-14T10:00:00Z",
 	hostId,
 	pinnedByProfiles: [],
+	onlyKeyOfProfiles: [],
 });
 
 describe("keys accepted in Dure", () => {

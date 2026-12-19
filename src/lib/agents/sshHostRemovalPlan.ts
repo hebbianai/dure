@@ -3,6 +3,7 @@ import {
 	captureSshHostRemovalScope,
 	type SshHostRemovalScopeSnapshot,
 } from "@/lib/agents/sshHostRemovalScope";
+import type { SshAcceptedKey } from "@/lib/ipc";
 import { removeDureBackendProfile } from "@/lib/ipc/dureBackendActions";
 import {
 	type HostBackend,
@@ -14,6 +15,7 @@ import { readClientLinkConsents } from "@/lib/ipc/dureClientLinkConsents";
 import { recheckBackends } from "@/lib/platform/backendCompatibilityStore";
 import { messagesOnFor } from "@/lib/settings/backendRelays";
 import {
+	forgetKeyLost,
 	forgetMessagesStopped,
 	noteMessagesStopped,
 } from "@/lib/settings/removedHosts";
@@ -165,14 +167,38 @@ export async function messagesStoppedWithHost(
 	);
 	const stopped =
 		profileId === undefined ? undefined : await messagesStoppedWith(profileId);
-	if (!stopped) return undefined;
+	return stopped?.map(await backendNames(hosts));
+}
+
+/** What names the backend of a profile: its Host's name, or the profile's ID. */
+async function backendNames(hosts: readonly SshHostConfig[]) {
 	const profiles = await listDureBackendProfilesIfAny().catch(() => []);
-	return stopped.map((other) => {
-		const profile = profiles.find(({ id }) => id === other);
+	return (profileId: string) => {
+		const profile = profiles.find(({ id }) => id === profileId);
 		return (
-			(profile && hostNamedByBackend(profile, profiles, hosts))?.name ?? other
+			(profile && hostNamedByBackend(profile, profiles, hosts))?.name ??
+			profileId
 		);
-	});
+	};
+}
+
+/** The other Hosts' backend profiles that pin only a key in `accepted`, the
+ * keys accepted in Dure for SSH Host `hostId`: they lose it with the Host. Each
+ * with the name its backend shows. */
+export async function backendsLosingTheirKey(
+	hostId: string,
+	accepted: readonly SshAcceptedKey[],
+): Promise<readonly { readonly profileId: string; readonly name: string }[]> {
+	const losing = new Set(accepted.flatMap((key) => key.onlyKeyOfProfiles));
+	if (losing.size === 0) return [];
+	const hosts = useStore.getState().sshHosts;
+	const own = await hostBackendProfileId(
+		hostId,
+		hosts.find((candidate) => candidate.id === hostId),
+	);
+	if (own !== undefined) losing.delete(own);
+	const name = await backendNames(hosts);
+	return [...losing].map((profileId) => ({ profileId, name: name(profileId) }));
 }
 
 /** Takes the removed Host's backend profile out of this computer's backend
@@ -189,6 +215,7 @@ export async function forgetSshHostBackendProfile(
 	const outcome = await removeDureBackendProfile(profileId);
 	if (outcome.kind !== "refused") {
 		forgetMessagesStopped([profileId]);
+		forgetKeyLost([profileId]);
 		if (stopped)
 			noteMessagesStopped(stopped, plan.scope.host?.name ?? profileId);
 	}

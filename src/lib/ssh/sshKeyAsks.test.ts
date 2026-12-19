@@ -58,7 +58,7 @@ describe("keys waiting for the person", () => {
 
 describe("a Host's one key mark", () => {
 	it("shows a waiting key first, then an accepted one, then a declined one", () => {
-		const accepted = [{ name: "db", keyType: "ssh-ed25519", fingerprint: "SHA256:k", via: "app", at: "t", hostId: "host-1", pinnedByProfiles: [] }];
+		const accepted = [{ name: "db", keyType: "ssh-ed25519", fingerprint: "SHA256:k", via: "app", at: "t", hostId: "host-1", pinnedByProfiles: [], onlyKeyOfProfiles: [] }];
 		expect(hostKeyMarkState(accepted, ask({}))).toEqual({ kind: "waiting", ask: ask({}) });
 		expect(hostKeyMarkState(accepted, ask({ state: "declined" }))).toEqual({ kind: "accepted", keys: accepted });
 		expect(hostKeyMarkState([], ask({ state: "declined" }))).toEqual({ kind: "declined", ask: ask({ state: "declined" }) });

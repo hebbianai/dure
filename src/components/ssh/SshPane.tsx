@@ -55,6 +55,7 @@ import {
   executeSshHostRemoval,
 } from "@/lib/agents/resourceLifecycle";
 import {
+  backendsLosingTheirKey,
   forgetSshHostBackendProfile,
   messagesStoppedWithHost,
   planSshHostRemoval,
@@ -62,7 +63,7 @@ import {
   sshHostRemovalSessionCount,
   type SshHostRemovalPlan,
 } from "@/lib/agents/sshHostRemovalPlan";
-import { noteKeyRemoved } from "@/lib/settings/removedHosts";
+import { noteKeyLost } from "@/lib/settings/removedHosts";
 import { PaneEmptyState } from "@/components/common/PaneEmptyState";
 import {
   ContextMenu,
@@ -192,22 +193,32 @@ export function SshPane() {
   const [confirmingRemoveHost, setConfirmingRemoveHost] =
     useState<SshHostRemovalPlan | null>(null);
   const [removingHost, setRemovingHost] = useState(false);
-  /** The Host asked about, once it is known to have a backend; and the other
-   * Hosts that messages from there stop for too, if they stop. */
-  const [removalBackend, setRemovalBackend] = useState<{
+  /** What removing the Host asked about does beside it, as it becomes known:
+   * whether it has a backend, which stays; the other Hosts that messages from
+   * there stop for too, if they stop; and the backends that lose their key. */
+  const [removalEffects, setRemovalEffects] = useState<{
     readonly hostId: string;
+    readonly keepsBackend?: boolean;
     readonly messagesStopFor?: readonly string[];
+    readonly keyLostBy?: Awaited<ReturnType<typeof backendsLosingTheirKey>>;
   } | null>(null);
   const armRemoval = (hostId: string) => {
     setConfirmingRemoveHost(planSshHostRemoval(hostId));
-    setRemovalBackend(null);
-    void sshHostHasBackendProfile(hostId).then(async (has) => {
-      if (!has) return;
-      setRemovalBackend({ hostId });
-      const messagesStopFor = await messagesStoppedWithHost(hostId);
-      setRemovalBackend((shown) =>
-        shown?.hostId === hostId ? { hostId, messagesStopFor } : shown,
-      );
+    // A removal that failed may have taken the key back already: what lost it is
+    // known from then only.
+    setRemovalEffects((last) => ({
+      hostId,
+      keyLostBy: last?.hostId === hostId ? last.keyLostBy : undefined,
+    }));
+    const known = (effect: Omit<NonNullable<typeof removalEffects>, "hostId">) =>
+      setRemovalEffects((shown) => (shown?.hostId === hostId ? { ...shown, ...effect } : shown));
+    void sshHostHasBackendProfile(hostId).then(async (keepsBackend) => {
+      if (!keepsBackend) return;
+      known({ keepsBackend });
+      known({ messagesStopFor: await messagesStoppedWithHost(hostId) });
+    });
+    void backendsLosingTheirKey(hostId, acceptedKeys.get(hostId) ?? []).then((keyLostBy) => {
+      if (keyLostBy.length > 0) known({ keyLostBy });
     });
   };
   const [scan, setScan] = useState<SshConfigScan | null>(null);
@@ -419,14 +430,16 @@ export function SshPane() {
             const sessionCount = sshHostRemovalSessionCount(plan);
             const cleansUp =
               plan.projectIds.length + plan.agents.length + sessionCount > 0;
-            const keepsBackend = removalBackend?.hostId === plan.hostId;
-            const stopFor = keepsBackend && removalBackend.messagesStopFor;
+            const effects = removalEffects?.hostId === plan.hostId ? removalEffects : undefined;
+            const keepsBackend = effects?.keepsBackend === true;
+            const stopFor = effects?.messagesStopFor;
+            const keyLostBy = effects?.keyLostBy ?? [];
             return (
               <InlineConfirmRow
                 key={h.id}
                 // A Host with a backend: no sentence may be cut, whatever
                 // its name's length, so the row grows instead.
-                wholeQuestion={keepsBackend}
+                wholeQuestion={keepsBackend || keyLostBy.length > 0}
                 question={[
                   // A key accepted in Dure goes with its Host: the question
                   // says so in its first words, inside the two-line clamp.
@@ -445,6 +458,7 @@ export function SshPane() {
                           : t("ssh.removeHost.messagesStop"),
                       ]
                     : []),
+                  ...keyLostBy.map(({ name }) => t("ssh.removeHost.keyUsedBy", { host: name })),
                   ...(cleansUp
                     ? [
                         t("ssh.removeHost.cleanupSummary", {
@@ -463,7 +477,7 @@ export function SshPane() {
                     setRemovingHost(true);
                     try {
                       await executeSshHostRemoval(plan);
-                      if (acceptedKeys.has(h.id)) noteKeyRemoved(h);
+                      noteKeyLost(keyLostBy.map(({ profileId }) => profileId), h.name);
                       const left = await forgetSshHostBackendProfile(plan);
                       if (left)
                         await messageDialog(

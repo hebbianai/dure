@@ -79,6 +79,9 @@ pub(crate) struct AcceptedKey {
     /// Backend profiles pinned to the key, which lose it when it is taken
     /// back here.
     pub(crate) pinned_by_profiles: Vec<String>,
+    /// Those of them that pin no other key, whose backends then connect no
+    /// more until they are pinned again.
+    pub(crate) only_key_of_profiles: Vec<String>,
 }
 
 /// Dure's own line: `<name> <type> <key> accepted-in-dure via=<how> at=<when>
@@ -108,6 +111,7 @@ fn parse(line: &str) -> Option<AcceptedKey> {
         at: at?.to_string(),
         host_id: host_id?.to_string(),
         pinned_by_profiles: Vec::new(),
+        only_key_of_profiles: Vec::new(),
     })
 }
 
@@ -132,11 +136,15 @@ impl DureKeys {
                 .map(profile_pins::pinned)
                 .unwrap_or_default();
             for key in &mut keys {
-                key.pinned_by_profiles = pins
+                let pinning = pins
                     .iter()
-                    .filter(|(_, keys)| keys.contains(&key.fingerprint))
-                    .map(|(profile, _)| profile.clone())
-                    .collect();
+                    .filter(|(_, keys)| keys.contains(&key.fingerprint));
+                for (profile, keys) in pinning {
+                    key.pinned_by_profiles.push(profile.clone());
+                    if keys.len() == 1 {
+                        key.only_key_of_profiles.push(profile.clone());
+                    }
+                }
             }
         }
         Ok(keys)
@@ -392,6 +400,7 @@ mod tests {
                 at: "2026-12-14T10:00:00Z".into(),
                 host_id: "host-1".into(),
                 pinned_by_profiles: vec!["db-backend".into()],
+                only_key_of_profiles: vec!["db-backend".into()],
             }
         );
         assert_eq!(listed[1].fingerprint, web);

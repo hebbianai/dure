@@ -145,6 +145,7 @@ export const ssh: Record<string, string> = {
 	"ssh.removeHost.keepsBackend": "Su backend sigue ejecutándose allí.",
 	"ssh.removeHost.messagesStop": "Los mensajes de sus agentes a los tuyos se detienen.",
 	"ssh.removeHost.messagesStopAlso": "Los mensajes de sus agentes a los tuyos se detienen, también para {hosts}.",
+	"ssh.removeHost.keyUsedBy": "{host} usa la clave aceptada para este host. Su backend no se conecta hasta que la clave se acepte allí de nuevo.",
 	"ssh.removeHost.profileLeft": "Se quitó el host, pero este equipo aún tiene su perfil de backend ({error}). Quítelo con dure profiles remove.",
 	"ssh.ports.menu": "Puertos…",
 	"ssh.ports.title": "Puertos en {name}",

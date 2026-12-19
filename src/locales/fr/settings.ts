@@ -144,7 +144,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.next.jumpHost.unclear": "Impossible de joindre le serveur via les hôtes de rebond de votre configuration SSH. Dure ne peut pas déterminer si l'un d'eux ou le serveur lui-même a arrêté la connexion. L'application vérifie à nouveau dans quelques minutes.",
 	"settings.backends.next.replaced": "Un nouveau backend tourne maintenant sur son hôte, par exemple après une mise à jour depuis un autre ordinateur. Épinglez-le de nouveau pour l'utiliser ici.",
 	"settings.backends.next.notPinned": "Dure ne fait plus confiance à aucune clé de ce serveur, donc ce backend ne se connecte pas. Acceptez la clé du serveur sur son hôte, puis épinglez de nouveau le backend.",
-	"settings.backends.next.keyWentWith": "Sa clé est partie avec {host}, qui a été retiré. Acceptez la clé du serveur sur son hôte, puis épinglez de nouveau le backend.",
+	"settings.backends.next.keyWentWith": "Sa clé est partie avec {host}, qui a été retiré. Acceptez de nouveau la clé sur {own}, puis épinglez de nouveau le backend.",
 	"settings.backends.updatedElsewhere": "Mis à jour ailleurs vers {version} · {when}",
 	"settings.backends.next.replacedCheck.otherInstall": "Une autre installation de Dure tourne maintenant sur son hôte : il n'a donc pas été épinglé de nouveau automatiquement. Si vous lui faites confiance, épinglez-le de nouveau.",
 	"settings.backends.next.replacedCheck.olderRelease": "Son hôte exécute maintenant une version de Dure plus ancienne que celle épinglée ici : il n'a donc pas été épinglé de nouveau automatiquement. Si vous lui faites confiance, épinglez-le de nouveau.",

@@ -52,11 +52,15 @@ vi.mock("@/lib/ipc/remotePorts", async (original) => ({
   remotePortForwards: async () => [],
 }));
 const backendHosts = vi.hoisted(() => new Set<string>());
+const losingTheirKey = vi.hoisted(() =>
+  vi.fn<typeof import("@/lib/agents/sshHostRemovalPlan").backendsLosingTheirKey>(async () => []),
+);
 const messagesStopFor = vi.hoisted(() => ({ hosts: undefined as string[] | undefined }));
 vi.mock("@/lib/agents/sshHostRemovalPlan", async (original) => ({
   ...(await original<typeof import("@/lib/agents/sshHostRemovalPlan")>()),
   sshHostHasBackendProfile: async (hostId: string) => backendHosts.has(hostId),
   messagesStoppedWithHost: async () => messagesStopFor.hosts,
+  backendsLosingTheirKey: losingTheirKey,
 }));
 const hostRemoval = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock("@/lib/agents/resourceLifecycle", async (original) => ({
@@ -289,6 +293,7 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
         at: "2026-12-14T10:00:00Z",
         hostId: accepted.id,
         pinnedByProfiles: ["db-backend"],
+        onlyKeyOfProfiles: [],
       },
     ]);
     render(<SshPane />);
@@ -402,6 +407,7 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
         at: "2026-12-14T10:00:00Z",
         hostId: accepted.id,
         pinnedByProfiles: [],
+        onlyKeyOfProfiles: [],
       },
     ]);
     render(<SshPane />);
@@ -423,36 +429,46 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
     );
   });
 
-  it("keeps which Host a server's key went with, once the removal is done", async () => {
-    const at = (id: string, name: string): SshHostConfig =>
-      ({ id, name, host: "db.example.com", port: 22, user: "me", auth: "auto" });
-    useStore.setState({ sshHosts: [at("host-db", "Database")] });
-    mocks.sshDureAcceptedKeys.mockResolvedValue([
-      {
-        name: "db.example.com",
-        keyType: "ssh-ed25519",
-        fingerprint: "SHA256:5ZcI7dQfNeD8KkWnI0Rr8yFQ4b6U1Tq2sL3mVx9oPaE",
-        via: "fingerprint",
-        at: "2026-12-14T10:00:00Z",
-        hostId: "host-db",
-        pinnedByProfiles: [],
-      },
-    ]);
-    render(<SshPane />);
-    const remove = async () => {
-      const row = await waitFor(() =>
-        document.querySelector<HTMLElement>('[data-ssh-host="me@db.example.com:22"]')!,
-      );
-      fireEvent.contextMenu(row);
-      fireEvent.click(await screen.findByRole("menuitem", { name: "호스트 제거" }));
-      const confirm = within(await screen.findByRole("alertdialog"));
-      await act(async () => fireEvent.click(confirm.getByRole("button", { name: t("ssh.removeHost.confirmLabel") })));
+  it("says which backends lose their only key with a Host, before and, once it is removed, after", async () => {
+    const host: SshHostConfig =
+      { id: "host-db", name: "Database", host: "db.example.com", port: 22, user: "me", auth: "auto" };
+    useStore.setState({ sshHosts: [host] });
+    const key = {
+      name: "db.example.com",
+      keyType: "ssh-ed25519",
+      fingerprint: "SHA256:5ZcI7dQfNeD8KkWnI0Rr8yFQ4b6U1Tq2sL3mVx9oPaE",
+      via: "fingerprint",
+      at: "2026-12-14T10:00:00Z",
+      hostId: host.id,
+      pinnedByProfiles: ["db-2", "db-3"],
+      onlyKeyOfProfiles: ["db-2"],
     };
-    hostRemoval.mockRejectedValueOnce(new Error("busy"));
+    mocks.sshDureAcceptedKeys.mockResolvedValue([key]);
+    losingTheirKey.mockImplementation(async (_hostId, accepted) =>
+      accepted.flatMap(({ onlyKeyOfProfiles }) => onlyKeyOfProfiles).map((profileId) => ({ profileId, name: "Database 2" })));
+    render(<SshPane />);
+    const row = () => document.querySelector<HTMLElement>('[data-ssh-host="me@db.example.com:22"]')!;
+    await within(row()).findByRole("button", { name: "Dure에서 수락한 키" });
+    const remove = async () => {
+      fireEvent.contextMenu(row());
+      fireEvent.click(await screen.findByRole("menuitem", { name: "호스트 제거" }));
+      const question = await screen.findByRole("alertdialog", {
+        name: `${t("ssh.removeHost.confirmWithKey", { name: "Database" })} ${t("ssh.removeHost.keyUsedBy", { host: "Database 2" })} ${t("ssh.removeHost.keepsRemoteData")}`,
+      });
+      expect(within(question).getByText(/Database 2/).className).not.toContain("line-clamp");
+      await act(async () =>
+        fireEvent.click(within(question).getByRole("button", { name: t("ssh.removeHost.confirmLabel") })),
+      );
+    };
+    // It took the key back before it failed.
+    hostRemoval.mockImplementationOnce(async () => {
+      losingTheirKey.mockResolvedValue([]);
+      throw new Error("busy");
+    });
     await remove();
     expect(useRemovedHostsStore.getState().keys).toEqual({});
     await remove();
-    expect(useRemovedHostsStore.getState().keys).toEqual({ "db.example.com:22": "Database" });
+    expect(useRemovedHostsStore.getState().keys).toEqual({ "db-2": "Database" });
   });
 
   it.each([

@@ -52,7 +52,7 @@ import {
 } from "@/lib/platform/publicDocs";
 import { momentLabel } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
-import { keyAddress, useRemovedHostsStore } from "@/lib/settings/removedHosts";
+import { useRemovedHostsStore } from "@/lib/settings/removedHosts";
 import type { SshHostConfig } from "@/types";
 
 /** Settings → Backends: every SSH backend this app reaches and how it stands
@@ -348,8 +348,8 @@ function jumpHostLine(jumpHost: FailedJumpHost): RowLine {
 function nextStep(
 	backend: BackendStatus,
 	appVersion: string | undefined,
-	/** The Host that the server's key went with, if one was removed. */
-	keyWentWith: string | undefined,
+	/** The removed Host that its key went with, and its own, if one did. */
+	keyWentWith: { readonly host: string; readonly own: string } | undefined,
 ): RowLine | null {
 	const update = actionSteps("update", "settings.backends.updateSteps");
 	switch (backend.kind) {
@@ -375,10 +375,8 @@ function nextStep(
 				...(keyWentWith === undefined
 					? { text: t("settings.backends.next.notPinned") }
 					: {
-							text: t("settings.backends.next.keyWentWith", {
-								host: keyWentWith,
-							}),
-							host: keyWentWith,
+							text: t("settings.backends.next.keyWentWith", keyWentWith),
+							host: keyWentWith.host,
 						}),
 				link: actionSteps("pinAgain", "settings.backends.repinSteps"),
 			};
@@ -535,15 +533,21 @@ function BackendRow({
 		useBackendActionStore((state) => state.runs[backend.profileId]),
 	);
 	const kind = shownBackendStatusKind(backend, run);
-	const keyWentWith = useRemovedHostsStore((state) =>
-		remote ? state.keys[keyAddress(remote)] : undefined,
+	const keyWentWith = useRemovedHostsStore(
+		(state) => state.keys[backend.profileId],
 	);
 	// A backend being checked anew has no release to show yet.
 	const version =
 		kind !== "checking" && "version" in backend ? backend.version : null;
 	const step =
 		actionLine(run, remote?.user ?? "") ??
-		nextStep(backend, appVersion, keyWentWith);
+		nextStep(
+			backend,
+			appVersion,
+			host && keyWentWith !== undefined
+				? { host: keyWentWith, own: host.name }
+				: undefined,
+		);
 	// The row that warns is the call to action: the backend lacks what this
 	// app needs, or can't be used here until it is pinned again.
 	const warns =

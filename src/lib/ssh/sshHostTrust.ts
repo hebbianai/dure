@@ -19,7 +19,6 @@ import {
 	type SshProfilePinRequest,
 	sshProfilePin,
 } from "@/lib/ipc/sshProfilePin";
-import { forgetKeyRemoved } from "@/lib/settings/removedHosts";
 import { onSshKeyTrustChanged } from "@/lib/ssh/dureAcceptedKeys";
 import { sshConfigRoute } from "@/lib/ssh/sshConfigRegistration";
 import { bringSshKeyCardForward } from "@/lib/ssh/sshKeyCardState";
@@ -57,15 +56,12 @@ export async function markSshHostRegistered(hostId: string): Promise<void> {
 
 /** The person's answer on the card about `fingerprint`, the key `host`'s
  *  server showed: `accept` it, or decline it. */
-export async function answerSshHostKeyAsk(
+export const answerSshHostKeyAsk = (
 	host: SshHostConfig,
 	fingerprint: string,
 	accept: boolean,
-): Promise<SshKeyAskAnswer> {
-	const answer = await sshHostKeyAnswer(keyQuestion(host), fingerprint, accept);
-	if (answer.outcome === "accepted") forgetKeyRemoved(host);
-	return answer;
-}
+): Promise<SshKeyAskAnswer> =>
+	sshHostKeyAnswer(keyQuestion(host), fingerprint, accept);
 
 /** Takes back the keys accepted in Dure for the Host `hostId`, before it is
  *  `removed` or dialled at another place. An app that keeps no such keys has

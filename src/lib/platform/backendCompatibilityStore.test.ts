@@ -22,6 +22,8 @@ import {
   useBackendCompatibilityStore,
 } from "@/lib/platform/backendCompatibilityStore";
 import type { ObservedBackend } from "@/lib/platform/backendReleaseWatch";
+import type { BackendStatus } from "@/lib/platform/backendStatus";
+import { noteKeyLost, useRemovedHostsStore } from "@/lib/settings/removedHosts";
 import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
 
 function compat(mode: string, backendBuild: string | null, packageVersion?: string) {
@@ -120,6 +122,21 @@ describe("backend compatibility watch", () => {
     stop();
     await vi.advanceTimersByTimeAsync(0);
     expect(bridge.handlers.has("dure://backend/recheck")).toBe(false);
+  });
+
+  it("ends the reason for a missing host key once the profile is seen pinning one again (#2498)", () => {
+    const status = (profileId: string, kind: "notPinned" | "checking" | "unreachable") =>
+      ({ profileId, remote: null, kind, ...(kind === "notPinned" && { hostId: null }) }) as BackendStatus;
+    const show = (...backends: BackendStatus[]) => {
+      useBackendCompatibilityStore.setState({ backends });
+      return useRemovedHostsStore.getState().keys;
+    };
+    show(status("a", "unreachable"), status("b", "unreachable"));
+    noteKeyLost(["a", "b"], "Build box 2");
+    // Read before the removal was seen: still about the key it had.
+    expect(show(status("a", "checking"), status("b", "notPinned"))).toEqual({ a: "Build box 2", b: "Build box 2" });
+    expect(show(status("a", "notPinned"), status("b", "unreachable"))).toEqual({ a: "Build box 2" });
+    expect(show(status("a", "checking"))).toEqual({});
   });
 
   it("stops probing after cleanup", async () => {

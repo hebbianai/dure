@@ -145,6 +145,7 @@ export const ssh: Record<string, string> = {
 	"ssh.removeHost.keepsBackend": "백엔드는 그곳에서 계속 실행됩니다.",
 	"ssh.removeHost.messagesStop": "그곳의 에이전트가 내 에이전트에게 보내는 메시지는 멈춥니다.",
 	"ssh.removeHost.messagesStopAlso": "그곳의 에이전트가 내 에이전트에게 보내는 메시지는 멈추고, {hosts} 호스트에서도 멈춥니다.",
+	"ssh.removeHost.keyUsedBy": "{host} 호스트는 이 호스트에서 수락한 키를 씁니다. 거기서 키를 다시 수락할 때까지 그 백엔드에 연결되지 않습니다.",
 	"ssh.removeHost.profileLeft": "호스트는 제거했지만 이 컴퓨터에 그 백엔드 프로필이 남아 있습니다({error}). dure profiles remove 명령으로 지우세요.",
 	"ssh.ports.menu": "포트…",
 	"ssh.ports.title": "{name}의 포트",

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+	backendsLosingTheirKey,
 	forgetSshHostBackendProfile,
 	messagesStoppedWithHost,
 	planSshHostRemoval,
@@ -175,5 +176,36 @@ describe("the messages that stop when a Host is removed", () => {
 		}
 		consents.read.mockRejectedValue(new Error("down"));
 		expect(await messagesStoppedWithHost("ssh-build")).toBeUndefined();
+	});
+});
+
+describe("the backends that lose their key when a Host is removed", () => {
+	const key = (onlyKeyOfProfiles: string[]) => ({
+		name: "build.example.test",
+		keyType: "ssh-ed25519",
+		fingerprint: "SHA256:x",
+		via: "app",
+		at: "2026-12-19T00:00:00Z",
+		hostId: "ssh-build",
+		pinnedByProfiles: ["build", "build-2", "old"],
+		onlyKeyOfProfiles,
+	});
+
+	it("are those that pin no other key, by their Hosts' names, and never its own", async () => {
+		useStore.setState({
+			sshHosts: [host("ssh-build", "Build"), host("ssh-build-2", "Build 2")],
+		});
+		catalog.profiles = [
+			profile("build", "ssh-build"),
+			profile("build-2", "ssh-build-2"),
+		];
+		expect(
+			await backendsLosingTheirKey("ssh-build", [key(["build", "build-2", "old"]), key(["build-2"])]),
+		).toEqual([
+			{ profileId: "build-2", name: "Build 2" },
+			{ profileId: "old", name: "old" },
+		]);
+		expect(await backendsLosingTheirKey("ssh-build", [key([])])).toEqual([]);
+		expect(await backendsLosingTheirKey("ssh-build", [])).toEqual([]);
 	});
 });
