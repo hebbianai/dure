@@ -52,8 +52,8 @@ regex = "1.13"
 semver = "1"
 # `ring` rather than the default `aws-lc-rs`: russh refuses to build without one
 # of the two, and aws-lc-rs needs cmake plus bindgen, which no mobile toolchain
-# is guaranteed to have. `rsa` keeps servers whose only host key is RSA
-# reachable. Verified against aarch64-apple-ios and aarch64-linux-android.
+# is guaranteed to have. Verified against aarch64-apple-ios and
+# aarch64-linux-android. `rsa` is for who links hmux-ssh-transport to choose.
 # russh 0.63.1 and later carry the RUSTSEC-2026-0492 and RUSTSEC-2026-0495
 # fixes and require Rust 1.89, above the rust-version declared here, so the
 # crates that link russh build only with the repository-pinned toolchain. None
@@ -61,7 +61,6 @@ semver = "1"
 russh = { version = "0.65", default-features = false, features = [
     "flate2",
     "ring",
-    "rsa",
 ] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

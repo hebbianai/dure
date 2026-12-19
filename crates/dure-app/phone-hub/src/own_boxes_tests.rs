@@ -1,0 +1,407 @@
+//! What the hub decides for a box before it dials, over the real `ssh -G` and
+//! `ssh-keygen`. Every file is a scratch one, never the user's, and the `.test`
+//! names resolve nowhere: nothing here dials.
+
+use super::*;
+use std::fs;
+use std::process::Command;
+
+const NAME: &str = "[build.test]:2222";
+
+/// A person's home: an SSH config, a known_hosts and keys, and Dure's folder.
+struct Person {
+    home: tempfile::TempDir,
+}
+
+impl Person {
+    fn new() -> Self {
+        let person = Self {
+            home: tempfile::tempdir().unwrap(),
+        };
+        fs::create_dir_all(person.path(".ssh")).unwrap();
+        fs::create_dir_all(person.path(".dure/ssh")).unwrap();
+        fs::write(
+            person.path(".ssh/config"),
+            format!(
+                "Host *\n UserKnownHostsFile \"{}\"\n GlobalKnownHostsFile none\n \
+                 KnownHostsCommand none\n RevokedHostKeys none\n",
+                person.path(".ssh/known_hosts").display()
+            ),
+        )
+        .unwrap();
+        person
+    }
+
+    /// Adds `lines` to the person's SSH config.
+    fn configure(&self, lines: &str) {
+        let config = self.path(".ssh/config");
+        let before = fs::read_to_string(&config).unwrap();
+        fs::write(config, format!("{lines}{before}")).unwrap();
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.home.path().join(name)
+    }
+
+    /// Makes a key pair at `path`, and answers its public line.
+    fn key(&self, path: &str, kind: &[&str]) -> String {
+        let made = Command::new("ssh-keygen")
+            .args(["-q", "-N", "", "-C", ""])
+            .args(kind)
+            .arg("-f")
+            .arg(self.path(path))
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let public = fs::read_to_string(self.path(&format!("{path}.pub"))).unwrap();
+        public.trim().to_string()
+    }
+
+    fn file(&self, path: &str, keys: &[&str]) {
+        let lines: String = keys.iter().map(|key| format!("{NAME} {key}\n")).collect();
+        fs::write(self.path(path), lines).unwrap();
+        hmux_ssh_transport::forget_known_host_lookups();
+    }
+
+    /// The person's own known_hosts holds `keys` for the box.
+    fn trusts(&self, keys: &[&str]) {
+        self.file(".ssh/known_hosts", keys);
+    }
+
+    fn ssh(&self) -> PersonsSsh {
+        PersonsSsh::new(
+            OpenSsh::new("ssh", self.path(".ssh/config")),
+            AcceptedKeys::at(self.path(".dure/ssh")),
+            self.home.path().to_path_buf(),
+        )
+    }
+
+    fn opens(&self, address: &BoxAddress, named: bool) -> Result<SshExecConfig, Unreached> {
+        self.ssh().config(address, named)
+    }
+}
+
+fn address(key_path: Option<&str>) -> BoxAddress {
+    BoxAddress {
+        host: "build.test".into(),
+        port: 2222,
+        user: "dev".into(),
+        key_path: key_path.map(str::to_string),
+        ssh_config_alias: None,
+        known_hosts_name: None,
+        route_digest: None,
+    }
+}
+
+const ED25519: [&str; 2] = ["-t", "ed25519"];
+const RSA: [&str; 4] = ["-t", "rsa", "-b", "2048"];
+
+#[test]
+fn a_box_is_opened_only_with_a_host_key_the_person_trusts() {
+    let person = Person::new();
+    person.key(".ssh/id_ed25519", &ED25519);
+    let host = person.key("host", &ED25519);
+    let address = address(Some("~/.ssh/id_ed25519"));
+    let refused = person.opens(&address, true).unwrap_err();
+    assert!(matches!(refused, Unreached::Untrusted), "{refused:?}");
+
+    person.trusts(&[&host]);
+    let config = person.opens(&address, true).unwrap();
+    assert_eq!((config.user.as_str(), config.endpoint.port), ("dev", 2222));
+    person.trusts(&[]);
+    assert!(person.opens(&address, true).is_err(), "looked up each time");
+}
+
+/// A key accepted in Dure counts like the person's own, until they have one.
+#[test]
+fn a_key_accepted_in_dure_counts_until_the_person_has_their_own() {
+    let person = Person::new();
+    person.key(".ssh/id_ed25519", &ED25519);
+    let accepted = person.key("accepted", &ED25519);
+    let theirs = person.key("theirs", &ED25519);
+    person.file(".dure/ssh/known_hosts", &[&accepted]);
+    let auto = address(None);
+    assert!(person.opens(&auto, false).is_ok());
+    person.trusts(&[&theirs]);
+    assert!(person.opens(&auto, false).is_ok());
+    let kept = fs::read_to_string(person.path(".dure/ssh/known_hosts")).unwrap();
+    assert_eq!(kept, "");
+    person.trusts(&[]);
+    assert!(person.opens(&auto, false).is_err(), "it fills no gap again");
+}
+
+#[test]
+fn a_box_that_needs_rsa_says_so() {
+    let person = Person::new();
+    person.key(".ssh/id_ed25519", &ED25519);
+    person.key(".ssh/id_rsa", &RSA);
+    person.key("old_rsa", &["-t", "rsa", "-b", "2048", "-m", "PEM"]);
+    let (rsa, ed25519) = (person.key("host_rsa", &RSA), person.key("host", &ED25519));
+    let with = |key: &str| person.opens(&address(Some(key)), true).err();
+
+    person.trusts(&[&rsa]);
+    assert_eq!(with("~/.ssh/id_ed25519"), Some(Unreached::RsaHostKey));
+    person.trusts(&[&rsa, &ed25519]);
+    assert_eq!(with("~/.ssh/id_ed25519"), None);
+    assert_eq!(with("~/.ssh/id_rsa"), Some(Unreached::RsaLogin));
+    assert_eq!(with("~/old_rsa"), Some(Unreached::RsaLogin));
+}
+
+/// `auto` signs in with the first usual key there, as the app does.
+#[test]
+fn a_box_without_a_named_key_uses_the_first_usual_one() {
+    let person = Person::new();
+    let host = person.key("host", &ED25519);
+    person.trusts(&[&host]);
+    let none = person.opens(&address(None), false).unwrap_err();
+    assert!(matches!(none, Unreached::NoKeyFile), "{none:?}");
+    person.key(".ssh/id_rsa", &RSA);
+    let rsa = person.opens(&address(None), false).err();
+    assert_eq!(rsa, Some(Unreached::RsaLogin));
+    person.key(".ssh/id_ed25519", &ED25519);
+    assert!(person.opens(&address(None), false).is_ok());
+}
+
+/// A phone is told why, and never how the box is reached.
+#[test]
+fn a_reason_names_nothing_of_how_a_box_is_reached() {
+    let person = Person::new();
+    let mut told = address(Some("~/keys/secret-project"));
+    told.ssh_config_alias = Some("build-alias".into());
+    told.known_hosts_name = Some(NAME.into());
+    person.configure("Host build-alias\n HostName build.test\n Port 2222\n User dev\n");
+    let mut reasons = vec![person.opens(&told, true).err()];
+    told.ssh_config_alias = None;
+    reasons.push(person.opens(&told, true).err());
+    let host = person.key("host", &ED25519);
+    person.trusts(&[&host]);
+    reasons.push(person.opens(&told, true).err());
+    let (untrusted, no_file) = (Unreached::Untrusted, Unreached::NoKeyFile);
+    assert_eq!(reasons, [Some(untrusted), Some(untrusted), Some(no_file)]);
+    for reason in reasons {
+        let reason = reason.unwrap().to_string();
+        for private in ["build", "2222", "dev", "secret-project", "known_hosts"] {
+            assert!(!reason.contains(private), "{private}: {reason}");
+        }
+    }
+}
+
+/// The failures a person can do something about have words of their own. They are
+/// told by the transport's codes, so the transport says which those are.
+#[test]
+fn a_failure_the_person_can_mend_is_named() {
+    use hmux_ssh_transport::{FailedJumpHost, JumpHostFailure, SshTransportError as Error};
+    let target = || "build.test:2222".to_string();
+    let detail = || "refused".to_string();
+    let rejected = Error::HostKeyRejected {
+        target: target(),
+        fingerprint: String::new(),
+        advice: None,
+    };
+    let code = rejected.code();
+    assert_eq!(Unreached::failed(code, false), Unreached::OtherHostKey);
+    // It had shown the trusted key, and the handshake broke off after that.
+    assert_eq!(Unreached::failed(code, true), Unreached::Failed(code));
+    let user = "dev".to_string();
+    let refused = Error::Authentication { user }.code();
+    assert_eq!(Unreached::failed(refused, true), Unreached::LoginRefused);
+    let key = Error::PrivateKey { detail: detail() }.code();
+    assert_eq!(Unreached::failed(key, true), Unreached::KeyUnusable);
+    let name = "gate.test".to_string();
+    let failure = JumpHostFailure::Untrusted;
+    let stopped = [
+        Error::JumpHostFailed(FailedJumpHost { name, failure }),
+        Error::RouteUnclear { target: target() },
+        Error::Connect {
+            target: target(),
+            detail: detail(),
+        },
+    ];
+    for error in stopped {
+        let code = error.code();
+        assert_eq!(Unreached::failed(code, false), Unreached::Unreachable);
+    }
+}
+
+/// A revoked key is not one the person has yet to accept.
+#[test]
+fn a_revoked_host_key_says_so() {
+    let person = Person::new();
+    person.key(".ssh/id_ed25519", &ED25519);
+    let host = person.key("host", &ED25519);
+    let lines = format!("{NAME} {host}\n@revoked * {host}\n");
+    fs::write(person.path(".ssh/known_hosts"), lines).unwrap();
+    let why = person.opens(&address(Some("~/.ssh/id_ed25519")), true);
+    assert_eq!(why.err(), Some(Unreached::Revoked));
+}
+
+/// `ssh` would stop at a jump host whose key nobody trusts, and so does the hub,
+/// also where the box behind it is trusted.
+#[test]
+fn a_jump_host_without_a_trusted_key_is_not_passed() {
+    let person = Person::new();
+    person.key(".ssh/id_ed25519", &ED25519);
+    let host = person.key("host", &ED25519);
+    person.configure(
+        "Host build-alias\n HostName build.test\n Port 2222\n User dev\n ProxyJump gate.test\n",
+    );
+    person.trusts(&[&host]);
+    let mut behind = address(Some("~/.ssh/id_ed25519"));
+    behind.ssh_config_alias = Some("build-alias".into());
+    behind.known_hosts_name = Some(NAME.into());
+    assert_eq!(
+        person.opens(&behind, true).err(),
+        Some(Unreached::Untrusted)
+    );
+}
+
+/// The app takes a key path as a person typed it, and so does the hub.
+#[test]
+fn a_key_path_is_read_as_the_app_reads_it() {
+    let person = Person::new();
+    person.key("keys", &ED25519);
+    let host = person.key("host", &ED25519);
+    person.trusts(&[&host]);
+    for typed in ["~/keys", "$HOME/keys", "  ~/keys  "] {
+        assert!(person.opens(&address(Some(typed)), true).is_ok(), "{typed}");
+    }
+    fs::write(person.path("keys"), "-----BEGIN PRIVATE KEY-----\nMA==\n").unwrap();
+    let why = person.opens(&address(Some("~/keys")), true).err();
+    assert_eq!(why, Some(Unreached::KeyUnusable));
+}
+
+/// Dure uses no passphrase, open or closed, so a locked key is told apart from one
+/// the app can use.
+#[test]
+fn a_key_with_a_passphrase_says_so() {
+    let person = Person::new();
+    let host = person.key("host", &ED25519);
+    person.trusts(&[&host]);
+    for (name, form) in [
+        ("own", &[][..]),
+        ("pem", &["-m", "PEM"]),
+        ("pkcs8", &["-m", "PKCS8"]),
+    ] {
+        let made = Command::new("ssh-keygen")
+            .args(["-q", "-t", "ecdsa", "-N", "a passphrase", "-C", "", "-f"])
+            .arg(person.path(name))
+            .args(form)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let why = person.opens(&address(Some(&format!("~/{name}"))), true);
+        assert_eq!(why.err(), Some(Unreached::KeyLocked), "{name}");
+    }
+}
+
+struct Told(Option<BoxAccess>);
+
+impl KnownBoxes for Told {
+    fn access(&self, box_id: &str) -> Option<BoxAccess> {
+        self.0.clone().filter(|access| access.id == box_id)
+    }
+}
+
+#[test]
+fn a_box_nothing_is_known_of_or_with_a_password_is_never_dialed() {
+    let host = RemoteHost {
+        id: "build".into(),
+        name: "Build box".into(),
+        ssh: None,
+    };
+    let person = Person::new();
+    let why = |access| {
+        let boxes = OwnBoxes::new(Arc::new(Told(access)), person.ssh(), Arc::default());
+        let listed = boxes.catalog(&host, Duration::from_secs(5)).err().unwrap();
+        assert_eq!(
+            boxes
+                .gateway(&host, true, &StillAsked::always())
+                .err()
+                .unwrap(),
+            listed
+        );
+        listed
+    };
+    assert_eq!(why(None), Unreached::NotTold.to_string());
+    let password = BoxAccess {
+        id: "build".into(),
+        login: BoxLogin::Password,
+    };
+    assert_eq!(why(Some(password)), Unreached::Password.to_string());
+}
+
+/// A box that moved, or whose last phone left, while it was looked up.
+struct MovesMeanwhile(std::sync::atomic::AtomicU16);
+
+impl KnownBoxes for MovesMeanwhile {
+    fn access(&self, box_id: &str) -> Option<BoxAccess> {
+        let mut address = address(Some("~/.ssh/id_ed25519"));
+        let asked = self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        address.user = format!("dev-{asked}");
+        Some(BoxAccess {
+            id: box_id.to_string(),
+            login: BoxLogin::Key(address),
+        })
+    }
+}
+
+#[test]
+fn a_box_that_moves_while_it_is_looked_up_is_not_dialed() {
+    let person = Person::new();
+    person.key(".ssh/id_ed25519", &ED25519);
+    let host = person.key("host", &ED25519);
+    person.trusts(&[&host]);
+    let boxes = OwnBoxes::new(
+        Arc::new(MovesMeanwhile(0.into())),
+        person.ssh(),
+        Arc::default(),
+    );
+    let build = RemoteHost {
+        id: "build".into(),
+        name: "Build box".into(),
+        ssh: None,
+    };
+    assert_eq!(
+        boxes.config(&build, &StillAsked::always()).err(),
+        Some(Unreached::NotTold)
+    );
+}
+
+/// What is asked right before a login: a phone that was removed, or a hub that
+/// ended everything meanwhile, opens nothing.
+#[test]
+fn a_login_is_for_somebody_who_still_may_have_it() {
+    let person = Person::new();
+    person.key(".ssh/id_ed25519", &ED25519);
+    let host = person.key("host", &ED25519);
+    person.trusts(&[&host]);
+    let build = RemoteHost {
+        id: "build".into(),
+        name: "Build box".into(),
+        ssh: None,
+    };
+    let told = Told(Some(BoxAccess {
+        id: "build".into(),
+        login: BoxLogin::Key(address(Some("~/.ssh/id_ed25519"))),
+    }));
+    let reach = Arc::<OwnReach>::default();
+    let boxes = OwnBoxes::new(Arc::new(told), person.ssh(), Arc::clone(&reach));
+    let there = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let paired = Arc::clone(&there);
+    let asked = StillAsked::new(move || paired.load(std::sync::atomic::Ordering::SeqCst));
+    let wanted = |asked: &StillAsked| boxes.config(&build, asked).map(|it| it.still_wanted);
+
+    let first = wanted(&asked).unwrap();
+    assert!(first.says_so());
+    reach.leave();
+    assert!(!first.says_so(), "the last phone left");
+    let next = wanted(&asked).unwrap();
+    assert!(next.says_so(), "another phone asks");
+    there.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert!(!next.says_so(), "it was removed");
+    assert!(wanted(&asked).is_err());
+    let held = reach.hold();
+    assert!(wanted(&StillAsked::always()).is_err(), "the hub stops");
+    drop(held);
+    assert!(wanted(&StillAsked::always()).is_ok());
+}

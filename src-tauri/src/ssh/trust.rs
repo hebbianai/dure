@@ -32,7 +32,7 @@ use super::route::{
 };
 use super::SESSION_TIMEOUT_MS;
 use hmux_ssh_transport::{
-    superseded_in_dure, HostKey, KnownHost, Located, RejectedKey, RouteProcess,
+    HostKey, KnownHost, Located, RejectedKey, RouteProcess,
     SavedHost, ShownKey, SshEndpoint, Untrusted,
 };
 use serde::{Deserialize, Serialize};
@@ -577,23 +577,12 @@ impl Local {
     }
 
     /// Takes a key a person accepted in Dure out of its file once the person's
-    /// own files hold a key for the name: it never fills a gap again when
-    /// theirs goes. It stays in the record as trusted.
+    /// own files hold a key for the name ([`DureKeys::retire_superseded`]).
     pub(super) fn retire_superseded(&self, known_host: &KnownHost) {
         let Some(keys) = &self.dure_keys else {
             return;
         };
-        if !superseded_in_dure(known_host).unwrap_or(false) {
-            return;
-        }
-        let retired = keys.lock().and_then(|locked| {
-            // Again under the lock, with the files as they are now.
-            match superseded_in_dure(known_host) {
-                Ok(true) => locked.retire(&known_host.entry),
-                _ => Ok(false),
-            }
-        });
-        if let Err(failure) = retired {
+        if let Err(failure) = keys.retire_superseded(known_host) {
             eprintln!("[ssh] a key Dure kept for {} was not retired: {failure}", known_host.entry);
         }
     }

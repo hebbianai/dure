@@ -431,6 +431,7 @@ describe("push-gate-scope", () => {
       "hmux/crates/hmux-local-platform/src/lib.rs",
       "hmux/crates/hmux-runtime-contract/src/lib.rs",
       "hmux/crates/hmux-session-protocol/src/lib.rs",
+      "hmux/crates/hmux-ssh-transport/src/lib.rs",
       "hmux/protocol/standalone-create-operation-v1.json",
     ]) {
       // crates/dure-app links these crates, so app core is gated too.
@@ -442,15 +443,6 @@ describe("push-gate-scope", () => {
         "mobile-rust",
       ]);
     }
-    // Only the desktop and the phone dial SSH; the backend links none of it.
-    expect(
-      classifyChangedPaths(["hmux/crates/hmux-ssh-transport/src/lib.rs"]),
-    ).toEqual([
-      "desktop",
-      "hmux-core",
-      "hmux-mobile-compat",
-      "mobile-rust",
-    ]);
   });
 
   it("keeps private Hmux test modules on the Hmux core gate", () => {
