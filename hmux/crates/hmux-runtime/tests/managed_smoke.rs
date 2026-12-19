@@ -18,6 +18,9 @@ mod conversation_announcement;
 #[path = "managed_smoke/provider_exit_diagnostic.rs"]
 mod provider_exit_diagnostic;
 
+#[path = "managed_smoke/resumed_review.rs"]
+mod resumed_review;
+
 #[cfg(feature = "terminal-state-stream")]
 #[path = "managed_smoke/background_work.rs"]
 mod background_work;

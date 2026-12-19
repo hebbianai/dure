@@ -10,3 +10,4 @@ pub mod claude_continuation;
 pub mod first_run_prompt;
 pub mod native_approval;
 pub mod native_question;
+pub mod program_status;

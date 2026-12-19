@@ -52,7 +52,6 @@ import { hmuxCommand } from "./lib/hmux-command.mjs";
 import { inspectHubRuns } from "./lib/hub-run-records.mjs";
 import {
   inspectRuntimeIdentity,
-  permissionAttributionHint,
   readProcessTable,
   readResponsibleProcessId,
 } from "./lib/app-bundle-identity.mjs";
@@ -2867,10 +2866,6 @@ async function cmdTui(opts) {
 
 // ---------- durable orchestration client ----------
 
-function nowMs() {
-  return Date.now();
-}
-
 /** `dure orchestration` (or `dure orch`) with the words after it. */
 async function cmdOrch(args) {
   const opts = parseOpts(args);
@@ -3470,93 +3465,6 @@ function cmdSkills(opts) {
   }
 }
 
-// ---------- computer-use (macOS, osascript 기반 경량 데스크톱 제어) ----------
-// 접근성(손쉬운 사용) 권한 필요. 스크린샷은 화면 기록 권한 필요.
-
-// macOS checks a session's privacy access against the Dure copy that started
-// the session, which can differ from the app the user granted access to.
-function permissionAttribution() {
-  try {
-    const descriptor = loadAppControlDescriptor(APP_CONTROL_DIR);
-    const hint = permissionAttributionHint(inspectRuntimeIdentity({
-      home: homedir(),
-      appProcessId: Number.isSafeInteger(descriptor?.processId) ? descriptor.processId : null,
-      sessionProcessId: process.pid,
-      responsibleProcessId: readResponsibleProcessId(process.pid),
-      processes: readProcessTable(),
-    }));
-    return hint ? `\n${hint}` : "";
-  } catch {
-    return "";
-  }
-}
-
-function osa(script) {
-  const r = spawnSync("osascript", ["-e", script], { encoding: "utf8", timeout: 15000 });
-  if (r.status !== 0) fail((r.stderr || "osascript failed").trim() + "\n(Accessibility permission may be required: System Settings > Privacy & Security > Accessibility)" + permissionAttribution());
-  return r.stdout.trim();
-}
-
-function esc(s) {
-  return String(s).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-}
-
-async function cmdComputer(opts) {
-  const { sub, app } = opts;
-  switch (sub) {
-    case "apps": {
-      const out = osa(
-        'tell application "System Events" to get name of (every process whose background only is false)',
-      );
-      process.stdout.write(out.split(", ").join("\n") + "\n");
-      return;
-    }
-    case "state": {
-      const front = osa('tell application "System Events" to get name of first process whose frontmost is true');
-      let wins = "";
-      try {
-        wins = osa(
-          `tell application "System Events" to tell process "${esc(app || front)}" to get name of every window`,
-        );
-      } catch (error) {
-        if (error instanceof CommandExit) throw error;
-      }
-      process.stdout.write(`frontmost: ${front}\n` + (wins ? `windows(${app || front}): ${wins}\n` : ""));
-      return;
-    }
-    case "activate":
-    case "type":
-    case "key": {
-      const { runMacComputerInput } = await import("./lib/macos-computer-input.mjs");
-      let receipt;
-      try {
-        receipt = runMacComputerInput(opts);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        if (!/permission/i.test(message)) throw error;
-        fail(message + permissionAttribution());
-      }
-      const action = sub === "activate" ? "Activated" : `Dispatched ${receipt.focusMode} input to`;
-      process.stdout.write(`${action} ${app ?? "app"} (PID ${receipt.pid})\n`);
-      return;
-    }
-    case "menu": {
-      const { menu, item } = opts;
-      (await import("./lib/macos-computer-input.mjs")).clickMacMenu({ app, menu, item }, osa, fail);
-      process.stdout.write(`\x1b[32m✓\x1b[0m ${app}: ${menu} > ${item}\n`);
-      return;
-    }
-    case "screenshot": {
-      const path = opts.path ?? join(APP_CONTROL_DIR, `screenshot-${nowMs()}.png`);
-      // A literal path after -- must not become a screencapture option.
-      const r = spawnSync("screencapture", ["-x", resolvePath(path)], { encoding: "utf8" });
-      if (r.status !== 0) fail("screencapture failed (Screen Recording permission may be required)." + permissionAttribution());
-      process.stdout.write(path + "\n");
-      return;
-    }
-  }
-}
-
 // ---------- 진입점 ----------
 
 
@@ -4053,15 +3961,8 @@ async function main() {
     return;
   }
   if (cmd === "computer" || (cmd === "help" && rest[0] === "computer")) {
-    const { COMPUTER_HELP, parseComputerArgs } = await import("./lib/computer-options.mjs");
-    try {
-      const options = parseComputerArgs(cmd === "help" ? ["--help"] : rest);
-      if (options.sub === "help") process.stdout.write(`${COMPUTER_HELP}\n`);
-      else await cmdComputer(options);
-    } catch (error) {
-      if (error instanceof CommandExit) throw error;
-      fail(error.message);
-    }
+    const { runComputerCommand } = await import("./lib/computer-command.mjs");
+    runComputerCommand(cmd === "help" ? ["--help"] : rest, { controlDirectory: APP_CONTROL_DIR, fail });
     return;
   }
   if (cmd === "jev" || (cmd === "help" && rest[0] === "jev")) {

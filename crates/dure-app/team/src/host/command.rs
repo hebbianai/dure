@@ -606,7 +606,8 @@ impl From<DenyReason> for Refusal {
 /// together.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Change {
-    /// Makes the organization, as the first change of its store.
+    /// Makes the organization, as the first change of its store. A personal
+    /// one's charter also makes its one person ([`Charter::person`]).
     Found(Charter),
     /// The host froze the organization, as its freeze numbered `number`, the
     /// one after the last: from now on it is read-only, but for what its

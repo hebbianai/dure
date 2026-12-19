@@ -438,6 +438,7 @@ impl<'a> Draft<'a> {
         let staged = Staged {
             facts: self.host.facts,
             changes: &self.changes,
+            scope: self.host.scope(),
         };
         check_row(self.host.policy, &staged, &row).map_err(Refusal::Row)?;
         self.changes.push(Change::AddRelation(row));

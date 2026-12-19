@@ -434,6 +434,10 @@ describe("PDFs", () => {
       vi.mocked(readFile).mockResolvedValue(pdf());
       render(<FileViewerPanel {...panelProps({ path: "/work/brief.pdf", source: "local" })} />);
       await waitFor(() => expect(frame()).toBeTruthy());
+      // The 6 s starts in an effect, which React may run a task after the
+      // frame is in the document (#2697). Moving the clock before it runs
+      // would start the timer late; let it run first.
+      await act(async () => {});
       expect(sentence()).toBeNull();
       act(() => {
         vi.advanceTimersByTime(5_000);

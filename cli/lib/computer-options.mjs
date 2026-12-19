@@ -2,7 +2,8 @@
 // parser accepts unrelated flags and cannot distinguish options from payloads.
 export const COMPUTER_HELP = `dure computer <sub> — macOS desktop control (osascript)
   apps                              List running apps
-  state [--app A]                    Show the frontmost app and window titles
+  state [--app A]                    Show the frontmost app, and the app's windows
+                                     on each display
   activate --app A                   Bring an app to the front
   type --app A <text...>              Send text without activating the app
   type --app A --text "text"          Type an explicit text argument
@@ -11,7 +12,9 @@ export const COMPUTER_HELP = `dure computer <sub> — macOS desktop control (osa
   type --app A --foreground <text>    Activate the app, then type
   key --app A --foreground cmd+s      Activate the app, then send a key
   menu --app A <menu> <item>          Click a menu item
-  screenshot [path]                  Capture the screen and return its path
+  screenshot [path]                  Capture the main display and return its path
+  screenshot --display 2 [path]      Capture that display, as state numbers them
+  screenshot --app A [path]          Capture the display with A's front window
 
 An app may also be the first positional argument:
   type <app> <text...>
@@ -58,14 +61,17 @@ page can still lose fast input; inspect the result.
 
 Input needs Accessibility permission; screenshot needs Screen Recording.`;
 
-const COMMAND_OPTIONS = new Map([
-  ["apps", []],
-  ["state", ["--app"]],
-  ["activate", ["--app", "--pid"]],
-  ["type", ["--app", "--pid", "--text", "--foreground"]],
-  ["key", ["--app", "--pid", "--key", "--foreground"]],
-  ["menu", ["--app"]],
-  ["screenshot", []],
+// `app`: a command with a "required" or "optional" app also takes it as its
+// first argument. One with a "named" app takes it from --app alone, as its
+// first argument is something else.
+const COMMANDS = new Map([
+  ["apps", { allowed: [] }],
+  ["state", { allowed: ["--app"], app: "optional" }],
+  ["activate", { allowed: ["--app", "--pid"], app: "required" }],
+  ["type", { allowed: ["--app", "--pid", "--text", "--foreground"], app: "required" }],
+  ["key", { allowed: ["--app", "--pid", "--key", "--foreground"], app: "required" }],
+  ["menu", { allowed: ["--app"], app: "required" }],
+  ["screenshot", { allowed: ["--app", "--display"], app: "named" }],
 ]);
 const MODIFIERS = new Map([
   ["cmd", "command down"], ["command", "command down"],
@@ -120,8 +126,9 @@ export function parseComputerArgs(args) {
     return { sub: "help" };
   }
   const [sub] = args;
-  const allowed = COMMAND_OPTIONS.get(sub);
-  if (!allowed) throw new Error(`Unknown computer command: ${sub}. See dure computer --help.`);
+  const command = COMMANDS.get(sub);
+  if (!command) throw new Error(`Unknown computer command: ${sub}. See dure computer --help.`);
+  const { allowed } = command;
   const options = new Map();
   const positional = [];
   for (let index = 1; index < args.length; index++) {
@@ -149,21 +156,24 @@ export function parseComputerArgs(args) {
     options.set(argument, value);
   }
 
-  const takesApp = allowed.includes("--app");
-  let pid;
-  if (options.has("--pid")) {
-    const raw = options.get("--pid");
-    if (!/^[1-9]\d*$/.test(raw) || !Number.isSafeInteger(Number(raw)) || Number(raw) <= 1 || Number(raw) > 2_147_483_647) {
-      throw new Error("--pid requires a positive process ID greater than 1.");
-    }
-    if (options.has("--app")) throw new Error("Choose either --app or --pid, not both.");
-    pid = Number(raw);
+  // A number that takes the place of --app.
+  const numberInstead = (name, lowest, highest, meaning) => {
+    if (!options.has(name)) return undefined;
+    const raw = options.get(name);
+    if (!/^[1-9]\d*$/.test(raw) || Number(raw) < lowest || Number(raw) > highest) throw new Error(`${name} requires ${meaning}.`);
+    if (options.has("--app")) throw new Error(`Choose either --app or ${name}, not both.`);
+    return Number(raw);
+  };
+  const pid = numberInstead("--pid", 2, 2_147_483_647, "a positive process ID greater than 1");
+  const display = numberInstead("--display", 1, 99, "a display number from dure computer state");
+  let app = options.get("--app");
+  if (app === undefined && pid === undefined && (command.app === "required" || command.app === "optional")) {
+    app = positional.shift();
   }
-  const app = takesApp && pid === undefined
-    ? options.get("--app") ?? positional.shift()
-    : undefined;
-  if (takesApp && pid === undefined && (app !== undefined || sub !== "state") && !app?.trim()) {
-    throw new Error("An app name is required (--app <name> or the first positional argument).");
+  if (app === undefined ? command.app === "required" && pid === undefined : !app.trim()) {
+    throw new Error(command.app === "named"
+      ? "--app requires an app name."
+      : "An app name is required (--app <name> or the first positional argument).");
   }
   const result = { sub, app, ...(pid === undefined ? {} : { pid }) };
   if (sub === "type" || sub === "key") {
@@ -192,6 +202,7 @@ export function parseComputerArgs(args) {
       throw new Error("Usage: dure computer menu <app> <menu> <item> (or --app <app> <menu> <item>)");
     }
   } else if (sub === "screenshot") {
+    result.display = display;
     result.path = positional.shift();
     if (result.path === "") throw new Error("Screenshot path must not be empty.");
   }
