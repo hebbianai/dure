@@ -188,7 +188,13 @@ impl Gateway {
                 ssh.map(connection::Connection::connection_started),
                 || ssh?.connection_started_unix_ms(),
             ) {
-                gateway.end("cannot confirm the SSH connection started after key removal. Restart SSH on the server or restart the computer, then reconnect.");
+                gateway.end(if removal.boot != boot {
+                    "By this server's clock, this connection started before a phone key was removed. Reconnect. If this happens again, check the server's clock."
+                } else if ssh.is_some() {
+                    "This connection started before a phone key was removed. Reconnect."
+                } else {
+                    "Can't confirm that this connection started after a phone key was removed. Restart the computer, then reconnect."
+                });
             }
         }
         // Close the race between reading the count and acquiring its lock.
