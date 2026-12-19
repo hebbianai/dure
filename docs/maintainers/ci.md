@@ -227,11 +227,13 @@ node scripts/enqueue-pull-request.mjs <number> --next
 
 It goes in front of the entries that wait and behind those being checked, so its
 own checks start when the first of these is done, less than half an hour later as
-a rule. **Don't let it jump to the front of the queue.** GitHub then starts the
-checks of every entry again that was being checked. Taking out an entry that is
-being checked does the same to those behind it, so do it only when that entry
-must not reach `main`. A release is made from a commit on `main`, so nothing has
-to be held back for one.
+a rule. Place several one after another; the last one then stands first.
+
+**Don't let it jump to the front of the queue.** GitHub then starts the checks of
+every entry again that was being checked. Taking out an entry that is being
+checked does the same to those behind it, so do it only when that entry must not
+reach `main`. A release is made from a commit on `main`, so nothing has to be
+held back for one.
 
 ## Dependabot pull requests
 

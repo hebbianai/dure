@@ -220,11 +220,15 @@ describe("going in front of the entries that wait", () => {
 
   it("moves only entries that wait, and keeps their order", async () => {
     expect(await place(9, "1 2 3 | 4 5 6 9")).toEqual({ queue: "1 2 3 | 9 4 5 6", moves: [4, 5, 6], logs: [] });
-    expect((await place(9, "1 2 3 | 4 5 9 6 7")).queue).toBe("1 2 3 | 9 4 5 6 7");
+    expect(await place(9, "1 2 3 | 4 5 9 6 7")).toEqual({ queue: "1 2 3 | 9 4 5 6 7", moves: [4, 5, 6, 7], logs: [] });
+    const arrives = (queue, reads) => {
+      if (reads === 3) queue.push({ state: "QUEUED", number: 6, id: "PR_6", headRefOid: HEAD });
+    };
+    expect((await place(9, "1 | 4 5 9", { read: arrives })).queue).toBe("1 | 9 4 5 6");
   });
 
   it("moves nothing when nothing waits in front of it", async () => {
-    for (const text of ["1 2 | 9", "1 2 | 9 3", "1 9 | 3", "9 |"]) expect((await place(9, text)).moves).toEqual([]);
+    for (const text of ["1 2 | 9", "1 2 | 9 3", "1 9 | 3 4", "9 |"]) expect((await place(9, text)).moves).toEqual([]);
   });
 
   it("leaves alone what starts to be checked, or leaves the queue, in the meantime", async () => {
@@ -281,7 +285,7 @@ describe("going in front of the entries that wait", () => {
       log: (line) => logs.push(line),
     });
     expect(result.outcome).toBe("merged");
-    expect(logs[0]).toBe("It keeps its place in the queue: HTTP 502");
+    expect(logs[0]).toBe("It could not be placed next in line: HTTP 502");
   });
 });
 

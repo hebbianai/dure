@@ -57,28 +57,24 @@ function ended(pull) {
 /**
  * Puts a queued pull request in front of the entries that wait. The queue takes
  * new entries at its end only, so the others move there one by one, in their
- * order. An entry that is being checked is never touched: taking it out would
- * start the checks of every entry behind it again.
+ * order. An entry that is being checked stays: taking it out would start the
+ * checks of every entry behind it again.
  */
 export async function placeNext({ number, readEntries, moveToEnd, enqueue, sleep = delay, log = console.log }) {
-  const find = (entries, wanted) => entries.find((entry) => entry.number === wanted);
-  const waits = (entry) => entry?.state === WAITING_ENTRY;
-  let entries = readEntries();
+  const isQueued = (wanted) => readEntries().some((entry) => entry.number === wanted);
   // A new entry can take a moment to show.
-  for (let tries = 1; !find(entries, number) && tries < MAX_TRIES; tries += 1) {
+  for (let tries = 1; !isQueued(number); tries += 1) {
+    if (tries === MAX_TRIES) throw new Error(`#${number} is not in the queue`);
     await sleep(RETRY_MS);
-    entries = readEntries();
   }
-  const own = find(entries, number);
-  if (!own) throw new Error(`#${number} is not in the queue`);
-  const waiting = entries.filter(waits);
-  if (!waits(own) || waiting[0] === own) return;
-  const others = waiting.filter((entry) => entry !== own);
-  // From the middle it goes to the end first, so the others keep their order.
-  for (const entry of waiting.at(-1) === own ? others : [own, ...others]) {
-    const now = readEntries();
-    if (entry !== own && !waits(find(now, number))) break;
-    if (!waits(find(now, entry.number))) continue;
+  const moved = new Set();
+  for (;;) {
+    const waiting = readEntries().filter(({ state }) => state === WAITING_ENTRY);
+    // Whatever stands in front of it, and then in front of the entries moved, also when it came only now.
+    const end = waiting.findLastIndex((entry) => entry.number === number || moved.has(entry.number));
+    const entry = waiting.slice(0, Math.max(end, 0)).find((one) => one.number !== number && !moved.has(one.number));
+    if (!entry) return;
+    moved.add(entry.number);
     try {
       moveToEnd(entry);
     } catch (error) {
@@ -92,7 +88,7 @@ export async function placeNext({ number, readEntries, moveToEnd, enqueue, sleep
     for (let tries = 0; tries < MAX_TRIES; tries += 1) {
       await sleep(RETRY_MS);
       try {
-        if (find(readEntries(), entry.number)) return;
+        if (isQueued(entry.number)) return;
         enqueue(entry);
         return;
       } catch (error) {
@@ -129,7 +125,7 @@ export async function mergeThroughQueue({ read, enqueue, place, describeRemoval,
   try {
     await place?.();
   } catch (error) {
-    log(`It keeps its place in the queue: ${messageOf(error)}`);
+    log(`It could not be placed next in line: ${messageOf(error)}`);
   }
   let knownRemoval = lastQueueRemoval(first)?.id;
   let takenOut = null;
