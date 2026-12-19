@@ -873,6 +873,16 @@ fn one_server_added_as_two_hosts_is_one_backend() {
             lab.consent_to(&other, host, "any").unwrap_err(),
             "client_link_consent_same_backend"
         );
+        // It says which profiles its consent is for beside its own.
+        let kept = ask(
+            &lab.computer,
+            "client_link.consents",
+            &["client_link.v1"],
+            json!({ "schemaVersion": 1 }),
+        )
+        .unwrap();
+        let hosts: Vec<String> = (1..=n).map(|n| format!("{OTHER}-{n}")).collect();
+        assert_eq!(kept["consents"][0]["alsoFor"], json!(hosts), "{kept}");
 
         let before = lab.delivered_messages().len();
         let message = send(&lab.remote, RECIPIENT, "the build is green");
@@ -1282,7 +1292,7 @@ const RELAY_TO: &str = "gpu-box";
 /// `build-box` and B as `gpu-box`.
 struct RelayLab {
     runtime: tokio::runtime::Runtime,
-    _machine: Machine,
+    machine: Machine,
     from: PathBuf,
     to: PathBuf,
     computer: PathBuf,
@@ -1339,7 +1349,7 @@ impl RelayLab {
         );
         Self {
             runtime,
-            _machine: machine,
+            machine,
             from,
             to,
             computer,
@@ -1392,15 +1402,16 @@ impl RelayLab {
         }
     }
 
-    /// Leaves a relay on A for the agent on B: its entry ID.
-    fn relay(&self, text: &str) -> String {
+    /// Leaves a relay on A for the agent on B, the backend `to` reaches: its
+    /// entry ID.
+    fn relay(&self, to: &str, text: &str) -> String {
         let sent = ask(
             &self.from,
             "client_outbox.send",
             &["client_outbox.v1"],
             json!({
                 "schemaVersion": 1,
-                "recipient": { "relay": { "profileId": RELAY_TO, "agentId": RECIPIENT } },
+                "recipient": { "relay": { "profileId": to, "agentId": RECIPIENT } },
                 "content": { "kind": "message", "text": text },
                 "sender": { "agentId": SENDER }
             }),
@@ -1440,11 +1451,31 @@ fn a_relay_from_an_agent_on_one_remote_reaches_an_agent_on_another_over_ssh() {
     let lab = RelayLab::start(true);
     lab.consent();
     lab.linked();
-    let entry = lab.relay("the build is green");
+    let entry = lab.relay(RELAY_TO, "the build is green");
     let (state, took) = settled(&lab.from, &entry, Duration::from_secs(30));
     assert_eq!(state, "delivered");
     eprintln!("relayed in {took:?}");
     assert_eq!(lab.relayed_messages().len(), 1);
+
+    // B is also there under another name, for which no relay was given: the
+    // one for B is for it too.
+    let by_name = format!("{RELAY_TO}-by-name");
+    add_profile_at(
+        &lab.computer,
+        lab._temporary.path(),
+        &At {
+            host: "localhost",
+            machine: &lab.machine,
+            keys: &[&lab.machine.host_key],
+        },
+        &read_descriptor(&lab.to),
+        &by_name,
+        &capabilities(&["client_outbox.v1", "client_link.relay.v1"]),
+    );
+    let named = lab.relay(&by_name, "to the same agent");
+    let (state, _) = settled(&lab.from, &named, Duration::from_secs(30));
+    assert_eq!(state, "delivered");
+    assert_eq!(lab.relayed_messages().len(), 2);
 
     // B's consent withdrawn: nothing more reaches B.
     let withdrawn = ask(
@@ -1464,10 +1495,10 @@ fn a_relay_from_an_agent_on_one_remote_reaches_an_agent_on_another_over_ssh() {
     )
     .unwrap();
     assert_eq!(listed["relays"], json!([]), "{listed}");
-    let refused = lab.relay("and now?");
+    let refused = lab.relay(RELAY_TO, "and now?");
     let (state, _) = settled(&lab.from, &refused, Duration::from_secs(30));
     assert_eq!(state, "not_delivered");
-    assert_eq!(lab.relayed_messages().len(), 1);
+    assert_eq!(lab.relayed_messages().len(), 2);
     lab.stop();
 }
 
@@ -1478,7 +1509,7 @@ fn a_relay_to_a_backend_whose_profile_lists_no_relays_settles_unsupported() {
     let lab = RelayLab::start(false);
     lab.consent();
     lab.linked();
-    let entry = lab.relay("the build is green");
+    let entry = lab.relay(RELAY_TO, "the build is green");
     let (state, _) = settled(&lab.from, &entry, Duration::from_secs(30));
     assert_eq!(state, "unsupported");
     assert!(lab.relayed_messages().is_empty());

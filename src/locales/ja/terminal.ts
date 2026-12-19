@@ -1,5 +1,7 @@
 export const terminal: Record<string, string> = {
 	"terminal.chrome.scrollToBottom": "一番下へ",
+	"terminal.chrome.smallerThanPane":
+		"このセッションで表示できる大きさよりペインが大きいため、ターミナルを小さく表示しています。ターミナルは引き続き実行中で、セッションを開始し直すとペイン全体に表示されます。",
 	"terminal.find.label": "ターミナル内を検索",
 	"terminal.find.placeholder": "検索",
 	"terminal.find.older": "前の一致",

@@ -4,8 +4,15 @@ mod exact_pin_build;
 #[cfg(feature = "supply-stage")]
 pub mod supply;
 
+#[cfg(any(test, feature = "external-proof"))]
+mod projected_cells;
+
 #[cfg(feature = "external-proof")]
 mod external {
+    use crate::projected_cells::{
+        ProjectedCell, ProjectedColor, ProjectedRow, ProjectedStyle, ProjectedTables,
+        ProjectedTablesBuilder,
+    };
     use std::error::Error;
     use std::ffi::c_void;
     use std::fmt;
@@ -421,37 +428,6 @@ mod external {
         fn hmux_ghostty_screen_anchor_free(anchor: *mut c_void);
     }
 
-    #[derive(Clone, Debug, Eq, Hash, PartialEq)]
-    pub enum ProjectedColor {
-        Default,
-        Palette(u8),
-        Rgb(u32),
-    }
-
-    #[derive(Clone, Debug, Eq, Hash, PartialEq)]
-    pub struct ProjectedStyle {
-        pub foreground: ProjectedColor,
-        pub background: ProjectedColor,
-        pub underline_color: ProjectedColor,
-        pub flags: u16,
-        pub underline: i32,
-        pub hyperlink: String,
-    }
-
-    #[derive(Clone, Debug, Eq, PartialEq)]
-    pub struct ProjectedCell {
-        pub text: String,
-        pub width: u8,
-        pub style: ProjectedStyle,
-    }
-
-    #[derive(Clone, Debug, Eq, PartialEq)]
-    pub struct ProjectedRow {
-        pub wraps: bool,
-        pub continues: bool,
-        pub cells: Vec<ProjectedCell>,
-    }
-
     #[derive(Clone, Debug, Eq, PartialEq)]
     pub struct Projection {
         pub columns: u16,
@@ -483,6 +459,7 @@ mod external {
         pub cursor_rgb: u32,
         pub palette_rgb: Vec<u32>,
         pub projected_rows: Vec<ProjectedRow>,
+        pub projected_tables: ProjectedTables,
     }
 
     /// Cell-free presentation metadata for one canonical terminal generation.
@@ -534,6 +511,7 @@ mod external {
     pub struct AnchoredProjection {
         pub columns: u16,
         pub rows: Vec<ProjectedRow>,
+        pub tables: ProjectedTables,
         pub accounted_bytes: usize,
         pub visited_rows: usize,
         pub has_more_before: bool,
@@ -571,6 +549,7 @@ mod external {
 
     struct ProjectionBuilder {
         rows: Vec<ProjectedRow>,
+        tables: ProjectedTablesBuilder,
         archive_anchors: Vec<NativeHistoryAnchor>,
         maximum_bytes: usize,
         accounted_bytes: usize,
@@ -584,6 +563,7 @@ mod external {
         fn default() -> Self {
             Self {
                 rows: Vec::new(),
+                tables: ProjectedTablesBuilder::default(),
                 archive_anchors: Vec::new(),
                 maximum_bytes: usize::MAX,
                 accounted_bytes: 0,
@@ -725,8 +705,6 @@ mod external {
             return -1;
         };
         if builder.invalid
-            || cell.grapheme_len > 1024
-            || cell.hyperlink_len > 4096
             || cell.width > 2
             || (cell.grapheme_len != 0 && cell.grapheme.is_null())
             || (cell.hyperlink_len != 0 && cell.hyperlink.is_null())
@@ -756,32 +734,30 @@ mod external {
         } else {
             unsafe { std::slice::from_raw_parts(cell.hyperlink, cell.hyperlink_len) }
         };
-        let Ok(text) = std::str::from_utf8(grapheme) else {
-            builder.invalid = true;
-            return -1;
-        };
-        let Ok(hyperlink) = std::str::from_utf8(hyperlink) else {
-            builder.invalid = true;
-            return -1;
-        };
+        // What a program printed is never an error: the part that can't be
+        // shown goes (see `projected_cells`).
+        let text = std::str::from_utf8(grapheme).unwrap_or("\u{fffd}");
+        let hyperlink = std::str::from_utf8(hyperlink).unwrap_or_default();
         let style = cell.style;
-        let Some(foreground) = projected_color(style.fg_kind, style.fg_value) else {
-            builder.invalid = true;
-            return -1;
-        };
-        let Some(background) = projected_color(style.bg_kind, style.bg_value) else {
-            builder.invalid = true;
-            return -1;
-        };
-        let Some(underline_color) = projected_color(style.underline_kind, style.underline_value)
-        else {
-            builder.invalid = true;
-            return -1;
-        };
+        let foreground = projected_color(style.fg_kind, style.fg_value);
+        let background = projected_color(style.bg_kind, style.bg_value);
+        let underline_color = projected_color(style.underline_kind, style.underline_value);
+        let table_bytes = builder.tables.table_bytes();
+        let projected = builder.tables.cell(
+            text,
+            cell.width,
+            ProjectedStyle {
+                foreground,
+                background,
+                underline_color,
+                flags: style.flags,
+                underline: style.underline,
+            },
+            hyperlink,
+        );
         let cell_bytes = usize::from(builder.preallocated_columns == 0)
             .saturating_mul(std::mem::size_of::<ProjectedCell>())
-            .saturating_add(cell.grapheme_len)
-            .saturating_add(cell.hyperlink_len);
+            .saturating_add(builder.tables.table_bytes() - table_bytes);
         if !builder.account(cell_bytes) {
             builder.invalid = true;
             return -1;
@@ -791,27 +767,18 @@ mod external {
             builder.invalid = true;
             return -1;
         }
-        projected_row.cells.push(ProjectedCell {
-            text: text.to_owned(),
-            width: cell.width,
-            style: ProjectedStyle {
-                foreground,
-                background,
-                underline_color,
-                flags: style.flags,
-                underline: style.underline,
-                hyperlink: hyperlink.to_owned(),
-            },
-        });
+        projected_row.cells.push(projected);
         0
     }
 
-    fn projected_color(kind: u8, value: u32) -> Option<ProjectedColor> {
-        match kind {
-            0 => Some(ProjectedColor::Default),
-            1 if value <= u32::from(u8::MAX) => Some(ProjectedColor::Palette(value as u8)),
-            2 if value <= 0x00ff_ffff => Some(ProjectedColor::Rgb(value)),
-            _ => None,
+    fn projected_color(kind: u8, value: u32) -> ProjectedColor {
+        match (kind, value) {
+            (1, 0..=0xff) => ProjectedColor::Palette(value as u8),
+            (2, 0..=0x00ff_ffff) => {
+                let [_, red, green, blue] = value.to_be_bytes();
+                ProjectedColor::Rgb(red, green, blue)
+            }
+            _ => ProjectedColor::Default,
         }
     }
 
@@ -954,6 +921,7 @@ mod external {
     pub struct NativeHistoryProjection {
         pub columns: u16,
         pub rows: Vec<NativeHistoryProjectedRow>,
+        pub tables: ProjectedTables,
         pub work: NativeHistoryProjectionWork,
         pub has_more_before: bool,
         pub has_more_after: bool,
@@ -1157,6 +1125,7 @@ mod external {
             Ok(NativeHistoryProjection {
                 columns,
                 rows,
+                tables: builder.tables.finish(),
                 work,
                 has_more_before: has_more_before != 0,
                 has_more_after: has_more_after != 0,
@@ -1308,6 +1277,7 @@ mod external {
             Ok(AnchoredProjection {
                 columns,
                 rows: builder.rows,
+                tables: builder.tables.finish(),
                 accounted_bytes: builder.accounted_bytes,
                 visited_rows,
                 has_more_before: has_more_before != 0,
@@ -1316,10 +1286,32 @@ mod external {
             })
         }
 
-        pub fn index_rows(&self, maximum_rows: usize) -> Result<AnchoredRowIndex, CoreError> {
-            if maximum_rows > usize::from(u16::MAX) {
-                return Err(CoreError(-100));
+        /// Up to `maximum_rows` rows from this anchor on, which moves to where
+        /// the last pass began. One pass of the core numbers 65,535 rows; a
+        /// long line has more once its terminal gets narrow.
+        pub fn index_rows(&mut self, maximum_rows: usize) -> Result<AnchoredRowIndex, CoreError> {
+            let mut index = self.index_rows_in_one_pass(maximum_rows)?;
+            let mut pass = index.rows.len();
+            while index.has_more_after && index.rows.len() < maximum_rows {
+                let forward = i64::try_from(pass).map_err(|_| CoreError(-100))?;
+                // A pass without rows would be repeated forever.
+                if forward == 0 || self.move_rows(forward)? != forward {
+                    return Err(CoreError(-100));
+                }
+                let next = self.index_rows_in_one_pass(maximum_rows - index.rows.len())?;
+                pass = next.rows.len();
+                index.rows.extend(next.rows);
+                index.visited_rows += next.visited_rows;
+                index.has_more_after = next.has_more_after;
             }
+            Ok(index)
+        }
+
+        fn index_rows_in_one_pass(
+            &self,
+            maximum_rows: usize,
+        ) -> Result<AnchoredRowIndex, CoreError> {
+            let maximum_rows = maximum_rows.min(usize::from(u16::MAX));
             let mut builder = RowIndexBuilder::default();
             builder.rows.reserve(maximum_rows);
             let mut visited_rows = 0;
@@ -1717,6 +1709,7 @@ mod external {
                 cursor_rgb: rgb_value(header.cursor),
                 palette_rgb: header.palette.into_iter().map(rgb_value).collect(),
                 projected_rows: builder.rows,
+                projected_tables: builder.tables.finish(),
             })
         }
 
@@ -1973,3 +1966,8 @@ mod external {
 
 #[cfg(feature = "external-proof")]
 pub use external::*;
+#[cfg(any(test, feature = "external-proof"))]
+pub use projected_cells::{
+    PROJECTED_INVISIBLE, PROJECTED_LINK_BYTES, PROJECTED_LONG_TEXT_BYTES, ProjectedCell,
+    ProjectedColor, ProjectedRow, ProjectedStyle, ProjectedTables, ProjectedTablesBuilder,
+};

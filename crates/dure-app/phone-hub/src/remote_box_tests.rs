@@ -5,6 +5,7 @@
 //! through a screen.
 
 use super::*;
+use crate::catalog::HubBox;
 use crate::layout::{LayoutState, SidebarLayout};
 use crate::server::{CatalogSource, HubServices, LocalSessions};
 use crate::terminal_width::TerminalWidths;
@@ -232,7 +233,33 @@ fn a_remote_box_lists_its_rows_where_the_layout_seats_them() {
     // read names none (#2247).
     assert_eq!(
         catalog.boxes,
-        [crate::catalog::HubBox::checked(REMOTE_BOX.into(), remote_account()).unwrap()]
+        [HubBox::checked(REMOTE_BOX.into(), remote_account()).unwrap()]
+    );
+}
+
+/// The rows just read say whose they are. Any other server goes by what its
+/// backend proved to the app: one that runs chat agents alone, or none, and
+/// one whose rows couldn't be read now.
+#[test]
+fn a_server_without_rows_is_named_by_the_account_the_app_proved() {
+    let named = |box_id: &str, account| HubBox::checked(box_id.into(), account).unwrap();
+    let proved = || HostMachine {
+        user: "proved".into(),
+        ..remote_account()
+    };
+    let (sessions, _box_end) = two_remote_boxes();
+    let mut layout = sessions.layout.get();
+    layout.box_accounts = [REMOTE_BOX, SILENT_BOX, "chats-alone"]
+        .map(|box_id| named(box_id, proved()))
+        .into();
+    sessions.layout.set(layout);
+    assert_eq!(
+        sessions.catalog().boxes,
+        [
+            named(REMOTE_BOX, remote_account()),
+            named(SILENT_BOX, proved()),
+            named("chats-alone", proved()),
+        ]
     );
 }
 

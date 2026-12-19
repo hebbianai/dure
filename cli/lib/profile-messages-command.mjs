@@ -93,9 +93,9 @@ const REFUSALS = {
     "password set. Nothing was changed."],
   client_link_consent_host_mismatch: () => ["profile_messages_host_mismatch",
     "That isn't the host the profile points at. Nothing was changed."],
-  client_link_consent_same_backend: (profileId) => ["profile_messages_same_backend",
-    `Messages from the backend ${profileId} reaches are on through another of its profiles. Turn them off there ` +
-    "first: dure profiles messages <ID> off. Nothing was changed."],
+  client_link_consent_same_backend: (profileId, { throughProfileId: through }) => ["profile_messages_same_backend",
+    `Messages from the backend ${profileId} reaches are on through ${through ?? "another of its profiles"}. Turn them ` +
+    `off there first: dure profiles messages ${through ?? "<ID>"} off. Nothing was changed.`],
   client_link_profile_not_remote: (profileId) => ["profile_messages_not_remote",
     `${profileId} isn't a backend reached over SSH. Nothing was changed.`],
   client_link_profile_unavailable: (profileId) => ["profile_messages_profile_unavailable",
@@ -135,7 +135,7 @@ async function call(backend, request, operation, body) {
     const code = remoteCode(error);
     if (!code) throw error;
     const named = body.profileId ?? `${body.fromProfileId} and ${body.toProfileId}`;
-    const [refused, message] = REFUSALS[code]?.(named) ??
+    const [refused, message] = REFUSALS[code]?.(named, error.details) ??
       ["profile_messages_refused", `This computer's backend refused it (${code}). Nothing was changed.`];
     throw refusal(message, refused);
   }
@@ -229,6 +229,30 @@ const LAPSES = {
   removals_unreadable: "this computer's backend can't read its record of removed backend profiles, so no consent holds",
 };
 
+/** The other profiles of the backend `profileId` reaches, as the consents that
+ * hold say. */
+function othersOfTheBackend(profileId, consents) {
+  const all = consents.filter((entry) => entry.holds).map((entry) => [entry.consent.profileId, ...entry.alsoFor ?? []]);
+  return [...new Set(all.filter((ids) => ids.includes(profileId)).flat())].filter((id) => id !== profileId);
+}
+
+/** What the consents say of the backend `profileId` reaches: its own, and
+ * those that other profiles of that backend have, which are for it too. */
+function describeBackend(profileId, consents, keyUsable) {
+  const own = consents.find((entry) => entry.consent.profileId === profileId);
+  const through = consents.filter((entry) => entry.holds && entry.alsoFor?.includes(profileId));
+  const ids = through.map((entry) => entry.consent.profileId);
+  const others = othersOfTheBackend(profileId, consents);
+  const together = others.length === 0
+    ? ""
+    : `Turning them off on ${profileId} also turns them off on ${others.join(" and ")}, which ` +
+      `${others.length === 1 ? "reaches" : "reach"} the same backend.\n`;
+  return own?.holds || through.length === 0
+    ? describe(profileId, own, keyUsable) + together
+    : `Messages from agents on ${profileId} are on through ${ids.join(" and ")}.\n${together}` +
+      through.map((entry) => describe(entry.consent.profileId, entry, keyUsable)).join("");
+}
+
 function describe(profileId, entry, keyUsable) {
   if (!entry) return `No consent to messages from agents on ${profileId}.\n`;
   const { consent, holds } = entry;
@@ -290,16 +314,18 @@ export async function runProfileMessages(rest, {
   }
   const { profileId, action, scope } = parsed;
   if (action === "off") {
-    const { othersStopped } = await call(backend, request, "client_link.consent.remove", { schemaVersion: 1, profileId });
+    const { othersStopped, alsoFor = [] } =
+      await call(backend, request, "client_link.consent.remove", { schemaVersion: 1, profileId });
     stdout(othersStopped
       ? "Withdrawn. Your other consents no longer hold; give them again once this computer's backend can read its " +
         "consent key.\n"
-      : `No consent to messages from agents on ${profileId}.\n`);
+      : `No consent to messages from agents on ${profileId}` +
+        `${alsoFor.length === 0 ? "" : `, nor on ${alsoFor.join(" and ")}: they are on or off together`}.\n`);
     return 0;
   }
   if (action === "show") {
     const { consents, keyUsable } = await call(backend, request, "client_link.consents", { schemaVersion: 1 });
-    stdout(describe(profileId, consents.find((entry) => entry.consent.profileId === profileId), keyUsable));
+    stdout(describeBackend(profileId, consents, keyUsable));
     return 0;
   }
   const reach = reachOf(scope);
@@ -372,16 +398,30 @@ async function runRelay({ profileId: from, relayTo: to, action }, {
     return 0;
   }
   if (action === "show") {
-    const { relays = [], keyUsable } = await call(backend, request, "client_link.consents", { schemaVersion: 1 });
-    stdout(describeRelay(from, to, relays.find((entry) =>
-      entry.relay?.from?.profileId === from && entry.relay?.to?.profileId === to), keyUsable));
+    const { consents = [], relays = [], keyUsable } =
+      await call(backend, request, "client_link.consents", { schemaVersion: 1 });
+    const of = (profileId) => [profileId, ...othersOfTheBackend(profileId, consents)];
+    // The one for these two profiles, or for others of the same two backends.
+    const given = of(from).flatMap((source) => of(to).flatMap((target) => relays.filter((entry) =>
+      entry.relay?.from?.profileId === source && entry.relay?.to?.profileId === target)));
+    const found = given.find((entry) => entry.holds) ?? given[0];
+    stdout(describeRelay(found?.relay.from.profileId ?? from, found?.relay.to.profileId ?? to, found, keyUsable));
     return 0;
   }
   let asks;
+  let consents;
   try {
-    ({ asks } = await call(backend, request, "client_link.consents", { schemaVersion: 1 }));
+    ({ asks, consents = [] } = await call(backend, request, "client_link.consents", { schemaVersion: 1 }));
   } catch (error) {
     throw platform === "darwin" ? beforeAnyPrompt(error) : error;
+  }
+  // It is given for the profiles that messages are on through.
+  const [source, target] = [from, to].map((profileId) =>
+    (consents.find((entry) => entry.holds && entry.consent.profileId === profileId) ??
+      consents.find((entry) => entry.holds && entry.alsoFor?.includes(profileId)))?.consent.profileId ?? profileId);
+  if (source !== from || target !== to) {
+    throw refusal(`Messages from these backends are on through ${source} and ${target}, so the relay is given for those: ` +
+      `dure profiles messages ${source} relay ${target} on. Nothing was changed.`, "profile_messages_relay_other_profile");
   }
   let recorded;
   if (asks === "presence") {

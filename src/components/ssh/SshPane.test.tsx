@@ -52,9 +52,11 @@ vi.mock("@/lib/ipc/remotePorts", async (original) => ({
   remotePortForwards: async () => [],
 }));
 const backendHosts = vi.hoisted(() => new Set<string>());
+const messagesStopFor = vi.hoisted(() => ({ hosts: undefined as string[] | undefined }));
 vi.mock("@/lib/agents/sshHostRemovalPlan", async (original) => ({
   ...(await original<typeof import("@/lib/agents/sshHostRemovalPlan")>()),
   sshHostHasBackendProfile: async (hostId: string) => backendHosts.has(hostId),
+  messagesStoppedWithHost: async () => messagesStopFor.hosts,
 }));
 vi.mock("@/lib/ssh/sshConfigAliasRoute", async (original) => ({
   ...(await original<typeof import("@/lib/ssh/sshConfigAliasRoute")>()),
@@ -415,7 +417,12 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
     );
   });
 
-  it("says a Host's backend keeps running in a question the row grows to fit, whatever the Host's name", async () => {
+  it.each([
+    [undefined, (): string => ""],
+    [[], (): string => `${t("ssh.removeHost.messagesStop")} `],
+    [["Build 2", "Build 3"], (): string => `${t("ssh.removeHost.messagesStopAlso", { hosts: "Build 2, Build 3" })} `],
+  ])("says a Host's backend keeps running and which messages stop (%s), in a question the row grows to fit, whatever the Host's name", async (hosts, stops) => {
+    messagesStopFor.hosts = hosts;
     const long = "build-box-".repeat(12);
     const host: SshHostConfig = {
       id: "build-host",
@@ -434,7 +441,7 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
       );
       fireEvent.contextMenu(row);
       fireEvent.click(await screen.findByRole("menuitem", { name: "호스트 제거" }));
-      const question = `${t("ssh.removeHost.confirmNamed", { name: long })} ${t("ssh.removeHost.keepsBackend")} ${t("ssh.removeHost.keepsRemoteData")}`;
+      const question = `${t("ssh.removeHost.confirmNamed", { name: long })} ${t("ssh.removeHost.keepsBackend")} ${stops()}${t("ssh.removeHost.keepsRemoteData")}`;
       await waitFor(() =>
         expect(screen.getByRole("alertdialog").getAttribute("aria-label")).toBe(question),
       );
@@ -442,6 +449,7 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
       expect(shown.className).not.toContain("line-clamp");
     } finally {
       backendHosts.clear();
+      messagesStopFor.hosts = undefined;
     }
   });
 

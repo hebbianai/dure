@@ -45,7 +45,7 @@ describe("readClientLinkConsents", () => {
 			schemaVersion: 1,
 			asks: "terminal",
 			keyUsable: true,
-			consents: [{ consent, holds: true, link }],
+			consents: [{ consent, holds: true, alsoFor: ["build-box-2"], link }],
 		});
 		await expect(readClientLinkConsents(invoke)).resolves.toEqual({
 			asks: "terminal",
@@ -57,6 +57,7 @@ describe("readClientLinkConsents", () => {
 					grantedVia: "terminal",
 					grantedAtMs: 1_700_000_000_000,
 					holds: true,
+					alsoFor: ["build-box-2"],
 					link,
 				},
 			],
@@ -98,6 +99,12 @@ describe("readClientLinkConsents", () => {
 
 	it("takes nothing it can't read: another way of asking, a scope or a link it doesn't know", async () => {
 		for (const result of [
+			{
+				schemaVersion: 1,
+				asks: "presence",
+				keyUsable: true,
+				consents: [{ consent, holds: true, alsoFor: [7] }],
+			},
 			{ schemaVersion: 1, asks: "anyone", keyUsable: true, consents: [] },
 			{
 				schemaVersion: 1,

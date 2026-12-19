@@ -68,6 +68,7 @@ mod kept_file;
 mod kept_layout;
 mod live_states;
 mod local_box;
+mod mutes;
 pub(crate) mod notices;
 mod reads;
 mod recorded_conversations;
@@ -87,13 +88,12 @@ use crate::team::{self, TeamHome, TeamHost};
 use crate::{BackendDispatchError, HmuxToolchainIdentity, ServiceState};
 use alerts::AlertOwner;
 use dure_agent_transcripts::TranscriptLocations;
-use dure_app::AgentIdV1;
 use dure_hub_protocol::push::PushId;
 use dure_phone_hub::agent_chat::BackendAgentChats;
 use dure_phone_hub::agent_read::AgentReads;
 use dure_phone_hub::alerts::{AgentFacts, Alert, AlertRules, Producer, Raised};
 use dure_phone_hub::conversation::LocalConversations;
-use dure_phone_hub::devices::DeviceRegistry;
+use dure_phone_hub::devices::{DeviceRegistry, REMOVAL_UNSAVED};
 use dure_phone_hub::host::{
     AgentRecovery, ChatAgents, LocalBox, THIS_BOX_ID, UnplacedAgents, this_box_label,
 };
@@ -160,13 +160,18 @@ pub(crate) const CAPABILITY: &str = "phone_hub.v1";
 ///   catalog in the last day. No request needs it.
 /// - `host_off.v1`: a full Host's own hub can be turned off, which gives up all
 ///   its phones, and the status names those that have not heard so (#2247).
-pub(crate) const FEATURES: [&str; 7] = [
+/// - `held_mutes.v1`: it goes by the mutes this backend holds for the agents it
+///   runs (`agent_mute.v1`, #2247), and a phone changes one through it with no
+///   screen. A computer pairs a phone with a full Host only where its hub does:
+///   otherwise an agent the person muted would alert from there.
+pub(crate) const FEATURES: [&str; 8] = [
     "host.v1",
     "screen.v1",
     "alerts.v1",
     "one_time_codes.v1",
     "host_hub.v1",
     "host_off.v1",
+    "held_mutes.v1",
     live_states::FEATURE,
 ];
 
@@ -220,8 +225,8 @@ const TEAM_LINK_SET: &str = "phone_hub.team_link";
 /// A maintainer offers this computer the switch for an internal trial, takes
 /// the offer back, or asks how it stands.
 const TEAM_TRIAL: &str = "phone_hub.team_trial";
-/// A computer tells a full Host's own hub the person's alert rules and the
-/// agents they muted, which no screen tells it (#2247).
+/// A computer tells a full Host's own hub the person's alert rules, which no
+/// screen tells it (#2247).
 const ALERT_RULES: &str = "phone_hub.alert_rules";
 
 /// Refused: a full Host's own hub where an app's home is, or in a Dure home
@@ -236,9 +241,6 @@ const CODES_ONLY: &str = "phone_hub_pairs_by_code";
 const PHONES_UNKNOWN: &str = "phone_hub_phones_unknown";
 /// Refused: alert choices told to a hub that its screen tells them.
 const CHOICES_FROM_SCREEN: &str = "phone_hub_choices_from_screen";
-
-/// The most muted agents one request names.
-const MOST_MUTED: usize = 4_096;
 
 /// The operations this service answers.
 pub(crate) const OPERATIONS: [&str; 20] = [
@@ -342,14 +344,19 @@ struct Alerting {
     rows: Arc<WatchedRows>,
     /// The phones the push service has not taken yet.
     registrations: Arc<Registrations>,
+    /// The service that holds the mutes of the agents it runs.
+    backend: Weak<ServiceState>,
 }
 
 impl Alerting {
-    /// Whether the person muted the agent `agent_id`, listed under `key`: by
-    /// its seat in the screen's sidebar, or as a computer told a full Host's
-    /// own hub, which no screen attaches to.
+    /// Whether the person muted the agent `agent_id`, listed under `key`: as
+    /// this backend holds it, where anybody set it here. Otherwise, as for an
+    /// agent of another backend, by its seat in the screen's sidebar.
     fn muted(&self, key: &str, agent_id: &str) -> bool {
-        watch::muted(&self.layout.get(), key, agent_id) || self.owner.told_muted(agent_id)
+        self.backend
+            .upgrade()
+            .and_then(|backend| backend.agent_mutes.held(agent_id))
+            .unwrap_or_else(|| watch::muted(&self.layout.get(), key, agent_id))
     }
 }
 
@@ -417,6 +424,9 @@ impl Hosting {
     /// Remove the phones `whom` names, with the codes drawn for them. Each is cut
     /// off at once, and the link stays for it to come back and hear so
     /// ([`LAST_WORDS`]). Whether there was anything to remove.
+    ///
+    /// Fails with [`REMOVAL_UNSAVED`] when all that is done and the list could
+    /// not be saved.
     fn remove_phones(&mut self, whom: Whom<'_>) -> Result<bool, BackendDispatchError> {
         let registry = &hosted(self)?.registry;
         let revoked = self
@@ -436,6 +446,9 @@ impl Hosting {
         }
         if revoked.any() && self.link.status().running {
             self.last_words_until = Some(Instant::now() + LAST_WORDS);
+        }
+        if !hosted(self)?.registry.is_saved() {
+            return Err(BackendDispatchError::from(REMOVAL_UNSAVED));
         }
         Ok(revoked.any())
     }
@@ -460,7 +473,7 @@ impl Hosting {
                 if !kept_file::is_own_folder(&home.directory()).unwrap_or(false) {
                     return;
                 }
-                DeviceRegistry::new(&home.directory()).recorded()
+                home.devices.recorded()
             }
             HomeState::Hosted(identity) => identity.registry.recorded(),
         };
@@ -713,6 +726,7 @@ impl PhoneHubService {
                 screen: Arc::clone(&hosting.screen.link),
                 rows: Arc::clone(&hosting.rows),
                 registrations: Arc::clone(&hosting.registrations),
+                backend: Weak::clone(&hosting.backend),
             }),
             _ => None,
         });
@@ -1062,21 +1076,10 @@ impl PhoneHubService {
                 if !hosting.is_host() {
                     return Err(BackendDispatchError::from(CHOICES_FROM_SCREEN));
                 }
-                if request.muted.len() > MOST_MUTED
-                    || request
-                        .muted
-                        .iter()
-                        .any(|agent_id| AgentIdV1::new(agent_id).is_err())
-                {
-                    return Err(BackendDispatchError::from("phone_hub_request_invalid"));
-                }
-                hosting.alerts.follow_choices(
-                    AlertRules {
-                        managed_agent_done: request.managed_agent_done,
-                        agent_messages: request.agent_messages,
-                    },
-                    request.muted.into_iter().collect(),
-                );
+                hosting.alerts.follow_choices(AlertRules {
+                    managed_agent_done: request.managed_agent_done,
+                    agent_messages: request.agent_messages,
+                });
                 Ok(json!({ "schemaVersion": 1 }))
             }
             REVOKE => {
@@ -1216,7 +1219,8 @@ impl PhoneHubService {
     }
 
     /// Host for `backend` unless another process holds the host lock: open
-    /// the home and restore what it records. Whether it hosts now.
+    /// the home and restore what it records. Whether it hosts now. It doesn't
+    /// while the person's mutes can't be read: it would alert about them all.
     async fn try_host(&self, backend: &Weak<ServiceState>) -> Result<bool, String> {
         let Some(lock) = self
             .home
@@ -1225,6 +1229,10 @@ impl PhoneHubService {
         else {
             return Ok(false);
         };
+        if let Some(backend) = backend.upgrade() {
+            let recalled = backend.agent_mutes.recall().await;
+            recalled.map_err(|error| format!("the muted agents can't be read: {error}"))?;
+        }
         self.begin(lock, Weak::clone(backend)).await;
         Ok(true)
     }
@@ -1463,6 +1471,8 @@ impl PhoneHubService {
         let inbox = Arc::clone(&own_chats);
         // This backend keeps its agents' read marks: the hub raises them.
         let reads = Arc::clone(&own_chats);
+        // And holds their mutes.
+        let mutes = Arc::clone(&own_chats);
         let chats = Arc::new(ChatsByProfile::new(
             Arc::clone(&own_chats),
             Arc::clone(&screen.link),
@@ -1497,6 +1507,7 @@ impl PhoneHubService {
             Arc::clone(&hosting.pastes),
         )
         .marking_reads(reads)
+        .holding_mutes(mutes)
         .serving_conversations(Arc::new(NudgedConversations {
             sink: LocalConversations::new(local, self.transcripts.clone())
                 .reading_attachments_in(self.attachments.clone())
@@ -1584,6 +1595,12 @@ impl PhoneHubService {
         backend: Weak<ServiceState>,
     ) -> Arc<dyn dure_phone_hub::host::UnplacedAgents> {
         Arc::new(chats::BackendChats::new(backend))
+    }
+
+    /// Whether an alert about the agent would be kept quiet.
+    #[cfg(test)]
+    pub(crate) fn keeps_quiet(&self, key: &str, agent_id: &str) -> bool {
+        self.alerting().expect("the hub hosts").muted(key, agent_id)
     }
 
     /// What the hub's own pace does for a phone a test put on the list itself.
@@ -1791,16 +1808,13 @@ struct StartOverRequest {
     host: bool,
 }
 
-/// The person's alert rules and the agents they muted, as a computer tells a
-/// full Host's own hub (#2247).
+/// The person's alert rules, as a computer tells a full Host's own hub (#2247).
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AlertRulesRequest {
     schema_version: u16,
     managed_agent_done: bool,
     agent_messages: bool,
-    /// By agent id.
-    muted: Vec<String>,
 }
 
 #[derive(Deserialize)]

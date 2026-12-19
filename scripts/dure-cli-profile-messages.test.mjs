@@ -127,6 +127,48 @@ describe("dure profiles messages", () => {
     expect(off.request.mock.calls[0][1]).toMatchObject({ operation: "client_link.consent.remove", body: { profileId: "build-box" } });
   });
 
+  it("names the other profiles of one backend, whose messages are on or off together (#2498)", async () => {
+    const consents = [{ consent, holds: true, alsoFor: ["build-box-lan"] }];
+    const said = async (rest, overrides) => {
+      const ran = run(rest, overrides);
+      await ran.result;
+      return ran.output.join("");
+    };
+    const given = await said(["build-box"], { consents: [{ consent, holds: true }] });
+    expect(await said(["build-box"], { consents })).toBe(
+      `${given}Turning them off on build-box also turns them off on build-box-lan, which reaches the same backend.\n`);
+    expect(await said(["build-box-lan"], { consents })).toBe(
+      "Messages from agents on build-box-lan are on through build-box.\n" +
+      `Turning them off on build-box-lan also turns them off on build-box, which reaches the same backend.\n${given}`);
+    // Three profiles of one backend, two of them with consent: every one is named.
+    const vpn = { ...consents[0], alsoFor: ["build-box-lan", "build-box-vpn"] };
+    const both = [vpn, { consent: { ...consent, profileId: "build-box-vpn" }, holds: true, alsoFor: ["build-box", "build-box-lan"] }];
+    expect(await said(["build-box-lan"], { consents: [vpn] })).toContain(
+      "also turns them off on build-box and build-box-vpn, which reach the same backend.");
+    expect(await said(["build-box-lan"], { consents: both })).toMatch(
+      /^Messages from agents on build-box-lan are on through build-box and build-box-vpn\.\n[^]*Consent to messages from agents on build-box for[^]*Consent to messages from agents on build-box-vpn for/);
+    // Its own consent lapsed: the other's is the one that counts.
+    const lapsed = { consent: { ...consent, profileId: "build-box-lan" }, holds: false, lapsed: "moved" };
+    expect(await said(["build-box-lan"], { consents: [lapsed, ...consents] })).toMatch(/^Messages .* are on through build-box\.\n/);
+    expect(await said(["gpu-box"], { consents })).toBe("No consent to messages from agents on gpu-box.\n");
+    const removed = (alsoFor) => ({ request: vi.fn(async () => ({ result: { removed: true, othersStopped: false, alsoFor } })) });
+    expect(await said(["build-box-lan", "off"], removed(["build-box"]))).toBe(
+      "No consent to messages from agents on build-box-lan, nor on build-box: they are on or off together.\n");
+    expect(await said(["build-box-lan", "off"], removed(["build-box", "build-box-vpn"]))).toBe(
+      "No consent to messages from agents on build-box-lan, nor on build-box and build-box-vpn: they are on or off together.\n");
+  });
+
+  it("names the profile a second consent is refused for (#2498)", async () => {
+    const on = run(["build-box", "on"], { request: vi.fn(async (_profile, { operation }) => {
+      if (operation === "client_link.consents") return { result: { asks: "terminal", consents: [] } };
+      throw new BackendTransportError("backend_transport_remote_error",
+        { details: { code: "client_link_consent_same_backend", throughProfileId: "build-box-lan" } });
+    }) });
+    await expect(on.result).rejects.toMatchObject({ code: "profile_messages_same_backend",
+      message: "Messages from the backend build-box reaches are on through build-box-lan. Turn them off there first: " +
+        "dure profiles messages build-box-lan off. Nothing was changed." });
+  });
+
   it("leaves the asking to this Mac's prompt, and shows the backend's code once the prompt is showing", async () => {
     const readLine = vi.fn();
     const on = run(["build-box", "on", "--scope", "any"], {
@@ -314,7 +356,8 @@ describe("dure profiles messages <A> relay <B>", () => {
     const output = [];
     const request = overrides.request ?? vi.fn(async (_profile, { operation }) => ({
       result: {
-        "client_link.consents": { asks: overrides.asks ?? "terminal", consents: [], relays: overrides.relays ?? [] },
+        "client_link.consents": { asks: overrides.asks ?? "terminal", consents: overrides.consents ?? [],
+          relays: overrides.relays ?? [] },
         "client_link.relay.ask": { askId: "a".repeat(32), code: "0377" },
         "client_link.consent.wait": { relay: { ...relay, grantedVia: "presence" }, othersDropped: false },
         "client_link.relay.put": { relay, othersDropped: false },
@@ -378,6 +421,32 @@ describe("dure profiles messages <A> relay <B>", () => {
     expect(sent(off.request).at(-1)).toMatchObject({ operation: "client_link.relay.remove",
       body: { schemaVersion: 1, fromProfileId: "build-box", toProfileId: "gpu-box" } });
     expect(off.output.join("")).toBe("Withdrawn: agents on build-box no longer message agents on gpu-box through this computer.\n");
+  });
+
+  it("shows the relay given for other profiles of the same two backends, by their names (#2498)", async () => {
+    const on = (profileId, alsoFor) => ({ consent: { ...consent, profileId }, holds: true, alsoFor });
+    const consents = [on("build-box", ["build-box-lan"]), on("gpu-box", ["gpu-box-lan"])];
+    const shown = async (from, to, relays) => {
+      const ran = relayRun([from, "relay", to], { consents, relays });
+      await ran.result;
+      return ran.output.join("");
+    };
+    const given = /^Consent to messages from agents on build-box to agents on gpu-box through this computer, given/;
+    expect(await shown("build-box-lan", "gpu-box-lan", [{ relay, holds: true }])).toMatch(given);
+    // One that holds comes before one that lapsed for exactly these two.
+    const lapsed = { relay: { ...relay, from: { profileId: "build-box-lan" } }, holds: false };
+    expect(await shown("build-box-lan", "gpu-box", [lapsed, { relay, holds: true }])).toMatch(given);
+    expect(await shown("gpu-box", "build-box", [{ relay, holds: true }])).toMatch(/^No consent to messages from agents on gpu-box/);
+  });
+
+  it("names the profiles a relay is given for, where messages are on through others (#2498)", async () => {
+    const on = (profileId, alsoFor) => ({ consent: { ...consent, profileId }, holds: true, alsoFor });
+    const ran = relayRun(["build-box", "relay", "gpu-box-lan", "on"],
+      { consents: [on("build-box", []), on("gpu-box", ["gpu-box-lan"])] });
+    await expect(ran.result).rejects.toMatchObject({ code: "profile_messages_relay_other_profile",
+      message: "Messages from these backends are on through build-box and gpu-box, so the relay is given for those: " +
+        "dure profiles messages build-box relay gpu-box on. Nothing was changed." });
+    expect(sent(ran.request)).toHaveLength(1);
   });
 
   it("says why the backend gave no relay", async () => {

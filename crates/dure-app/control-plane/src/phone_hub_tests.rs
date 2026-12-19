@@ -159,6 +159,7 @@ async fn turning_the_hub_on_registers_and_pairs_phones() {
             "one_time_codes.v1",
             "host_hub.v1",
             "host_off.v1",
+            "held_mutes.v1",
             "live_states.v1"
         ])
     );

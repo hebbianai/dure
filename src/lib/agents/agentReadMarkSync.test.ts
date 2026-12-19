@@ -1,8 +1,8 @@
+import type { AgentChangeListener } from "@/lib/agents/agentChangeWatch";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentReadMarks } from "@/lib/agents/agentReadMarks";
 import { withReadMarks } from "@/lib/agents/agentReadMarks";
 import {
-	type AgentReadChangeListener,
 	type AgentReadMarkSyncDependencies,
 	installAgentReadMarkSync,
 } from "@/lib/agents/agentReadMarkSync";
@@ -37,7 +37,7 @@ function harness(
 	let local: Record<string, AgentReadMarks> = {};
 	const known = new Set<string>();
 	const markListeners = new Set<() => void>();
-	let changed: AgentReadChangeListener = () => {};
+	let changed: AgentChangeListener = () => {};
 	const reads: [string, readonly string[]][] = [];
 	const writes: [string, AgentReadMarkV1][] = [];
 	let failWrites: unknown;
