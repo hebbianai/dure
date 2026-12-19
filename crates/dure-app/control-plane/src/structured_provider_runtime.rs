@@ -205,6 +205,11 @@ pub(crate) trait StructuredProviderRuntime: Send + Sync {
     /// end then writes no row that the session ended (#2553).
     fn mark_moving(&self, _binding: &AgentInteractionBindingV1, _moving: bool) {}
 
+    /// Whether `binding`'s provider is moving to this build now.
+    fn is_moving(&self, _binding: &AgentInteractionBindingV1) -> bool {
+        false
+    }
+
     /// Lets go of this runtime's providers before the backend ends, leaving
     /// them running for the next backend, until `deadline` (#2467). Those it
     /// doesn't let go of end with the process, as before.
@@ -589,6 +594,10 @@ impl StructuredProviderRuntime for ClaudeStructuredRuntimeManager<SqliteDomainSt
 
     fn mark_moving(&self, binding: &AgentInteractionBindingV1, moving: bool) {
         ClaudeStructuredRuntimeManager::mark_moving(self, binding, moving);
+    }
+
+    fn is_moving(&self, binding: &AgentInteractionBindingV1) -> bool {
+        ClaudeStructuredRuntimeManager::is_moving(self, binding)
     }
 
     fn workspace_move_availability(&self) -> Result<(), StructuredProviderRuntimeErrorV1> {

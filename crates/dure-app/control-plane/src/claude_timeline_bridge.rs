@@ -58,7 +58,7 @@ impl ClaudeQueryMoves {
         }
     }
 
-    fn contains(&self, runtime_generation: &str) -> bool {
+    pub(crate) fn contains(&self, runtime_generation: &str) -> bool {
         self.0
             .lock()
             .is_ok_and(|moving| moving.contains(runtime_generation))

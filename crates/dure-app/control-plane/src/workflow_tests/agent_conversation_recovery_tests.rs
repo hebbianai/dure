@@ -469,6 +469,10 @@ impl structured_provider_runtime::StructuredProviderRuntime for RelaunchingRunti
         self.move_marks.lock().unwrap().push(moving);
     }
 
+    fn is_moving(&self, _binding: &AgentInteractionBindingV1) -> bool {
+        self.move_marks.lock().unwrap().last() == Some(&true)
+    }
+
     fn open(
         &self,
         _request: structured_provider_runtime::StructuredProviderOpenRequestV1,
@@ -715,6 +719,202 @@ async fn a_quiet_chat_on_an_older_host_moves_at_once() {
         .unwrap();
     assert!(!again);
     assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 1);
+}
+
+/// The conversation's provider session is up, as a Chat's first launch
+/// records it.
+async fn session_started(state: &ServiceState, binding: &AgentInteractionBindingV1) {
+    let cursor = state
+        .agent_conversations
+        .provider_cursor(&binding.interaction_session_id, &binding.runtime)
+        .await
+        .unwrap();
+    state
+        .agent_conversations
+        .commit_provider_event(&dure_app::AgentProviderEventCommitV1 {
+            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            interaction_session_id: binding.interaction_session_id.clone(),
+            event: dure_app::AgentProviderEventIdentityV1 {
+                runtime: binding.runtime.clone(),
+                sequence: cursor.committed_through_sequence + 1,
+            },
+            source_fingerprint: "session-started".into(),
+            mutations: vec![dure_app::AgentTimelineMutationV1::StartSession {
+                item: dure_app::AgentTimelineItemDraftV1 {
+                    item_id: dure_app::AgentTimelineItemIdV1::new("session-started").unwrap(),
+                    turn_id: None,
+                    client_message_id: None,
+                    provider_message_id: None,
+                    body: dure_app::AgentTimelineItemBodyV1::Lifecycle {
+                        state: dure_app::AgentTimelineLifecycleStateV1::SessionReady,
+                        detail: None,
+                    },
+                    created_at_ms: binding.updated_at_ms,
+                },
+            }],
+            recorded_at_ms: binding.updated_at_ms,
+        })
+        .await
+        .unwrap();
+}
+
+/// The newest session row of the Agent's conversation: its state and detail.
+async fn newest_session_row(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+) -> Option<(dure_app::AgentTimelineLifecycleStateV1, Option<String>)> {
+    let current = state
+        .store
+        .agent_interaction_for_agent(&binding.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let page = crate::agent_conversation_outcome::read_tail(&state.store, &current, 128)
+        .await
+        .unwrap()
+        .unwrap();
+    page.rows.iter().rev().find_map(|row| match &row.item.body {
+        dure_app::AgentTimelineItemBodyV1::Lifecycle {
+            state:
+                state @ (dure_app::AgentTimelineLifecycleStateV1::SessionReady
+                | dure_app::AgentTimelineLifecycleStateV1::SessionExited),
+            detail,
+        } => Some((state.clone(), detail.clone())),
+        _ => None,
+    })
+}
+
+/// A move whose wake fails, as when the account's sign-in is gone, leaves
+/// the Chat reading as stopped, as any Chat that stopped (#2553): the row
+/// the move withheld is written after all, with the reason.
+#[tokio::test]
+async fn a_move_whose_wake_fails_reads_as_stopped_with_the_reason() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    session_started(&state, &binding).await;
+    for task in loops {
+        task.abort();
+    }
+    runtime.credential_unavailable.store(true, Ordering::SeqCst);
+
+    let moved = crate::chat_host_move::move_if_quiet(&state, runtime.as_ref(), &binding).await;
+
+    assert!(moved.is_err(), "{moved:?}");
+    let (session, detail) = newest_session_row(&state, &binding).await.unwrap();
+    assert_eq!(
+        session,
+        dure_app::AgentTimelineLifecycleStateV1::SessionExited
+    );
+    assert!(
+        detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("chat_move_failed:")),
+        "{detail:?}"
+    );
+}
+
+/// A backend that ends between a move's hibernation and its wake leaves no
+/// mark: the next backend, as it starts, finds a hibernated Chat that reads
+/// as running and writes the row the move withheld (#2553). While a move
+/// runs in this backend, it is left alone.
+#[tokio::test]
+async fn a_move_cut_off_between_its_two_halves_reads_as_stopped() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    session_started(&state, &binding).await;
+    for task in loops {
+        task.abort();
+    }
+    let selection = state
+        .store
+        .agent_runtime_selection(&binding.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    structured_provider_runtime::StructuredProviderRuntime::mark_moving(
+        runtime.as_ref(),
+        &binding,
+        true,
+    );
+    crate::chat_host_move::hibernate_for_move(&state, &selection, &binding)
+        .await
+        .unwrap();
+    crate::chat_host_move::settle_interrupted_moves(&state)
+        .await
+        .unwrap();
+    assert_eq!(
+        newest_session_row(&state, &binding).await.unwrap().0,
+        dure_app::AgentTimelineLifecycleStateV1::SessionReady,
+        "the row was written while the move ran"
+    );
+
+    // The backend that moved it is gone, and so is its mark: the next one
+    // starts.
+    structured_provider_runtime::StructuredProviderRuntime::mark_moving(
+        runtime.as_ref(),
+        &binding,
+        false,
+    );
+    crate::chat_host_move::settle_interrupted_moves(&state)
+        .await
+        .unwrap();
+    let (session, detail) = newest_session_row(&state, &binding).await.unwrap();
+    assert_eq!(
+        session,
+        dure_app::AgentTimelineLifecycleStateV1::SessionExited
+    );
+    assert!(
+        detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("chat_move_interrupted"))
+    );
+    assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 0);
+}
+
+/// A message that comes between a move's hibernation and its wake reaches
+/// the Chat once, after the wake, on the new runtime (#2553).
+#[tokio::test]
+async fn a_message_in_the_middle_of_a_move_is_delivered_once_after_it() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    session_started(&state, &binding).await;
+    let selection = state
+        .store
+        .agent_runtime_selection(&binding.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    structured_provider_runtime::StructuredProviderRuntime::mark_moving(
+        runtime.as_ref(),
+        &binding,
+        true,
+    );
+    crate::chat_host_move::hibernate_for_move(&state, &selection, &binding)
+        .await
+        .unwrap();
+    queue_input(&state, &binding, "the message in the gap").await;
+    crate::chat_host_move::wake_after_move(&state, &binding)
+        .await
+        .unwrap();
+    structured_provider_runtime::StructuredProviderRuntime::mark_moving(
+        runtime.as_ref(),
+        &binding,
+        false,
+    );
+
+    eventually(async || !runtime.commands.inputs.lock().unwrap().is_empty())
+        .await
+        .expect("the message never reached the moved Chat");
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert_eq!(
+        *runtime.commands.inputs.lock().unwrap(),
+        ["the message in the gap"]
+    );
+    assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        newest_session_row(&state, &binding).await.unwrap().0,
+        dure_app::AgentTimelineLifecycleStateV1::SessionReady
+    );
+    for task in loops {
+        task.abort();
+    }
 }
 
 /// A Chat with a turn running stays on the older build's host, however long
