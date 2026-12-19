@@ -432,7 +432,7 @@ export const agents: Record<string, string> = {
 	"agents.accountSwitch.stateUnknown": "O Dure ainda não sabe se o agente está ocioso, porque ele não informou nada desde que iniciou. Envie uma mensagem e troque de conta quando ele responder.",
 	"agents.accountSwitch.unchanged": "{reason} Nada foi alterado.",
 	"agents.accountSwitch.stopped": "{reason} O agente parou. Ao retomar, ele volta com a conta anterior.",
-	"agents.accountSharing.oldFolders": "Os logins continuam em suas contas. As pastas antigas ficam como estavam:",
+	"agents.accountSharing.oldFolders": "Os logins e as permissões dos projetos continuam em suas contas. As pastas antigas ficam como estavam:",
 	"agents.accountSharing.staysBehindOne": "1 outro arquivo fica somente lá. Nenhuma conversa é afetada.",
 	"agents.accountSharing.staysBehindMany": "{count} outros arquivos ficam somente lá. Nenhuma conversa é afetada.",
 	"agents.accountSharing.agreeOne": "Compartilhar as conversas de {account}",

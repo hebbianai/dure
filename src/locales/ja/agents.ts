@@ -433,7 +433,7 @@ export const agents: Record<string, string> = {
 	"agents.accountSwitch.stateUnknown": "エージェントが起動してからまだ何も報告していないため、待機中かどうか Dure には分かりません。メッセージを送り、返答が来てから切り替えてください。",
 	"agents.accountSwitch.unchanged": "{reason}何も変更していません。",
 	"agents.accountSwitch.stopped": "{reason}エージェントは停止しました。再開すると、以前のアカウントで戻ります。",
-	"agents.accountSharing.oldFolders": "サインイン情報は各アカウントに残ります。以前のフォルダもそのまま残ります:",
+	"agents.accountSharing.oldFolders": "サインイン情報とプロジェクトの権限は各アカウントに残ります。以前のフォルダもそのまま残ります:",
 	"agents.accountSharing.staysBehindOne": "他の1個のファイルはそこにだけ残ります。会話に影響はありません。",
 	"agents.accountSharing.staysBehindMany": "他の{count}個のファイルはそこにだけ残ります。会話に影響はありません。",
 	"agents.accountSharing.agreeOne": "{account} の会話を共有する",

@@ -433,7 +433,7 @@ export const agents: Record<string, string> = {
 	"agents.accountSwitch.stateUnknown": "代理启动后还没有报告任何状态，Dure 无法判断它是否空闲。请给它发一条消息，等它回答后再切换。",
 	"agents.accountSwitch.unchanged": "{reason}未做任何更改。",
 	"agents.accountSwitch.stopped": "{reason}代理已停止。恢复后，它会回到之前的账户。",
-	"agents.accountSharing.oldFolders": "登录信息仍留在各自的账户中。旧文件夹保持原样：",
+	"agents.accountSharing.oldFolders": "登录信息和项目权限仍留在各自的账户中。旧文件夹保持原样：",
 	"agents.accountSharing.staysBehindOne": "另有 1 个文件只留在那里。对话不受影响。",
 	"agents.accountSharing.staysBehindMany": "另有 {count} 个文件只留在那里。对话不受影响。",
 	"agents.accountSharing.agreeOne": "共享 {account} 的对话",

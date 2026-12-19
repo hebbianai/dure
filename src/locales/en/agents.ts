@@ -432,7 +432,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.accountSwitch.stateUnknown": "Dure can't tell yet whether the agent is idle, because it has reported nothing since it started. Send it a message, and switch once it has answered.",
 	"agents.accountSwitch.unchanged": "{reason} Nothing was changed.",
 	"agents.accountSwitch.stopped": "{reason} The agent has stopped. Resume brings it back on its previous account.",
-	"agents.accountSharing.oldFolders": "Sign-ins stay with their accounts. Old folders stay as they were:",
+	"agents.accountSharing.oldFolders": "Sign-ins and project permissions stay with their accounts. Old folders stay as they were:",
 	"agents.accountSharing.staysBehindOne": "1 other file stays only there. No conversation is affected.",
 	"agents.accountSharing.staysBehindMany": "{count} other files stay only there. No conversation is affected.",
 	"agents.accountSharing.agreeOne": "Share the conversations of {account}",
