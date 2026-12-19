@@ -1,7 +1,58 @@
 use std::path::Path;
 
-use dure_app::{AgentStartTurnIntentV1, ProviderPermissionModeV1};
+use dure_app::{
+    AgentHookSourceV1, AgentSkippedHookReasonV1, AgentSkippedHookV1, AgentSkippedHooksV1,
+    AgentStartTurnIntentV1, ProviderPermissionModeV1,
+};
 use serde_json::{Map, Value, json};
+
+/// The hooks a `hooks/list` response for one folder says Codex skips: those
+/// nobody has approved, or that changed since. One the person switched off
+/// runs either way not, so it is left out. `None` when the response says
+/// nothing about approvals, as that of a Codex that knows none, or when Codex
+/// could not read its settings.
+pub(super) fn skipped_hooks(response: &Value) -> Option<AgentSkippedHooksV1> {
+    let folder = response.get("data")?.as_array()?.first()?;
+    let hooks = folder.get("hooks")?.as_array()?;
+    let failed = folder
+        .get("errors")
+        .and_then(Value::as_array)
+        .is_some_and(|errors| !errors.is_empty());
+    let text = |hook: &Value, field: &str| hook.get(field)?.as_str().map(str::to_owned);
+    if (hooks.is_empty() && failed)
+        || (!hooks.is_empty() && hooks.iter().all(|hook| text(hook, "trustStatus").is_none()))
+    {
+        return None;
+    }
+    let skipped = hooks.iter().filter_map(|hook| {
+        let reason = match text(hook, "trustStatus")?.as_str() {
+            "untrusted" => AgentSkippedHookReasonV1::New,
+            "modified" => AgentSkippedHookReasonV1::Changed,
+            _ => return None,
+        };
+        if hook.get("enabled").and_then(Value::as_bool) == Some(false) {
+            return None;
+        }
+        // Codex names the event `sessionStart` here and `SessionStart` in the
+        // settings a person writes.
+        let event = text(hook, "eventName").unwrap_or_default();
+        let mut letters = event.chars();
+        Some(AgentSkippedHookV1 {
+            event: letters
+                .next()
+                .map(|first| first.to_ascii_uppercase().to_string() + letters.as_str())
+                .unwrap_or_default(),
+            source: match text(hook, "source").as_deref() {
+                Some("project") => AgentHookSourceV1::Project,
+                Some("user") => AgentHookSourceV1::User,
+                Some("plugin") => AgentHookSourceV1::Plugin,
+                _ => AgentHookSourceV1::Other,
+            },
+            reason,
+        })
+    });
+    Some(AgentSkippedHooksV1::new(skipped))
+}
 
 /// Projects the provider-owned `model/list` response onto the small catalog
 /// shape shared by Chat surfaces. Unknown fields stay provider-local, while
@@ -213,6 +264,42 @@ impl crate::json_rpc_socket_client::JsonRpcSocketClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_list_that_knows_approvals_says_which_hooks_codex_skips() {
+        let list =
+            |hooks: Value| json!({ "data": [{ "cwd": "/work", "hooks": hooks, "errors": [] }] });
+        let skipped = skipped_hooks(&list(json!([
+            { "eventName": "stop", "source": "plugin", "trustStatus": "untrusted", "enabled": true },
+            { "eventName": "preToolUse", "source": "sessionFlags", "trustStatus": "modified" },
+            // Switched off by the person, approved, or the company's own.
+            { "eventName": "stop", "source": "user", "trustStatus": "untrusted", "enabled": false },
+            { "eventName": "stop", "source": "user", "trustStatus": "trusted", "enabled": true },
+            { "eventName": "stop", "source": "system", "trustStatus": "managed", "enabled": true },
+        ])))
+        .unwrap();
+        assert_eq!(
+            json!(skipped),
+            json!({ "count": 2, "hooks": [
+                { "event": "Stop", "source": "plugin", "reason": "new" },
+                { "event": "PreToolUse", "source": "other", "reason": "changed" },
+            ]})
+        );
+
+        // `features.hooks = false`, or no hook at all.
+        assert_eq!(
+            skipped_hooks(&list(json!([]))),
+            Some(AgentSkippedHooksV1::default())
+        );
+        for unknown in [
+            json!({}),
+            json!({ "data": [] }),
+            list(json!([{ "eventName": "stop", "source": "user", "enabled": true }])),
+            json!({ "data": [{ "hooks": [], "errors": [{ "message": "unreadable" }] }] }),
+        ] {
+            assert_eq!(skipped_hooks(&unknown), None, "{unknown}");
+        }
+    }
 
     #[test]
     fn projects_model_list_without_reinterpreting_provider_values() {

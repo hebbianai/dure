@@ -302,6 +302,31 @@ impl JsonRpcSocketClient {
             .await
     }
 
+    /// The result of a request that nothing depends on, when it comes within
+    /// `deadline`. Where [`Self::request`] gives up a connection that doesn't
+    /// answer, this one leaves it as it is.
+    pub(crate) async fn request_if_answered(
+        &self,
+        method: impl Into<String>,
+        params: Value,
+        deadline: Duration,
+    ) -> Option<Value> {
+        let (reply, response) = oneshot::channel();
+        let request = ClientCommand::Request {
+            id: self.next_request_id.fetch_add(1, Ordering::Relaxed),
+            method: method.into(),
+            params,
+            reply,
+        };
+        timeout(deadline, async {
+            self.commands.send(request).await.ok()?;
+            response.await.ok()?.0.ok()
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
     async fn request_with_timeout(
         &self,
         method: impl Into<String>,
@@ -991,6 +1016,51 @@ mod tests {
         assert_eq!(error.code, "request_timeout");
         assert!(!client.is_connected());
         assert!(incoming.recv().await.is_none());
+        fixture.await.expect("fixture task");
+    }
+
+    /// A request nothing depends on is given up alone: the connection goes on,
+    /// and the late reply to it reaches nobody else.
+    #[tokio::test]
+    async fn an_unanswered_question_leaves_the_connection_as_it_is() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let socket_path = root.path().join("app.sock");
+        let listener = UnixListener::bind(&socket_path).expect("bind fixture");
+        let fixture = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("accept");
+            let mut socket = accept_async(stream).await.expect("websocket");
+            let mut ids = Vec::new();
+            while let Some(Ok(Message::Text(request))) = socket.next().await {
+                let request: Value = serde_json::from_str(&request).expect("request");
+                ids.push(request["id"].clone());
+                // Both answers come once the second request is there.
+                if ids.len() < 2 {
+                    continue;
+                }
+                for (id, result) in ids.drain(..).zip(["late", "in time"]) {
+                    let reply = json!({ "id": id, "result": result }).to_string();
+                    socket
+                        .send(Message::Text(reply.into()))
+                        .await
+                        .expect("reply");
+                }
+            }
+        });
+
+        let (client, _incoming) = JsonRpcSocketClient::connect(&socket_path)
+            .await
+            .expect("connect");
+        let unanswered = client
+            .request_if_answered("fixture/hang", json!({}), Duration::from_millis(20))
+            .await;
+        assert_eq!(unanswered, None);
+        assert!(client.is_connected());
+        let answered = client
+            .request_if_answered("fixture/next", json!({}), REQUEST_TIMEOUT)
+            .await;
+        assert_eq!(answered, Some(json!("in time")));
+        assert!(client.is_connected());
+        drop(client);
         fixture.await.expect("fixture task");
     }
 

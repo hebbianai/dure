@@ -4,6 +4,7 @@ import { useSessionDockTaken } from "@/components/terminal/SessionRegion";
 import { StructuredTerminalView } from "@/components/terminal/structured/StructuredTerminalView";
 import type { StructuredTerminalViewProps } from "@/components/terminal/structured/structuredTerminalViewContract";
 import type { TerminalViewProps } from "@/components/terminal/TerminalViewProps";
+import { TerminalContentNote } from "@/components/terminal/TerminalContentNote";
 import { useDockedTerminalLift } from "@/components/terminal/useDockedTerminalLift";
 import {
 	useWorkspaceRuntimeActive,
@@ -13,6 +14,7 @@ import {
 	REDUCED_TERMINAL_NOTE_HEIGHT_PX,
 	useReducedTerminalNote,
 } from "@/lib/terminal/geometry/terminalCellLimit";
+import { useTerminalContentNote } from "@/lib/terminal/presentation/terminalContentNote";
 import { cloneTerminalPresentationSnapshot } from "@/lib/terminal/presentation/terminalPresentationSnapshot";
 import { cn } from "@/lib/utils";
 
@@ -79,13 +81,16 @@ export function VisibilityRetainedStructuredTerminal({
 		props.onFirstPaint?.();
 	}, [clearSnapshot, props.onFirstPaint]);
 
-	const docked = useSessionDockTaken();
+	const surfaceId = props.surfaceId ?? props.sessionId;
+	// A message about the session takes the same edge as the notes about its
+	// picture, and says what matters more.
+	const message = useSessionDockTaken();
+	const contentNote = useTerminalContentNote(surfaceId) && !message;
+	const docked = message || contentNote;
+	const reducedNote = useReducedTerminalNote(surfaceId) && !docked;
 	const surfaceRef = useRef<HTMLDivElement>(null);
 	const gridRef = useRef<HTMLDivElement>(null);
-	useDockedTerminalLift(surfaceRef, gridRef, docked);
-	const surfaceId = props.surfaceId ?? props.sessionId;
-	// A docked message takes the same edge, and says what matters more.
-	const reducedNote = useReducedTerminalNote(surfaceId) && !docked;
+	useDockedTerminalLift(surfaceRef, gridRef, docked, message);
 
 	return (
 		<div
@@ -128,6 +133,7 @@ export function VisibilityRetainedStructuredTerminal({
 					</div>
 				) : null}
 				{reducedNote && <ReducedTerminalNote surfaceId={surfaceId} />}
+				{contentNote && <TerminalContentNote surfaceId={surfaceId} />}
 			</div>
 		</div>
 	);

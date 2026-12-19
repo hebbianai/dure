@@ -128,6 +128,14 @@ impl AuthorizedKeysFile {
         &self.path
     }
 
+    /// Every file sshd reads an account's keys from unless it is set up to
+    /// read them elsewhere: this one, and the older second file beside it.
+    pub(crate) fn read_by_sshd_by_default(home: &Path) -> [PathBuf; 2] {
+        let file = Self::in_home(home).path;
+        let second = file.with_file_name("authorized_keys2");
+        [file, second]
+    }
+
     /// Appends `entry` under an exclusive lock, atomically, preserving mode.
     pub(crate) fn append(&self, entry: &str) -> io::Result<AppliedChange> {
         let directory = self.ssh_directory()?;

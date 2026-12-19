@@ -14,6 +14,7 @@ use crate::claude_structured_runtime::{
     ClaudeStructuredOpenRequestV1, ClaudeStructuredRuntimeErrorV1, ClaudeStructuredRuntimeManager,
 };
 use crate::hmux_session_inspection::AgentActivityEvidence;
+use crate::provider_extension::StructuredSessionSource;
 use dure_app_sqlite::SqliteDomainStore;
 use hmux_client::{ProviderStateEnvironment, SessionDescriptor};
 
@@ -378,10 +379,6 @@ impl StructuredProviderRuntimeRegistry {
         self.runtimes.get(provider_id).map(Arc::clone)
     }
 
-    pub(crate) fn supports_new_sessions(&self, provider_id: &ProviderIdV1) -> bool {
-        self.new_session_availability(provider_id).is_ok()
-    }
-
     pub(crate) fn new_session_availability(
         &self,
         provider_id: &ProviderIdV1,
@@ -508,13 +505,11 @@ impl StructuredProviderRuntimeRegistry {
         let runtime = self.runtimes.get(&session.provider_id)?;
         runtime.hosted_binding(session).await.ok().flatten()
     }
+}
 
-    pub(crate) fn providers(&self) -> BTreeSet<ProviderIdV1> {
-        self.runtimes
-            .keys()
-            .filter(|provider_id| self.supports_new_sessions(provider_id))
-            .cloned()
-            .collect()
+impl StructuredSessionSource for StructuredProviderRuntimeRegistry {
+    fn supports_new_sessions(&self, provider_id: &ProviderIdV1) -> bool {
+        self.new_session_availability(provider_id).is_ok()
     }
 }
 
@@ -729,7 +724,7 @@ fn claude_error(error: ClaudeStructuredRuntimeErrorV1) -> StructuredProviderRunt
     use StructuredProviderRuntimeErrorKindV1 as Kind;
 
     let kind = match &error {
-        Claude::RequestInvalid => Kind::RequestInvalid,
+        Claude::RequestInvalid | Claude::WorkspaceUnavailable => Kind::RequestInvalid,
         Claude::CredentialUnavailable => Kind::CredentialUnavailable,
         Claude::CredentialStale => Kind::CredentialStale,
         Claude::SourceBusy => Kind::SourceBusy,
@@ -737,6 +732,7 @@ fn claude_error(error: ClaudeStructuredRuntimeErrorV1) -> StructuredProviderRunt
         Claude::StopFailed => Kind::StopFailed,
         Claude::RuntimeLaunchRequired
         | Claude::HostAttachFailed
+        | Claude::RuntimeNoRoom
         | Claude::RelayReadinessFailed
         | Claude::HostAttachRecoveryRequired
         | Claude::RelayReadinessRecoveryRequired
@@ -881,7 +877,6 @@ mod tests {
 
         assert!(registry.resolve(&provider).is_some());
         assert!(!registry.supports_new_sessions(&provider));
-        assert!(!registry.providers().contains(&provider));
         assert_eq!(registry.runtime_version(&provider), None);
     }
 
@@ -916,6 +911,10 @@ mod tests {
             (
                 ClaudeStructuredRuntimeErrorV1::HostAttachRecoveryRequired,
                 "claude_conversation_host_attach_failed",
+            ),
+            (
+                ClaudeStructuredRuntimeErrorV1::RuntimeNoRoom,
+                "claude_conversation_runtime_no_room",
             ),
             (
                 ClaudeStructuredRuntimeErrorV1::RelayReadinessRecoveryRequired,

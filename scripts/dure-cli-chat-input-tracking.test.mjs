@@ -8,7 +8,7 @@ import {
 import { readMessageTracking } from "../cli/lib/tracked-message.mjs";
 import { collectWait, parseWaitArguments } from "../cli/lib/wait-command.mjs";
 import {
-  STEER_REFUSED, appendTimelineRow as append, promptState, sendBackend, turnEnded,
+  STEER_REFUSED, appendTimelineRow as append, promptState, refusal, sendBackend, turnEnded,
 } from "./fixtures/send-backend.mjs";
 
 const homes = [];
@@ -72,6 +72,20 @@ describe("dure wait --message on a tracked Chat input", () => {
         message: "agent-chat's provider has it and holds it behind other work, such as a long tool call." } });
     append(c.f, promptState(input.receipt.inputId, "turn-9", "started"));
     expect(await wait()).toMatchObject({ state: "completed", observation: { state: "taken_up" } });
+  });
+
+  it("counts time at the provider from dispatch even when the queue kept the original ID", async () => {
+    const c = conversation({ answers: { "agent_conversation.start_turn": refusal("agent_conversation_conflict") } });
+    const { input, tracking } = await trackedSend(c);
+    expect(input.receipt).toMatchObject({ delivery: "queued", inputId: tracking.messageIds.direct });
+    const queued = c.f.inputs.get(input.receipt.inputId);
+    c.clock.now += PROMPT_HOLD_SETTLE_MS;
+    queued.receipt.state = "dispatched";
+    c.f.timeline.activeTurn = { turnId: queued.receipt.intent.turnId, clientMessageId: input.receipt.inputId };
+    const wait = waiter(c, tracking);
+    expect(await wait()).toMatchObject({ observation: { state: "reached" } });
+    c.clock.now += PROMPT_HOLD_SETTLE_MS;
+    expect(await wait()).toMatchObject({ observation: { state: "taken_up" } });
   });
 
   it("follows a queued message into the turn the queue starts for it", async () => {

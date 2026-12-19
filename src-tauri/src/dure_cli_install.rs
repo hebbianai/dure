@@ -19,6 +19,8 @@ const MAX_INSTALL_METADATA_BYTES: u64 = 16 * 1024;
 const MAX_INSTALL_OUTPUT_BYTES: usize = 64 * 1024;
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(30);
 const BACKEND_RECONCILE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Long enough to check and delete dozens of releases on a slow disk.
+const RELEASE_CLEANUP_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const MAX_LOGGED_FAILURE_CHARS: usize = 512;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -383,6 +385,38 @@ fn validate_backend_reconcile_receipt(receipt: &BackendReconcileReceipt) -> Resu
     Ok(())
 }
 
+/// Removes the releases earlier updates left and nothing on this computer uses
+/// any more, and returns what the installed CLI says about it. The CLI alone
+/// decides (`cli/lib/installed-releases.mjs`).
+pub(crate) fn remove_unused_releases(channel: &str) -> Result<String, String> {
+    let home = dirs::home_dir()
+        .ok_or_else(|| "resolve home for the Dure release cleanup failed".to_string())?;
+    let (app_root, _) = crate::app_home::app_root_resolution()?;
+    let command =
+        release_cleanup_command(&required_channel_cli(channel, &home)?, channel, &app_root);
+    let output =
+        hebbian_bounded_process::run(&command, RELEASE_CLEANUP_TIMEOUT, MAX_INSTALL_OUTPUT_BYTES)
+            .map_err(|error| format!("run the Dure release cleanup failed: {}", error.stage()))?;
+    // Exit 1 says in words what it left, and 2 on stderr why it could not look.
+    let said = if output.stdout.is_empty() {
+        &output.stderr
+    } else {
+        &output.stdout
+    };
+    Ok(String::from_utf8_lossy(said).trim().to_string())
+}
+
+fn release_cleanup_command(cli: &Path, channel: &str, app_root: &Path) -> CommandSpec {
+    let mut command = CommandSpec::new(cli);
+    command
+        .args(["backend", "releases", "prune", "--yes"])
+        .capture_stderr(true)
+        .background_priority(true);
+    command.env(crate::app_channel::APP_CHANNEL_ENV, channel);
+    use_app_catalog(&mut command, app_root);
+    command
+}
+
 fn install_status_from_current_channel() -> Result<DureCliInstallStatus, String> {
     let home =
         dirs::home_dir().ok_or_else(|| "resolve home for Dure CLI status failed".to_string())?;
@@ -543,6 +577,20 @@ mod tests {
             .filter_map(|(key, value)| Some((key.to_str()?, value.to_str()?)))
             .filter(|(key, _)| matches!(*key, "DURE_HOME" | "DURE_ORCHESTRATION_HOME"))
             .collect()
+    }
+
+    #[test]
+    fn the_release_cleanup_reads_the_home_the_app_uses() {
+        let command =
+            release_cleanup_command(Path::new("/cli/dure"), "stable", Path::new("/app/home"));
+        assert_eq!(
+            command.arguments(),
+            ["backend", "releases", "prune", "--yes"]
+        );
+        assert_eq!(
+            app_catalog_environment(&command),
+            [("DURE_HOME", "/app/home"), ("DURE_ORCHESTRATION_HOME", "")]
+        );
     }
 
     #[test]

@@ -22,7 +22,7 @@
 //! has never seen: never checked, connected to, refused or printed on this
 //! install. So a removed or replaced key is never followed by one an agent
 //! passes. Nor is a fingerprint Dure printed for any name taken. Every
-//! connection keeps the keys it trusts and the ones it refused
+//! connection of the app keeps the keys it trusts and the ones it refused
 //! ([`keep_rejected_key`]), as does every check, before anything prints them.
 //!
 //! One writer at a time, across processes: every change happens under the lock
@@ -38,10 +38,10 @@
 //! the Hosts registered then. Deleting Dure's own files is code running as the
 //! person rewriting Dure, which this does not defend against.
 
-use fs2::FileExt;
+use hmux_ssh_transport::{AcceptedKeys, AcceptedKeysLock, KnownHost};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, PoisonError};
@@ -222,7 +222,7 @@ impl Record {
 /// Held while one process changes Dure's SSH trust.
 pub(super) struct Locked<'a> {
     keys: &'a DureKeys,
-    _lock: File,
+    lock: AcceptedKeysLock,
 }
 
 /// Pairs already in the record, so a connection reads it once per key.
@@ -246,6 +246,21 @@ impl DureKeys {
         self.dir.join("known_hosts")
     }
 
+    /// The folder as every process that logs in with these keys changes it.
+    fn shared(&self) -> AcceptedKeys {
+        AcceptedKeys::at(&self.dir)
+    }
+
+    /// [`AcceptedKeys::retire_superseded`], telling the windows of a key that
+    /// went. It stays in the record as trusted.
+    pub(super) fn retire_superseded(&self, known_host: &KnownHost) -> Result<(), String> {
+        let retired = self.shared().retire_superseded(known_host);
+        if retired.map_err(|error| error.to_string())? {
+            listing::changed(&self.dir);
+        }
+        Ok(())
+    }
+
     fn record_path(&self) -> PathBuf {
         self.dir.join("key-record.json")
     }
@@ -258,18 +273,11 @@ impl DureKeys {
     /// Takes the lock every change happens under.
     pub(super) fn lock(&self) -> Result<Locked<'_>, String> {
         create_owner_dir(&self.dir)?;
-        let mut options = OpenOptions::new();
-        options.read(true).write(true).create(true);
-        owner_only(&mut options);
-        let lock = options
-            .open(self.dir.join(".lock"))
+        let lock = self
+            .shared()
+            .lock()
             .map_err(|error| format!("Dure's SSH trust folder can't be locked: {error}"))?;
-        lock.lock_exclusive()
-            .map_err(|error| format!("Dure's SSH trust folder can't be locked: {error}"))?;
-        let locked = Locked {
-            keys: self,
-            _lock: lock,
-        };
+        let locked = Locked { keys: self, lock };
         locked.notice_a_deleted_record()?;
         Ok(locked)
     }
@@ -443,20 +451,14 @@ impl Locked<'_> {
     /// gap again. Answers whether a line went.
     pub(super) fn retire(&self, name: &str) -> Result<bool, String> {
         let path = self.keys.known_hosts();
-        let Some(bytes) = read_bounded(&path)? else {
-            return Ok(false);
-        };
-        let text = String::from_utf8_lossy(&bytes);
-        let (gone, kept): (Vec<&str>, Vec<&str>) = text
-            .lines()
-            .partition(|line| line.split_whitespace().next() == Some(name));
-        if gone.is_empty() {
-            return Ok(false);
+        let retired = self
+            .lock
+            .retire(name)
+            .map_err(|error| format!("{} can't be changed: {error}", path.display()))?;
+        if retired {
+            listing::changed(&self.keys.dir);
         }
-        let kept = kept.iter().map(|line| format!("{line}\n")).collect::<String>();
-        replace(&self.keys.dir, &path, kept.as_bytes())?;
-        listing::changed(&self.keys.dir);
-        Ok(true)
+        Ok(retired)
     }
 }
 
@@ -820,15 +822,6 @@ fn create_owner_dir(dir: &Path) -> Result<bool, String> {
     builder.create(dir).map_err(failed)?;
     Ok(true)
 }
-
-#[cfg(unix)]
-fn owner_only(options: &mut OpenOptions) {
-    use std::os::unix::fs::OpenOptionsExt;
-    options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-}
-
-#[cfg(not(unix))]
-fn owner_only(_options: &mut OpenOptions) {}
 
 #[cfg(test)]
 mod tests {

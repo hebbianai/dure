@@ -9,7 +9,7 @@
 //! No secret is among the fields, and no name of one. A box that signs in with
 //! a password, which only the screen can read, is told by that fact alone.
 
-use crate::layout::{RemoteHost, SidebarLayout};
+use crate::layout::{RemoteHost, SidebarLayout, SshAccess};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::fmt;
 
@@ -95,6 +95,27 @@ impl BoxAccess {
         Some(Self {
             id: host.id.clone(),
             login,
+        })
+    }
+
+    /// The same as a Host carries it, without a secret. None where it is reached
+    /// with one.
+    pub(crate) fn as_ssh(&self) -> Option<SshAccess> {
+        let (auth, address) = match &self.login {
+            BoxLogin::Key(address) => ("key", address),
+            BoxLogin::Auto(address) => ("auto", address),
+            BoxLogin::Password => return None,
+        };
+        Some(SshAccess {
+            host: address.host.clone(),
+            port: address.port,
+            user: address.user.clone(),
+            auth: auth.to_string(),
+            secret_id: None,
+            key_path: address.key_path.clone(),
+            ssh_config_alias: address.ssh_config_alias.clone(),
+            known_hosts_name: address.known_hosts_name.clone(),
+            route_digest: address.route_digest.clone(),
         })
     }
 

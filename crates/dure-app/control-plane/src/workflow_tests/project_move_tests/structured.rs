@@ -13,6 +13,8 @@ struct WorkspaceRuntime {
     fail_first: bool,
     busy: bool,
     stops: AtomicUsize,
+    /// Whether the provider's program is gone once the target has started.
+    gone_once_started: AtomicBool,
     /// What the fake host reports the live source doing.
     activity: Mutex<Option<AgentActivityEvidence>>,
 }
@@ -68,7 +70,11 @@ impl WorkspaceRuntime {
 
 impl StructuredProviderRuntime for WorkspaceRuntime {
     fn workspace_move_availability(&self) -> Result<(), StructuredProviderRuntimeErrorV1> {
-        Ok(())
+        let gone =
+            self.gone_once_started.load(Ordering::SeqCst) && !self.opens.lock().unwrap().is_empty();
+        (!gone)
+            .then_some(())
+            .ok_or_else(CountingStructuredRuntime::unavailable)
     }
     fn open(
         &self,
@@ -180,6 +186,7 @@ async fn fixture(
         fail_first,
         busy,
         stops: AtomicUsize::new(0),
+        gone_once_started: AtomicBool::new(false),
         activity: Mutex::new(None),
     });
     let mut runtimes = StructuredProviderRuntimeRegistry::default();
@@ -232,6 +239,21 @@ async fn structured_move_preserves_conversation_account_and_interaction_after_re
         );
         assert!(projection["workspaceMove"].get("sourceAuthority").is_none());
     }
+}
+
+#[tokio::test]
+async fn a_started_move_is_kept_when_its_provider_program_is_gone_a_moment_later() {
+    let (_root, _destination, state, runtime) = fixture("codex", false, false).await;
+    runtime.gone_once_started.store(true, Ordering::SeqCst);
+    let plan = preview(&state, "structured-program-gone").await.unwrap()["plan"].clone();
+
+    let response = apply(&state, plan.clone()).await.unwrap();
+
+    assert_eq!(
+        response["workspace"],
+        plan["workspaceMove"]["targetWorkspace"]
+    );
+    assert!(runtime.cleanups.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

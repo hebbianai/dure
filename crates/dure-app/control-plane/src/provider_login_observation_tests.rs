@@ -1236,6 +1236,15 @@ fn each_provider_reports_its_logins_organization_and_plan() {
         )
     );
     assert_eq!(
+        codex("promax", Some("promax")),
+        organization(
+            "workspace-promax",
+            None,
+            Some("promax"),
+            Some(ProviderOrganizationKindV1::Personal)
+        )
+    );
+    assert_eq!(
         codex("business", Some("business")),
         organization(
             "workspace-business",

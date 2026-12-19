@@ -93,6 +93,17 @@ export function isSignedOut(state) {
   return state?.startupGate === "login";
 }
 
+/** Why the provider stopped and goes on only once someone acts, as the backend
+ * reads the same facts: the reason its adapter gave for the turn that failed,
+ * null for an error without one, or the sign-in it is stopped at, where Codex
+ * can stop before any turn. Undefined when it did not stop that way. */
+export function settledStopReason(state) {
+  if (isSignedOut(state)) return "authentication_failed";
+  return state?.lifecycle === "running" && state.activity === "waiting" && state.attention === "error"
+    ? state.turnFailure ?? null
+    : undefined;
+}
+
 const INPUT_REASONS = new Set(["terminal_dialog", "held_prompts", "first_run_prompt"]);
 
 // Project the Host's observation; terminal output and client state never infer it.

@@ -176,10 +176,7 @@ pub(crate) fn publish_private_file(path: &Path, bytes: &[u8]) -> Result<(), Stri
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let mut transaction = super::OverlayTransaction::default();
-            let mut fault = super::FaultInjection {
-                fail_after: None,
-                mutations: 0,
-            };
+            let mut fault = super::FaultInjection::default();
             super::atomic_replace_regular_file(
                 path,
                 &mut transaction,

@@ -452,8 +452,10 @@ fn merge_viewport_rows(
             TerminalReplayError::ColdHistoryProjectionBudgetExceeded,
         ));
     }
+    let (tables, reduced) = tables.tables.finish();
     Ok(BoundedViewportRows {
         visited_rows,
+        content_reduced: reduced || cold.content_reduced || hot.content_reduced,
         has_more_before: cold.has_more_before,
         has_more_after: hot.has_more_after,
         color_overrides: hot.color_overrides,
@@ -473,7 +475,7 @@ fn merge_viewport_rows(
                 .saturating_add(hot.work.cells_visited),
         },
         rows,
-        tables: tables.tables.finish(),
+        tables,
     })
 }
 
@@ -588,4 +590,43 @@ impl FrameTableMerger {
 
 fn invalid_projection() -> ViewportAnchorError {
     ViewportAnchorError::unavailable(TerminalReplayError::ColdHistoryInvariant)
+}
+
+#[cfg(test)]
+mod tests {
+    use terminal_state_protocol::UnicodeWidthProfile;
+
+    use super::*;
+
+    /// One empty line.
+    fn line(logical_line_id: u64, content_reduced: bool) -> BoundedViewportRows {
+        BoundedViewportRows {
+            rows: vec![TerminalRow {
+                row_id: logical_line_id,
+                logical_line_id,
+                termination: RowTermination::HardBreak as i32,
+                ..TerminalRow::default()
+            }],
+            tables: TerminalTables::default(),
+            content_reduced,
+            visited_rows: 1,
+            has_more_before: false,
+            has_more_after: false,
+            color_overrides: TerminalColorOverrides::default(),
+            cursor: None,
+            work: ViewportProjectionWork::default(),
+        }
+    }
+
+    #[test]
+    fn a_view_over_both_histories_is_reduced_when_one_of_them_is() {
+        let geometry = ViewportProjectionGeometry::new(80, 2, 1, UnicodeWidthProfile::default());
+        for (cold, hot) in [(false, false), (true, false), (false, true)] {
+            let Ok(view) = merge_viewport_rows(line(1, cold), line(2, hot), &geometry) else {
+                panic!("two lines in a row make one view");
+            };
+            assert_eq!(view.rows.len(), 2);
+            assert_eq!(view.content_reduced, cold || hot);
+        }
+    }
 }
