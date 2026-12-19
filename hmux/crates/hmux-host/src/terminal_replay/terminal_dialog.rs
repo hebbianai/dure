@@ -80,9 +80,11 @@ impl TerminalReplay {
 
     /// Whether the program itself reports a dialog open and no key that may
     /// have answered or dismissed it reached the terminal since it reported
-    /// it: a submit, Escape, a key that answered it, Ctrl+C or the Host's own
-    /// answer. A key written now, on a settled read, is then surely that
-    /// dialog's. Keys that only choose in it, such as an arrow, keep it so.
+    /// it under the name it gives it now: a submit, Escape, a key that
+    /// answered it, Ctrl+C or the Host's own answer. A key written now, on a
+    /// settled read, is then surely that dialog's, as it is once the program
+    /// named the next dialog that waited behind the one answered. Keys that
+    /// only choose in it, such as an arrow, keep it so.
     /// A provider's confirmation after its sign-in never awaits one this
     /// way: no program report says it is still drawn, and only the answer
     /// the Host sees closes it (`SignInConfirmation`), so a key that answers

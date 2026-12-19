@@ -104,20 +104,20 @@ pub(super) struct ProgramStatus {
 }
 
 /// One dialog the program reports open: of which kind, since when, and
-/// whether a key that may have answered or dismissed it reached the terminal
-/// since the program reported it, so the program may have closed it before
-/// the Host read so.
+/// under which name.
 #[derive(Clone, Debug)]
 struct OpenDialog {
     kind: Option<ProgramStatusBlockedKind>,
     since: Instant,
-    answered: bool,
     named: NamedDialog,
 }
 
-/// The same of the name the program gives its dialog (`msg`). A program can go
-/// from one dialog to the next without closing any, and only the name then
-/// says so.
+/// The same of the name the program gives its dialog (`msg`), and whether a
+/// key that may have answered or dismissed it reached the terminal since the
+/// program reported it under that name, so the program may have closed it
+/// before the Host read so. A program can go from one dialog to the next
+/// without closing any, and only the name then says so: two background
+/// agents that ask at once, say (#2705).
 #[derive(Clone, Debug)]
 struct NamedDialog {
     name: Option<String>,
@@ -281,14 +281,6 @@ impl ProgramStatus {
         self.open_dialog.as_ref().map(|dialog| dialog.named.since)
     }
 
-    /// Whether the program reports a dialog open that no key may have
-    /// answered or dismissed since it reported it under this name.
-    pub(super) fn named_dialog_unanswered(&self) -> bool {
-        self.open_dialog
-            .as_ref()
-            .is_some_and(|dialog| !dialog.named.answered)
-    }
-
     /// The person submitted, pressed Escape or typed a key the dialog took
     /// as its answer while the program reported a dialog open. That may have
     /// answered it, and the program may already show the next one under the
@@ -306,17 +298,17 @@ impl ProgramStatus {
     /// reports again.
     pub(super) fn dialog_may_be_answered(&mut self) {
         if let Some(dialog) = &mut self.open_dialog {
-            dialog.answered = true;
             dialog.named.answered = true;
         }
     }
 
     /// Whether the program reports a dialog open that no key may have
-    /// answered or dismissed since it reported it.
+    /// answered or dismissed since it reported it under the name it gives it
+    /// now.
     pub(super) fn dialog_unanswered(&self) -> bool {
         self.open_dialog
             .as_ref()
-            .is_some_and(|dialog| !dialog.answered)
+            .is_some_and(|dialog| !dialog.named.answered)
     }
 
     /// The agent exited and took its status along. Returns whether any
@@ -354,7 +346,6 @@ fn follow_blocked(
             None => OpenDialog {
                 kind,
                 since: now,
-                answered: false,
                 named,
             },
         }
@@ -631,22 +622,23 @@ mod tests {
 
     /// A key that may answer or dismiss the dialog leaves it answered until
     /// the program reports a dialog anew: the same one reported again stays
-    /// answered, another kind or one after rest is new.
+    /// answered, another name, another kind or one after rest is new.
     #[test]
     fn a_dialog_stays_answered_until_the_program_reports_a_new_one() {
         let mut status = ProgramStatus::default();
         assert!(!status.dialog_unanswered(), "no dialog");
         status.dialog_may_be_answered();
-        status.ingest(b"\x1b]7501;state=blocked\x07", at());
+        status.ingest(b"\x1b]7501;state=blocked:msg=b25l\x07", at());
         assert!(status.dialog_unanswered(), "a key before it opened");
 
         status.restart_dialog(at());
         assert!(!status.dialog_unanswered(), "a submit or Escape");
-        status.ingest(b"\x1b]7501;state=blocked:msg=YWdhaW4=\x07", at());
+        status.ingest(b"\x1b]7501;state=blocked:msg=b25l\x07", at());
         assert!(!status.dialog_unanswered(), "the same dialog again");
-        assert!(status.named_dialog_unanswered(), "under another name");
+        status.ingest(b"\x1b]7501;state=blocked:msg=YWdhaW4=\x07", at());
+        assert!(status.dialog_unanswered(), "under another name");
         status.dialog_may_be_answered();
-        assert!(!status.named_dialog_unanswered(), "a key under that name");
+        assert!(!status.dialog_unanswered(), "a key under that name");
         status.ingest(b"\x1b]7501;state=blocked:kind=permission\x07", at());
         assert!(status.dialog_unanswered(), "a dialog of another kind");
 
