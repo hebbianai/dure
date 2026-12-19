@@ -20,6 +20,7 @@
 //! the backend's marks ([`AgentReads::marks`], [`read_of`]), so a result read
 //! anywhere stays read on the phone while the app is closed.
 
+use super::permission::PhonePermission;
 use crate::attention::Reading;
 use dure_hub_protocol::agent_read::{AgentReadRefusal, HubAgentReadResult};
 use dure_hub_protocol::catalog::{HubCatalog, SessionRead};
@@ -46,6 +47,7 @@ pub trait AgentReads: Send + Sync {
         terminal_epoch: &str,
         read_through: u64,
         within: Duration,
+        permission: &PhonePermission,
     ) -> HubAgentReadResult;
 
     /// The marks of `agent_ids`, within `within`. `None` when the store did
@@ -91,6 +93,7 @@ pub fn answer(
     agent_id: &str,
     terminal_epoch: &str,
     read_through: u64,
+    permission: &PhonePermission,
 ) -> HubAgentReadResult {
     if agent_id.trim().is_empty() || terminal_epoch.trim().is_empty() {
         return HubAgentReadResult::refused(
@@ -99,7 +102,13 @@ pub fn answer(
         );
     }
     match reads {
-        Some(reads) => reads.mark(agent_id, terminal_epoch, read_through, MARK_BUDGET),
+        Some(reads) => reads.mark(
+            agent_id,
+            terminal_epoch,
+            read_through,
+            MARK_BUDGET,
+            permission,
+        ),
         None => HubAgentReadResult::refused(
             "This computer keeps no read marks",
             AgentReadRefusal::Unavailable,
@@ -122,6 +131,7 @@ mod tests {
             terminal_epoch: &str,
             read_through: u64,
             _: Duration,
+            _: &PhonePermission,
         ) -> HubAgentReadResult {
             self.0
                 .lock()
@@ -187,12 +197,25 @@ mod tests {
     fn a_mark_reaches_the_backend_only_when_it_names_an_agent_and_a_count() {
         let reads = Recorded::default();
         assert_eq!(
-            answer(Some(&reads), "agent-1", "terminal-1", 3),
+            answer(
+                Some(&reads),
+                "agent-1",
+                "terminal-1",
+                3,
+                &crate::permission::PhonePermission::always()
+            ),
             HubAgentReadResult::applied(3)
         );
         for (agent_id, terminal_epoch) in [("", "terminal-1"), ("agent-1", " ")] {
             assert_eq!(
-                answer(Some(&reads), agent_id, terminal_epoch, 3).code,
+                answer(
+                    Some(&reads),
+                    agent_id,
+                    terminal_epoch,
+                    3,
+                    &crate::permission::PhonePermission::always()
+                )
+                .code,
                 Some(AgentReadRefusal::InvalidRequest)
             );
         }
@@ -201,7 +224,14 @@ mod tests {
             [("agent-1".to_owned(), "terminal-1".to_owned(), 3)]
         );
         assert_eq!(
-            answer(None, "agent-1", "terminal-1", 3).code,
+            answer(
+                None,
+                "agent-1",
+                "terminal-1",
+                3,
+                &crate::permission::PhonePermission::always()
+            )
+            .code,
             Some(AgentReadRefusal::Unavailable)
         );
     }

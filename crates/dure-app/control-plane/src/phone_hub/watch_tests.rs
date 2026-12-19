@@ -2107,7 +2107,11 @@ impl ConversationSink for Writes {
         unreachable!()
     }
 
-    fn prompt(&self, _: PromptRequest) -> HubAgentPromptResult {
+    fn prompt(
+        &self,
+        _: PromptRequest,
+        _: &dure_phone_hub::permission::PhonePermission,
+    ) -> HubAgentPromptResult {
         self.0.clone()
     }
 
@@ -2115,7 +2119,11 @@ impl ConversationSink for Writes {
         unreachable!()
     }
 
-    fn approval_answer(&self, _: ApprovalAnswerRequest) -> HubAgentPromptResult {
+    fn approval_answer(
+        &self,
+        _: ApprovalAnswerRequest,
+        _: &dure_phone_hub::permission::PhonePermission,
+    ) -> HubAgentPromptResult {
         self.0.clone()
     }
 
@@ -2156,12 +2164,18 @@ async fn a_phones_approval_answer_makes_the_watch_read_that_agent() {
         shown: None,
     };
     let refused = HubAgentPromptResult::refused(ConversationRefusal::AttentionChanged, "answered");
-    phone(refused).approval_answer(answer());
+    phone(refused).approval_answer(
+        answer(),
+        &dure_phone_hub::permission::PhonePermission::always(),
+    );
     assert_eq!(watched.nudged().await, []);
     assert_eq!(watched.hosts.probes(), Vec::<Vec<String>>::new());
 
     watched.hosts.show("a", working("e1", 0));
-    phone(HubAgentPromptResult::written("e1", "record-1")).approval_answer(answer());
+    phone(HubAgentPromptResult::written("e1", "record-1")).approval_answer(
+        answer(),
+        &dure_phone_hub::permission::PhonePermission::always(),
+    );
     assert_eq!(watched.nudged().await, []);
     assert_eq!(watched.hosts.probes(), [["a"]]);
     assert_eq!(watched.quickly().await, []);

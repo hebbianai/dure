@@ -8,8 +8,9 @@ import { formatDuration } from "./hub-run-records.mjs";
 import { findAgentPane, parseClientPresentation } from "./client-presentation-state.mjs";
 import { folderQuestionNotices } from "./run-startup-gate.mjs";
 import { supportsHmuxCapability } from "./runtime-diagnostics.mjs";
-import { activityColumn } from "./session-activity.mjs";
+import { activityColumn, heldColumn } from "./session-activity.mjs";
 import { sessionFailureDetail } from "./session-failure-detail.mjs";
+import { hostBuildColumn, hostBuildNotices } from "./session-host-build.mjs";
 import { bindingProjection, namingProjection } from "./session-naming.mjs";
 import {
   HMUX_SESSION_PAGINATION_CAPABILITY, SESSION_PAGINATION_CAPABILITY,
@@ -945,15 +946,6 @@ export function sessionQueryExitCode(report) {
   return report.backends?.every((backend) => backend.status === "error") ? 2 : 0;
 }
 
-// Messages the person's input holds back, and for how long, measured against the
-// same observation as IDLE. An agent with held messages is not idle.
-function heldColumn(session) {
-  const held = session.heldPrompts;
-  return held
-    ? `${held.count} for ${formatDuration(session.liveness.observedAtMs - held.sinceMs)}`
-    : "-";
-}
-
 // When recovery continues a row's waiting Agents, measured against the same
 // observation as IDLE. A row that names Agents its backend could not report
 // on is unknown; a wait whose time has come is due.
@@ -968,7 +960,7 @@ function continuesColumn(session) {
 }
 
 export const SESSION_TABLE_HEADER =
-  "SESSION\tWORKSPACE\tPROVIDER\tPID\tLIVE\tCPU\tPROCS\tCWD\tACTIVITY\tIDLE\tHELD\tAGENTS\tACCOUNT\tFAILURE\tPROGRESS\tCONTINUES";
+  "SESSION\tWORKSPACE\tPROVIDER\tPID\tLIVE\tCPU\tPROCS\tCWD\tACTIVITY\tIDLE\tHELD\tAGENTS\tACCOUNT\tFAILURE\tPROGRESS\tHOST\tCONTINUES";
 
 export function sessionTableRow(session) {
   const named = namingProjection(session);
@@ -994,6 +986,7 @@ export function sessionTableRow(session) {
       ? `${session.failure.code} (${session.failure.correlationId})`
       : "-",
     session.runtime?.agentRuntimeState?.progress?.progress_unconfirmed ? "progress_unconfirmed" : session.runtime?.agentRuntimeState?.progress?.report.phase ?? "unknown",
+    hostBuildColumn(session),
     continuesColumn(session),
   ].join("\t");
 }
@@ -1028,7 +1021,7 @@ export function formatSessionQuery(report) {
     ...sessions.map(sessionTableRow),
     ...(report.kind === "dure.sessions.show" ? sessionFailureDetail(report.session) : []),
   ];
-  lines.push(...folderQuestionNotices(sessions));
+  lines.push(...folderQuestionNotices(sessions), ...hostBuildNotices(sessions));
   const notice = sessionPageNotice(report);
   if (notice) lines.push(notice);
   const release = backendReleaseNotice(report.backendRelease?.profileId, report.backendRelease);

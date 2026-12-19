@@ -23,6 +23,7 @@ import { parseOpts } from "./lib/cli-options.mjs";
 import { isDureSlugV1 } from "./lib/contracts/protocol-identity.mjs";
 import { runWhoamiCommand, WHOAMI_HELP } from "./lib/whoami-command.mjs";
 import { RUN_ACCOUNT_HELP } from "./lib/run-account-help.mjs";
+import { RUN_HEADLESS_HELP } from "./lib/run-headless-help.mjs";
 import { hasLaunchSelection, invalidLaunchSelection, RUN_LAUNCH_SELECTION_HELP } from "./lib/run-launch-selection.mjs";
 import { CHILD_RESULT_NOTIFY_MODES } from "./lib/run-child-results.mjs";
 import { assertNoConversationProjectOptions } from "./lib/conversation-project-options.mjs";
@@ -94,6 +95,7 @@ import { PROVIDER_DEFAULTS_COMMANDS } from "./lib/provider-defaults-commands-hel
 import { SESSIONS_COMMANDS, sessionsCommandHelp } from "./lib/sessions-commands-help.mjs";
 import { SKILLS_COMMANDS } from "./lib/skills-commands-help.mjs";
 import { SPACES_COMMANDS } from "./lib/spaces-commands-help.mjs";
+import { BACKEND_MODULE_HELP } from "./lib/backend-module-commands.mjs";
 import { loopbackFetch } from "./lib/loopback-fetch.mjs";
 import { runPerformanceCommand } from "./lib/performance-report.mjs";
 import { bindBundledDureRuntime } from "./lib/dure-cli-bundled-runtime.mjs";
@@ -499,7 +501,7 @@ async function cmdOrchestrationTool(opts) {
 }
 
 async function cmdBackend(opts) {
-  const setup = { install: "runBackendInstallCommand", check: "runBackendCheckCommand", update: "runBackendUpdateCommand", repin: "runBackendRepinCommand", remove: "runBackendRemoveCommand", prepare: "runBackendPrepareCommand", releases: "runBackendReleasesCommand", "team-trial": "runBackendTeamTrialCommand", previous: "runBackendPreviousCommand", "end-previous": "runBackendEndPreviousCommand" };
+  const setup = { install: "runBackendInstallCommand", check: "runBackendCheckCommand", update: "runBackendUpdateCommand", repin: "runBackendRepinCommand", remove: "runBackendRemoveCommand", "remove-here": "runBackendRemoveHereCommand", prepare: "runBackendPrepareCommand", releases: "runBackendReleasesCommand", "team-trial": "runBackendTeamTrialCommand", previous: "runBackendPreviousCommand", "end-previous": "runBackendEndPreviousCommand" };
   const subcommand = groupSubcommand(BACKEND_COMMANDS, opts.rest, [...Object.keys(setup), "reconcile", "activate", "status", "health"]);
   if (subcommand === undefined) return;
   const usage = `Usage: ${commandUsage(BACKEND_COMMANDS, subcommand)}`;
@@ -1866,12 +1868,7 @@ A branch that already exists is refused before anything starts.
 provider's title; --worktree NAME without --name names it the same. Without either, Dure makes a
 name up, and the title follows the provider's title, then the folder.
 When --space is omitted inside an exact Hmux pane, the new pane opens in the same Space.
-In a terminal or CI environment without a verified calling pane, the Run executes headlessly.
-A pane follows the connected app's Default agent pane setting. A headless Run uses the provider's
-chat runtime when the host has one (read it with dure transcript AGENT_ID) and a terminal session
-otherwise. A local Run the connected app adopts stays a terminal session. When that default is a
-terminal session but the execution host has no Dure-managed terminal integration for the provider,
-the Run starts in the provider's chat runtime instead and says so on stderr.
+${RUN_HEADLESS_HELP}
 --runtime chat|terminal chooses the interface wherever the command runs, overriding those defaults.
 chat stops before anything starts when the host has no chat runtime for the provider (it cannot
 be combined with --setup-command); terminal never falls back to chat.
@@ -3633,15 +3630,7 @@ ${formatGroupRows(SESSIONS_COMMANDS)}
                                       Install, inspect, update or remove the shared orchestration client
                                       Identifies the current agent automatically; use --agent <name> outside a pane
   dure whoami [--json]              Print this agent's latest display name/identity
-  dure claim [HOLDER] [--issue N] [--branch NAME] [--paths PATTERN...] [--check] [--json]
-                                      Declare advisory work and report overlapping claims (Beta)
-                                      --release drops a claim; see dure claim --help
-  dure claims [--repo PATH | --all] [--json]
-                                      List who claimed which issue, branch and paths
-  dure storage [--project ID] [--all] [--json]
-                                      Free space and build output per project and worktree (Beta)
-  dure storage reclaim [--project ID] [--yes] [--json]
-                                      List finished worktrees Dure created; --yes removes them, keeping branches
+${BACKEND_MODULE_HELP}
   dure resume --all [--dry-run] [--include-exited] [--backend ID] [--json]
                                       Restore every agent whose Host is gone, each into its own conversation
   dure hmux attach --name <name> [--space-id <id>]
@@ -4137,10 +4126,10 @@ async function main() {
         resolveContext: async (options) => {
           if (options.subject !== "response" && options.subject !== "children") return { backend: await backendProfileQueryContext(options) };
           // Run records (children, an agent with no Session in the app's list)
-          // come from the selected backend or else the default one, resolved
-          // only when a wait reads them.
+          // come from the selected backend or else the default one, and a Chat
+          // agent's Session from that one or else the recorded local one.
           const context = await sessionQueryContext(options, loadSessionClientProjection);
-          return { ...context, runBackend: async () => context.backend ?? await backendProfileQueryContext(options) };
+          return { ...context, localBackend: recordedLocalBackend, runBackend: async () => context.backend ?? await backendProfileQueryContext(options) };
         },
       });
     } finally {

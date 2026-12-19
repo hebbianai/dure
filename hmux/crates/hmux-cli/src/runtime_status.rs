@@ -3,8 +3,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use hmux_client::{
-    ClientError, EndpointKind, LocalSessionCatalog, SESSION_PROBE_QUANTUM, SessionClass,
-    SessionDescriptor, SessionHealth, SessionLifecycle, inspect_local_sessions,
+    ClientError, EndpointKind, LocalProcessGenerationStatus, LocalSessionCatalog,
+    SESSION_PROBE_QUANTUM, SessionClass, SessionDescriptor, SessionHealth, SessionLifecycle,
+    inspect_local_sessions, probe_local_process_generation,
 };
 use hmux_host::local_discovery::{DiscoveryRegistrationCapacity, ManifestLimits};
 use hmux_host::local_protocol::{PROTOCOL_V1, SCREEN_SNAPSHOT_PROFILE_CAPABILITY};
@@ -345,8 +346,8 @@ pub(crate) fn collect(
     let observations = inspections
         .into_iter()
         .map(|inspection| SessionObservation {
+            health: census_health(&inspection.descriptor, inspection.health),
             descriptor: inspection.descriptor,
-            health: inspection.health,
         })
         .collect();
     let observed_at_ms = unix_ms();
@@ -358,6 +359,26 @@ pub(crate) fn collect(
         registration_capacity,
         resource_pressure(observed_at_ms),
     )
+}
+
+/// What the census says of one session after its probe.
+///
+/// A Host that dies without recording an exit, as every Host does when its
+/// computer restarts, leaves a Ready manifest that answers no probe. Once the
+/// OS proves that Host and its provider gone, the session has ended. Anything
+/// less keeps the probe's answer: a Host that can't be reached is no proof that
+/// its processes exited.
+fn census_health(descriptor: &SessionDescriptor, probed: SessionHealth) -> SessionHealth {
+    let ended = probed == SessionHealth::StaleTransport
+        && [&descriptor.host_process, &descriptor.provider_process]
+            .into_iter()
+            .all(|process| {
+                matches!(
+                    probe_local_process_generation(process),
+                    Ok(LocalProcessGenerationStatus::Absent)
+                )
+            });
+    if ended { SessionHealth::Exited } else { probed }
 }
 
 fn selected_probe_budget(explicit: Option<Duration>, active_sessions: usize) -> Duration {
@@ -406,16 +427,16 @@ fn summarize(
         *provider_counts
             .entry(descriptor.provider_id.clone())
             .or_insert(0) += 1;
-        match descriptor.lifecycle {
-            SessionLifecycle::Ready => {
-                active += 1;
-                *build_counts
-                    .entry(descriptor.host_build_version.clone())
-                    .or_insert(0) += 1;
-            }
-            SessionLifecycle::Exited => exited += 1,
+        let ended = observation.health == SessionHealth::Exited;
+        if ended {
+            exited += 1;
+        } else {
+            active += 1;
+            *build_counts
+                .entry(descriptor.host_build_version.clone())
+                .or_insert(0) += 1;
         }
-        let missing_capabilities = if descriptor.lifecycle == SessionLifecycle::Ready
+        let missing_capabilities = if !ended
             && !descriptor
                 .capabilities
                 .iter()
@@ -1346,6 +1367,76 @@ mod tests {
             report["sessionHosts"]["snapshotId"]
                 .as_str()
                 .is_some_and(|value| value.starts_with("c_"))
+        );
+    }
+
+    /// The exact generation of a process that has exited and was reaped.
+    #[cfg(unix)]
+    fn exited_process() -> ProcessDescriptor {
+        let mut child = std::process::Command::new("cat")
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let generation = hmux_client::exact_local_process_generation(child.id()).unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        generation
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_silent_session_has_ended_only_once_its_host_and_provider_are_proven_gone() {
+        let running = hmux_client::exact_local_process_generation(std::process::id()).unwrap();
+        let gone = exited_process();
+        let unproven = descriptor(CAPABILITIES).host_process;
+        let health = |probed, host: &ProcessDescriptor, provider: &ProcessDescriptor| {
+            let mut session = descriptor(CAPABILITIES);
+            session.host_process = host.clone();
+            session.provider_process = provider.clone();
+            census_health(&session, probed)
+        };
+        let silent = SessionHealth::StaleTransport;
+
+        assert_eq!(health(silent, &gone, &gone), SessionHealth::Exited);
+        for (host, provider) in [
+            (&running, &gone),
+            (&gone, &running),
+            (&unproven, &gone),
+            (&gone, &unproven),
+        ] {
+            assert_eq!(health(silent, host, provider), silent);
+        }
+        for answered in [
+            SessionHealth::Healthy,
+            SessionHealth::IncompatibleProtocol,
+            SessionHealth::GenerationChanged,
+            SessionHealth::Unprobed,
+        ] {
+            assert_eq!(health(answered, &gone, &gone), answered);
+        }
+    }
+
+    #[test]
+    fn a_session_whose_host_died_without_an_exit_is_not_active() {
+        let report = report(SessionHealth::Exited, &[]);
+
+        assert_eq!(report["status"], "ready");
+        assert_eq!(report["reasonCodes"], serde_json::json!([]));
+        let census = &report["sessionHosts"];
+        assert_eq!(census["state"], "ready");
+        assert_eq!(census["total"], 1);
+        assert_eq!(census["active"], 0);
+        assert_eq!(census["exited"], 1);
+        assert_eq!(census["stale"], 0);
+        assert_eq!(census["probed"], 0);
+        assert_eq!(census["complete"], true);
+        assert_eq!(census["buildCounts"], serde_json::json!({}));
+        let sample = &report["sessionHostSample"][0];
+        assert_eq!(sample["lifecycle"], "ready");
+        assert_eq!(sample["health"], "exited");
+        assert_eq!(
+            sample["protocol"]["missingCapabilities"],
+            serde_json::json!([])
         );
     }
 

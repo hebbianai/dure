@@ -42,7 +42,7 @@ impl RemoteBoxes for OneRemoteBox {
         &self,
         host: &RemoteHost,
         writable: bool,
-        _: &crate::host::StillAsked,
+        _: &crate::permission::PhonePermission,
     ) -> Result<RemoteGateway, String> {
         assert!(writable, "the phone asked for a writable attach");
         let stream = (host.id == REMOTE_BOX)
@@ -66,7 +66,7 @@ impl RemoteBoxes for RowsOnly {
         &self,
         _: &RemoteHost,
         _: bool,
-        _: &crate::host::StillAsked,
+        _: &crate::permission::PhonePermission,
     ) -> Result<RemoteGateway, String> {
         Err("no gateway here".to_string())
     }
@@ -341,7 +341,7 @@ fn a_removed_phones_terminal_ends_at_once_and_no_other() {
             &self,
             _: &RemoteHost,
             _: bool,
-            _: &crate::host::StillAsked,
+            _: &crate::permission::PhonePermission,
         ) -> Result<RemoteGateway, String> {
             let stream = self.0.lock().unwrap().pop().ok_or("no more")?;
             Ok(RemoteGateway::over(stream, ()).unwrap())
@@ -394,12 +394,12 @@ fn a_terminal_that_opens_after_its_phone_was_removed_is_closed() {
             &self,
             _: &RemoteHost,
             _: bool,
-            asked: &crate::host::StillAsked,
+            asked: &crate::permission::PhonePermission,
         ) -> Result<RemoteGateway, String> {
-            assert!(asked.says_so());
+            assert!(asked.holds());
             self.began.send(()).unwrap();
             self.goes_on.lock().unwrap().recv().unwrap();
-            self.wanted.send(asked.says_so()).unwrap();
+            self.wanted.send(asked.holds()).unwrap();
             let stream = self.opened.lock().unwrap().take().unwrap();
             Ok(RemoteGateway::over(stream, ()).unwrap())
         }
@@ -481,7 +481,7 @@ impl RemoteBoxes for Opens {
         &self,
         _: &RemoteHost,
         _: bool,
-        _: &crate::host::StillAsked,
+        _: &crate::permission::PhonePermission,
     ) -> Result<RemoteGateway, String> {
         let link = self.0.lock().unwrap().take().ok_or("no more")?;
         Ok(link.gateway())
@@ -533,20 +533,8 @@ fn a_server_gets_nothing_more_from_a_removed_phone() {
 fn a_session_here_gets_nothing_more_from_a_removed_phone() {
     let folder = tempfile::tempdir().unwrap();
     let (program, typed) = (folder.path().join("gateway"), folder.path().join("typed"));
-    // Written by a process of its own, so that no other test's child holds it open.
     // It keeps its own output open for as long as it reads.
-    let script = format!("#!/bin/sh\ncat > '{}'\n", typed.display());
-    let written = std::process::Command::new("sh")
-        .args([
-            "-c",
-            "printf %s \"$1\" > \"$2\" && chmod 700 \"$2\"",
-            "sh",
-            &script,
-        ])
-        .arg(&program)
-        .status()
-        .unwrap();
-    assert!(written.success());
+    program_of(&program, &format!("cat > '{}'", typed.display()));
     let hub = TestHub::start(|services| HubServices {
         gateway: Some(crate::server::GatewayProcess::new(
             BOX_ID.into(),
@@ -573,4 +561,58 @@ fn a_session_here_gets_nothing_more_from_a_removed_phone() {
     phone.flush().unwrap();
     assert_ended(&mut phone);
     assert_eq!(std::fs::read(&typed).unwrap(), before);
+}
+
+/// A program that runs `script`. Another process writes it, so that no other test's
+/// child holds it open as it is started.
+fn program_of(path: &std::path::Path, script: &str) {
+    let written = std::process::Command::new("sh")
+        .args([
+            "-c",
+            "printf '#!/bin/sh\\n%s\\n' \"$1\" > \"$2\" && chmod 700 \"$2\"",
+            "sh",
+            script,
+        ])
+        .arg(path)
+        .status()
+        .unwrap();
+    assert!(written.success());
+}
+
+/// A removed phone's terminal on this computer ends at once too, also where its gateway
+/// pays its input no mind.
+#[test]
+fn a_removed_phones_terminal_here_is_ended_by_the_hub() {
+    let folder = tempfile::tempdir().unwrap();
+    let (program, began) = (folder.path().join("gateway"), folder.path().join("began"));
+    // The hub asks it what it knows before it starts it (`attach.rs`): nothing.
+    program_of(
+        &program,
+        &format!(
+            "[ \"$1\" = capabilities ] && exit 0; touch '{}'; exec sleep 30",
+            began.display()
+        ),
+    );
+    let hub = TestHub::start(|services| HubServices {
+        gateway: Some(crate::server::GatewayProcess::new(
+            BOX_ID.into(),
+            program,
+            folder.path().into(),
+        )),
+        ..services
+    });
+    let _phone = hub.ask(HubRequest::Attach {
+        writable: true,
+        box_id: BOX_ID.into(),
+    });
+    let wait = |what: &str, so: &dyn Fn() -> bool| {
+        let until = std::time::Instant::now() + PATIENCE;
+        while !so() {
+            assert!(std::time::Instant::now() < until, "{what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    wait("it never began", &|| began.exists());
+    hub.remove_phone_now();
+    wait("it goes on", &|| hub.connections().len() == 0);
 }

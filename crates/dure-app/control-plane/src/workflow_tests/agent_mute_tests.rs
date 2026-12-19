@@ -326,6 +326,18 @@ async fn a_phone_mutes_an_agent_through_the_hub_with_no_app() {
             })
             .await
     };
+    // Nothing is set for a phone that was removed as it asked.
+    state.phone_hub.permit_nothing(true).await;
+    let removed = set_on_the_phone(false).await;
+    assert!(!removed.applied, "{removed:?}");
+    state.phone_hub.permit_nothing(false).await;
+    assert_eq!(row().await, Some(true));
+    assert_eq!(
+        state.store.agent_mutes().await.unwrap(),
+        [muted(true)],
+        "the store keeps what it held"
+    );
+
     assert_eq!(
         set_on_the_phone(false).await,
         HubAgentSettingResult::applied()

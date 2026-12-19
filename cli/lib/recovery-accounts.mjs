@@ -242,18 +242,24 @@ function validProfiles(result, providerId) {
     isDureDomainIdV1(profile.credentialGeneration)) ? profiles : null;
 }
 
-/** What people call a registered account: the name its recovery policy gives
- * it, and its profile directory when the backend runs on this computer. Each
- * is undefined when unknown. */
+/** What people call a registered account: the name its backend keeps for the
+ * login (#2659), else the one its recovery policy gives the ID, and its
+ * profile directory when the backend runs on this computer. Each is
+ * undefined when unknown. */
 export function registeredAccountNames({ providerId, result, local, environment = process.env,
   homeDirectory = homedir() }) {
+  const kept = new Map((Array.isArray(result?.names) ? result.names : [])
+    .filter((entry) => typeof entry?.credentialGeneration === "string" &&
+      typeof entry.name === "string" && entry.name.trim())
+    .map((entry) => [entry.credentialGeneration, entry.name.trim()]));
   const names = new Map((Array.isArray(result?.policy?.accounts) ? result.policy.accounts : [])
     .filter((account) => typeof account?.name === "string" && account.name.trim())
     .map((account) => [account.profile?.referenceId, account.name.trim()]));
   const profileNames = local ? readLocalProfileNames({ providerId,
     accountsRoot: join(appRootDirectory(environment, homeDirectory), "accounts") }) : new Map();
   return ({ referenceId, credentialGeneration }) =>
-    ({ name: names.get(referenceId), profileName: profileNames.get(credentialGeneration) });
+    ({ name: kept.get(credentialGeneration) ?? names.get(referenceId),
+      profileName: profileNames.get(credentialGeneration) });
 }
 
 /** One entry per registered credential. Client-local account IDs that the

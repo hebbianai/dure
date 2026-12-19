@@ -7,6 +7,10 @@
 //!   while this backend hosts.
 //! - `team.personal_query` and `team.personal_command`: one query or command
 //!   of the core's, as its person's or as one of this backend's agents'.
+//! - `team.personal_watch`: what the person may see of what it logged after
+//!   a cursor, waiting a few seconds for something to come.
+//! - `team.personal_agents`: which agents of this backend are in it, by
+//!   their ids here and their principals there.
 //!
 //! They are served by the backend that holds the phone hub's host lock, as
 //! the hosted organizations are, and reach nothing of those: the team link,
@@ -15,10 +19,12 @@
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::time::Duration;
 
 use dure_app::{AgentIdV1, DomainStore as _};
+use dure_team::frame::Cursor;
 use dure_team::host::{Command, PERSONAL_FEATURES, Query};
-use dure_team::id::{AgentRef, HomeId};
+use dure_team::id::{AgentRef, HomeId, PrincipalId};
 use dure_team_sqlite::StoreError;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -33,8 +39,18 @@ pub(crate) const STATUS: &str = "team.status";
 pub(crate) const SWITCH: &str = "team.personal_switch";
 pub(crate) const QUERY: &str = "team.personal_query";
 pub(crate) const COMMAND: &str = "team.personal_command";
+pub(crate) const WATCH: &str = "team.personal_watch";
+pub(crate) const AGENTS: &str = "team.personal_agents";
 
-pub(crate) const OPERATIONS: [&str; 4] = [STATUS, SWITCH, QUERY, COMMAND];
+pub(crate) const OPERATIONS: [&str; 6] = [STATUS, SWITCH, QUERY, COMMAND, WATCH, AGENTS];
+
+/// The longest a watch waits for something to be logged before it answers
+/// that nothing was: well within a client's 10 s for a request.
+const WATCH_WAIT: Duration = Duration::from_secs(6);
+
+/// The most agents and principals one `team.personal_agents` asks about,
+/// each.
+const MOST_ASKED: usize = 512;
 
 pub(crate) async fn dispatch(
     state: &ServiceState,
@@ -55,8 +71,8 @@ pub(crate) async fn dispatch(
         QUERY => {
             let request: QueryRequest = parse(body)?;
             let (workspace, opened, home) = opened(state).await?;
-            let who = match &request.agent {
-                Some(claim) => Who::Agent(this_backends(state, claim).await?),
+            let who = match speaker(state, request.agent.as_ref()).await? {
+                Some(agent) => Who::Agent(agent),
                 None => Who::Person {
                     present: BTreeSet::new(),
                 },
@@ -73,8 +89,8 @@ pub(crate) async fn dispatch(
         COMMAND => {
             let request: CommandRequest = parse(body)?;
             let (workspace, opened, home) = opened(state).await?;
-            let who = match &request.agent {
-                Some(claim) => Who::Agent(this_backends(state, claim).await?),
+            let who = match speaker(state, request.agent.as_ref()).await? {
+                Some(agent) => Who::Agent(agent),
                 None => Who::Person {
                     present: present(state, &opened, &home, &request.command).await?,
                 },
@@ -87,6 +103,42 @@ pub(crate) async fn dispatch(
                 ran,
                 |reply| json!({ "schemaVersion": 1, "reply": reply }),
             ))
+        }
+        WATCH => {
+            let request: WatchRequest = parse(body)?;
+            let (workspace, opened, home) = opened(state).await?;
+            let watched = opened
+                .watch(&home, request.cursor, request.limit, WATCH_WAIT)
+                .await;
+            match watched {
+                Ok(watched) => Ok(decided(
+                    watched,
+                    |answer| json!({ "schemaVersion": 1, "answer": answer }),
+                )),
+                Err(error) => Err(failed(&workspace, error).await),
+            }
+        }
+        AGENTS => {
+            let request: AgentsRequest = parse(body)?;
+            if request.agents.len() > MOST_ASKED || request.principals.len() > MOST_ASKED {
+                return Err(BackendDispatchError::terminal("team_request_invalid"));
+            }
+            let (workspace, opened, home) = opened(state).await?;
+            match opened
+                .agents(&home, request.agents, request.principals)
+                .await
+            {
+                Ok(found) => {
+                    let agents: Vec<Value> = found
+                        .into_iter()
+                        .map(|(agent, principal)| {
+                            json!({ "agentId": agent, "principal": principal })
+                        })
+                        .collect();
+                    Ok(json!({ "schemaVersion": 1, "agents": agents }))
+                }
+                Err(error) => Err(failed(&workspace, error).await),
+            }
         }
         _ => Err(BackendDispatchError::terminal("team_operation_unknown")),
     }
@@ -169,9 +221,45 @@ async fn failed(workspace: &PersonalWorkspace, error: PersonalError) -> BackendD
     personal_error(error)
 }
 
+/// Who a request speaks as: the agent its process says it runs as, or
+/// `None` for the person. A request that names no agent is the person's,
+/// and so is one from a terminal no agent ever ran in, the person's own
+/// shell: the local socket checks the user only, so either could leave the
+/// claim out (#2651's design, "One limit"). Any other claim must name an
+/// agent this backend runs, and is refused, never taken as the person's: a
+/// Session an agent left (a process it left there still names it), one two
+/// agents are bound to, or one the store can't say of, too. So an agent's
+/// post never passes as the person's, past the agents' limits.
+async fn speaker(
+    state: &ServiceState,
+    claim: Option<&CallerAgentClaimV1>,
+) -> Result<Option<AgentRef>, BackendDispatchError> {
+    let Some(claim) = claim else {
+        return Ok(None);
+    };
+    if unbound_terminal(state, claim).await {
+        return Ok(None);
+    }
+    this_backends(state, claim).await.map(Some)
+}
+
+/// Whether a claim names only a Session, and the store says no agent was
+/// ever bound to it: its history holds each Session an agent's binding
+/// named, the current one too.
+async fn unbound_terminal(state: &ServiceState, claim: &CallerAgentClaimV1) -> bool {
+    let (None, Some(session)) = (&claim.agent_id, &claim.session) else {
+        return false;
+    };
+    claim.is_valid()
+        && state
+            .store
+            .recorded_session_agents(std::slice::from_ref(session))
+            .await
+            .is_ok_and(|agents| agents.is_empty())
+}
+
 /// The agent a request's process says it runs as, when this backend runs
-/// it. A request that names another is refused, and never taken as its
-/// person's: only one that names none is.
+/// it. A request that names another is refused.
 async fn this_backends(
     state: &ServiceState,
     claim: &CallerAgentClaimV1,
@@ -305,6 +393,40 @@ struct CommandRequest {
     command: Command,
     #[serde(default)]
     agent: Option<CallerAgentClaimV1>,
+}
+
+/// The person's watch from `cursor`, or from now on without one.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WatchRequest {
+    schema_version: u16,
+    #[serde(default)]
+    cursor: Option<Cursor>,
+    limit: usize,
+}
+
+/// Agents of this backend, by its ids, and principals of the workspace,
+/// asked about together.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AgentsRequest {
+    schema_version: u16,
+    #[serde(default)]
+    agents: Vec<AgentRef>,
+    #[serde(default)]
+    principals: Vec<PrincipalId>,
+}
+
+impl Versioned for WatchRequest {
+    fn schema_version(&self) -> u16 {
+        self.schema_version
+    }
+}
+
+impl Versioned for AgentsRequest {
+    fn schema_version(&self) -> u16 {
+        self.schema_version
+    }
 }
 
 impl Versioned for StatusRequest {

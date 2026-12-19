@@ -22,8 +22,9 @@
 
 use crate::box_access::{BoxAccess, BoxAddress, BoxLogin};
 use crate::catalog::remote_entry_from;
-use crate::host::{ListedBox, RemoteBoxes, RemoteGateway, StillAsked};
+use crate::host::{ListedBox, RemoteBoxes, RemoteGateway};
 use crate::layout::RemoteHost;
+use crate::permission::PhonePermission;
 use crate::roundtrip::ROUND_TRIP_DEADLINE;
 use hmux_client::transport::TransportInterrupt;
 use hmux_ssh_transport::{
@@ -304,7 +305,11 @@ impl OwnBoxes {
     /// How to open `host`, for as long as `asked` says that somebody may have it.
     /// That is asked again right before the login, with whether the box still is
     /// where it was and the hub still reaches any.
-    fn config(&self, host: &RemoteHost, asked: &StillAsked) -> Result<SshExecConfig, Unreached> {
+    fn config(
+        &self,
+        host: &RemoteHost,
+        asked: Option<&PhonePermission>,
+    ) -> Result<SshExecConfig, Unreached> {
         let reaching = self.reach.goes_on();
         let access = self.known.access(&host.id).ok_or(Unreached::NotTold)?;
         let mut config = match &access.login {
@@ -316,9 +321,12 @@ impl OwnBoxes {
         // on this computer, the phone starts, ends and types into nothing by
         // request.
         .opened_for(GatewayLogin::Phone);
-        let (known, id, asked) = (Arc::clone(&self.known), host.id.clone(), asked.clone());
-        let still =
-            move || asked.says_so() && reaching() && known.access(&id).as_ref() == Some(&access);
+        let (known, id, asked) = (Arc::clone(&self.known), host.id.clone(), asked.cloned());
+        let still = move || {
+            asked.as_ref().is_none_or(PhonePermission::holds)
+                && reaching()
+                && known.access(&id).as_ref() == Some(&access)
+        };
         // Looking it up takes a moment, in which the last phone may have left or
         // the box moved.
         if !still() {
@@ -334,9 +342,9 @@ impl OwnBoxes {
         &self,
         host: &RemoteHost,
         writable: bool,
-        asked: &StillAsked,
+        asked: &PhonePermission,
     ) -> Result<SshExecConfig, Unreached> {
-        let config = self.config(host, asked)?;
+        let config = self.config(host, Some(asked))?;
         Ok(if writable {
             config.with_controller_gateway()
         } else {
@@ -349,9 +357,7 @@ impl RemoteBoxes for OwnBoxes {
     fn catalog(&self, host: &RemoteHost, within: Duration) -> Result<ListedBox, String> {
         let until = Instant::now() + within;
         let left = || until.saturating_duration_since(Instant::now());
-        let config = self
-            .config(host, &StillAsked::always())
-            .map_err(|why| why.to_string())?;
+        let config = self.config(host, None).map_err(|why| why.to_string())?;
         let accepted = config.host_key.accepted().clone();
         let listed = match list_sessions_with_facts_over_ssh(config.clone(), left()) {
             Err(error) if error.is_unsupported_protocol_version() => {
@@ -374,7 +380,7 @@ impl RemoteBoxes for OwnBoxes {
         &self,
         host: &RemoteHost,
         writable: bool,
-        asked: &crate::host::StillAsked,
+        asked: &PhonePermission,
     ) -> Result<RemoteGateway, String> {
         // No longer than the phone waits for it.
         let until = Instant::now() + ROUND_TRIP_DEADLINE;

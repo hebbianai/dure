@@ -284,6 +284,8 @@ quotes the answer's first paragraph (about 500 bytes). When there is more,
 terminal child, from the conversation for a chat child, also after the child
 stopped. Every Message names the child's Agent and Run and how to read it
 (`dure read` for a terminal child, `dure transcript AGENT_ID` for a chat child).
+One that waits for an approval or an answer says who can give it: `dure send`
+doesn't. What a headless Run can do about approvals is below, after how it opens.
 Read it with the installed dure-orchestration tools. Each outcome is sent once,
 also across a backend restart. Only a parent whose managed Session is still
 running and enrolled in the inbox receives Messages; a parent that restarted
@@ -390,6 +392,37 @@ failure never replays or stops a successful Run: `dure run` exits 3 with
 start it again. Exit 2 is reserved for a backend failure before any receipt
 confirmed a Run. Use `dure runs open <agent-id> --space <space-id>` after
 correcting client state.
+
+A headless Run asks for approvals as any other does, and waits until a person
+answers. `dure transcript <agent-id>` ends with what a chat agent waits for. A
+person answers it in the Dure app, on a computer or phone connected to that
+backend; no `dure` command does. A `dure send` joins the running turn or waits for
+the next one, and the request stays open. So tell the user what is asked, and go
+on with other work. A terminal agent is answered in its terminal, or with
+`dure send-keys … --ignore-draft` when the user asks you to.
+
+When nobody can answer, the user chooses at launch what the Run does without
+asking. Ask them; don't widen it yourself:
+
+- `--permission-override require_approvals`: none of the provider's usual
+  approvals is skipped.
+- `--permission-override auto_edit`: edits in its work folder are approved; the
+  provider still asks for what its own rules hold back.
+- `--permission-override bypass_approvals`: approval prompts are skipped. This may
+  also turn the provider's sandbox off; for Codex it does.
+
+A provider that doesn't have the mode refuses the Run. Without the option the Run
+uses the backend's default for that provider (`dure provider-defaults get`). A
+person can change the mode later in the app, which restarts the agent on the same
+conversation; without the app, stop it and start the work in a new Run.
+
+A Codex agent that asks even before `ls` or `git rev-parse` runs on a host where
+Codex can't start its sandbox, so every command in it fails. Ubuntu 24.04 is one
+until its AppArmor allows the sandbox. `codex sandbox -- true` (with Codex
+0.128, `codex sandbox linux -- true`) fails on such a host, often with a `bwrap`
+error. Setting the host up needs the user: see
+[Codex's sandbox page](https://learn.chatgpt.com/docs/sandboxing). `auto_edit`
+alone doesn't help there, since it uses the same sandbox.
 
 Bare `dure spawn` is a deprecated compatibility entry point to the same path;
 `spawn preview`, `spawn apply`, and `spawn status` remain the low-level durable
@@ -567,7 +600,8 @@ stays at the limit until recovery or someone sends it input after the reset.
 `dure ls` observes Sessions. `dure runs list --json` reads durable Run records,
 including headless Runs after an app restart. Follow `nextCursor` with `--cursor`
 until null, keeping the same backend. `launchState` records the original launch;
-it does not prove that a process is still running.
+it does not prove that a process is still running. For a Run that did not launch,
+`dure runs show` names the stage and the error (`launch` in `--json`).
 
 ```sh
 dure runs show worker --json
@@ -757,7 +791,7 @@ queued turn and no open question. A schedule saved in the app while Default
 agent pane is Terminal records that choice, and its runs start as terminal
 sessions.
 A start that fails after planning names the failed stage's code and its
-`dure runs show` command. A provider that is not signed in on that host shows
+`dure runs show` command, which names the stage too. A provider that is not signed in on that host shows
 `Start blocked`: sign in there with the provider's CLI, then run it again.
 
 Project-root runs share files; they provide no per-run Git isolation. Do not
@@ -1162,6 +1196,22 @@ successful loading. The path rules match `pane open file`: local to the
 connected app host, no URLs, `--host` or `--backend`. An older app without
 `file_window.present_v1` is refused before mutation.
 
+Both forms need a Dure app on your own computer. An agent on a server usually
+has none, and the command answers `client_unavailable`. Link the file in your
+answer instead, with its absolute path as the text as well:
+
+```md
+[/srv/out/report.csv](/srv/out/report.csv)
+```
+
+In a Space, the person clicks the link in Chat, or the path in a terminal with
+Cmd (Ctrl on Windows and Linux), and the file opens in the app's file viewer,
+read from your computer. The text keeps the path readable where a link can't
+open, such as on the phone. Add `:12` to open a line. A path with spaces opens
+from Chat only and goes in angle brackets: `[/srv/a b.csv](</srv/a b.csv>)`. On
+Windows, write it with forward slashes, as in `C:/out/report.csv`: Markdown
+drops some backslashes.
+
 Mobile simulator workflows use the same pane UI and native device owner:
 
 ```sh
@@ -1562,6 +1612,28 @@ their computer runs an agent through that host's Dure backend, and an agent's
 message reaches their phone through that computer, though the receipt there
 says `phone: not_sent (no_phone)`. Otherwise nothing shows it and the command
 exits 1.
+
+## Post in the person's channels
+
+The person can keep channels in their personal workspace, on the backend that
+runs you, and add you to them. Post there what they asked to read there:
+
+```sh
+dure channel list
+dure channel post notes "The tests pass; the report is in my pane"
+dure channel post notes "Fixed in the pull request" --reply-to 12
+```
+
+Run in your own shell or terminal, it speaks as you, the agent: only an agent
+the person added comes in, and one that wasn't is told so. `list` shows the
+channels you read. A message is at most 16 KiB, and what looks like a secret is
+taken out before it is posted. Text that could be read as an option goes
+after a lone `--`. A post sent again from the same shell with the same
+`--request-id KEY` is posted once; one whose answer didn't come back says its
+key, to send it again with. A post says
+which agents it names a limit kept it from. It exits 0 when it posted and 2
+when it was refused or failed. If the workspace is off or you weren't added,
+that is the person's to change: say so instead of retrying.
 
 ## Dispatch deadlines
 

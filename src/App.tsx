@@ -19,6 +19,7 @@ import { visibleActiveDesktopId } from "@/lib/workspace/desktop/activeDesktop";
 import { installAgentAttentionWatch } from "@/lib/agents/agentAttentionWatch";
 import { installAgentRestWatch } from "@/lib/agents/agentRestWatch";
 import { installStructuredAgentRuntimeWatch } from "@/lib/agents/structuredAgentRuntimeWatch";
+import { installAccountServersLeft } from "@/lib/agents/accountServersLeft";
 import { installAgentRecoveryWaitRuntime } from "@/lib/agents/agentRecoveryWaitRuntime";
 import { installAgentReadMarkSync } from "@/lib/agents/agentReadMarkSync";
 import { installAgentRunNameRuntime } from "@/lib/agents/agentRunNameRuntime";
@@ -344,6 +345,7 @@ export default function App() {
   // What each backend's account recovery does without a person feeds the
   // watcher too, so every window reads a sign-out recovery is moving alike.
   useEffect(() => installAgentRecoveryWaitRuntime(), []);
+  useEffect(() => installAccountServersLeft(), []);
   // How far the person has read each agent's results, shared with the phone
   // through each agent's backend (#2056): every window writes what it
   // acknowledges and reads what the others did.

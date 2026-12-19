@@ -55,8 +55,8 @@ impl Answers for ScreenAnswers {
     fn answer(&self, serves: &str, stream: UnixStream) {
         match serves {
             wire::REMOTE_ATTACH => {
-                remote_boxes::answer_attach(stream, |host_id, writable, within| {
-                    gateway_within(&self.remote_host(host_id)?, writable, within)
+                remote_boxes::answer_attach(stream, |host_id, writable, within, permission| {
+                    gateway_within(&self.remote_host(host_id)?, writable, within, permission)
                 });
             }
             // Only for one of this app's own Hosts and a session it lists,
@@ -64,17 +64,22 @@ impl Answers for ScreenAnswers {
             // published, `paste_listed` its rows, and building the connection
             // refuses a Host whose key is not pinned.
             wire::REMOTE_PASTE => {
-                remote_boxes::answer_paste(stream, |host_id, target, image, picture, within| {
-                    match self.remote_host(host_id) {
-                        Ok(host) => paste_listed(&host, target, image, picture, within),
+                remote_boxes::answer_paste(
+                    stream,
+                    |host_id, target, image, picture, within, permission| match self
+                        .remote_host(host_id)
+                    {
+                        Ok(host) => paste_listed(&host, target, image, picture, within, permission),
                         Err(detail) => SessionFileResult::refused(detail),
-                    }
-                });
+                    },
+                );
             }
             wire::CHAT_REQUEST => chats::answer_request(stream, self.chats.as_ref()),
             wire::CHAT_WATCH => chats::answer_watch(stream, self.chats.as_ref()),
             wire::SSH_KEY_ANSWER => {
-                key_asks::answer_key(stream, |answer| self.key_answers.answer(answer));
+                key_asks::answer_key(stream, |answer, permission| {
+                    self.key_answers.answer(answer, permission)
+                });
             }
             // The hub asks only for what `serves` names.
             _ => {}
@@ -108,6 +113,7 @@ mod tests {
         fn answer(
             &self,
             _: &dure_hub_protocol::ssh_key_ask::SshKeyAnswer,
+            _: &dure_phone_hub::permission::PhonePermission,
         ) -> dure_hub_protocol::ssh_key_ask::HubSshKeyAnswerResult {
             unreachable!("no key is answered")
         }
@@ -123,6 +129,7 @@ mod tests {
             _: Value,
             _: Duration,
             _: Option<dure_app::AgentInputOriginV1>,
+            _: dure_phone_hub::permission::Asks<'_>,
         ) -> Result<Value, BackendFailure> {
             unreachable!("no chat is asked")
         }
@@ -248,5 +255,31 @@ mod tests {
         assert!(listed.is_err(), "{listed:?}");
         // Sooner, it was refused before it was asked.
         assert!((within..within * 8).contains(&took), "{took:?}: {listed:?}");
+
+        // A terminal that the hub no longer asks for, as its phone was removed, is
+        // given up at once.
+        use dure_hub_protocol::frame;
+        use std::io::Write as _;
+        let question = wire::RemoteAttachRequest {
+            host_id: "gate".into(),
+            writable: true,
+            within_ms: 12_000,
+        };
+        let (mut hub_end, screen_end) = UnixStream::pair().unwrap();
+        hub_end
+            .write_all(&frame::encode(&question, wire::MAX_REQUEST_BYTES).unwrap())
+            .unwrap();
+        let asked = Instant::now();
+        std::thread::scope(|scope| {
+            let answers = scope.spawn(|| screen.answer(wire::REMOTE_ATTACH, screen_end));
+            std::thread::sleep(Duration::from_millis(500));
+            assert!(!answers.is_finished(), "it was refused before it was asked");
+            drop(hub_end);
+        });
+        assert!(
+            asked.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            asked.elapsed()
+        );
     }
 }

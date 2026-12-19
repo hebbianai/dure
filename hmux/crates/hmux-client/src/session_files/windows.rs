@@ -23,8 +23,13 @@ const PROCESS_CONSOLE_HOST_PROCESS: PROCESSINFOCLASS = 49;
 /// process ids in multiples of four.
 const CONSOLE_HOST_FLAGS: usize = 3;
 
-/// The staged paths themselves while the terminal runs no SSH.
-pub(super) fn route(fence: &Fence<'_>, paths: Vec<String>) -> Result<Vec<String>, String> {
+/// The staged paths themselves while the terminal runs no SSH. Nothing is
+/// copied anywhere, so there is nothing to ask `_wanted` before.
+pub(super) fn route(
+    fence: &Fence<'_>,
+    paths: Vec<String>,
+    _wanted: impl Fn() -> bool,
+) -> Result<Vec<String>, String> {
     let runs_ssh = terminal_runs(fence.terminal_process_id(), SSH_EXECUTABLE);
     // Process ids are reused, so the terminal's was its own only if its
     // process is still the same one.

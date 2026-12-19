@@ -94,6 +94,33 @@ export function parsePendingQuestions(payload) {
   return questions;
 }
 
+/** A waiting request as a reader of plain text shows it. */
+export function pendingPresentation(request) {
+  if (request.kind === "question") return { kind: request.kind, questions: parsePendingQuestions(request.payload) };
+  const { input, presentation } = request.payload ?? {};
+  const permission = parsePendingPermissionPresentation(request.payload);
+  // The input says it already.
+  if (permission.description !== undefined && permission.description === input?.command) delete permission.description;
+  const toolName = request.payload?.toolName ?? presentation?.toolName;
+  return { kind: request.kind, permission, input, ...(typeof toolName === "string" ? { toolName } : {}),
+    ...(isPendingPlanApproval(request.payload) ? { plan: true } : {}) };
+}
+
+/** Everything a waiting request asks, as plain English text for Slack and the CLI. */
+export function pendingRequestText({ kind, questions, permission, toolName, input, plan }) {
+  if (kind === "question") {
+    return questions?.map((question) => [question.question, ...question.options.map((option) =>
+      `• ${option.label}${option.description ? ` — ${option.description}` : ""}`)].join("\n")).join("\n\n") ??
+      "Dure could not display this question.";
+  }
+  // The only title that Claude may give a plan is its tool's name.
+  const title = plan ? "Plan ready for review" : permission.title ?? "Permission requested";
+  return [title, plan || title === toolName ? undefined : toolName,
+    plan ? "Approve the plan to let the agent start working." : undefined,
+    permission.description, permission.files && permissionFilesText(permission.files), permission.blockedPath, permission.decisionReason,
+    input === undefined ? undefined : JSON.stringify(input, null, 2)].filter(Boolean).join("\n\n");
+}
+
 export function buildPendingQuestionAnswers(questions, selections, otherAnswers) {
   const answers = [];
   for (const [index, question] of questions.entries()) {

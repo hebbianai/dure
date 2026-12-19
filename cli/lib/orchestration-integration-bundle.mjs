@@ -91,6 +91,7 @@ export const ORCHESTRATION_DELIVERY_INSTALLER_NAMES = Object.freeze([
   "orchestration-integration.mjs",
   "orchestration-integration-target.mjs",
   "orchestration-integration-removal.mjs",
+  "checkpoint-hook.mjs",
   "orchestration-integration-entries.mjs",
   "account-overlay-lock.mjs",
   "codex-dure-server.mjs",

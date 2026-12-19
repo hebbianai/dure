@@ -97,7 +97,9 @@ pub(super) fn serve(
             if let Some(key_asks) = hub.key_asks {
                 write_frame(
                     &mut tls,
-                    dure_hub_protocol::ssh_key_ask::encode(&key_asks.answer(&answer)),
+                    dure_hub_protocol::ssh_key_ask::encode(
+                        &key_asks.answer(&answer, &hub.permission),
+                    ),
                     "the key answer",
                 );
             }
@@ -176,7 +178,10 @@ pub(super) fn serve(
         HubRequest::CreateFolder { parent, name } => write_frame(
             &mut tls,
             dure_hub_protocol::folder_browser::encode(&folder_browser::create(
-                hub.home, &parent, &name,
+                hub.home,
+                &parent,
+                &name,
+                &hub.permission,
             )),
             "the folder creation result",
         ),
@@ -243,6 +248,7 @@ pub(super) fn serve(
             dure_hub_protocol::session_account::encode(&session_account::answer_read(
                 hub.accounts,
                 session_id,
+                &hub.permission,
             )),
             "the account answer",
         ),
@@ -259,6 +265,7 @@ pub(super) fn serve(
                 action_id,
                 account_id,
                 confirm_restart,
+                &hub.permission,
             )),
             "the account answer",
         ),
@@ -273,6 +280,7 @@ pub(super) fn serve(
                 &agent_id,
                 &terminal_epoch,
                 read_through,
+                &hub.permission,
             )),
             "the read mark answer",
         ),
@@ -283,6 +291,7 @@ pub(super) fn serve(
                 hub.agent_settings,
                 agent_id,
                 setting,
+                &hub.permission,
             )),
             "the setting answer",
         ),
@@ -394,6 +403,7 @@ pub(super) fn serve(
                     expected_conversation_id,
                     attachments: Vec::new(),
                 },
+                &hub.permission,
             )),
             "the prompt result",
         ),
@@ -421,6 +431,7 @@ pub(super) fn serve(
                 },
                 &images,
                 &mut tls,
+                &hub.permission,
             );
             write_frame(
                 &mut tls,
@@ -449,6 +460,7 @@ pub(super) fn serve(
                     choice,
                     shown,
                 },
+                &hub.permission,
             )),
             "the answer result",
         ),
@@ -478,7 +490,9 @@ pub(super) fn serve(
         | HubRequest::AgentChatInterruptV1 { .. }
         | HubRequest::AgentChatAnswerV1 { .. }) => {
             let route = |box_id: &str| hub.box_route(box_id);
-            if let Some(framed) = agent_chat::answer_request(hub.agent_chats, route, &request) {
+            if let Some(framed) =
+                agent_chat::answer_request(hub.agent_chats, route, &request, &hub.permission)
+            {
                 write_frame(&mut tls, framed, "the chat answer");
             }
         }
@@ -515,6 +529,7 @@ pub(super) fn serve(
                     path,
                     commit,
                 },
+                &hub.permission,
             )),
             "the patch",
         ),
@@ -607,13 +622,20 @@ fn write_staged(out: &mut impl Write, result: &SessionFileResult) {
 fn source_control(out: &mut impl Write, hub: &ServedHub<'_>, request: GitStatusRequest) {
     write_frame(
         out,
-        dure_hub_protocol::git_status::encode(&git_status::answer(hub.statuses, request)),
+        dure_hub_protocol::git_status::encode(&git_status::answer(
+            hub.statuses,
+            request,
+            &hub.permission,
+        )),
         "the source control answer",
     );
 }
 
 fn launch(out: &mut impl Write, hub: &ServedHub<'_>, request: StartAgentRequest) {
-    write_launch(out, &start_agent::answer(hub.launches, request));
+    write_launch(
+        out,
+        &start_agent::answer(hub.launches, request, &hub.permission),
+    );
 }
 
 fn write_launch(out: &mut impl Write, result: &HubStartAgentResult) {

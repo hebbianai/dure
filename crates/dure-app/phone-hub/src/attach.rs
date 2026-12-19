@@ -7,16 +7,17 @@
 //! width ([`super::terminal_width`]). A box this hub does not know gets
 //! nothing.
 
-use super::host::{RemoteGateway, StillAsked};
+use super::host::RemoteGateway;
 use super::listener::TlsConnection;
+use super::permission::PhonePermission;
 use super::server::{GatewayProcess, ServedHub};
 use super::terminal_width::{self, ConnectionObserver, Direction};
 use hebbian_bounded_process::{CommandSpec, person_launch};
 use hmux_client::gateway_invocation;
 use hmux_client::transport::DEFAULT_MAX_FRAME_BYTES;
 use std::io::{Read, Write};
-use std::process::Stdio;
-use std::sync::Arc;
+use std::process::{Child, Stdio};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 /// Serve the terminal stream of `box_id` until either side closes.
@@ -24,12 +25,12 @@ use std::time::Duration;
 /// A phone that is removed meanwhile loses it at once, and nothing it typed is
 /// passed on after that.
 pub(super) fn serve(tls: TlsConnection, hub: &ServedHub<'_>, writable: bool, box_id: &str) {
-    let asked = hub.still_asked();
+    let asked = hub.permission.clone();
     if let Some(gateway) = hub.gateway.filter(|gateway| gateway.box_id == box_id) {
         let observer = hub
             .terminal_widths
             .map(|widths| widths.connect(terminal_width::Route::local()));
-        serve_gateway(tls, gateway, writable, observer, asked);
+        serve_gateway(tls, gateway, writable, observer, hub);
     } else if let Some(host) = hub.source.remote_host(box_id) {
         match hub.source.remote_gateway(&host, writable, &asked) {
             Ok(gateway) => {
@@ -51,7 +52,7 @@ fn serve_remote_gateway(
     tls: TlsConnection,
     gateway: RemoteGateway,
     observer: Option<Arc<ConnectionObserver>>,
-    asked: StillAsked,
+    asked: PhonePermission,
 ) {
     let Ok((reader, writer, interrupt)) = dure_hub_protocol::tls::split(tls) else {
         return;
@@ -64,13 +65,13 @@ fn serve_remote_gateway(
 /// ended, also where more had already arrived.
 struct WhileAsked<R> {
     reader: R,
-    asked: StillAsked,
+    asked: PhonePermission,
 }
 
 impl<R: Read> Read for WhileAsked<R> {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
         let read = self.reader.read(buffer)?;
-        Ok(if self.asked.says_so() { read } else { 0 })
+        Ok(if self.asked.holds() { read } else { 0 })
     }
 }
 
@@ -142,7 +143,7 @@ fn serve_gateway(
     gateway: &GatewayProcess,
     writable: bool,
     observer: Option<Arc<ConnectionObserver>>,
-    asked: StillAsked,
+    hub: &ServedHub<'_>,
 ) {
     if let Some(Err(detail)) = gateway.verify.as_ref().map(|check| check()) {
         eprintln!("[hub] Did not start hmux mobile-gateway: {detail}");
@@ -158,6 +159,7 @@ fn serve_gateway(
     let Ok((reader, mut writer, interrupt)) = dure_hub_protocol::tls::split(tls) else {
         return;
     };
+    let asked = hub.permission.clone();
     let mut reader = WhileAsked { reader, asked };
     let mut child = match command.spawn() {
         Ok(child) => child,
@@ -171,6 +173,16 @@ fn serve_gateway(
         let _ = child.wait();
         return;
     };
+    let child = Arc::new(Mutex::new(child));
+    let end = move |child: &Mutex<Child>| {
+        // One that ended already gets no signal.
+        let _ = child.lock().unwrap_or_else(PoisonError::into_inner).kill();
+    };
+    if let Some(connection) = hub.connection {
+        // With its phone, whatever it is in the middle of.
+        let child = Arc::clone(&child);
+        connection.ends_with(move || end(&child));
+    }
 
     std::thread::scope(|scope| {
         let upstream_observer = observer.clone();
@@ -189,10 +201,10 @@ fn serve_gateway(
             Direction::Downstream,
         );
         interrupt.interrupt();
-        let _ = child.kill();
+        end(&child);
         let _ = upstream.join();
     });
-    let _ = child.wait();
+    let _ = child.lock().unwrap_or_else(PoisonError::into_inner).wait();
 }
 
 /// How long the hub waits for its Hmux to say what it knows.
@@ -275,7 +287,7 @@ mod tests {
         let paired = Arc::clone(&there);
         let mut phone = WhileAsked {
             reader: std::io::Cursor::new([before.clone(), after].concat()),
-            asked: StillAsked::new(move || paired.load(Ordering::SeqCst)),
+            asked: PhonePermission::given_while(move || paired.load(Ordering::SeqCst)),
         };
         let mut read = || read_hmux_frame(&mut phone, DEFAULT_MAX_FRAME_BYTES);
         assert_eq!(read().unwrap().unwrap(), before);

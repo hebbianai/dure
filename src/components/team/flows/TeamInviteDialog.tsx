@@ -4,6 +4,7 @@ import { DialogActionFooter } from "@/components/common/DialogActionFooter";
 import { DialogNotice } from "@/components/common/DialogNotice";
 import { useCopyFeedback } from "@/components/common/useCopyFeedback";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
+import { TeamChoiceRow } from "@/components/team/TeamChoiceRow";
 import { TeamInlineNotice } from "@/components/team/TeamNotice";
 import { TeamFlowDialog } from "@/components/team/flows/TeamFlowDialog";
 import {
@@ -39,7 +40,6 @@ import type {
 	TeamListedConversation,
 } from "@/lib/team/teamModel";
 import { momentLabel } from "@/lib/ui/moment";
-import { cn } from "@/lib/utils";
 
 /** One channel the invite can bring someone into, chosen or not. */
 function ChannelChoice({
@@ -55,29 +55,13 @@ function ChannelChoice({
 }) {
 	const Glyph = listed.conversation.visibility === "private" ? Lock : Hash;
 	return (
-		<button
-			type="button"
-			role="checkbox"
-			aria-checked={chosen}
-			disabled={disabled && !chosen}
-			className={cn(
-				"flex h-7 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-xs outline-none hover:bg-glass-tint-hover focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50 disabled:hover:bg-transparent",
-				chosen ? "text-sidebar-foreground" : "text-muted-foreground",
-			)}
-			onClick={onToggle}
-		>
-			<Glyph
-				aria-hidden="true"
-				className="size-3.5 shrink-0 text-muted-foreground"
-			/>
-			<span className="min-w-0 flex-1 truncate">
-				{listed.conversation.name}
-			</span>
-			<Check
-				aria-hidden="true"
-				className={cn("size-3.5 shrink-0", !chosen && "invisible")}
-			/>
-		</button>
+		<TeamChoiceRow
+			chosen={chosen}
+			disabled={disabled}
+			icon={<Glyph aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />}
+			label={listed.conversation.name}
+			onToggle={onToggle}
+		/>
 	);
 }
 

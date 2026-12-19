@@ -16,6 +16,7 @@
 
 use super::agent_mute::{AgentMutes, SET_BUDGET};
 use super::roundtrip::{Deliver, deliver_or};
+use crate::permission::PhonePermission;
 use dure_hub_protocol::agent_setting::{AgentSetting, AgentSettingRefusal, HubAgentSettingResult};
 use serde::Serialize;
 use std::time::Duration;
@@ -78,6 +79,7 @@ pub fn answer(
     sink: Option<&AgentSettingSink>,
     agent_id: String,
     setting: AgentSetting,
+    permission: &PhonePermission,
 ) -> HubAgentSettingResult {
     if agent_id.trim().is_empty() {
         return HubAgentSettingResult::refused(
@@ -86,16 +88,21 @@ pub fn answer(
         );
     }
     if let (Some(mutes), AgentSetting::NotificationsMuted { muted }) = (mutes, &setting)
-        && let Some(result) = mutes.set(&agent_id, *muted, SET_BUDGET)
+        && let Some(result) = mutes.set(&agent_id, *muted, SET_BUDGET, permission)
     {
         return result;
     }
-    deliver_or(sink, AgentSettingRequest { agent_id, setting }, |_| {
-        HubAgentSettingResult::refused(
-            "This desktop cannot change agent settings",
-            AgentSettingRefusal::ScreenUnreachable,
-        )
-    })
+    deliver_or(
+        sink,
+        AgentSettingRequest { agent_id, setting },
+        permission,
+        |_| {
+            HubAgentSettingResult::refused(
+                "This desktop cannot change agent settings",
+                AgentSettingRefusal::ScreenUnreachable,
+            )
+        },
+    )
 }
 
 #[cfg(test)]
@@ -107,7 +114,11 @@ mod tests {
     struct Recorder(Mutex<Vec<serde_json::Value>>);
 
     impl Deliver<AgentSettingRequest, HubAgentSettingResult> for Recorder {
-        fn deliver(&self, request: AgentSettingRequest) -> HubAgentSettingResult {
+        fn deliver(
+            &self,
+            request: AgentSettingRequest,
+            _: &PhonePermission,
+        ) -> HubAgentSettingResult {
             self.0
                 .lock()
                 .unwrap()
@@ -124,7 +135,13 @@ mod tests {
     fn a_setting_reaches_the_screen_as_the_phone_sent_it() {
         let screen = Recorder::default();
 
-        let result = answer(None, Some(&screen), "agent-1".to_string(), MUTE);
+        let result = answer(
+            None,
+            Some(&screen),
+            "agent-1".to_string(),
+            MUTE,
+            &PhonePermission::always(),
+        );
 
         assert!(result.applied);
         assert_eq!(
@@ -140,7 +157,13 @@ mod tests {
     fn a_request_without_an_agent_stops_at_the_hub() {
         let screen = Recorder::default();
 
-        let result = answer(None, Some(&screen), "  ".to_string(), MUTE);
+        let result = answer(
+            None,
+            Some(&screen),
+            "  ".to_string(),
+            MUTE,
+            &PhonePermission::always(),
+        );
 
         assert!(!result.applied);
         assert_eq!(result.code, Some(AgentSettingRefusal::InvalidRequest));
@@ -161,6 +184,7 @@ mod tests {
                 agent_id: &str,
                 muted: bool,
                 _: std::time::Duration,
+                _: &PhonePermission,
             ) -> Option<HubAgentSettingResult> {
                 (agent_id == "own").then(|| {
                     self.0.lock().unwrap().push((agent_id.to_owned(), muted));
@@ -171,7 +195,13 @@ mod tests {
         let backend = Holds(Mutex::default());
         let screen = Recorder::default();
         for agent_id in ["own", "elsewhere"] {
-            let set = answer(Some(&backend), Some(&screen), agent_id.into(), MUTE);
+            let set = answer(
+                Some(&backend),
+                Some(&screen),
+                agent_id.into(),
+                MUTE,
+                &PhonePermission::always(),
+            );
             assert!(set.applied);
         }
         assert_eq!(*backend.0.lock().unwrap(), [("own".to_owned(), true)]);
@@ -182,7 +212,13 @@ mod tests {
 
     #[test]
     fn a_desktop_without_a_screen_says_so() {
-        let result = answer(None, None, "agent-1".to_string(), MUTE);
+        let result = answer(
+            None,
+            None,
+            "agent-1".to_string(),
+            MUTE,
+            &PhonePermission::always(),
+        );
 
         assert!(!result.applied);
         assert_eq!(result.code, Some(AgentSettingRefusal::ScreenUnreachable));

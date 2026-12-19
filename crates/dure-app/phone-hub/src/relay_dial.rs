@@ -359,6 +359,17 @@ impl RelayLink {
         }
     }
 
+    /// For tests of a hub's host: whether a phone's permission to write ends as its
+    /// request comes ([`crate::permission`]).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn permit_nothing(&self, nothing: bool) {
+        let connections = self.connections.lock().unwrap();
+        connections
+            .as_ref()
+            .expect("a link")
+            .permit_nothing(nothing);
+    }
+
     /// Cut the connections of a paired phone.
     pub fn disconnect_device(&self, device_id: &str) {
         if let Ok(connections) = self.connections.lock()
@@ -441,7 +452,7 @@ fn start_inner(
             paired,
             Arc::clone(&tls),
             &registry,
-            services.served(),
+            services.served(&connection),
             &connection,
         );
     };
