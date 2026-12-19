@@ -4,10 +4,13 @@
 //! and status reports are Claude Code 2.1.337's in a real Hmux Host: it
 //! reports `working` within milliseconds of a prompt, a shell command or a
 //! compaction, and nothing at all for an empty Enter, `/model` or `/status`.
+//! Once its turn ended beside a background agent, Claude Code 2.1.351 says
+//! `working` until that agent ends, and draws its prompt as at rest (#2705).
 use super::super::line_reading::{LINE_SETTLE, TURNLESS_SUBMIT_SETTLE};
 use super::emptied_line::{after_a_turn, at_prompt, input_box};
 use super::line_steps::{draws, ticks_for, ticks_from, types};
 use super::*;
+use crate::local_protocol::AgentStateReportCausality;
 
 const IDLE: &[u8] = b"\x1b]7501;state=idle:app=claude-code\x07";
 const WORKING: &[u8] = b"\x1b]7501;state=working:app=claude-code\x07";
@@ -31,6 +34,46 @@ fn resting_at_prompt() -> TerminalReplay {
 fn resting_after_a_turn() -> TerminalReplay {
     let mut replay = after_a_turn();
     draws(&mut replay, DONE);
+    replay
+}
+
+/// What Claude's hook reports as event `sequence` of turn `work`.
+fn hook(
+    sequence: u64,
+    work: &str,
+    activity: AgentRuntimeActivity,
+    background_work: bool,
+) -> AgentStateReportObservation {
+    let mut report = state_report(activity, AgentRuntimeAttention::None, false);
+    report.background_work = background_work;
+    report.causality = Some(AgentStateReportCausality {
+        sequence,
+        work_id: Some(work.into()),
+    });
+    report
+}
+
+/// Claude at its empty prompt after a turn that ended beside a background
+/// agent, which runs on.
+fn resting_beside_background_work() -> TerminalReplay {
+    let mut replay = at_prompt();
+    types(&mut replay, "Run the checks.");
+    draws(&mut replay, &input_box(30, 100, &["Run the checks."]));
+    presses_enter(&mut replay);
+    draws(&mut replay, WORKING);
+    replay
+        .apply_agent_state_report(hook(1, "turn-1", AgentRuntimeActivity::Working, false))
+        .unwrap();
+    draws(&mut replay, &input_box(30, 100, &[""]));
+    replay
+        .apply_agent_state_report(hook(2, "turn-1", AgentRuntimeActivity::Waiting, true))
+        .unwrap();
+    let state = replay.agent_runtime_state().unwrap();
+    assert_eq!(
+        (state.activity, state.background_work),
+        (AgentRuntimeActivity::Working, true)
+    );
+    assert_released(&replay, "resting beside its work");
     replay
 }
 
@@ -140,6 +183,7 @@ fn a_local_command_stops_refusing_prompts_once_its_picker_closed() {
     for (when, replay) in [
         ("before a turn", resting_at_prompt as fn() -> TerminalReplay),
         ("after a turn", resting_after_a_turn),
+        ("beside background work", resting_beside_background_work),
     ] {
         closes_a_picker(&format!("Escape, {when}"), replay(), escape);
         closes_a_picker(
@@ -160,7 +204,7 @@ fn a_local_command_stops_refusing_prompts_once_its_picker_closed() {
 #[test]
 fn a_prompt_the_program_took_up_waits_for_its_provider_report() {
     // Claude shows its empty prompt while it works, and its hooks may
-    // report long after its turn began, or even after it ended.
+    // report its turn seconds after it began, or even after it ended.
     for (case, reports) in [
         ("working, then done", vec![WORKING.to_vec(), DONE.to_vec()]),
         (
@@ -185,6 +229,94 @@ fn a_prompt_the_program_took_up_waits_for_its_provider_report() {
             .unwrap();
         assert!(!replay.has_pending_controller_input(), "{case}");
     }
+}
+
+/// The program says it works for the background agent throughout, so no
+/// busy report tells a turn the Enter began; the provider, which reports one
+/// before the empty prompt has shown for `TURNLESS_SUBMIT_SETTLE`, reported
+/// none.
+#[test]
+fn an_enter_beside_background_work_stops_refusing_prompts_once_no_turn_was_reported() {
+    let mut replay = resting_beside_background_work();
+    presses_enter(&mut replay);
+    assert_waits(&replay, "the Enter");
+    let start = Instant::now();
+    ticks_from(
+        &mut replay,
+        start,
+        TURNLESS_SUBMIT_SETTLE - Duration::from_millis(1),
+    );
+    assert_waits(&replay, "a turn it began may still be reported");
+    ticks_from(&mut replay, start, TURNLESS_SUBMIT_SETTLE);
+    assert_released(&replay, "it started no turn");
+    let state = replay.agent_runtime_state().unwrap();
+    assert_eq!(
+        (state.activity, state.background_work),
+        (AgentRuntimeActivity::Working, true)
+    );
+}
+
+/// A prompt typed there begins a turn, which the provider reports in time:
+/// the Enter waits for that report, though the program showed its empty
+/// prompt all along.
+#[test]
+fn a_prompt_typed_beside_background_work_waits_for_its_report() {
+    let mut replay = resting_beside_background_work();
+    types(&mut replay, "Say hi.");
+    draws(&mut replay, &input_box(30, 100, &["Say hi."]));
+    presses_enter(&mut replay);
+    draws(&mut replay, &input_box(30, 100, &[""]));
+    ticks_for(
+        &mut replay,
+        TURNLESS_SUBMIT_SETTLE - Duration::from_millis(1),
+    );
+    assert_waits(&replay, "its turn is reported in time");
+    replay
+        .apply_agent_state_report(hook(3, "turn-2", AgentRuntimeActivity::Working, false))
+        .unwrap();
+    assert!(!replay.has_pending_controller_input());
+    let state = replay.agent_runtime_state().unwrap();
+    assert_eq!(
+        (state.activity, state.background_work),
+        (AgentRuntimeActivity::Working, false)
+    );
+}
+
+/// A background agent's tool call may overtake the report of the turn a
+/// prompt typed there began: the Enter waits for that turn all the same.
+#[test]
+fn a_prompt_whose_turn_report_was_overtaken_beside_background_work_waits() {
+    let mut replay = resting_beside_background_work();
+    types(&mut replay, "Say hi.");
+    draws(&mut replay, &input_box(30, 100, &["Say hi."]));
+    presses_enter(&mut replay);
+    draws(&mut replay, &input_box(30, 100, &[""]));
+    replay
+        .apply_agent_state_report(hook(4, "turn-1", AgentRuntimeActivity::Working, true))
+        .unwrap();
+    replay
+        .apply_agent_state_report(hook(3, "turn-2", AgentRuntimeActivity::Working, false))
+        .unwrap();
+    ticks_for(&mut replay, LONG);
+    assert_waits(&replay, "its turn runs");
+}
+
+/// Where the provider's own turn runs, a prompt typed into it may start the
+/// next one, so the Enter waits for its report however long.
+#[test]
+fn an_enter_during_a_reported_turn_waits_for_its_report() {
+    let mut replay = at_prompt();
+    types(&mut replay, "Run the checks.");
+    draws(&mut replay, &input_box(30, 100, &["Run the checks."]));
+    presses_enter(&mut replay);
+    draws(&mut replay, WORKING);
+    replay
+        .apply_agent_state_report(hook(1, "turn-1", AgentRuntimeActivity::Working, false))
+        .unwrap();
+    draws(&mut replay, &input_box(30, 100, &[""]));
+    presses_enter(&mut replay);
+    ticks_for(&mut replay, LONG);
+    assert_waits(&replay, "the turn runs");
 }
 
 #[test]

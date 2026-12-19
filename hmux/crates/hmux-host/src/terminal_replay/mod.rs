@@ -620,8 +620,9 @@ pub struct TerminalReplay {
     pending_turn_completion: Option<PendingTurnCompletion>,
     accepted_turn_completions: causal_reports::RecentTurns,
     report_causality: Option<crate::local_protocol::AgentStateReportCausality>,
-    /// The sequence of the last report that said the provider's own turn
-    /// works, not only its background work; see `turn_work_reported_since`.
+    /// The latest sequence of a report, in order or overtaken, that said the
+    /// provider's own turn works, not only its background work; see
+    /// `turn_work_reported_since`.
     turn_work_reported_at: Option<u64>,
     /// See `submitted_over_completed_turn`.
     submitted_over_turn: Option<causal_reports::SubmittedOverTurn>,

@@ -26,7 +26,8 @@
 //!   than folded into it (see `terminal_dialog`);
 //! - an Enter that arrived while the program rested, after which it reported
 //!   itself neither working nor blocked and is back at its empty prompt,
-//!   started no turn (`turnless_submit`);
+//!   started no turn, as did one beside background work it said it worked
+//!   for, with no turn reported since (`turnless_submit`);
 //! - a fresh brief's Enter that reached the program before it reported
 //!   itself at rest, after which it rested and was never busy, was never
 //!   read, and the Host writes it again once (`brief_submit`);

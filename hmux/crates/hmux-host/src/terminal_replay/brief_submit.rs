@@ -178,7 +178,12 @@ impl TerminalReplay {
                 Some(rested_since) if self.unread_brief().is_some() => rested_since,
                 Some(_) => return false,
             },
-            Some(Standing::Rested { brief_at: None, .. } | Standing::InDialog { .. }) | None => {
+            Some(
+                Standing::Rested { brief_at: None, .. }
+                | Standing::InDialog { .. }
+                | Standing::BesideWork { .. },
+            )
+            | None => {
                 return false;
             }
         };
