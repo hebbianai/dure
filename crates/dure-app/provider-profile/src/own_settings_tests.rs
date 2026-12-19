@@ -527,15 +527,188 @@ fn what_a_setting_names_comes_along() {
     );
 }
 
+/// What a Codex account gets in its `hooks.json`: from the home at the last
+/// launch, when that is known, the home now and its own.
+fn hooks(last: Option<&Value>, home: &Value, account: &Value) -> Value {
+    let of = |groups: &Value| json!({"hooks": {"Stop": groups}});
+    let last = last.map(|last| digests(&of(last)));
+    let merged = CODEX_HOOKS.merge(&of(home), &of(account), last.as_ref());
+    merged["hooks"]["Stop"].clone()
+}
+
+fn hook(command: &str) -> Value {
+    json!({"hooks": [{"type": "command", "command": command}]})
+}
+
 #[test]
-fn hooks_are_the_homes() {
-    let parse = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
-    let last = parse(r#"{"hooks":{"Stop":[1]}}"#);
-    let home = parse(r#"{"hooks":{"Stop":[2]}}"#);
-    let account = parse(r#"{"hooks":{"Stop":[1],"PreToolUse":[3]},"mine":1}"#);
-    for last in [Some(digests(&last)), None] {
-        assert_eq!(CODEX_HOOKS.merge(&home, &account, last.as_ref()), home);
+fn a_hook_added_in_the_account_stands_after_the_homes() {
+    let [one, two, old, own] = ["one", "two", "old", "own"].map(hook);
+    for (last, home, account, merged) in [
+        (
+            json!([one]),
+            json!([one]),
+            json!([one, own]),
+            json!([one, own]),
+        ),
+        (
+            json!([one]),
+            json!([one]),
+            json!([own, one]),
+            json!([one, own]),
+        ),
+        (
+            json!([one]),
+            json!([one, two]),
+            json!([one, own]),
+            json!([one, two, own]),
+        ),
+        (
+            json!([old]),
+            json!([one]),
+            json!([old, own]),
+            json!([one, own]),
+        ),
+        (json!([one]), json!([]), json!([one, own]), json!([own])),
+        // Nothing of the home's goes: Codex has a switch for that.
+        (
+            json!([one, two]),
+            json!([one, two]),
+            json!([two]),
+            json!([one, two]),
+        ),
+    ] {
+        assert_eq!(hooks(Some(&last), &home, &account), merged);
+        // An old one of the home's would look like the account's own.
+        assert_eq!(hooks(None, &home, &account), home);
     }
+}
+
+#[test]
+fn a_hook_the_home_has_as_well_runs_once() {
+    let with = |matcher: &str, commands: &[&str]| {
+        let hooks = commands
+            .iter()
+            .map(|it| json!({"type": "command", "command": it}));
+        json!({"matcher": matcher, "hooks": hooks.collect::<Vec<_>>()})
+    };
+    let mut slower = hook("one");
+    slower["hooks"][0]["timeout"] = json!(60);
+    for (home, own, added) in [
+        (hook("one"), slower, None),
+        (hook("one"), with("*", &["one"]), None),
+        (with("", &["one", "two"]), hook("two"), None),
+        (
+            with("Bash", &["one"]),
+            with("Bash", &["one", "own"]),
+            Some(with("Bash", &["own"])),
+        ),
+        (
+            with("Bash", &["one"]),
+            with("Edit", &["one"]),
+            Some(with("Edit", &["one"])),
+        ),
+    ] {
+        let last = json!([home]);
+        let mut merged = vec![home.clone()];
+        merged.extend(added);
+        assert_eq!(
+            hooks(Some(&last), &last, &json!([home, own])),
+            json!(merged)
+        );
+    }
+}
+
+/// `PermissionRequest` can answer for a person, `PreToolUse` can change a
+/// command after the home's hooks have seen it, and Dure doesn't know others.
+#[test]
+fn hooks_that_decide_for_a_person_are_the_homes() {
+    let own = hook("own");
+    for (event, stays) in [
+        ("Interrupt", true),
+        ("PermissionRequest", false),
+        ("PostCompact", true),
+        ("PostModelRequest", false),
+        ("PostToolUse", true),
+        ("PreCompact", true),
+        ("PreModelRequest", false),
+        ("PreToolUse", false),
+        ("SessionEnd", true),
+        ("SessionStart", true),
+        ("Stop", true),
+        ("SubagentStart", true),
+        ("SubagentStop", true),
+        ("UserPromptSubmit", true),
+        ("Later", false),
+    ] {
+        for home in [
+            json!({"hooks": {}}),
+            json!({"hooks": {event: [hook("home")]}}),
+        ] {
+            let mut account = home.clone();
+            let groups = &mut account["hooks"][event];
+            let mut all = groups.as_array().cloned().unwrap_or_default();
+            all.push(own.clone());
+            *groups = json!(all);
+            let last = digests(&home);
+            let wanted = if stays { &account } else { &home };
+            assert_eq!(
+                &CODEX_HOOKS.merge(&home, &account, Some(&last)),
+                wanted,
+                "{event}"
+            );
+
+            // The same in `config.toml`.
+            let toml = |value: &Value| toml::Value::try_from(value).unwrap();
+            let merged = CODEX_CONFIG.merge(&toml(&home), &toml(&account), Some(&last));
+            assert_eq!(merged, toml(wanted), "{event}");
+
+            // An account that can't be written starts with no other hooks.
+            let files = [&home, &account].map(|it| it.to_string().into_bytes());
+            let starts = CODEX_HOOKS.has_every_limit::<Value>(&files[0], &files[1], Some(&last));
+            assert_eq!(starts, stays, "{event}");
+        }
+    }
+    // Anything else in the file is the home's as well.
+    let home = json!({"hooks": {"Stop": [hook("home")]}});
+    for account in [
+        json!({"hooks": 1}),
+        json!({"hooks": {"Stop": 1}, "mine": 1}),
+    ] {
+        let last = digests(&home);
+        assert_eq!(CODEX_HOOKS.merge(&home, &account, Some(&last)), home);
+    }
+}
+
+/// What Codex 0.178 answered for a hook beside one of the home's: whether it
+/// still had the home's. Over a hook it can't read it leaves out the whole file.
+#[test]
+fn a_hook_codex_cannot_read_never_joins_the_homes() {
+    let answers: Value = serde_json::from_str(include_str!("codex_hooks_tests.json")).unwrap();
+    let home = json!([hook("home")]);
+    let joins = |own: &Value| {
+        let merged = hooks(Some(&home), &home, &json!([hook("home"), own]));
+        assert!(
+            merged == home || merged == json!([hook("home"), own]),
+            "{merged}"
+        );
+        merged != home
+    };
+    for own in answers["refused"].as_array().unwrap() {
+        assert!(!joins(own), "{own}");
+    }
+    // Dure may leave out more: what Codex skips, and what it ignores.
+    let taken = answers["taken"].as_array().unwrap();
+    let left_out: Vec<_> = taken.iter().filter(|own| !joins(own)).collect();
+    let expected = [
+        json!({}),
+        json!({"hooks": []}),
+        json!({"hooks": [{"type": "command", "command": "mine"}], "later": 1}),
+        json!({"hooks": [{"type": "command", "command": ""}]}),
+        json!({"hooks": [{"type": "command", "command": "mine", "later": 1}]}),
+        json!({"hooks": [{"type": "prompt", "prompt": "x"}]}),
+        json!({"hooks": [{"type": "agent"}]}),
+    ];
+    assert_eq!(left_out, expected.iter().collect::<Vec<_>>());
 }
 
 /// What a Claude account gets: the home's settings at the last launch, its own
