@@ -117,8 +117,10 @@ export function NativeAgentChatComposer({
 	 * composer can rehost it; absent where it has none. */
 	paneId?: string;
 	/** The launch selection of the pane that owns the agent's runtime, which
-	 * runs its commands; absent where none is offered. The composer shows
-	 * only while no runtime transition runs, so it never locks for one. */
+	 * runs its commands; absent where none is offered. The view gives way to
+	 * the terminal while a runtime transition it knows of runs, so the pills
+	 * here lock only for a pending account switch. A busy owner refuses a pick
+	 * it can't run, as it does from the toolbar. */
 	launchSelection?: AgentLaunchSelectionSurface;
 	/** Shows the terminal itself, for what the conversation cannot answer;
 	 * absent where no terminal can be shown from here. */

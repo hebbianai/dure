@@ -99,9 +99,8 @@ const agent: Agent = managedAgentFixture({
 		: {}),
 });
 
-const turns = { empty: 0, many: 9 }[
-	scene
-] ?? 2;
+const turnsByScene: Record<string, number> = { empty: 0, many: 9 };
+const turns = turnsByScene[scene] ?? 2;
 const entries = Array.from({ length: turns }, (_, index) => [
 	{
 		role: "user" as const,
