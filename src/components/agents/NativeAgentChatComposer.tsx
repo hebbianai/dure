@@ -208,7 +208,7 @@ export function NativeAgentChatComposer({
 	// asked for here; otherwise it is the control row's one quiet line.
 	const rehostOffer =
 		reason?.remedy === "rehost" && rehostSource && paneId
-			? { source: rehostSource, paneId }
+			? { agentId: rehostSource, paneId }
 			: undefined;
 	const backendProfileId = nativeAgentPromptBackendProfileId(agent);
 	const backend = useBackendFailureContext(backendProfileId, sendError?.atMs);

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AgentUpdateRow } from "@/lib/agents/agentUpdateRun";
 import {
+	agentUpdatePaneText,
 	agentUpdateProgressText,
 	agentUpdateRowText,
 	agentUpdateStatusText,
@@ -10,6 +11,29 @@ import { t } from "@/lib/i18n";
 const versions = { from: "0.2.142", to: "0.2.150" };
 
 describe("Update agents texts", () => {
+	it("says in a pane why its agent was not updated, and names Refresh where it waits", () => {
+		expect(agentUpdatePaneText({ kind: "updated" }, versions)).toBeNull();
+		expect(
+			agentUpdatePaneText(
+				{ kind: "waiting", reason: "agent_working", message: "" },
+				versions,
+			),
+		).toBe(
+			`${t("agents.update.state.working")}. ${t("agents.update.refreshNow")}`,
+		);
+		// A reason this client does not know is the backend's own sentence.
+		expect(
+			agentUpdatePaneText(
+				{ kind: "waiting", reason: null, message: "Busy elsewhere" },
+				versions,
+			),
+		).toBe(`Busy elsewhere. ${t("agents.update.refreshNow")}`);
+		// It did not wait: Refresh would not change why it stopped.
+		expect(
+			agentUpdatePaneText({ kind: "start_failed", cause: null }, versions),
+		).toBe(t("agents.update.state.startFailed", { version: "0.2.150" }));
+	});
+
 	it("names the version each failure leaves the agent on", () => {
 		expect(
 			agentUpdateRowText({ kind: "refused", message: "No." }, versions),

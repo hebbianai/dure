@@ -1,59 +1,88 @@
 import { useState } from "react";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
+import { useAgentUpdateOffer } from "@/components/agents/useAgentUpdate";
 import { Button } from "@/components/ui/button";
 import { usePaneActionPending } from "@/components/workspace/useNamedPaneAction";
+import type { AgentUpdateCandidate } from "@/lib/agents/agentUpdate";
 import { t } from "@/lib/i18n";
-import { rehostPaneOnCurrentBuild } from "@/lib/workspace/pane/paneRehost";
+import { requestManagedRecovery } from "@/lib/workspace/pane/paneMenuSignals";
+import {
+	PaneAgentUpdateError,
+	updatePaneAgent,
+} from "@/lib/workspace/pane/paneRehost";
 
-/** The strip that heads the composer while only a rehost would open Send:
- * why, and the pane menu's own Rehost on current build, which moves the
- * agent to a Host on this build and carries its conversation over. A rehost
- * stops the step in progress, so the strip says so before it is asked for,
- * and says why in that place when one fails. */
+/** The strip that heads the composer while only a newer Host would open
+ * Send: why, and the way there. An agent on an older Dure gets "Update to
+ * <release>", the guarded restart that waits for it to rest, and the strip
+ * says why in that place when it has to wait. Otherwise it names Refresh,
+ * which restarts the agent now. Only an agent on this computer has the
+ * Conversation view this strip heads. */
 export function NativeAgentRehostNotice({
 	id,
 	message,
-	source,
+	agentId,
 	paneId,
 }: {
 	/** Names the message, so the input it heads is described by it. */
 	id: string;
 	message: string;
-	/** What the rehost replaces (`managedAgentBuildRehostSource`). */
-	source: string;
-	/** The pane that presents the agent, which shows the rehost in progress. */
+	agentId: string;
+	/** The pane that presents the agent, which shows the update in progress. */
 	paneId: string;
 }) {
 	const busy = usePaneActionPending(paneId, "rehost");
-	const [failure, setFailure] = useState<string>();
-	const rehost = () => {
-		setFailure(undefined);
-		rehostPaneOnCurrentBuild(source, paneId).catch((error: unknown) =>
-			setFailure(t("workspace.rehost.failed", { error: String(error) })),
-		);
+	const [outcome, setOutcome] = useState<{ text: string; alert: boolean }>();
+	const update = useAgentUpdateOffer(agentId);
+	const run = (candidate: AgentUpdateCandidate) => {
+		setOutcome(undefined);
+		updatePaneAgent(candidate, paneId).catch((error: unknown) => {
+			if (!(error instanceof PaneAgentUpdateError)) {
+				setOutcome({
+					text: t("workspace.rehost.failed", { error: String(error) }),
+					alert: true,
+				});
+				return;
+			}
+			// A failed start shows the pane's repair strip; one that waits runs
+			// on as it was.
+			if (error.state.kind === "start_failed") requestManagedRecovery(paneId);
+			setOutcome({
+				text: error.message,
+				alert: error.state.kind !== "waiting",
+			});
+		});
 	};
 	return (
 		<ChatAlert
-			tone={failure ? "destructive" : "neutral"}
+			tone={outcome?.alert ? "destructive" : "neutral"}
 			surface="strip"
-			role={failure ? "alert" : "status"}
+			role={outcome?.alert ? "alert" : "status"}
 			action={
-				<Button
-					type="button"
-					size="xs"
-					variant="attention"
-					disabled={busy}
-					onClick={rehost}
-				>
-					{t(busy ? "workspace.rehost.progress" : "workspace.rehost.action")}
-				</Button>
+				update && (
+					<Button
+						type="button"
+						size="xs"
+						variant="attention"
+						disabled={busy}
+						onClick={() => run(update)}
+					>
+						{t(busy ? "agents.update.paneUpdating" : "agents.update.paneAction", {
+							version: update.toVersion,
+						})}
+					</Button>
+				)
 			}
 		>
 			<span id={id} data-selectable className="block">
 				{message}
 			</span>
 			<span data-selectable className="block text-muted-foreground">
-				{failure ?? t("agents.nativeChat.rehost.interrupts")}
+				{outcome?.text ??
+					t(
+						update
+							? "agents.nativeChat.update.carriesOver"
+							: "agents.update.refreshNow",
+					)}
 			</span>
 		</ChatAlert>
 	);

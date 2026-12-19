@@ -68,6 +68,20 @@ export function agentUpdateRowText(
 	}
 }
 
+/** Why a pane's "Update to <release>" did not restart its agent, in the
+ * list's words. One that has to wait also names Refresh, which restarts it
+ * now and stops its current step. Null once it is updated. */
+export function agentUpdatePaneText(
+	state: AgentUpdateRowState,
+	versions: { from: string; to: string },
+): string | null {
+	if (state.kind === "updated") return null;
+	const text = agentUpdateRowText(state, versions);
+	return state.kind === "waiting"
+		? `${sentence(text)} ${t("agents.update.refreshNow")}`
+		: text;
+}
+
 /** How far a run is: "2 of 5 updated. 3 wait until they rest." */
 export function agentUpdateProgressText({
 	total,

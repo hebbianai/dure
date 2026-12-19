@@ -22,7 +22,7 @@ export function AgentPanel(props: AgentPanelDockProps) {
 	const historyActionLease = useAgentConversationHistoryActionLease();
 	const statusCard = usePaneStatusCard<HTMLDivElement>();
 	const { agent } = controller;
-	const updating = useAgentUpdatingLine(agentId ?? "");
+	const updating = useAgentUpdatingLine(agentId ?? "", props.api.id);
 	useFollowConversationInPane(agent, props);
 	if (!agent) {
 		return <PanelStatus>{t("common.unavailable")}</PanelStatus>;
