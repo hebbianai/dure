@@ -434,6 +434,25 @@ describe("QuickDispatchOverlay", () => {
 		}));
 	});
 
+	it("runs a request that was being saved when its dialog closed, and closes no other dialog", async () => {
+		let saved!: () => void;
+		mocks.begin.mockImplementationOnce(() => new Promise((resolve) => {
+			saved = () => resolve({ schemaVersion: 1, intentId: "qd_1", createdAtMs: 0, state: "pending" });
+		}) as never);
+		const onClose = vi.fn();
+		const onDispatched = vi.fn();
+		const view = render(<QuickDispatchOverlay open onClose={onClose} onDispatched={onDispatched} prefill={{ projectId: repo.id, promptText: "Review this", typedName: "" }} />);
+		fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
+		await waitFor(() => expect(mocks.begin).toHaveBeenCalledOnce());
+		expect(mocks.run).not.toHaveBeenCalled();
+		view.unmount();
+		await act(async () => saved());
+
+		expect(mocks.run).toHaveBeenCalledOnce();
+		expect(onDispatched).toHaveBeenCalledOnce();
+		expect(onClose).not.toHaveBeenCalled();
+	});
+
 	it.each(["files", "host", "dialog"])("saves again after the %s changes following a journal failure", async (change) => {
 		const host = { id: "remote", name: "Build", host: "build.test", user: "dev", port: 22, auth: "auto" as const, registrationGeneration: "first" };
 		useStore.setState({ projects: [{ ...repo, kind: "ssh", sshHostId: host.id }], sshHosts: [host] });
