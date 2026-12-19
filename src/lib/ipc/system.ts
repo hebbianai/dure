@@ -501,16 +501,6 @@ export type DeviceAlerts =
 	| { state: "off" }
 	| { state: "unknown" };
 
-export interface HubDeviceRevokeFailure {
-	name: string;
-	failure: string;
-}
-
-export interface HubDeviceRevokeOutcome {
-	revoked: boolean;
-	failures: HubDeviceRevokeFailure[];
-}
-
 /** A main window opened: look again at where this app's phone connection
  * lives, and start what the person left on. What follows comes as a host
  * state. */
@@ -542,31 +532,57 @@ export interface AskedServer {
 	heldAs?: string;
 }
 
-/** Remove one device, also from `servers`. Its open connections close, and it is
- * refused from then on. */
+/** Remove one device: the phone `label`, or a code nobody paired with. Its open
+ * connections close, and it is refused from then on. The app goes on to take it
+ * off `servers` and to remove its keys from others ({@link hubRemovals}). */
 export const hubDeviceRevoke = (
 	deviceId: string,
-	forgetUnreachable = false,
+	label?: string,
 	servers: AskedServer[] = [],
-) =>
-	invoke<HubDeviceRevokeOutcome>("hub_device_revoke", {
-		deviceId,
-		servers,
-		forgetUnreachable,
-	});
+) => invoke<void>("hub_device_revoke", { deviceId, label, servers });
 
-export interface CodeWithdrawal {
-	/** `redeemed`: a phone used the code, and it stays paired. */
-	outcome: "withdrawn" | "redeemed" | "gone";
-	/** Servers that may still hold a key from the code's SSH invite. The app
-	 *  keeps trying them; asking again does so now. */
-	failures: HubDeviceRevokeFailure[];
+/** A phone or a code that is being removed (#2247). */
+export interface Removal {
+	deviceId: string;
+	/** Null for a code nobody paired with. */
+	label: string | null;
+	/** Whether it no longer works on this computer. Not while the phone
+	 *  connection did not answer: the app goes on asking it. */
+	cut: boolean;
+	/** The servers that may still let it in, once they were asked. `gone`: its
+	 *  backend was removed from Dure, so it can't be asked again. */
+	left: { name: string; failure: string; gone: boolean }[];
+	/** Why the app can't say which servers hold its keys. */
+	unsure: string | null;
+	/** False while the removal here or what is left to do could not be saved. */
+	saved: boolean;
 }
 
-/** Take back the one-time code drawn for `deviceId`, unless a phone has used
- *  it, with the server keys its SSH invite gave. */
-export const hubCodeWithdraw = (deviceId: string, forgetUnreachable = false) =>
-	invoke<CodeWithdrawal>("hub_code_withdraw", { deviceId, forgetUnreachable });
+/** Those that are worth a row: a server may still let it in, or the app has only
+ *  begun. */
+export const hubRemovals = () => invoke<Removal[]>("hub_removals");
+
+/** Ask its servers again now. */
+export const hubRemovalRetry = (deviceId: string) =>
+	invoke<void>("hub_removal_retry", { deviceId });
+
+/** Stop removing it. A server that did not answer may still let it in. */
+export const hubRemovalStop = (deviceId: string) =>
+	invoke<void>("hub_removal_stop", { deviceId });
+
+/** Whenever {@link hubRemovals} may have changed. */
+export const onHubRemovals = (callback: () => void): Promise<UnlistenFn> =>
+	listen<unknown>("hub://removals", () => callback());
+
+/** What became of a code that was taken back. `redeemed`: a phone used it, and
+ *  it stays paired. */
+export type CodeWithdrawal = "withdrawn" | "redeemed" | "gone";
+
+/** Take back the one-time code drawn for `deviceId`, unless a phone has used it.
+ *  The server keys its SSH invite gave go as a removed phone's do
+ *  ({@link hubRemovals}). */
+export const hubCodeWithdraw = (deviceId: string) =>
+	invoke<CodeWithdrawal>("hub_code_withdraw", { deviceId });
 
 export interface PairingOffer {
 	/** QR로 그릴 문자열. `dure-hub:4?o=…`, or `dure-hub:3?o=…` for older phone

@@ -160,8 +160,9 @@ function resolveCompatibilityReferences({ auth, profileId }, environment) {
 }
 
 /** What this computer connects an SSH profile with: `pin()` snapshots its
- * known_hosts and key for one connection, and `route` is the SSH config alias
- * the profile follows, which only the profile catalog's own Dure home holds. */
+ * known_hosts and key for one connection, `hostKeys()` the keys that
+ * known_hosts pins (`pinnedHostKeys`), and `route` is the SSH config alias the
+ * profile follows, which only the profile catalog's own Dure home holds. */
 export function resolveBackendSshReferencesFromEnvironment(
   { auth, profileId, trust },
   environment = process.env,
@@ -189,6 +190,7 @@ export function resolveBackendSshReferencesFromEnvironment(
   const route = catalogResolved && readBackendSshRoute(profileId, environment);
   return Object.freeze({
     pin: () => pinBackendSshMaterial(selected),
+    hostKeys: () => selected.knownHostsFile.hostKeys,
     ...(route ? { route } : {}),
   });
 }

@@ -20,7 +20,8 @@
 //! program running as the person can read it, so there the seal only stops
 //! a row written without reading it.
 //! - `client_link.consents`: how this backend asks, every consent, and
-//!   whether it honours each now.
+//!   whether it honours each now, and then which other profiles reach the
+//!   same backend: its messages are on or off for all of them together.
 //! - `client_link.consents.reset`: drops every consent and relay consent,
 //!   and empties the record of removed profiles: the repair for a record
 //!   this backend can't read (#2202).
@@ -774,6 +775,10 @@ pub(crate) async fn invoke(
                 "schemaVersion": CLIENT_LINK_SCHEMA_VERSION_V1,
                 "removed": withdrawn.removed,
                 "othersStopped": withdrawn.others_stopped,
+                "alsoFor": backend
+                    .iter()
+                    .filter(|profile_id| **profile_id != request.profile_id)
+                    .collect::<Vec<_>>(),
             }))
         }
         CONSENTS_RESET => {
@@ -812,8 +817,12 @@ pub(crate) async fn invoke(
                         "holds": lapsed.is_none(),
                         "link": link,
                     });
-                    if let Some(lapsed) = lapsed {
-                        entry["lapsed"] = json!(lapsed);
+                    match lapsed {
+                        Some(lapsed) => entry["lapsed"] = json!(lapsed),
+                        None => {
+                            entry["alsoFor"] =
+                                json!(reach::also_for(&state.home, &consent.profile_id));
+                        }
                     }
                     entry
                 })
@@ -1460,17 +1469,22 @@ async fn refuse_second_profile(
     let holding = try_holding_consents(state)
         .await
         .map_err(|()| key_unavailable(state.consent_keys.place()))?;
-    if holding.iter().any(|kept| {
+    let on = holding.iter().find(|kept| {
         kept.profile_id != reached.profile_id && reached.is_the_backend_of(&state.home, kept)
-    }) {
-        return Err(
-            BackendDispatchError::terminal("client_link_consent_same_backend").with_message(
-                "messages from this backend are on through another of its profiles: withdraw that \
-                 consent first",
-            ),
-        );
-    }
-    Ok(())
+    });
+    // Named, so that a person sees it when a server that only claims to be
+    // this backend is the one in the way.
+    on.map_or(Ok(()), |on| {
+        Err(
+            BackendDispatchError::terminal("client_link_consent_same_backend")
+                .with_message(&format!(
+                    "messages from this backend are on through its profile {}: withdraw that \
+                     consent first",
+                    on.profile_id
+                ))
+                .with_details(json!({ "throughProfileId": on.profile_id })),
+        )
+    })
 }
 
 /// Both ends of a relay as their profiles stand now. Each must be an SSH

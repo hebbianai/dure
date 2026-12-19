@@ -1,5 +1,6 @@
 pub(crate) mod backend_actions;
 mod commands;
+pub(crate) mod previous_backend;
 
 pub(crate) use commands::resolve_channel_dure_payload;
 #[cfg(unix)]

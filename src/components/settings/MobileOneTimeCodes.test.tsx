@@ -15,6 +15,10 @@ const ipc = vi.hoisted(() => ({
 	hubHostState: vi.fn(),
 	hubPairingOffer: vi.fn(),
 	hubPushService: vi.fn(),
+	hubRemovalRetry: vi.fn(),
+	hubRemovalStop: vi.fn(),
+	hubRemovals: vi.fn(),
+	onHubRemovals: vi.fn(),
 	mobilePairingNetworks: vi.fn(),
 	mobilePairingQr: vi.fn(),
 	onHubHostState: vi.fn(),
@@ -50,14 +54,15 @@ beforeEach(() => {
 	drawsOneTime = true;
 	ipc.hubDevices.mockImplementation(async () => [...listed]);
 	ipc.hubDeviceRevoke.mockImplementation(async (id: string) => {
-		const revoked = listed.some((device) => device.device_id === id);
+		const removed = listed.some((device) => device.device_id === id);
 		listed = listed.filter((device) => device.device_id !== id);
-		return { revoked, failures: [] };
+		return removed;
 	});
-	ipc.hubCodeWithdraw.mockImplementation(async (id: string) => ({
-		outcome: listed.some((device) => device.device_id === id) ? "redeemed" : "withdrawn",
-		failures: [],
-	}));
+	ipc.hubRemovals.mockResolvedValue([]);
+	ipc.onHubRemovals.mockResolvedValue(() => {});
+	ipc.hubCodeWithdraw.mockImplementation(async (id: string) =>
+		listed.some((device) => device.device_id === id) ? "redeemed" : "withdrawn",
+	);
 	ipc.hubHostState.mockResolvedValue({ route: "in_app", notice: null });
 	ipc.onHubHostState.mockResolvedValue(() => {});
 	ipc.hubConnectionOn.mockResolvedValue(true);
@@ -91,6 +96,12 @@ const button = (id: string) =>
 	screen.queryByRole("button", { name: t(id) }) as HTMLButtonElement | null;
 const press = async (id: string) => {
 	fireEvent.click(button(id) as HTMLButtonElement);
+	await pass(0);
+};
+/** A button of the row for a code that was taken back here. */
+const pressOnCode = async (id: string) => {
+	const name = `${t(id)}: ${t("settings.mobile.removals.code.name")}`;
+	fireEvent.click(screen.getByRole("button", { name }));
 	await pass(0);
 };
 const qr = () => screen.queryByRole("img", { name: t("settings.mobile.pair.qrAlt") });
@@ -169,7 +180,7 @@ describe("a one-time pairing code", () => {
 
 			await press(link);
 
-			expect(ipc.hubDeviceRevoke.mock.calls).toEqual([["phone-1", false, []]]);
+			expect(ipc.hubDeviceRevoke.mock.calls).toEqual([["phone-1", "Pixel 11", []]]);
 			expect(listed).toEqual([]);
 			expect(ipc.hubPairingOffer).toHaveBeenCalledTimes(2);
 			expect(qr()).not.toBeNull();
@@ -191,24 +202,20 @@ describe("a one-time pairing code", () => {
 		expect(listed).toHaveLength(1);
 	});
 
-	/** A server was unreachable, and the person removed the phone later from
-	 *  the notice. The code on screen was that phone's, so it goes too. */
-	it("shows a new code once the phone that used it is removed after all", async () => {
+	/** It gets in no more, so nobody waits for its servers. */
+	it("shows a new code at once although a server may still let that phone in", async () => {
 		await openPairing();
 		redeem(false);
 		await pass(2000);
-		ipc.hubDeviceRevoke.mockResolvedValueOnce({
-			revoked: false,
-			failures: [{ name: "build box", failure: "Offline" }],
-		});
+		const left = [{ name: "build box", failure: "Offline", gone: false }];
+		ipc.hubRemovals.mockResolvedValue([
+			{ deviceId: "phone-1", label: "Pixel 11", cut: true, left, unsure: null, saved: true },
+		]);
 		await press("settings.mobile.pair.removeAndRetry");
-		expect(screen.getByRole("alert").textContent).toContain("build box");
-		expect(ipc.hubPairingOffer).toHaveBeenCalledTimes(1);
-
-		await press("common.retry");
 		expect(listed).toEqual([]);
 		expect(ipc.hubPairingOffer).toHaveBeenCalledTimes(2);
 		expect(qr()).not.toBeNull();
+		expect(screen.getByRole("alert").textContent).toContain("build box");
 	});
 
 	it("stops looking for a phone that used it and stayed quiet", async () => {
@@ -286,7 +293,7 @@ describe("a one-time pairing code", () => {
 		);
 		await press("common.back");
 		await press("settings.mobile.install.pairCta");
-		answer({ outcome: "redeemed", failures: [] });
+		answer("redeemed");
 		await pass(2000);
 
 		expect(screen.getByRole("status").textContent).toContain("Pixel 11");
@@ -300,7 +307,7 @@ describe("a one-time pairing code", () => {
 		ipc.hubCodeWithdraw.mockImplementation(
 			() =>
 				new Promise((answer) => {
-					answers.push(() => answer({ outcome: "redeemed", failures: [] }));
+					answers.push(() => answer("redeemed"));
 				}),
 		);
 		await press("settings.mobile.pair.regenerate");
@@ -351,42 +358,36 @@ describe("a one-time pairing code", () => {
 	});
 
 	/** Someone used only the code's SSH invite, and a server they reached is
-	 *  off now. No device is registered for them. */
-	it("names a server that may still let in whoever used the invite", async () => {
+	 *  off now. The app goes on with it, also once the step is gone. */
+	it("names a server that may still let in whoever used the invite, until it doesn't", async () => {
+		let changed = () => {};
+		ipc.onHubRemovals.mockImplementation(async (told: () => void) => {
+			changed = told;
+			return () => {};
+		});
+		const left = [{ name: "build box", failure: "Offline", gone: false }];
+		const removal = { deviceId: "phone-1", label: null, cut: true, unsure: null, saved: true };
 		await openPairing();
-		const failures = [{ name: "build box", failure: "Offline" }];
-		ipc.hubCodeWithdraw.mockResolvedValueOnce({ outcome: "gone", failures });
+		ipc.hubCodeWithdraw.mockImplementation(async () => {
+			ipc.hubRemovals.mockResolvedValue([{ ...removal, left }]);
+			changed();
+			return "gone";
+		});
 		await press("settings.mobile.pair.regenerate");
-
-		expect(screen.getByRole("alert").textContent).toContain("build box");
-		expect(screen.queryByText(t("settings.mobile.devices.recordKept"))).toBeNull();
+		const said = t("settings.mobile.removals.code.left", { servers: "build box" });
+		expect(screen.getByRole("alert").textContent).toContain(said);
 		expect(qr()).not.toBeNull();
+		await pressOnCode("common.retry");
+		expect(ipc.hubRemovalRetry.mock.calls).toEqual([["phone-1"]]);
+		expect(ipc.hubRemovalStop).not.toHaveBeenCalled();
+		await pressOnCode("settings.mobile.removals.stopAsk");
+		await press("settings.mobile.removals.stop");
+		expect(ipc.hubRemovalStop.mock.calls).toEqual([["phone-1"]]);
+		expect(ipc.hubRemovalRetry).toHaveBeenCalledTimes(1);
 
-		// Only that code's keys, as before: the same phone may be paired too.
-		ipc.hubCodeWithdraw.mockResolvedValueOnce({ outcome: "gone", failures });
-		await press("common.retry");
-		expect(ipc.hubCodeWithdraw).toHaveBeenLastCalledWith("phone-1", false);
-		expect(screen.getByRole("alert").textContent).toContain("build box");
-		expect(screen.queryByText(t("settings.mobile.devices.recordKept"))).toBeNull();
-
-		await press("common.retry");
-		expect(screen.queryByRole("alert")).toBeNull();
-		expect(ipc.hubDeviceRevoke).not.toHaveBeenCalled();
-		// The code on screen is another one.
-		expect(ipc.hubPairingOffer).toHaveBeenCalledTimes(2);
-	});
-
-	it("gives up a server that stays off when the person says so", async () => {
-		await openPairing();
-		const failures = [{ name: "build box", failure: "Offline" }];
-		ipc.hubCodeWithdraw.mockResolvedValue({ outcome: "gone", failures });
-		// Also after the way back, where the first step is on screen.
-		await press("common.back");
-		expect(screen.getByRole("alert").textContent).toContain("build box");
-
-		await press("settings.mobile.devices.forget");
-		await press("settings.mobile.devices.forgetConfirm");
-		expect(ipc.hubCodeWithdraw).toHaveBeenLastCalledWith("phone-1", true);
+		ipc.hubRemovals.mockResolvedValue([]);
+		changed();
+		await pass(0);
 		expect(screen.queryByRole("alert")).toBeNull();
 		expect(ipc.hubDeviceRevoke).not.toHaveBeenCalled();
 	});
@@ -418,7 +419,7 @@ describe("a one-time pairing code", () => {
 		// Today's code registered its device when it was drawn, so taking it
 		// back removes that device, as "New code" always has for it.
 		await press("settings.mobile.pair.useOneTime");
-		expect(ipc.hubDeviceRevoke).toHaveBeenLastCalledWith("phone-2", false, []);
+		expect(ipc.hubDeviceRevoke).toHaveBeenLastCalledWith("phone-2", undefined, []);
 		expect(ipc.hubPairingOffer.mock.calls[2][3]).toBe(true);
 		expect(listed).toEqual([]);
 	});
