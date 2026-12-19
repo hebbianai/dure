@@ -70,13 +70,12 @@ fn listed(devices: Value) -> Value {
     json!({ "schemaVersion": 1, "devices": devices })
 }
 
-/// SSH invites that answer from a script and check, when asked to remove a
-/// device's keys, that the hub still holds its token.
+/// SSH invites that answer from a script. A device is written down as given up
+/// before the hub is asked to remove it.
 struct Invites<'a> {
     backend: &'a ScriptedBackend,
     open_code: Result<(), String>,
     start: Result<String, String>,
-    unreachable: Vec<PairingRevokeFailure>,
     asked: Mutex<Vec<String>>,
 }
 
@@ -90,7 +89,6 @@ impl<'a> Invites<'a> {
             backend,
             open_code: Ok(()),
             start: Ok(DIRECT.to_string()),
-            unreachable: Vec::new(),
             asked: Mutex::new(Vec::new()),
         }
     }
@@ -105,30 +103,20 @@ impl SshInvites for Invites<'_> {
         self.start.clone()
     }
 
-    async fn revoke(
-        &self,
-        device_id: &str,
-        forget_unreachable: bool,
-    ) -> Result<Vec<PairingRevokeFailure>, String> {
-        assert!(
-            !self.backend.operations().contains(&"phone_hub.revoke"),
-            "the server keys go before the hub token"
-        );
-        self.asked
-            .lock()
-            .unwrap()
-            .push(format!("revoke {device_id} forget={forget_unreachable}"));
-        Ok(self.unreachable.clone())
+    async fn pairings(&self, _: &str, _: u64) -> Result<Vec<String>, String> {
+        unimplemented!("only a removal asks")
     }
 
-    async fn take_back(
+    async fn revoke(
         &self,
-        device_id: &str,
-        forget_unreachable: bool,
+        _: &[String],
+        _: bool,
     ) -> Result<Vec<PairingRevokeFailure>, String> {
-        assert!(!forget_unreachable, "only the person forgets a server");
-        self.note(format!("take_back {device_id}"));
-        Ok(self.unreachable.clone())
+        unimplemented!("only a removal asks")
+    }
+
+    async fn take_back(&self, _: &str, _: bool) -> Result<Vec<PairingRevokeFailure>, String> {
+        unimplemented!("only a removal asks")
     }
 
     fn open_code(&self, device_id: &str) -> Result<(), String> {
@@ -139,6 +127,15 @@ impl SshInvites for Invites<'_> {
     fn close_code(&self, device_id: &str) -> Result<(), String> {
         self.note(format!("close {device_id}"));
         Ok(())
+    }
+
+    fn giving_up(&self, device_id: &str) {
+        assert!(!self.backend.operations().contains(&"phone_hub.revoke"));
+        self.note(format!("giving up {device_id}"));
+    }
+
+    fn gave_up(&self, device_id: &str, removed: bool) {
+        self.note(format!("gave up {device_id} removed={removed}"));
     }
 }
 
@@ -280,8 +277,8 @@ async fn no_invite_starts_for_a_code_that_is_not_written_down() {
 }
 
 /// A phone whose answer was lost left a device nobody holds the token of. It
-/// goes, its own server keys first. No other device does, nor the keys of one
-/// the same phone paired as since.
+/// goes, and its keys follow by themselves. No other device does. One the hub
+/// did not remove stays; a hub whose answer was lost removed it.
 #[tokio::test]
 async fn drawing_a_code_removes_the_devices_nobody_came_back_for() {
     let now_ms = u64::try_from(crate::dure_backend_transport::now_ms().unwrap()).unwrap();
@@ -293,38 +290,49 @@ async fn drawing_a_code_removes_the_devices_nobody_came_back_for() {
             "redeemed": { "at_ms": at_ms, "connected": connected },
         })
     };
-    let devices = listed(json!([
-        { "device_id": "older-app", "label": "Phone" },
+    let others = vec![
+        json!({ "device_id": "older-app", "label": "Phone" }),
         device("in-use", long_ago, true),
-        device("abandoned", long_ago, false),
         device("just-paired", now_ms, false),
-    ]));
-    let script = ScriptedBackend::default()
-        .then("phone_hub.status", Ok(registered_here()))
-        .then("phone_hub.status", Ok(registered_here()))
-        .then("phone_hub.devices", Ok(devices.clone()))
-        .then("phone_hub.devices", Ok(devices))
-        .then(
-            "phone_hub.revoke",
-            Ok(json!({ "schemaVersion": 1, "revoked": true })),
-        )
-        .then("phone_hub.status", Ok(drawing_codes()))
-        .then("phone_hub.draw_code", Ok(drawn()));
-    let invites = Invites::new(&script);
+    ];
+    let without = listed(json!(others));
+    let mut all = others.clone();
+    all.push(device("abandoned", long_ago, false));
+    let with = listed(json!(all));
+    let no_answer = || Err(BackendHubError::failed("backend_transport_timeout", "No answer"));
+    for (answer, after, removed) in [
+        (REVOKED(), None, true),
+        (no_answer(), Some(without), true),
+        (no_answer(), Some(with.clone()), false),
+    ] {
+        let mut script = ScriptedBackend::default()
+            .then("phone_hub.status", Ok(registered_here()))
+            .then("phone_hub.status", Ok(registered_here()))
+            .then("phone_hub.devices", Ok(with.clone()))
+            .then("phone_hub.devices", Ok(with.clone()))
+            .then("phone_hub.revoke", answer);
+        if let Some(after) = after {
+            script = script.then("phone_hub.devices", Ok(after));
+        }
+        let script = script
+            .then("phone_hub.status", Ok(drawing_codes()))
+            .then("phone_hub.draw_code", Ok(drawn()));
+        let invites = Invites::new(&script);
 
-    offer(&hub(&script), &invites, one_time())
-        .await
-        .expect("an offer");
+        offer(&hub(&script), &invites, one_time())
+            .await
+            .expect("an offer");
 
-    assert_eq!(
-        *invites.asked.lock().unwrap(),
-        [
-            "take_back abandoned",
+        let gave_up = format!("gave up abandoned removed={removed}");
+        let expected = [
+            "giving up abandoned",
+            &gave_up,
             "open phone-1",
-            "start 192.168.0.11 phone-1"
-        ]
-    );
-    assert_eq!(script.asked.lock().unwrap()[4].1["deviceId"], "abandoned");
+            "start 192.168.0.11 phone-1",
+        ];
+        assert_eq!(*invites.asked.lock().unwrap(), expected);
+        assert_eq!(script.asked.lock().unwrap()[4].1["deviceId"], "abandoned");
+    }
 }
 
 /// The phone came back between the two reads: it is kept.
@@ -359,31 +367,18 @@ async fn a_phone_that_connects_meanwhile_is_not_removed() {
     );
 }
 
-/// Take back the code of `phone-1`, as the command does.
-async fn taken_back(hubs: &Recorded, forget: bool) -> Result<CodeWithdrawal, String> {
-    let outcome = withdraw_code(hubs, Route::Backend, "phone-1").await?;
-    settle_code(&hubs, "phone-1", outcome, forget).await
-}
-
-/// A code is taken back only if no phone redeemed it. One the hub has dropped
-/// since is the same: whoever used only its SSH invite has keys on the servers
-/// and is on no list, so nothing else would ever take them back.
 #[tokio::test]
-async fn a_code_no_phone_redeemed_takes_its_ssh_keys_back() {
-    for (answer, ssh) in [("withdrawn", true), ("gone", true), ("redeemed", false)] {
+async fn a_withdrawn_code_says_what_became_of_it() {
+    for (answer, outcome) in [
+        ("withdrawn", Withdrawal::Withdrawn),
+        ("gone", Withdrawal::Gone),
+        ("redeemed", Withdrawal::Redeemed),
+    ] {
         let hubs = Recorded::default();
         *hubs.withdrawal.lock().unwrap() = answer;
-        let taken = taken_back(&hubs, false).await.unwrap();
-        assert_eq!(
-            serde_json::to_value(taken).unwrap(),
-            json!({ "outcome": answer, "failures": [] })
-        );
-        let mut expected = vec!["backend withdraw_code phone-1"];
-        if ssh {
-            expected.push("ssh take_back phone-1");
-        }
-        expected.push("ssh close phone-1");
-        assert_eq!(hubs.log(), expected, "{answer}");
+        let said = withdraw_code(&hubs, Route::Backend, "phone-1").await;
+        assert_eq!(said, Ok(outcome));
+        assert_eq!(hubs.log(), ["backend withdraw_code phone-1"]);
     }
 
     let script = ScriptedBackend::default().then(
@@ -395,59 +390,6 @@ async fn a_code_no_phone_redeemed_takes_its_ssh_keys_back() {
         Ok(Withdrawal::Redeemed)
     );
     assert_eq!(script.asked.lock().unwrap()[0].1["deviceId"], "phone-1");
-}
-
-/// The person is told which servers may still let in whoever used the invite,
-/// and the code stays written down until they are done or the person gives up.
-#[tokio::test]
-async fn a_code_stays_open_while_a_server_may_hold_its_key() {
-    let hubs = Recorded {
-        unreachable: vec![PairingRevokeFailure {
-            name: "build box".into(),
-            failure: "Offline".into(),
-        }],
-        ..Recorded::default()
-    };
-    let closed = |hubs: &Recorded| hubs.log().contains(&"ssh close phone-1".to_string());
-    let taken = taken_back(&hubs, false).await.unwrap();
-    assert_eq!(
-        serde_json::to_value(taken).unwrap(),
-        json!({
-            "outcome": "withdrawn",
-            "failures": [{ "name": "build box", "failure": "Offline" }],
-        })
-    );
-    assert!(!closed(&hubs));
-
-    taken_back(&hubs, true).await.unwrap();
-    assert_eq!(
-        hubs.log()[3..],
-        ["ssh take_back phone-1 forget", "ssh close phone-1"]
-    );
-}
-
-/// A hub that does not answer, then a server that is off, then neither.
-#[tokio::test]
-async fn a_code_is_taken_back_again_until_nothing_of_it_is_left() {
-    let taken = |servers: usize| {
-        Ok(CodeWithdrawal {
-            outcome: Withdrawal::Gone,
-            failures: vec![
-                PairingRevokeFailure {
-                    name: "build box".into(),
-                    failure: "Offline".into(),
-                };
-                servers
-            ],
-        })
-    };
-    let answers = Mutex::new(vec![taken(0), taken(0), taken(1), Err("No answer".into())]);
-    take_back_until_done(Duration::ZERO, Duration::ZERO, || {
-        let answer = answers.lock().unwrap().pop().unwrap();
-        async { answer }
-    })
-    .await;
-    assert_eq!(answers.lock().unwrap().len(), 1, "done after the third");
 }
 
 #[tokio::test]
@@ -572,73 +514,6 @@ async fn pairing_needs_an_address_and_a_hosting_backend() {
 }
 
 #[tokio::test]
-async fn revoking_removes_the_server_keys_before_the_hub_token() {
-    let script = ScriptedBackend::default().then(
-        "phone_hub.revoke",
-        Ok(json!({ "schemaVersion": 1, "revoked": true })),
-    );
-    let invites = Invites::new(&script);
-
-    let outcome = revoke(&hub(&script), &invites, "phone-1", Vec::new(), false)
-        .await
-        .unwrap();
-
-    assert_eq!(
-        outcome,
-        HubDeviceRevokeOutcome {
-            revoked: true,
-            failures: Vec::new()
-        }
-    );
-    // And its invite, which may still wait, once nothing names its device.
-    assert_eq!(
-        *invites.asked.lock().unwrap(),
-        ["revoke phone-1 forget=false", "take_back phone-1"]
-    );
-    assert_eq!(script.operations(), ["phone_hub.revoke"]);
-}
-
-#[tokio::test]
-async fn an_unreachable_server_keeps_the_hub_token_until_the_person_forgets_it() {
-    let unreachable = vec![PairingRevokeFailure {
-        name: "build box".into(),
-        failure: "Offline".into(),
-    }];
-
-    let script = ScriptedBackend::default();
-    let mut invites = Invites::new(&script);
-    invites.unreachable = unreachable.clone();
-    let kept = revoke(&hub(&script), &invites, "phone-1", Vec::new(), false)
-        .await
-        .unwrap();
-    assert_eq!(
-        kept,
-        HubDeviceRevokeOutcome {
-            revoked: false,
-            failures: unreachable.clone()
-        }
-    );
-    assert!(script.operations().is_empty());
-
-    let script = ScriptedBackend::default().then(
-        "phone_hub.revoke",
-        Ok(json!({ "schemaVersion": 1, "revoked": true })),
-    );
-    let mut invites = Invites::new(&script);
-    invites.unreachable = unreachable.clone();
-    let forgotten = revoke(&hub(&script), &invites, "phone-1", Vec::new(), true)
-        .await
-        .unwrap();
-    assert_eq!(
-        forgotten,
-        HubDeviceRevokeOutcome {
-            revoked: true,
-            failures: unreachable
-        }
-    );
-}
-
-#[tokio::test]
 async fn an_alert_goes_to_the_backends_hub_as_raised() {
     let script = ScriptedBackend::default()
         .then("phone_hub.alert", Ok(json!({ "schemaVersion": 1 })))
@@ -708,6 +583,10 @@ impl Hubs for WithHost<'_> {
         HostHub::through(self.there)
     }
 
+    fn knows_host(&self, _: &str) -> bool {
+        true
+    }
+
     fn invites(&self) -> impl SshInvites + '_ {
         Invites::new(self.here)
     }
@@ -752,7 +631,7 @@ fn build_box(holds: bool, held_as: Option<&str>) -> AskedServer {
 }
 
 /// What is left of `phone-1` at `there`, asked as `server`.
-async fn left_at(there: &ScriptedBackend, server: AskedServer) -> Vec<PairingRevokeFailure> {
+async fn left_at(there: &ScriptedBackend, server: AskedServer) -> Vec<(AskedServer, String)> {
     left_within(Some(there), server, SERVERS_LEFT_WITHIN).await
 }
 
@@ -761,10 +640,10 @@ async fn left_within(
     there: Option<&ScriptedBackend>,
     server: AskedServer,
     within: Duration,
-) -> Vec<PairingRevokeFailure> {
+) -> Vec<(AskedServer, String)> {
     let here = ScriptedBackend::default();
     let hubs = WithHost { here: &here, there };
-    leave_servers(&hubs, Some(&this_computer()), "phone-1", &[server], within).await
+    leave_servers(&hubs, &this_computer(), "phone-1", &[server], within).await
 }
 
 fn removed_at(there: &ScriptedBackend) -> Vec<Value> {
@@ -800,26 +679,25 @@ async fn a_server_removes_only_its_own_record_of_the_phone() {
 async fn a_phone_known_there_by_its_own_word_alone_is_left_to_the_person() {
     let there = host_listing(&[("there-1", Some((&this_computer(), "phone-0")))]);
     let left = left_at(&there, build_box(true, Some("there-1"))).await;
-    assert_eq!(left[0].name, "Build box");
-    assert!(left[0].failure.contains("there-1"), "{left:?}");
+    assert_eq!(left[0].0, build_box(true, Some("there-1")));
+    assert!(left[0].1.contains("there-1"), "{left:?}");
     assert!(removed_at(&there).is_empty());
     let after = host_listing(&[("there-2", None)]);
     assert_eq!(left_at(&after, build_box(true, Some("there-1"))).await, []);
 }
 
-/// A server that can't be asked is named only where something says that it holds
-/// the phone. Another may be off for weeks, and must not keep every phone.
+/// A server that can't be asked is answered for, with why, and so is one that is
+/// reached and never answers.
 #[tokio::test]
-async fn a_server_that_can_t_be_asked_counts_where_it_holds_the_phone() {
-    for (holds, named) in [(true, 1), (false, 0)] {
-        let failed = BackendHubError::failed("backend_transport_ssh_failed", "No route");
-        let away = ScriptedBackend::default().then("phone_hub.status", Err(failed));
-        let left = left_at(&away, build_box(holds, None)).await;
-        assert_eq!(left.len(), named, "{left:?}");
-        // So does one that is reached and never answers.
-        let left = left_within(None, build_box(holds, None), Duration::from_millis(1)).await;
-        assert_eq!(left.len(), named, "{left:?}");
-    }
+async fn a_server_that_can_t_be_asked_is_left() {
+    let server = build_box(false, None);
+    let failed = BackendHubError::failed("backend_transport_ssh_failed", "No route");
+    let away = ScriptedBackend::default().then("phone_hub.status", Err(failed));
+    let left = left_at(&away, server.clone()).await;
+    assert_eq!(left, [(server.clone(), "No route".to_string())]);
+    let left = left_within(None, server.clone(), Duration::from_millis(1)).await;
+    assert_eq!(left[0].0, server);
+    assert!(left[0].1.starts_with("No answer within"), "{left:?}");
     assert_eq!(SERVERS_LEFT_WITHIN, Duration::from_secs(20));
 }
 
@@ -852,8 +730,7 @@ async fn a_copied_home_is_asked_and_one_that_is_no_hosts_is_not() {
     }
 }
 
-/// All servers are asked at once, so one that never answers holds up no other,
-/// and a computer that never drew a code asks nobody.
+/// All servers are asked at once, so one that never answers holds up no other.
 #[tokio::test]
 async fn servers_are_asked_together() {
     let (first, second) = (
@@ -877,40 +754,6 @@ async fn servers_are_asked_together() {
     assert!(together(std::iter::empty::<std::future::Ready<()>>())
         .await
         .is_empty());
-
-    let here = ScriptedBackend::default();
-    let hubs = WithHost {
-        here: &here,
-        there: None,
-    };
-    let servers = [build_box(true, None)];
-    let left = leave_servers(&hubs, None, "phone-1", &servers, SERVERS_LEFT_WITHIN).await;
-    assert_eq!(left, []);
-}
-
-/// A server that may still let the phone in keeps it listed here, named beside
-/// those that keep a key, which are still asked for it. Giving both up removes it
-/// here all the same.
-#[tokio::test]
-async fn a_server_that_holds_the_phone_keeps_it_listed_until_it_is_given_up() {
-    let failure = |name: &str| PairingRevokeFailure {
-        name: name.into(),
-        failure: "No route".into(),
-    };
-    for (forget, operations) in [(false, &[][..]), (true, &["phone_hub.revoke"][..])] {
-        let script = ScriptedBackend::default().then("phone_hub.revoke", REVOKED());
-        let mut invites = Invites::new(&script);
-        invites.unreachable = vec![failure("Key box")];
-        let left = vec![failure("Build box")];
-        let outcome = revoke(&hub(&script), &invites, "phone-1", left, forget)
-            .await
-            .unwrap();
-        assert_eq!(outcome.revoked, forget);
-        assert_eq!(outcome.failures, [failure("Build box"), failure("Key box")]);
-        assert_eq!(script.operations(), operations);
-        let asked = invites.asked.lock().unwrap();
-        assert_eq!(asked[0], format!("revoke phone-1 forget={forget}"));
-    }
 }
 
 /// The Host answers for its own phones by their ids there, and this computer
@@ -1019,8 +862,6 @@ struct Recorded {
     failing: bool,
     /// What `withdraw_code` answers.
     withdrawal: Mutex<&'static str>,
-    /// The servers `take_back` does not reach.
-    unreachable: Vec<PairingRevokeFailure>,
 }
 
 impl Default for Recorded {
@@ -1029,7 +870,6 @@ impl Default for Recorded {
             log: Mutex::default(),
             failing: false,
             withdrawal: Mutex::new("withdrawn"),
-            unreachable: Vec::new(),
         }
     }
 }
@@ -1139,23 +979,20 @@ impl SshInvites for &Recorded {
         Ok(DIRECT.to_string())
     }
 
-    async fn revoke(
-        &self,
-        device_id: &str,
-        _forget_unreachable: bool,
-    ) -> Result<Vec<PairingRevokeFailure>, String> {
-        self.note(format!("ssh revoke {device_id}"))?;
-        Ok(Vec::new())
+    async fn pairings(&self, _: &str, _: u64) -> Result<Vec<String>, String> {
+        unimplemented!("only a removal asks")
     }
 
-    async fn take_back(
+    async fn revoke(
         &self,
-        device_id: &str,
-        forget_unreachable: bool,
+        _: &[String],
+        _: bool,
     ) -> Result<Vec<PairingRevokeFailure>, String> {
-        let forget = if forget_unreachable { " forget" } else { "" };
-        self.note(format!("ssh take_back {device_id}{forget}"))?;
-        Ok(self.unreachable.clone())
+        unimplemented!("only a removal asks")
+    }
+
+    async fn take_back(&self, _: &str, _: bool) -> Result<Vec<PairingRevokeFailure>, String> {
+        unimplemented!("only a removal asks")
     }
 
     fn open_code(&self, device_id: &str) -> Result<(), String> {
@@ -1164,6 +1001,14 @@ impl SshInvites for &Recorded {
 
     fn close_code(&self, device_id: &str) -> Result<(), String> {
         self.note(format!("ssh close {device_id}"))
+    }
+
+    fn giving_up(&self, _: &str) {
+        unimplemented!("no device is too old here")
+    }
+
+    fn gave_up(&self, _: &str, _: bool) {
+        unimplemented!("no device is too old here")
     }
 }
 
@@ -1184,6 +1029,10 @@ impl Hubs for Recorded {
 
     fn host(&self, _profile_id: &str) -> HostHub<impl PhoneHubRequests + '_> {
         HostHub::through(None::<&ScriptedBackend>)
+    }
+
+    fn knows_host(&self, _: &str) -> bool {
+        true
     }
 
     fn invites(&self) -> impl SshInvites + '_ {
@@ -1321,11 +1170,8 @@ async fn nothing_reaches_either_hub_or_the_servers_while_the_identity_moves() {
         Some(MOVING)
     );
     assert_eq!(
-        revoke_device(&hubs, Route::Moving, "phone-1", Vec::new(), false)
-            .await
-            .err()
-            .as_deref(),
-        Some(MOVING)
+        revoke_device(&hubs, Route::Moving, "phone-1").await,
+        Err(MOVING.to_string())
     );
     assert_eq!(
         pairing_offer(&hubs, Route::Moving, request())
@@ -1339,14 +1185,11 @@ async fn nothing_reaches_either_hub_or_the_servers_while_the_identity_moves() {
 }
 
 #[tokio::test]
-async fn pairing_and_revoking_reach_the_routes_hub_and_the_servers() {
+async fn pairing_reaches_the_routes_hub_and_the_servers() {
     let hubs = Recorded::default();
     pairing_offer(&hubs, Route::Backend, request())
         .await
         .expect("an offer");
-    revoke_device(&hubs, Route::InApp, "phone-1", Vec::new(), false)
-        .await
-        .expect("removed");
     assert_eq!(
         hubs.log(),
         [
@@ -1355,11 +1198,22 @@ async fn pairing_and_revoking_reach_the_routes_hub_and_the_servers() {
             "backend relay",
             "backend register",
             "ssh start phone-1",
-            "ssh revoke phone-1",
-            "in_app revoke phone-1",
-            "ssh take_back phone-1",
         ]
     );
+}
+
+/// A removal ends at the hub that serves the phone, whichever it is, and asks no
+/// server on the way.
+#[tokio::test]
+async fn a_phone_is_removed_at_the_routes_hub_alone() {
+    for (route, asked) in [
+        (Route::InApp, "in_app revoke phone-1"),
+        (Route::Backend, "backend revoke phone-1"),
+    ] {
+        let hubs = Recorded::default();
+        assert_eq!(revoke_device(&hubs, route, "phone-1").await, Ok(true));
+        assert_eq!(hubs.log(), [asked], "{route:?}");
+    }
 }
 
 #[tokio::test]

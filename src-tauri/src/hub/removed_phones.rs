@@ -1,0 +1,577 @@
+//! What is left to do for a phone that was removed on this computer, and for a
+//! code that was taken back (#2247).
+//!
+//! # Cut first, remember the rest
+//!
+//! Removing a phone ends its access to this computer at once. Its servers come
+//! after that: one of them may be off for weeks. What they may still let in is
+//! written down before the cut, so that a quit or a crash loses nothing of it,
+//! and the next start cuts first as well ([`attempt`]). The cut never needs that
+//! record: one that can't be written is kept for as long as the app runs, and
+//! the person is told.
+//!
+//! A hub that fails to answer may have removed the phone all the same. So the
+//! record stays until a hub said that the phone is gone here, and everything
+//! else is done.
+//!
+//! # A late try
+//!
+//! Nobody presses anything for it, and by then the person may have paired the
+//! same phone again. So everything of a try names what was removed: the device
+//! ids of the pairings there were then, which no later pairing has.
+//!
+//! The record names servers and devices. Nothing in it opens anything.
+
+use super::kept::Kept;
+use super::phones::{leave_servers, AskedServer, Hubs, SshInvites, SERVERS_LEFT_WITHIN};
+use crate::mobile_pairing::PairingRevokeFailure;
+use dure_phone_hub::pairing_codes::Withdrawal;
+use serde::{Deserialize, Serialize};
+use std::future::Future;
+use std::path::PathBuf;
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
+
+const FILE: &str = "hub-removed-phones.json";
+
+/// The most characters kept of why a server did not give a phone up.
+const LONGEST_REASON: usize = 300;
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", default)]
+pub(super) struct RemovedPhone {
+    device_id: String,
+    /// Its name on the list. None for a code nobody paired with.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
+    /// When the person removed it, in Unix milliseconds. A pairing from after
+    /// that stays.
+    removed_at_ms: u64,
+    /// A hub said that it gets in here no more.
+    cut: bool,
+    /// Its servers were asked once.
+    asked: bool,
+    /// The servers still to ask whose own hub may hold it.
+    servers: Vec<AskedServer>,
+    /// This computer, by the certificate those servers know it by. None until
+    /// they were first asked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    computer: Option<String>,
+    /// The other pairings the same phone had when it was removed, whose server
+    /// keys go too. None until Hmux named them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pairings: Option<Vec<String>>,
+    /// The servers that may still let it in, as of the last try.
+    left: Vec<LeftServer>,
+    /// Why the last try can't say which servers hold its keys.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unsure: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", default)]
+struct LeftServer {
+    name: String,
+    failure: String,
+    /// It holds a key of the phone, which Hmux takes back by its own record.
+    holds_key: bool,
+    /// The backend profile its own hub is asked through, where that holds the
+    /// phone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    profile_id: Option<String>,
+}
+
+#[derive(Clone, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+struct Listed {
+    phones: Vec<RemovedPhone>,
+}
+
+/// Those whose record could not be written. They go with the app.
+#[derive(Default)]
+pub(super) struct Unwritten(Mutex<Vec<RemovedPhone>>);
+
+/// The phones and codes that are still being removed.
+pub(super) struct RemovedPhones<'a> {
+    /// The record, or why there is no folder for it.
+    kept: Result<Kept<Listed>, String>,
+    unwritten: &'a Unwritten,
+}
+
+/// One of them, as Settings lists it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Removal {
+    device_id: String,
+    /// None for a code nobody paired with.
+    label: Option<String>,
+    /// Whether it gets in here no more.
+    cut: bool,
+    /// Empty until the servers were first asked.
+    left: Vec<LeftOn>,
+    unsure: Option<String>,
+    /// False while it could not be written down.
+    saved: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LeftOn {
+    name: String,
+    failure: String,
+    /// Its backend was removed from Dure, so it can't be asked again.
+    gone: bool,
+}
+
+impl RemovedPhone {
+    /// `label` is its name on the list. None is a code nobody paired with, as far
+    /// as anyone knows: whoever used its SSH invite may be paired under another
+    /// device too, and stays so.
+    pub(super) fn new(device_id: &str, label: Option<String>, servers: Vec<AskedServer>) -> Self {
+        let now = crate::dure_backend_transport::now_ms();
+        Self {
+            device_id: device_id.to_string(),
+            pairings: label.is_none().then(Vec::new),
+            label,
+            // Without a clock no other pairing is from before.
+            removed_at_ms: now
+                .ok()
+                .and_then(|now| u64::try_from(now).ok())
+                .unwrap_or_default(),
+            servers,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn code(device_id: &str) -> Self {
+        Self::new(device_id, None, Vec::new())
+    }
+
+    /// The servers that keep a key of it. One that holds the phone too is named
+    /// once.
+    fn leaves_keys(&mut self, failures: Vec<PairingRevokeFailure>) {
+        for PairingRevokeFailure { name, failure } in failures {
+            match self.left.iter_mut().find(|server| server.name == name) {
+                Some(server) => server.holds_key = true,
+                None => self.left.push(LeftServer {
+                    name,
+                    failure: shortened(&failure),
+                    holds_key: true,
+                    profile_id: None,
+                }),
+            }
+        }
+    }
+
+    fn is_done(&self) -> bool {
+        self.cut && self.servers.is_empty() && self.left.is_empty() && self.unsure.is_none()
+    }
+}
+
+impl<'a> RemovedPhones<'a> {
+    pub(super) fn new(directory: Result<PathBuf, String>, unwritten: &'a Unwritten) -> Self {
+        let kept =
+            |directory: PathBuf| Kept::new(&directory, FILE, "the phones still being removed");
+        Self {
+            kept: directory.map(kept),
+            unwritten,
+        }
+    }
+
+    fn kept(&self) -> Result<&Kept<Listed>, String> {
+        self.kept.as_ref().map_err(Clone::clone)
+    }
+
+    /// Their device ids, the oldest first.
+    pub(super) fn ids(&self) -> Vec<String> {
+        let phones = self.all(&self.lock());
+        phones.into_iter().map(|phone| phone.device_id).collect()
+    }
+
+    /// What Settings lists of them. `knows` says whether Dure still has a
+    /// backend profile.
+    ///
+    /// One that only servers are left to ask for of which nothing says that they
+    /// hold it goes on quietly, and so does a code until a server keeps
+    /// something of it.
+    pub(super) fn listed(&self, knows: impl Fn(&str) -> bool) -> Vec<Removal> {
+        let unwritten = self.lock();
+        let phones = self.all(&unwritten).into_iter();
+        phones
+            .filter_map(|phone| {
+                let saved = !unwritten.iter().any(|one| one.device_id == phone.device_id);
+                let first = !phone.asked && phone.label.is_some();
+                let shown = !phone.cut
+                    || first
+                    || !phone.left.is_empty()
+                    || phone.unsure.is_some()
+                    || !saved;
+                let gone = |server: &LeftServer| {
+                    let profile = server.profile_id.as_deref();
+                    !server.holds_key && profile.is_some_and(|id| !knows(id))
+                };
+                shown.then(|| Removal {
+                    left: phone
+                        .left
+                        .into_iter()
+                        .map(|server| LeftOn {
+                            gone: gone(&server),
+                            name: server.name,
+                            failure: server.failure,
+                        })
+                        .collect(),
+                    saved,
+                    device_id: phone.device_id,
+                    label: phone.label,
+                    cut: phone.cut,
+                    unsure: phone.unsure,
+                })
+            })
+            .collect()
+    }
+
+    /// Nothing more is tried for it.
+    pub(super) fn drop(&self, device_id: &str) -> Result<(), String> {
+        let mut unwritten = self.lock();
+        unwritten.retain(|phone| phone.device_id != device_id);
+        // Without a folder none was ever written down.
+        let Ok(kept) = &self.kept else {
+            return Ok(());
+        };
+        kept.change(|listed| listed.phones.retain(|phone| phone.device_id != device_id))
+    }
+
+    pub(super) fn get(&self, device_id: &str) -> Option<RemovedPhone> {
+        let phones = self.all(&self.lock());
+        phones
+            .into_iter()
+            .find(|phone| phone.device_id == device_id)
+    }
+
+    /// Writes `phone` down before it is cut off. One that is being removed
+    /// already keeps what is known of it.
+    pub(super) fn begin(&self, phone: RemovedPhone) {
+        let mut unwritten = self.lock();
+        let phones = self.all(&unwritten);
+        if !phones.iter().any(|one| one.device_id == phone.device_id) {
+            self.write(&mut unwritten, phone);
+        }
+    }
+
+    /// A hub said that the phone gets in here no more.
+    pub(super) fn is_cut(&self, device_id: &str) {
+        self.update(device_id, |phone| phone.cut = true);
+    }
+
+    fn is_written(&self, device_id: &str) -> bool {
+        let unwritten = self.lock();
+        !unwritten.iter().any(|phone| phone.device_id == device_id)
+    }
+
+    /// Changes it while it is still being removed: the person may have stopped
+    /// that meanwhile.
+    fn update(&self, device_id: &str, change: impl FnOnce(&mut RemovedPhone)) {
+        let mut unwritten = self.lock();
+        let phones = self.all(&unwritten);
+        let mut phones = phones.into_iter();
+        if let Some(mut phone) = phones.find(|phone| phone.device_id == device_id) {
+            change(&mut phone);
+            self.write(&mut unwritten, phone);
+        }
+    }
+
+    /// Held for each change, so the two places never tell two stories.
+    fn lock(&self) -> std::sync::MutexGuard<'a, Vec<RemovedPhone>> {
+        let Unwritten(phones) = self.unwritten;
+        phones.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn all(&self, unwritten: &[RemovedPhone]) -> Vec<RemovedPhone> {
+        let written = self.kept().and_then(Kept::read).unwrap_or_else(|error| {
+            eprintln!("[hub] {error}");
+            Listed::default()
+        });
+        let newer = |phone: &RemovedPhone| {
+            !unwritten
+                .iter()
+                .any(|other| other.device_id == phone.device_id)
+        };
+        let mut phones: Vec<_> = written.phones.into_iter().filter(newer).collect();
+        phones.extend_from_slice(unwritten);
+        phones
+    }
+
+    fn write(&self, unwritten: &mut Vec<RemovedPhone>, phone: RemovedPhone) {
+        unwritten.retain(|other| other.device_id != phone.device_id);
+        let written = self.kept().and_then(|kept| {
+            kept.change(|Listed { phones }| {
+                match phones
+                    .iter_mut()
+                    .find(|other| other.device_id == phone.device_id)
+                {
+                    Some(before) => *before = phone.clone(),
+                    None => phones.push(phone.clone()),
+                }
+            })
+        });
+        if let Err(error) = written {
+            eprintln!("[hub] {error}");
+            unwritten.push(phone);
+        }
+    }
+}
+
+/// Remove `phone` from this computer with `cut`, whose answer this returns.
+/// What is left to do for it is written down before.
+///
+/// Without an answer it may still get in, or no more: it stays on record, and
+/// [`attempt`] goes on.
+pub(super) async fn remove<F>(
+    removed: &RemovedPhones<'_>,
+    phone: RemovedPhone,
+    cut: F,
+) -> Result<bool, String>
+where
+    F: Future<Output = Result<bool, String>>,
+{
+    let device_id = phone.device_id.clone();
+    removed.begin(phone);
+    let answer = cut.await;
+    if answer.is_ok() {
+        removed.is_cut(&device_id);
+    }
+    answer
+}
+
+/// Hand over a code the hub answered for with `outcome`, and return whether
+/// something of it may be left.
+///
+/// The SSH invite in its QR works without the code. Whoever used only the
+/// invite has keys on the person's servers and is on no list, so a code nobody
+/// redeemed, also one the hub has dropped since, takes those keys back.
+pub(super) fn settle_code(
+    invites: &impl SshInvites,
+    removed: &RemovedPhones<'_>,
+    device_id: &str,
+    outcome: Withdrawal,
+) -> bool {
+    let left = outcome != Withdrawal::Redeemed;
+    if left {
+        removed.begin(RemovedPhone::code(device_id));
+        removed.is_cut(device_id);
+    }
+    // Until this is written down, the open code stands for it at the next start.
+    if removed.is_written(device_id) {
+        if let Err(error) = invites.close_code(device_id) {
+            eprintln!("[hub] {error}");
+        }
+    }
+    left
+}
+
+/// How a try went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Tried {
+    /// There is nothing left to do.
+    Done,
+    /// A server did not give it up.
+    Later,
+    /// It may still get in here, or none of this could be written down.
+    Soon,
+}
+
+/// Go on removing the phone `device_id`: `cut` first, as the app may have
+/// stopped before it, and then its servers. `computer` is this computer's
+/// certificate, if it has one.
+pub(super) async fn attempt(
+    hubs: &impl Hubs,
+    removed: &RemovedPhones<'_>,
+    device_id: &str,
+    cut: impl Future<Output = Result<bool, String>>,
+    computer: impl Future<Output = Result<Option<String>, String>>,
+) -> Tried {
+    let Some(phone) = removed.get(device_id) else {
+        return Tried::Done;
+    };
+    // Before its turn: another one's servers may take their time.
+    match cut.await {
+        Ok(_) => removed.is_cut(device_id),
+        Err(error) => {
+            eprintln!("[hub] Could not ask the phone hub to remove a phone: {error}");
+            // It let go of the phone before, and the servers need no hub here.
+            if !phone.cut {
+                return Tried::Soon;
+            }
+        }
+    }
+    static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _turn = ONE_AT_A_TIME.lock().await;
+    let Some(mut phone) = removed.get(device_id) else {
+        return Tried::Done;
+    };
+    ask_servers(hubs, &mut phone, computer).await;
+    take_keys(&hubs.invites(), removed, &mut phone).await;
+    phone.asked = true;
+    let done = phone.is_done();
+    removed.update(device_id, |before| *before = phone);
+    match (done, removed.is_written(device_id)) {
+        // A cut that went unwritten may be so at the hub too.
+        (_, false) => Tried::Soon,
+        (false, true) => Tried::Later,
+        (true, true) => {
+            if let Err(error) = removed.drop(device_id) {
+                eprintln!("[hub] {error}");
+            }
+            Tried::Done
+        }
+    }
+}
+
+/// Have the servers whose own hub may hold `phone` give it up.
+async fn ask_servers(
+    hubs: &impl Hubs,
+    phone: &mut RemovedPhone,
+    computer: impl Future<Output = Result<Option<String>, String>>,
+) {
+    let mut unasked = None;
+    if phone.computer.is_none() && !phone.servers.is_empty() {
+        match computer.await {
+            Ok(Some(certificate)) => phone.computer = Some(certificate),
+            // It never drew a server's code.
+            Ok(None) => phone.servers.clear(),
+            Err(error) => unasked = Some(error),
+        }
+    }
+    let servers = std::mem::take(&mut phone.servers);
+    let left = match (&phone.computer, unasked) {
+        (_, Some(error)) => servers
+            .into_iter()
+            .map(|server| (server, error.clone()))
+            .collect(),
+        (Some(computer), None) => {
+            let device_id = &phone.device_id;
+            leave_servers(hubs, computer, device_id, &servers, SERVERS_LEFT_WITHIN).await
+        }
+        (None, None) => Vec::new(),
+    };
+    phone.left.clear();
+    for (server, failure) in left {
+        if server.holds {
+            phone.left.push(LeftServer {
+                name: server.name.clone(),
+                failure: shortened(&failure),
+                holds_key: false,
+                profile_id: Some(server.profile_id.clone()),
+            });
+        } else if !hubs.knows_host(&server.profile_id) {
+            // Nothing said that it holds the phone, and it can't be asked again.
+            continue;
+        }
+        phone.servers.push(server);
+    }
+}
+
+/// Take back the keys `phone` has on servers.
+async fn take_keys(
+    invites: &impl SshInvites,
+    removed: &RemovedPhones<'_>,
+    phone: &mut RemovedPhone,
+) {
+    phone.unsure = None;
+    let device_id = phone.device_id.clone();
+    if phone.pairings.is_none() {
+        match invites.pairings(&device_id, phone.removed_at_ms).await {
+            Ok(mut pairings) => {
+                pairings.retain(|id| *id != device_id);
+                // Before its own goes, whose record says which phone it is.
+                removed.update(&device_id, |before| {
+                    before.pairings = Some(pairings.clone());
+                });
+                phone.pairings = Some(pairings);
+            }
+            Err(error) => phone.unsure = Some(shortened(&error)),
+        }
+    }
+    let Some(others) = phone.pairings.clone() else {
+        return;
+    };
+    // Its own with the invite, which may still wait.
+    let answers = [
+        invites.take_back(&device_id, false).await,
+        invites.revoke(&others, false).await,
+    ];
+    for answer in answers {
+        match answer {
+            Ok(failures) => phone.leaves_keys(failures),
+            Err(error) => phone.unsure = Some(shortened(&error)),
+        }
+    }
+}
+
+fn shortened(reason: &str) -> String {
+    match reason.char_indices().nth(LONGEST_REASON) {
+        Some((end, _)) => format!("{}…", &reason[..end]),
+        None => reason.to_string(),
+    }
+}
+
+/// Stop removing the phone `device_id`. It stays off this computer, and a server
+/// that could not be reached may still let it in.
+pub(super) async fn stop(
+    invites: &impl SshInvites,
+    removed: &RemovedPhones<'_>,
+    device_id: &str,
+) -> Result<(), String> {
+    let Some(phone) = removed.get(device_id) else {
+        return Ok(());
+    };
+    removed.drop(device_id)?;
+    let others = phone.pairings.unwrap_or_default();
+    for answer in [
+        invites.take_back(device_id, true).await,
+        invites.revoke(&others, true).await,
+    ] {
+        if let Err(error) = answer {
+            eprintln!("[hub] Could not forget a removed phone's keys: {error}");
+        }
+    }
+    Ok(())
+}
+
+/// How long [`Tried::Soon`] waits for the next try, first and at most.
+const SOON: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(60));
+
+/// Go on after `tried` with `attempt` until nothing is left to do. `later` is how
+/// long [`Tried::Later`] waits, first and at most, and `pause` waits.
+pub(super) async fn until_done<A, P>(
+    mut tried: Tried,
+    later: (Duration, Duration),
+    mut attempt: impl FnMut() -> A,
+    mut pause: impl FnMut(Duration) -> P,
+) where
+    A: Future<Output = Tried>,
+    P: Future<Output = ()>,
+{
+    let (mut soon, mut later, most) = (SOON.0, later.0, later.1);
+    loop {
+        let wait = match tried {
+            Tried::Done => return,
+            Tried::Soon => {
+                let wait = soon;
+                soon = (soon * 2).min(SOON.1);
+                wait
+            }
+            Tried::Later => {
+                let wait = later;
+                later = (later * 2).min(most);
+                wait
+            }
+        };
+        pause(wait).await;
+        tried = attempt().await;
+    }
+}
+
+#[cfg(test)]
+#[path = "removed_phones_tests.rs"]
+mod tests;
