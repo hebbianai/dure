@@ -40,10 +40,6 @@ function allowLabel({ permission, plan }) {
   return permission.allowScope === "turn" ? "Allow for this turn" : "Allow once";
 }
 
-/** The page is opened from Dure: Slack itself fetches the addresses in a message. */
-const reconnectText = ({ connector, message }) =>
-  drawn([`Reconnect ${connector}`, message, "Open this conversation in Dure to reconnect it."].filter(Boolean).join("\n\n"));
-
 export function pendingPresentation(request) {
   if (request.kind === "question") {
     const reconnect = parsePendingReconnect(request.payload);
@@ -70,7 +66,7 @@ export function pendingMessage(entry, attempts) {
   if (isPermission) {
     const characters = Array.from(permissionText(presentation));
     body = characters.length > MAX_REQUEST_CHARACTERS ? `${characters.slice(0, MAX_REQUEST_CHARACTERS).join("")}…` : characters.join("");
-  } else if (reconnect) body = reconnectText(reconnect);
+  } else if (reconnect) body = drawn([`Reconnect ${reconnect.connector}`, reconnect.message].filter(Boolean).join("\n\n"));
   else {
     body = questions?.map((question) => [question.question, ...question.options.map((option) =>
       `• ${option.label}${option.description ? ` — ${option.description}` : ""}`)].join("\n")).join("\n\n") ??
@@ -82,7 +78,7 @@ export function pendingMessage(entry, attempts) {
   if (entry.completion) {
     const actor = delivered ? delivered.message.userName ?? delivered.message.userId : undefined;
     const answer = entry.completion.answer;
-    if (reconnect && answer.decision === "allow") status.push(drawn(`${reconnect.connector} was reconnected.`));
+    if (reconnect && answer.decision === "allow") status.push(drawn(`Answered: ${reconnect.connector} is reconnected.`));
     else if (answer.decision) {
       const decision = answer.decision === "allow" ? "allowed" : "declined";
       status.push(actor ? `${actor} ${decision} this request.` : `This request was ${decision}.`);
@@ -99,6 +95,8 @@ export function pendingMessage(entry, attempts) {
     status.push(`The answer from ${actor} could not be delivered.${entry.resolved || delivered ? "" : " You can answer again."}`);
   } else if (!delivered && !entry.completion && entry.resolved) status.push("This request is no longer pending.");
   const open = !entry.resolved && !delivered && !entry.completion;
+  // Slack itself fetches the addresses in a message, so the page is opened from Dure.
+  if (open && reconnect) status.push("Open this conversation in Dure to reconnect it.");
   if (open && isPermission && !canAllow(presentation)) status.push("This may not be the whole request. To allow it, answer in Dure.");
   const text = [body, ...status, !entry.resolved && !delivered && !isPermission && questions?.some((question) => question.isSecret) ? "Sensitive answers cannot be collected here. You can decline this request." : undefined].filter(Boolean).join("\n\n");
   const blocks = sections(text, open);

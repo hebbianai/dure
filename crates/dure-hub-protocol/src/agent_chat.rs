@@ -605,7 +605,7 @@ impl fmt::Debug for AgentChatPendingKind {
             } => formatter
                 .debug_struct("Reconnect")
                 .field("connector", connector)
-                .field("message", message)
+                .field("message_len", &message.as_ref().map(String::len))
                 .field("url_len", &url.len())
                 .finish(),
             Self::Unknown => formatter.write_str("Unknown"),
@@ -1283,6 +1283,9 @@ mod tests {
             serde_json::from_value::<AgentChatPending>(wire).expect("reads"),
             pending
         );
+        let logged = format!("{pending:?}");
+        assert!(logged.contains("message_len") && !logged.contains("on ChatGPT"));
+        assert!(!logged.contains("chatgpt.com"));
         let answer = AgentChatAnswer::Reconnect { reconnected: true };
         let wire = serde_json::json!({ "kind": "reconnect", "reconnected": true });
         assert_eq!(serde_json::to_value(&answer).expect("encodes"), wire);

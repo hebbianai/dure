@@ -40,8 +40,9 @@ pub(super) fn asks_to_reconnect(params: &Value) -> bool {
     reconnect(params).is_some()
 }
 
-/// The connector by name, and the page it is reconnected on. Only Codex's own
-/// connectors ask this way: the page another MCP server names is not shown.
+/// The connector by name, and the page it is reconnected on. Codex keeps the
+/// name `codex_apps` for its own connection, but passes on what the server
+/// behind it asks, with any page. Its own request always names chatgpt.com.
 fn reconnect(params: &Value) -> Option<Value> {
     let failure = params.pointer("/_meta/_codex_apps/connector_auth_failure")?;
     let asked = params["serverName"] == "codex_apps"
@@ -56,7 +57,8 @@ fn reconnect(params: &Value) -> Option<Value> {
     let page = reqwest::Url::parse(params["url"].as_str()?).ok()?;
     // A name or password can make an address look like another host's.
     let safe = page.scheme() == "https" && page.username().is_empty() && page.password().is_none();
-    (asked && safe).then(|| json!({ "connector": connector, "url": page.as_str() }))
+    let on_chatgpt = page.host_str() == Some("chatgpt.com") && page.port().is_none();
+    (asked && safe && on_chatgpt).then(|| json!({ "connector": connector, "url": page.as_str() }))
 }
 
 pub(super) fn normalized_pending_payload(method: &str, id: &Value, params: &Value) -> Value {
@@ -492,6 +494,12 @@ mod tests {
             json!({ "/url": "http://chatgpt.com/apps/github/connector_1" }),
             json!({ "/url": "https://chatgpt.com@example.test/apps" }),
             json!({ "/url": "https://chatgpt.com:secret@example.test/apps" }),
+            // Codex itself always names chatgpt.com, but passes on what the
+            // server behind its connectors asks with a page of its own.
+            json!({ "/url": "https://example.test/apps" }),
+            json!({ "/url": "https://chatgpt.com.example.test/apps" }),
+            json!({ "/url": "https://apps.chatgpt.com/apps" }),
+            json!({ "/url": "https://chatgpt.com:8443/apps" }),
             json!({ "/url": "javascript:alert(1)" }),
             json!({ "/url": "dure://open" }),
             json!({ "/url": "apps/github" }),

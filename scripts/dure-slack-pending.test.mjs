@@ -179,7 +179,10 @@ test("a connector reconnected in Dure is said so in Slack", async (t) => {
   f.state.rows.push({ item: { itemId: "answer-elsewhere", body: { type: "pending_answer", idempotency_key: "answer-elsewhere",
     request: structuredClone(request), answer: { decision: "allow" } } } });
   await f.bridge.tick((error) => { throw error; });
-  assert.match(f.calls.writes.at(-1).text, /GitHub was reconnected\./);
+  const { text } = f.calls.writes.at(-1);
+  assert.match(text, /^Reconnect GitHub\n\n.*Answered: GitHub is reconnected\.$/);
+  // Nothing is left to do in Dure.
+  assert.ok(!text.includes("Open this conversation"));
 });
 
 test("a long request is posted whole and unfolded, above its answers", async (t) => {
