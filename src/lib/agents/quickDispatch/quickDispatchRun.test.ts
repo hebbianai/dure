@@ -368,6 +368,28 @@ describe("runQuickDispatch", () => {
 		expect(outcome(deps)).toEqual({ done: 0, failed: 1 });
 	});
 
+	it("ends at once when this computer's backend didn't come back, and says so", async () => {
+		const deps = makeDeps();
+		deps.runCanonical.mockRejectedValue(
+			Object.assign(new Error("Request failed."), {
+				code: "agent_run_outcome_unknown",
+				details: {
+					retry: "same_intent",
+					applyCode: "backend_transport_recovery_timeout",
+					statusCode: "backend_transport_recovery_timeout",
+				},
+			}),
+		);
+
+		await runQuickDispatch(intent, deps as never);
+
+		expect(deps.runCanonical).toHaveBeenCalledTimes(1);
+		expect(deps.fail).toHaveBeenCalledWith(
+			"qd_1",
+			expect.objectContaining({ message: t("agents.quickDispatch.unreachableHere") }),
+		);
+	});
+
 	it("says in numbers that there is no room for Claude's chat runtime", async () => {
 		const deps = makeDeps();
 		deps.runCanonical.mockRejectedValue(

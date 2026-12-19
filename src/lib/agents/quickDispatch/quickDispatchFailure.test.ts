@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { HostBackendUnavailableError } from "@/lib/agents/hostBackendFailure";
 import { t } from "@/lib/i18n";
-import { quickDispatchFailureCode, quickDispatchFailureMessage } from "./quickDispatchFailure";
+import { backendIsGoneHere, quickDispatchFailureCode, quickDispatchFailureMessage } from "./quickDispatchFailure";
 
 const refused = (detail: unknown, errorCode = "claude_conversation_runtime_no_room") =>
 	Object.assign(new Error("The agent could not start — step failed (code). Try again."), {
@@ -45,12 +45,29 @@ describe("what a person reads about a start that failed", () => {
 	});
 
 	it("says that this computer's backend isn't there, wherever the agent was to start", () => {
-		const none = Object.assign(new Error("the backend profile catalog is unavailable"), {
-			code: "backend_transport_profile_unavailable",
-		});
-		for (const host of [null, "build-box"]) {
-			expect(quickDispatchFailureMessage(none, host)).toBe(t("agents.quickDispatch.unreachableHere"));
+		const failed = (code: string, details = {}) => Object.assign(new Error("in English"), { code, details });
+		for (const none of [
+			failed("backend_transport_profile_unavailable"),
+			failed("backend_reconcile_failed"),
+			failed("agent_run_outcome_unknown", {
+				applyCode: "backend_transport_unavailable",
+				statusCode: "backend_transport_recovery_timeout",
+			}),
+		]) {
+			for (const host of [null, "build-box"]) {
+				expect(quickDispatchFailureMessage(none, host)).toBe(t("agents.quickDispatch.unreachableHere"));
+			}
+			expect(backendIsGoneHere(none)).toBe(true);
 		}
+		// It came back before the question, so the start is worth another try.
+		expect(
+			backendIsGoneHere(
+				failed("agent_run_outcome_unknown", {
+					applyCode: "backend_transport_recovery_timeout",
+					statusCode: "backend_transport_eof",
+				}),
+			),
+		).toBe(false);
 	});
 
 	it("keeps what a server's own failure says, with the way out", () => {
