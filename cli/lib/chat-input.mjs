@@ -212,12 +212,14 @@ export async function sendChatInput({
     return queued.refused === "agent_conversation_conflict"
       ? (await kept(messageIds, readAfterWrite)) ?? queued : queued;
   };
+  // The turn-boundary rule asks for evidence when the write may have
+  // landed. Otherwise a fresh lookup only checks for a concurrent sender.
   let observed;
   const inspect = () => observed ??= kept(ids.direct, readAfterWrite);
   return input(await settleAgentInput(outcome, {
     kept: inspect,
     enqueue: async () => {
-      const recorded = await inspect();
+      const recorded = await (observed ?? kept(ids.direct));
       if (!recorded) return enqueue(ids.direct);
       // Only a recorded failed steer may use a second ID.
       return settleAgentInput(recorded, { kept: inspect, enqueue: () => enqueue(ids.queued) });

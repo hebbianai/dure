@@ -172,6 +172,17 @@ describe("chat input through the backend's conversation", () => {
     expect(f.writes()).toHaveLength(1);
   });
 
+  it("reports nothing sent when a busy backend blocks the check after an unsupported steer", async () => {
+    let refused = false;
+    const f = chatBackend({ ...RUNNING,
+      "agent_conversation.steer_turn": () => { refused = true; return refusal("agent_conversation_steer_unsupported"); },
+      "agent_conversation.inspect_input": () => refused ? refusal("backend_busy") : { input: null },
+    });
+    await expect(send(f)).rejects.toMatchObject({ deliveryState: "not_sent", message: expect.stringContaining("busy") });
+    expect(f.inputs.size).toBe(0);
+    expect(f.writes()).toHaveLength(1);
+  });
+
   it("does not report a refused write as nothing sent when what the conversation kept cannot be read", async () => {
     let wrote = false;
     const f = chatBackend({

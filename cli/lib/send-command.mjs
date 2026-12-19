@@ -83,7 +83,7 @@ When a local Agent's registered Session has exited after a restart or account sw
 for terminal input, Hmux reports its Host unreachable (hmux_endpoint_unavailable) with
 nothing written, send asks the backend for the Agent's current Session and delivers there
 once; a note on stderr names both Sessions and --json reports the Session used in target.
-Without a current Session, or when a chat Agent's provider has exited, nothing is sent
+Without a current Session, terminal input sends nothing
 (dure_send_session_exited or dure_send_session_unreachable) and the error names the
 registration and the Session the name matched, then Agents the app's list records on the
 same conversation and Agents with similar names; it does not show whether any of them
@@ -147,10 +147,10 @@ needs a tracked message in an inbox, which a Chat agent's conversation is not, a
 backend that records replace keys; otherwise nothing is sent. A label alone, or a send
 from outside an Agent's Session, never replaces.
 Tracked send cannot be combined with --no-enter, --idempotency-key, --window-label,
---draft-wait or --ignore-draft, which apply only to terminal input.
+--draft-wait or --ignore-draft. These options are for untracked input.
 An Agent whose Run was started with 'dure run --send-delivery inbox' takes dure send only
 through its durable inbox: every send to it is a tracked message, as with --track. Those
-terminal-only options and provider commands such as /compact are refused for it, a target
+options and provider commands such as /compact are refused for it, a target
 without an inbox refuses, a Chat agent also with --track, and nothing falls back to terminal
 input. Before each send without --track, and each tracked send to a Chat agent, the CLI
 reads the target's Run records from its backend. A backend that refuses the read because it
@@ -201,6 +201,7 @@ usage limit or signed out leaves it unread. When you need to know, send with --t
 wake held, or read, and without --timeout 0 it waits until the agent reads it.
 Chat messages go to the conversation on its backend even when the app lists the Agent.
 Only a draft needs the app. Its receipt says drafted.
+If a Chat provider has exited, the conversation can queue the message and restart it.
 A message queued for a Chat agent that hibernated wakes it on a current backend.
 With --no-enter, review the structured chat draft and use Send when ready.
 Errors go to stderr with non-zero exit status; uncertain delivery is not retried. With
