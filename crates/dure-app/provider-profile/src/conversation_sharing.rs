@@ -804,7 +804,8 @@ impl Account {
                 sync_parent_directory(&self.kept(name))?;
             }
         }
-        sync_parent_directory(&place)
+        sync_parent_directory(&place)?;
+        Ok(())
     }
 
     /// Says in the account that its copies get their names now: which, and how
@@ -828,7 +829,8 @@ impl Account {
                 file.sync_all()
             })
             .map_err(io_failure("mark the account"))?;
-        sync_parent_directory(&marker)
+        sync_parent_directory(&marker)?;
+        Ok(())
     }
 
     /// Removes copies that never got their name: only Dure's own staging
