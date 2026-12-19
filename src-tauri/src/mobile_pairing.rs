@@ -57,7 +57,7 @@ pub struct PairingFinished {
     pub detail: String,
 }
 
-/// One server whose device key could not be removed.
+/// A server whose key removal or open connections could not be confirmed.
 ///
 /// The UI owns the surrounding recovery copy, while hmux owns the concrete
 /// server and transport failure that make the recovery actionable.
@@ -65,11 +65,15 @@ pub struct PairingFinished {
 pub struct PairingRevokeFailure {
     pub name: String,
     pub failure: String,
+    #[serde(default)]
+    pub connection_only: bool,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PairingRevokeReport {
+    #[serde(default)]
+    registry_busy: bool,
     hosts: Vec<PairingRevokeHost>,
 }
 
@@ -77,6 +81,12 @@ struct PairingRevokeReport {
 struct PairingRevokeHost {
     name: String,
     failure: Option<String>,
+    #[serde(rename = "connectionWarning")]
+    connection_warning: Option<String>,
+    connections: Option<String>,
+    removed: Option<bool>,
+    #[serde(default)]
+    skipped: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -521,7 +531,7 @@ pub(crate) fn revoke_ssh_pairings(
 ) -> Result<Vec<PairingRevokeFailure>, String> {
     let binary = resolve_hmux(app)?;
     let _one_at_a_time = one_removal_at_a_time();
-    remove_ssh_keys(&binary, pairings, forget_unreachable)
+    remove_ssh_keys(&binary, pairings, forget_unreachable).map_err(KeyRemovalError::message)
 }
 
 /// Take back the invite drawn for `device_id`: stop it if it still waits, and
@@ -559,23 +569,53 @@ enum KeysOf {
     ThisPairing,
 }
 
+#[derive(Debug)]
+enum KeyRemovalError {
+    RegistryBusy,
+    Other(String),
+}
+
+impl From<String> for KeyRemovalError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
+impl KeyRemovalError {
+    fn message(self) -> String {
+        match self {
+            Self::RegistryBusy => "Hmux is still updating the paired device list".into(),
+            Self::Other(message) => message,
+        }
+    }
+}
+
 /// The keys first: `hmux pair revoke` waits for an installation that is under
 /// way. Stopped halfway, its key could still land after the removal. One that
 /// began between the two left its record first, so the second look finds it.
-fn remove_keys_and_invite<T>(remove: impl Fn() -> T, stop: impl FnOnce() -> bool) -> T {
+fn remove_keys_and_invite(
+    remove: impl Fn() -> Result<Vec<PairingRevokeFailure>, KeyRemovalError>,
+    stop: impl FnOnce() -> bool,
+) -> Result<Vec<PairingRevokeFailure>, String> {
     let removed = remove();
-    if stop() {
-        remove()
-    } else {
-        removed
+    // Only a held registry lease can mean we are waiting for an installation.
+    // Otherwise retire the invite even if the lookup failed.
+    if matches!(removed, Err(KeyRemovalError::RegistryBusy)) || !stop() {
+        return removed.map_err(KeyRemovalError::message);
     }
+    let removed = removed.map_err(KeyRemovalError::message)?;
+    // The first pass may have removed the key and forgotten the pairing.
+    // Its connection warnings still belong to this removal.
+    let mut left = remove().map_err(KeyRemovalError::message)?;
+    left.extend(removed.into_iter().filter(|row| row.connection_only));
+    Ok(left)
 }
 
 fn remove_ssh_keys(
     binary: &std::path::Path,
     pairings: &[String],
     forget_unreachable: bool,
-) -> Result<Vec<PairingRevokeFailure>, String> {
+) -> Result<Vec<PairingRevokeFailure>, KeyRemovalError> {
     if pairings.is_empty() {
         return Ok(Vec::new());
     }
@@ -611,16 +651,18 @@ fn remove_each(
     pairings: &[String],
     forget_unreachable: bool,
     revoke: impl Fn(&str) -> std::io::Result<std::process::Output>,
-) -> Result<Vec<PairingRevokeFailure>, String> {
+) -> Result<Vec<PairingRevokeFailure>, KeyRemovalError> {
     let mut all_failures: Vec<PairingRevokeFailure> = Vec::new();
     for id in pairings {
         let revoked =
             revoke(id).map_err(|error| format!("Could not delete the server key: {error}"))?;
         let failures = pairing_revoke_failures(&String::from_utf8_lossy(&revoked.stdout))?;
         // Hmux says so too when a server keeps a key, and keeps its record.
-        let explained = !forget_unreachable && !failures.is_empty();
+        let explained = !forget_unreachable && failures.iter().any(|row| !row.connection_only);
         for failure in failures {
-            if !all_failures.iter().any(|known| known.name == failure.name) {
+            if !all_failures.iter().any(|known| {
+                known.name == failure.name && known.connection_only == failure.connection_only
+            }) {
                 all_failures.push(failure);
             }
         }
@@ -628,7 +670,8 @@ fn remove_each(
             return Err(format!(
                 "Hmux exited without a per-server key deletion result ({})",
                 revoked.status
-            ));
+            )
+            .into());
         }
     }
     Ok(all_failures)
@@ -668,16 +711,27 @@ fn list_pairings(binary: &std::path::Path) -> std::io::Result<std::process::Outp
     Ok(listing)
 }
 
-fn pairing_revoke_failures(report: &str) -> Result<Vec<PairingRevokeFailure>, String> {
-    let report: PairingRevokeReport = serde_json::from_str(report)
-        .map_err(|error| format!("Could not read the Hmux per-server key deletion result: {error}"))?;
+fn pairing_revoke_failures(report: &str) -> Result<Vec<PairingRevokeFailure>, KeyRemovalError> {
+    let report: PairingRevokeReport = serde_json::from_str(report).map_err(|error| {
+        format!("Could not read the Hmux per-server key deletion result: {error}")
+    })?;
+    if report.registry_busy {
+        return Err(KeyRemovalError::RegistryBusy);
+    }
     Ok(report
         .hosts
         .into_iter()
         .filter_map(|host| {
-            host.failure.map(|failure| PairingRevokeFailure {
+            let connection_only = host.failure.is_none();
+            let failure = host.failure.or(host.connection_warning).or_else(|| {
+                // A local Hmux from before connection receipts.
+                (host.removed.is_some() && !host.skipped && host.connections.is_none())
+                    .then(|| "Hmux could not check this connection".into())
+            })?;
+            Some(PairingRevokeFailure {
                 name: host.name,
                 failure,
+                connection_only,
             })
         })
         .collect())
@@ -923,16 +977,43 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_lookup_still_stops_the_invite_and_reports_the_failure() {
+        let stopped = std::cell::Cell::new(false);
+        let result = remove_keys_and_invite(
+            || Err(KeyRemovalError::Other("could not list keys".into())),
+            || {
+                stopped.set(true);
+                true
+            },
+        );
+        assert!(stopped.get());
+        assert_eq!(result.unwrap_err(), "could not list keys");
+    }
+
+    #[test]
+    fn a_busy_registry_leaves_the_installation_for_the_next_try() {
+        let result = remove_keys_and_invite(
+            || pairing_revoke_failures(r#"{"registryBusy":true,"hosts":[]}"#),
+            || panic!("the installation must finish first"),
+        );
+        assert!(result.unwrap_err().contains("still updating"));
+    }
+
+    #[test]
     fn the_keys_go_before_the_invite_and_again_after_one_that_was_waiting() {
         for (waiting, expected) in [(false, "keys stop"), (true, "keys stop keys")] {
             let log = std::cell::RefCell::new(Vec::new());
             remove_keys_and_invite(
-                || log.borrow_mut().push("keys"),
+                || {
+                    log.borrow_mut().push("keys");
+                    Ok(Vec::new())
+                },
                 || {
                     log.borrow_mut().push("stop");
                     waiting
                 },
-            );
+            )
+            .unwrap();
             assert_eq!(log.borrow().join(" "), expected);
         }
     }
@@ -999,6 +1080,25 @@ mod tests {
     }
 
     #[test]
+    fn removal_separates_a_connection_warning_from_a_key_failure() {
+        let report = r#"{"hosts":[
+            {"name":"one","removed":true,"connections":"ended"},
+            {"name":"two","removed":true,"connectionWarning":"Check SSH"},
+            {"name":"three","removed":true},
+            {"name":"four","removed":false,"failure":"Offline"},
+            {"name":"retry","removed":false},
+            {"name":"unused","removed":false,"skipped":true}
+        ]}"#;
+        let left = pairing_revoke_failures(report).unwrap();
+        assert_eq!(left.len(), 4);
+        assert!(left[3].connection_only);
+        assert_eq!(left[0].name, "two");
+        assert!(left[0].connection_only);
+        assert!(left[1].connection_only);
+        assert!(!left[2].connection_only);
+    }
+
+    #[test]
     fn revoke_report_keeps_the_failed_server_and_cause() {
         let report = r#"{
             "schemaVersion": 1,
@@ -1017,6 +1117,7 @@ mod tests {
             vec![PairingRevokeFailure {
                 name: "build box".into(),
                 failure: "Load key /old-key.pem: Operation not permitted".into(),
+                connection_only: false,
             }]
         );
     }

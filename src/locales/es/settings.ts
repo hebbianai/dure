@@ -380,6 +380,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.removals.code.stopText": "Sigue sin funcionar en este ordenador. {servers}: aún pueden aceptarlo, y Dure no volverá a intentar retirarlo de allí.",
 	"settings.mobile.removals.code.stopTextMore": "Sigue sin funcionar en este ordenador. {servers} y otros servidores aún pueden aceptarlo, y Dure no volverá a intentar retirarlo de allí.",
 	"settings.mobile.removals.code.stopTextUnsure": "Sigue sin funcionar en este ordenador. Puede que algún servidor aún lo acepte, y Dure no volverá a intentar retirarlo de allí.",
+	"settings.mobile.removals.connections": "Es posible que siga abierta una conexión con {servers}. Para asegurarte de que se cierre, reinicia el servidor o cierra allí la conexión SSH.",
 	"settings.mobile.removals.gone": "Aún pueden aceptarlo, y no se les puede volver a preguntar porque su backend se quitó de Dure: {servers}.",
 	"settings.mobile.removals.unsureToo": "Dure aún no pudo comprobar los demás servidores.",
 	"settings.mobile.removals.unsaved": "Dure no pudo guardarlo. Si sales antes de que pueda, dejará de intentarlo y podría recuperarse el acceso a este ordenador.",

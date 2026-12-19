@@ -2743,6 +2743,24 @@ describe("terminal unavailability", () => {
       expectReconnected(root, previous);
     });
 
+    it("keeps unconfirmed input visible without replaying it across an automatic reconnect", async () => {
+      const root = await openTerminal();
+      const previous = activeAttachmentId!;
+      type(root, "once");
+      pressReturn(root.querySelector<HTMLTextAreaElement>(".tray__box")!);
+      await settle();
+      const inputs = () => sentInputIntents().filter(i => i.case === "text" || i.case === "key");
+      const before = inputs();
+      expect(before).toContainEqual({ case: "text", text: "once" });
+      loseConnection(previous);
+      await settle();
+      expectReconnected(root, previous);
+      expect(inputs()).toEqual(before);
+      expect(root.querySelector(".toast__title")?.textContent).toBe(t("terminal.inputUnconfirmed"));
+      pick(root, ".tray__toggle--history").click();
+      expect(root.querySelector(".history-item__text")?.textContent).toBe("once");
+    });
+
     it("reconnects at once when the loss lands with the app in front, but not in a loop", async () => {
       const root = await openTerminal();
       const previous = activeAttachmentId!;

@@ -190,18 +190,6 @@ impl AuthorizedKeyInstaller for ScriptedInstaller {
         }
         Ok(true)
     }
-
-    fn revoke(
-        &self,
-        host: &InventoryHost,
-        _entry: &str,
-        _expected_host_key_fingerprint: Option<&str>,
-    ) -> Result<bool, String> {
-        if self.failing.contains(&host.id) {
-            return Err("network is unreachable".into());
-        }
-        Ok(self.installed.lock().unwrap().remove(&host.id).is_some())
-    }
 }
 
 struct Harness {

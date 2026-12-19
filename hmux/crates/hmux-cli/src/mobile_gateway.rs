@@ -357,6 +357,11 @@ pub(crate) fn execute(
     args: MobileGatewayArgs,
     catalog: &LocalSessionCatalog,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let watch = if args.login.is_none() {
+        crate::key_removal::Watch::start()
+    } else {
+        crate::key_removal::Watch::default()
+    };
     if args.list {
         list_stdio(catalog, args.session.as_deref(), args.workspace.as_deref())?;
     } else {
@@ -366,6 +371,7 @@ pub(crate) fn execute(
             args.workspace.as_deref(),
             args.role,
             Caller::of_this_gateway(args.login, args.allow_create),
+            watch,
         )?;
     }
     Ok(())
@@ -383,6 +389,7 @@ pub(crate) fn serve_stdio(
     workspace_id: Option<&str>,
     role: GatewayRole,
     caller: Caller,
+    watch: crate::key_removal::Watch,
 ) -> Result<(), CliError> {
     // A frame stream on a terminal is neither readable by a human nor safe: a
     // tty would apply ONLCR to the length prefixes. The relay opens its exec
@@ -400,7 +407,10 @@ pub(crate) fn serve_stdio(
         workspace_id,
         role,
         caller,
-        io::stdin(),
+        GatewayInput {
+            source: io::stdin(),
+            watch,
+        },
         io::stdout(),
     )
 }
@@ -2377,13 +2387,28 @@ fn set_private_script_permissions(_path: &Path) -> Result<(), CliError> {
     Ok(())
 }
 
+struct GatewayInput<R> {
+    source: R,
+    watch: crate::key_removal::Watch,
+}
+
+impl<R: Read> GatewayInput<R> {
+    // Check after the blocking read, before dispatching either a control
+    // frame or terminal data. The opening document takes the same path.
+    fn payload(&mut self, codec: &FrameCodec) -> Result<Vec<u8>, FrameCodecError> {
+        let payload = codec.read_payload(&mut self.source)?;
+        self.watch.check();
+        Ok(payload)
+    }
+}
+
 fn serve<R, W>(
     catalog: &LocalSessionCatalog,
     session_identifier: Option<&str>,
     workspace_id: Option<&str>,
     role: GatewayRole,
     caller: Caller,
-    mut input: R,
+    mut input: GatewayInput<R>,
     output: W,
 ) -> Result<(), CliError>
 where
@@ -2398,7 +2423,7 @@ where
     // pinned, which session it is about. Read as a payload rather than as a
     // frame: `classify_first_document` needs the bytes before they are committed
     // to the `WireFrame` shape.
-    let opening = match codec.read_payload(&mut input) {
+    let opening = match input.payload(&codec) {
         Ok(payload) => payload,
         Err(error) => {
             // The most likely single place for version skew to show up is the
@@ -2666,7 +2691,8 @@ where
                 role,
                 session_identifier,
                 workspace_id,
-                &mut input,
+                &mut input.source,
+                &input.watch,
             )
             .map_err(|(refusal, retry)| refuse_with_retry(&sink, refusal, retry))?;
             let mut guard = lock_sink(&sink)?;
@@ -4068,7 +4094,7 @@ fn forward_terminal_upstream(
 }
 
 fn pump_upstream<R, W>(
-    mut input: R,
+    mut input: GatewayInput<R>,
     writer: LocalWriter,
     terminal_handles: TerminalUpstreamHandles,
     sink: &Mutex<FrameSink<W>>,
@@ -4091,7 +4117,7 @@ fn pump_upstream<R, W>(
         if let Ok(mut last) = last_upstream.lock() {
             *last = Instant::now();
         }
-        match codec.read_payload(&mut input) {
+        match input.payload(&codec) {
             Ok(payload) if payload.starts_with(&ENVELOPE_MAGIC) => {
                 if let Err((refusal, fatal)) =
                     forward_terminal_upstream(&terminal_handles, &payload)
@@ -5545,7 +5571,10 @@ mod tests {
         let terminal_handles = connection.terminal_upstream_handles();
 
         pump_upstream(
-            Cursor::new(relayed),
+            GatewayInput {
+                source: Cursor::new(relayed),
+                watch: Default::default(),
+            },
             connection.writer(),
             terminal_handles,
             &sink,

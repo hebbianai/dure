@@ -22,15 +22,6 @@ impl AuthorizedKeyInstaller for SlowFleet {
         self.mutated.lock().unwrap().push(host.id.clone());
         Ok(true)
     }
-
-    fn revoke(
-        &self,
-        _host: &InventoryHost,
-        _entry: &str,
-        _expected_host_key_fingerprint: Option<&str>,
-    ) -> Result<bool, String> {
-        panic!("pairing does not start an implicit revocation");
-    }
 }
 
 fn complete_with_deadline(
