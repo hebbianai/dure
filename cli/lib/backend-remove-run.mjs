@@ -165,7 +165,9 @@ async function removeThere(host, plan, onStep) {
     const detail = left.length > 0
       ? `these couldn't be deleted: ${left.map((line) => hostText(line.slice(5))).join(", ")}. Delete them yourself, then try again`
       : describeSshFailure(exchange);
-    throw new BackendRemoveError("backend_remove_stopped", { detail, step: "files" });
+    // Without a reason the connection ended, and the server may have finished.
+    const reason = left.length > 0 ? "backend_remove_files_left" : undefined;
+    throw new BackendRemoveError("backend_remove_stopped", { detail, step: "files", reason });
   }
   const { step, error, report } = readLines(exchange?.stdout);
   if (exchange?.kind === "success" && report !== null) return report;

@@ -55,6 +55,13 @@ export interface BackendRemovalPlan {
 		/** What an earlier cleanup of releases left there. */
 		readonly leftovers: readonly SizedRelease[];
 		readonly chatRuntime: { readonly bytes: number | null } | null;
+		/** The `dure` command and the others beside it. */
+		readonly commands: readonly string[];
+		/** What starts the backend with the server. */
+		readonly service: boolean;
+		/** The files of Claude's and Codex's settings that Dure's entries go
+		 * from. */
+		readonly providerSettings: readonly string[];
 	};
 	readonly keeps: {
 		/** By folder; null when the server's worktrees couldn't be looked through. */
@@ -64,10 +71,10 @@ export interface BackendRemovalPlan {
 			readonly unread: readonly string[];
 		} | null;
 		readonly data: { readonly path: string } | null;
-		/** Releases that stay: something there uses them, or their files
-		 * changed. */
-		readonly releases: Pick<BackendRemovalStays, "inUse" | "changed">;
+		readonly releases: Omit<BackendRemovalStays, "misplaced">;
 	};
+	/** This computer's profiles for that server, which go with it. */
+	readonly profilesHere: readonly string[];
 }
 
 /** How reading the plan ended. */
@@ -75,6 +82,8 @@ export type BackendRemovalPlanRead =
 	| { readonly kind: "plan"; readonly plan: BackendRemovalPlan }
 	/** The server gave no connection, so nothing there can be removed. */
 	| { readonly kind: "unreachable"; readonly message: string }
+	/** This computer has no profile for it any more. */
+	| { readonly kind: "forgotten"; readonly message: string }
 	| { readonly kind: "unread"; readonly message: string };
 
 /** One thing a backend that a removal left running has lost, with the command
@@ -87,9 +96,11 @@ export interface RemovalLoss {
 
 /** What of Dure's a removal leaves on the server besides sign-ins and
  * history. */
-interface BackendRemovalStays {
+export interface BackendRemovalStays {
 	/** The releases that something there still uses. */
 	readonly inUse: readonly string[];
+	/** The ones of which nobody can say whether something uses them. */
+	readonly untold: readonly string[];
 	/** The ones whose files changed since Dure installed them. */
 	readonly changed: readonly string[];
 	/** The folders of releases out of their place that something still uses. */
@@ -162,6 +173,27 @@ function agent(value: unknown): RemovalAgent | null {
 	};
 }
 
+/** The releases that stay, by why: their files changed, nobody can say what
+ * uses them, or something does. */
+function staying(value: unknown): Omit<BackendRemovalStays, "misplaced"> {
+	const stays = { inUse: [], untold: [], changed: [] } as {
+		[Why in "inUse" | "untold" | "changed"]: string[];
+	};
+	for (const entry of Array.isArray(value) ? value.map(record) : []) {
+		const name = text(entry?.name);
+		if (name === null) continue;
+		const uses = Array.isArray(entry?.uses) ? entry.uses : [];
+		const why =
+			entry?.changed === true
+				? "changed"
+				: uses.some((use) => record(use)?.use === "untold")
+					? "untold"
+					: "inUse";
+		stays[why].push(versionOf(name));
+	}
+	return stays;
+}
+
 /** The plan in the CLI's report, or null for any other shape. */
 export function backendRemovalPlanOf(
 	value: unknown,
@@ -187,18 +219,9 @@ export function backendRemovalPlanOf(
 	const unread = texts(worktrees?.unread);
 	const dataFolder = text(record(report.app)?.dataFolder);
 	const kept = text(record(keeps.data)?.path);
-	const staying = (Array.isArray(keeps.releases) ? keeps.releases : []).flatMap(
-		(entry) => {
-			const name = text(record(entry)?.name);
-			return name === null
-				? []
-				: [{ name: versionOf(name), changed: record(entry)?.changed === true }];
-		},
-	);
-	const namesOf = (changed: boolean) =>
-		staying.filter((one) => one.changed === changed).map(({ name }) => name);
 	const runtime = record(removes?.chatRuntime);
 	return {
+		profilesHere: texts(record(report.here)?.profiles) ?? [],
 		token: text(report.token),
 		refusal: refusal
 			? { code: text(refusal.code) ?? "", message: text(refusal.message) ?? "" }
@@ -216,17 +239,28 @@ export function backendRemovalPlanOf(
 			releases,
 			leftovers,
 			chatRuntime: runtime ? { bytes: bytes(runtime.bytes) } : null,
+			commands: texts(removes?.commands) ?? [],
+			service: removes?.service === true,
+			providerSettings: texts(removes?.providerSettings) ?? [],
 		},
 		keeps: {
 			worktrees: uncommitted && unread ? { uncommitted, unread } : null,
 			data: kept === null ? null : { path: kept },
-			releases: { inUse: namesOf(false), changed: namesOf(true) },
+			releases: staying(keeps.releases),
 		},
 	};
 }
 
 const messageOf = (error: unknown) =>
 	text(record(error)?.message) ?? String(error);
+
+const PLAN_FAILURES: Readonly<
+	Record<string, Exclude<BackendRemovalPlanRead["kind"], "plan">>
+> = {
+	backend_remove_ssh_failed: "unreachable",
+	backend_profiles_selection_not_found: "forgotten",
+	backend_profiles_config_missing: "forgotten",
+};
 
 /** What removing the backend that profile `profileId` reaches would stop,
  * delete and leave. Changes nothing. Full app windows only. */
@@ -239,10 +273,7 @@ export async function readDureBackendRemovalPlan(
 		return plan ? { kind: "plan", plan } : { kind: "unread", message: "" };
 	} catch (error) {
 		return {
-			kind:
-				record(error)?.code === "backend_remove_ssh_failed"
-					? "unreachable"
-					: "unread",
+			kind: PLAN_FAILURES[text(record(error)?.code) ?? ""] ?? "unread",
 			message: messageOf(error),
 		};
 	}
@@ -287,9 +318,7 @@ export async function removeDureBackend(
 			keptPath: text(keeps?.data),
 			untoldPhones: texts(report?.untoldPhones) ?? [],
 			stays: {
-				inUse: (
-					listOfAll(keeps?.releases, (entry) => text(record(entry)?.name)) ?? []
-				).map(versionOf),
+				...staying(keeps?.releases),
 				changed: (texts(keeps?.changedReleases) ?? []).map(versionOf),
 				misplaced: texts(keeps?.misplaced) ?? [],
 			},

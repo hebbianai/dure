@@ -254,6 +254,7 @@ const plan = (changes: {
 		token: changes.refusal ? null : "mxtvhe6w-e1075ac5d0b2b6fe",
 		refusal: changes.refusal ?? null,
 		continues: changes.continues === true,
+		profilesHere: ["build-box"],
 		linked: changes.linked ?? [],
 		app:
 			changes.refusal?.code === "backend_remove_app_installed"
@@ -263,6 +264,9 @@ const plan = (changes: {
 		removes: {
 			releases: [{ name: `${VERSION}+9f2c41d07ab3e815`, bytes: 279_969_792 }],
 			leftovers: [],
+			commands: ["dure", "dure-control-plane"],
+			service: true,
+			providerSettings: ["~/.claude.json", "~/.claude/settings.json", "~/.codex/config.toml"],
 			chatRuntime: { bytes: 304_087_040 },
 		},
 		keeps: {
@@ -271,7 +275,7 @@ const plan = (changes: {
 					? { uncommitted: [`${SHOP}/search-index`], unread: [] }
 					: changes.worktrees,
 			data: { path: "/home/dure/.dure" },
-			releases: { inUse: changes.staying ?? [], changed: [] },
+			releases: { inUse: changes.staying ?? [], untold: [], changed: [] },
 		},
 	},
 });
@@ -642,12 +646,20 @@ function seed() {
 			],
 		});
 		if (stages) {
+			const confirmed = {
+				hostId: undefined,
+				keptPath: "/home/dure/.dure",
+				phones: [],
+				stays: { inUse: [], untold: [], changed: [], misplaced: [] },
+			};
 			const done = {
 				phase: "done",
 				hostId: lab.id,
 				keptPath: "/home/dure/.dure",
 				untoldPhones: ["Mina's iPhone"],
+				maybeUntoldPhones: [],
 				stays: {
+					untold: ["0.2.112"],
 					inUse: ["0.2.118"],
 					changed: ["0.2.109"],
 					misplaced: [
@@ -664,31 +676,44 @@ function seed() {
 								...done,
 								hostId: gpu.id,
 								untoldPhones: [],
-								stays: { inUse: [], changed: [], misplaced: [] },
+								stays: { inUse: [], untold: [], changed: [], misplaced: [] },
 								profilesLeft: ["gpu-rig"],
 							},
 						}
 				: scene === "remove-ended"
 					? {
-							"build-box": { phase: "refused", why: "changed", detail: "" },
-							"gpu-rig": { phase: "refused", why: "older", detail: "" },
+							"build-box": {
+								phase: "kept",
+								lost: [
+									{
+										what: "settings",
+										command: "dure integration install --global --approve-global-config",
+										there: true,
+									},
+								],
+							},
 							"ci-runner": {
 								phase: "stopped",
-								stage: null,
+								stage: "files",
+								goesOn: true,
 								lost: [],
 								detail: "ssh exited with status 255",
+								confirmed,
 							},
 							"lab-server": {
 								...done,
 								untoldPhones: [],
-								stays: { inUse: [], changed: [], misplaced: [] },
+								maybeUntoldPhones: scene === "remove-ended" ? ["Studio iPad"] : [],
+								stays: { inUse: [], untold: [], changed: [], misplaced: [] },
 							},
 						}
 					: {
-							"build-box": { phase: "running", stage: "backend" },
+							"build-box": { phase: "running", stage: "backend", lost: [] },
 							"gpu-rig": {
 								phase: "stopped",
 								stage: "phones",
+								goesOn: false,
+								confirmed,
 								lost: [
 									{ what: "service", command: "dure backend update gpu-rig", there: false },
 									{
@@ -704,6 +729,8 @@ function seed() {
 							"ci-runner": {
 								phase: "stopped",
 								stage: "files",
+								goesOn: false,
+								confirmed,
 								lost: [],
 								detail: "these couldn't be deleted: /home/dure/.cache/dure-backend (EACCES)",
 							},
@@ -711,6 +738,13 @@ function seed() {
 						};
 			useBackendRemovalStore.setState({
 				runs,
+				notBegun:
+					scene === "remove-ended"
+						? {
+								"gpu-rig": { why: "older", detail: "" },
+								"build-box": { why: "old", detail: "" },
+							}
+						: {},
 				notForgotten:
 					scene === "remove-left"
 						? { "gpu-rig": "backend profiles couldn't be written: no space left on device" }

@@ -56,14 +56,18 @@ const REPORT = {
 		releasesChecked: true,
 		leftovers: [],
 		chatRuntime: { bytes: null },
+		commands: ["dure"],
 		service: true,
+		providerSettings: ["~/.claude.json"],
 	},
+	here: { profiles: ["build", "build-2"] },
 	keeps: {
 		worktrees: { uncommitted: ["/home/a/work"], unread: [] },
 		data: { path: "/home/a/.dure", bytes: 2 },
 		releases: [
 			{ name: "0.2.144+b", bytes: 1, uses: [], changed: false },
 			{ name: "0.2.118+c", bytes: 1, uses: [], changed: true },
+			{ name: "0.2.130+d", bytes: 1, uses: [{ use: "untold", by: [] }], changed: false },
 		],
 	},
 	token: "mxtvhe6w-0a1b",
@@ -80,6 +84,7 @@ describe("a removal's plan", () => {
 			kind: "plan",
 			plan: {
 				token: "mxtvhe6w-0a1b",
+				profilesHere: ["build", "build-2"],
 				refusal: null,
 				continues: false,
 				app: null,
@@ -89,11 +94,18 @@ describe("a removal's plan", () => {
 					releases: [{ name: "0.2.156+a", bytes: 268 }],
 					leftovers: [],
 					chatRuntime: { bytes: null },
+					commands: ["dure"],
+					service: true,
+					providerSettings: ["~/.claude.json"],
 				},
 				keeps: {
 					worktrees: REPORT.keeps.worktrees,
 					data: { path: "/home/a/.dure" },
-					releases: { inUse: ["0.2.144"], changed: ["0.2.118"] },
+					releases: {
+						inUse: ["0.2.144"],
+						untold: ["0.2.130"],
+						changed: ["0.2.118"],
+					},
 				},
 			},
 		});
@@ -140,6 +152,11 @@ describe("a removal's plan", () => {
 			kind: "unreachable",
 			message: "no route",
 		});
+		mocks.invoke.mockRejectedValue({
+			code: "backend_profiles_selection_not_found",
+			message: "gone",
+		});
+		expect((await readDureBackendRemovalPlan("build")).kind).toBe("forgotten");
 		mocks.invoke.mockRejectedValue({ code: "other", message: "why" });
 		expect(await readDureBackendRemovalPlan("build")).toEqual({
 			kind: "unread",
@@ -157,7 +174,10 @@ describe("carrying it out", () => {
 			return {
 				keeps: {
 					data: "/home/a/.dure",
-					releases: [{ name: "0.2.144+b", uses: [] }],
+					releases: [
+						{ name: "0.2.144+b", uses: [] },
+						{ name: "0.2.130+d", uses: [{ use: "untold", by: [] }] },
+					],
 					changedReleases: ["0.2.118+c"],
 					misplaced: ["/home/a/.local/x"],
 				},
@@ -173,6 +193,7 @@ describe("carrying it out", () => {
 			untoldPhones: ["Pixel"],
 			stays: {
 				inUse: ["0.2.144"],
+				untold: ["0.2.130"],
 				changed: ["0.2.118"],
 				misplaced: ["/home/a/.local/x"],
 			},

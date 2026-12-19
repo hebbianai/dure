@@ -8,9 +8,11 @@ import {
 } from "@/components/settings/BackendMessages";
 import { BackendRelays } from "@/components/settings/BackendRelays";
 import {
+	KeptBackendNote,
 	LeaveButton,
 	NotForgotten,
 	RemovalLines,
+	RemovalNotBegun,
 } from "@/components/settings/BackendRemovalLines";
 import {
 	BackendForgetDialog,
@@ -61,7 +63,7 @@ import type { BackendFailedCheck } from "@/lib/platform/backendReleaseWatch";
 import {
 	type BackendRemoval,
 	backendRemoval,
-	forgetRefusedRemoval,
+	forgetNotBegunRemoval,
 	useBackendRemovalStore,
 } from "@/lib/platform/backendRemoval";
 import {
@@ -131,7 +133,7 @@ export function BackendsPage({
 		host: SshHostConfig | undefined,
 	) => {
 		// What it says of a try that changed nothing is over with the next one.
-		forgetRefusedRemoval(backend.profileId);
+		forgetNotBegunRemoval(backend.profileId);
 		setLeaving({
 			ask,
 			backend,
@@ -149,16 +151,21 @@ export function BackendsPage({
 		if (asked.ask === "setup") {
 			if (row?.kind === "host" && row.setup.kind === "offer")
 				setSettingUp({ host: row.host, profileId: row.setup.profileId });
-		} else if (row?.kind === "backend") {
-			setLeaving({
-				ask: "remove",
-				backend: row.backend,
-				name: row.host?.name ?? row.backend.profileId,
-				hostId: row.host?.id,
-			});
+		} else {
+			const its =
+				row?.kind === "backend"
+					? row.backend
+					: backends.find(
+							({ profileId }) =>
+								row?.setup.kind === "offer" &&
+								profileId === row.setup.profileId,
+						);
+			// One that nobody can look at any more can only be forgotten here.
+			if (its)
+				startLeaving(canBeLookedAt(its.kind) ? "remove" : "forget", its, row?.host);
 		}
 		useBackendHostRequestStore.setState({ request: null });
-	}, [asked, rows, settled]);
+	}, [asked, backends, rows, settled]);
 	// One that served no Host has no row to say that it is gone.
 	const runs = useBackendRemovalStore((state) => state.runs);
 	const removedAlone = Object.entries(runs).filter(
@@ -240,6 +247,9 @@ export function BackendsPage({
 								onForget={(backend) =>
 									startLeaving("forget", backend, row.host)
 								}
+								onContinue={(backend) =>
+									startLeaving("remove", backend, row.host)
+								}
 								backend={backends.find(
 									({ profileId }) =>
 										row.setup.kind === "offer" &&
@@ -256,7 +266,7 @@ export function BackendsPage({
 						className="flex flex-col gap-2"
 					>
 						<SettingRow title={profileId}>{null}</SettingRow>
-						<RemovalLines run={run} />
+						{run.phase !== "kept" && <RemovalLines run={run} />}
 					</div>
 				))}
 			</SettingsSection>
@@ -545,6 +555,21 @@ function RowControls({
 	);
 }
 
+/** Whether the server of a backend can be asked what removing it would do: one
+ * that is gone has nothing left to ask, and without a pinned key nobody can
+ * look. */
+const canBeLookedAt = (kind: BackendStatus["kind"]) =>
+	kind !== "gone" && kind !== "notPinned";
+
+/** Goes on with a removal that stopped. */
+function ContinueButton({ onClick }: { onClick: () => void }) {
+	return (
+		<Button size="sm" variant="outline" onClick={onClick}>
+			{t("settings.backends.remove.goOn")}
+		</Button>
+	);
+}
+
 function BackendRow({
 	title,
 	backend,
@@ -578,27 +603,27 @@ function BackendRow({
 	const version =
 		kind !== "checking" && "version" in backend ? backend.version : null;
 	const latest = useBackendRemovalStore((state) => state.runs[backend.profileId]);
-	// A removal that changed nothing leaves the row as it was.
-	const removal = latest?.phase === "refused" ? undefined : latest;
-	const step = latest
+	// A backend that goes on after a removal has its own words again.
+	const removal = latest?.phase === "kept" ? undefined : latest;
+	const step = removal
 		? null
 		: (actionLine(run, remote?.user ?? "") ?? nextStep(backend, appVersion));
-	const unreachable = kind === "unreachable" && !removal;
+	const unreachable =
+		kind === "unreachable" && !removal && run?.phase !== "running";
 	/** What its foot offers. One that can't be reached can be forgotten here, and
-	 * a server that answers while its backend doesn't can still be cleaned up.
-	 * Without a pinned key nobody can look at the server. */
+	 * a server that answers while its backend doesn't can still be cleaned up. */
 	const ways: readonly ("remove" | "forget")[] =
 		// One that couldn't be taken out here with its backend.
 		removal?.phase === "done" &&
 		removal.profilesLeft.includes(backend.profileId)
 			? ["forget"]
 			: removal || kind === "checking" || run?.phase === "running"
-			? []
-			: kind === "gone" || kind === "notPinned"
-				? ["forget"]
-				: unreachable
-					? ["remove", "forget"]
-					: ["remove"];
+				? []
+				: !canBeLookedAt(kind)
+					? ["forget"]
+					: unreachable
+						? ["remove", "forget"]
+						: ["remove"];
 	// The row that warns is the call to action: the backend lacks what this
 	// app needs, or can't be used here until it is pinned again.
 	const warns =
@@ -662,13 +687,7 @@ function BackendRow({
 					action={removal ? null : action}
 					instead={
 						removal?.phase === "stopped" ? (
-							<Button
-								size="sm"
-								variant="outline"
-								onClick={() => onLeave("remove")}
-							>
-								{t("settings.backends.remove.goOn")}
-							</Button>
+							<ContinueButton onClick={() => onLeave("remove")} />
 						) : unreachable ? (
 							<Button
 								size="sm"
@@ -690,17 +709,15 @@ function BackendRow({
 					}}
 				/>
 			</SettingRow>
-			{latest && <RemovalLines run={latest} />}
+			<RemovalNotBegun profileId={backend.profileId} />
+			{removal && <RemovalLines run={removal} />}
+			{latest?.phase === "kept" && (
+				<KeptBackendNote profileId={backend.profileId} lost={latest.lost} />
+			)}
 			{step && <StepLine step={step} />}
-			<RunDetails
-				detail={
-					latest && "detail" in latest
-						? latest.detail
-						: run?.phase === "failed"
-							? run.detail
-							: undefined
-				}
-			/>
+			{!removal && (
+				<RunDetails detail={run?.phase === "failed" ? run.detail : undefined} />
+			)}
 			{!removal && children}
 			<NotForgotten profileId={backend.profileId} />
 			{ways.length > 0 && (
@@ -743,6 +760,7 @@ function HostRow({
 	backend,
 	onSetUp,
 	onForget,
+	onContinue,
 }: {
 	host: SshHostConfig;
 	setup: HostSetup;
@@ -750,6 +768,8 @@ function HostRow({
 	backend: BackendStatus | undefined;
 	onSetUp: (profileId: string) => void;
 	onForget: (backend: BackendStatus) => void;
+	/** Goes on with the removal of its backend that stopped. */
+	onContinue: (backend: BackendStatus) => void;
 }) {
 	const removed = useBackendRemovalStore((state) =>
 		Object.values(state.runs).find(
@@ -757,6 +777,12 @@ function HostRow({
 				candidate.phase === "done" && candidate.hostId === host.id,
 		),
 	);
+	// Its command is gone from the server, and more of it isn't yet.
+	const halfway = useBackendRemovalStore((state) =>
+		backend ? state.runs[backend.profileId] : undefined,
+	);
+	const stopped = halfway?.phase === "stopped" ? halfway : undefined;
+	const removal = stopped ?? (halfway?.phase === "running" ? halfway : removed);
 	const run = shownBackendAction(
 		undefined,
 		useBackendActionStore((state) => state.runs[hostRunKey(host.id)]),
@@ -801,24 +827,29 @@ function HostRow({
 			className="@container flex flex-col gap-2"
 		>
 			<SettingRow title={host.name} wrapsNarrow>
-				<RowControls
-					status={status && t(status)}
-					warns={false}
-					action={setup.kind === "offer" ? offeredBackendAction(undefined, run) : null}
-					running={run?.phase === "running"}
-					onAct={() => {
-						if (setup.kind === "offer") onSetUp(setup.profileId);
-					}}
-				/>
+				{halfway?.phase === "running" ? null : stopped && backend && !acting ? (
+					<ContinueButton onClick={() => onContinue(backend)} />
+				) : (
+					<RowControls
+						status={status && t(status)}
+						warns={false}
+						action={setup.kind === "offer" ? offeredBackendAction(undefined, run) : null}
+						running={run?.phase === "running"}
+						onAct={() => {
+							if (setup.kind === "offer") onSetUp(setup.profileId);
+						}}
+					/>
+				)}
 			</SettingRow>
-			{removed && !acting ? (
-				<RemovalLines run={removed} />
+			{backend && <RemovalNotBegun profileId={backend.profileId} />}
+			{removal && removal.phase !== "kept" && !acting ? (
+				<RemovalLines run={removal} />
 			) : (
 				step && <StepLine step={step} />
 			)}
 			<RunDetails detail={run?.phase === "failed" ? run.detail : undefined} />
 			{backend && <NotForgotten profileId={backend.profileId} />}
-			{backend?.kind === "gone" && run?.phase !== "running" && (
+			{backend?.kind === "gone" && run?.phase !== "running" && !stopped && halfway?.phase !== "running" && (
 				<LeaveButton ask="forget" onClick={() => onForget(backend)} />
 			)}
 		</div>

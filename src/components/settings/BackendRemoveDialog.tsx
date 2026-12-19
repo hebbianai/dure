@@ -132,6 +132,24 @@ export function BackendRemoveDialog({
 				</DialogFooter>
 			</RemoveFrame>
 		);
+	if (read?.kind === "forgotten")
+		return (
+			<RemoveFrame
+				state="refused"
+				title={t("settings.backends.remove.refused.title", { host: name })}
+				name={name}
+				onClose={onClose}
+			>
+				<DialogDescription>
+					{t("settings.backends.remove.refused.forgotten")}
+				</DialogDescription>
+				<DialogFooter>
+					<ConfirmationButton variant="glass" onClick={onClose}>
+						{t("common.close")}
+					</ConfirmationButton>
+				</DialogFooter>
+			</RemoveFrame>
+		);
 	if (refusal === "gone")
 		return (
 			<BackendForgetDialog
@@ -161,11 +179,14 @@ export function BackendRemoveDialog({
 			>
 				<DialogDescription>
 					<KeepWhole
-						text={t(`settings.backends.remove.refused.${why}`, {
-							version: version ?? "",
-							team: listOf(plan?.stops.teams ?? []),
-							folder: listOf(folders),
-						})}
+						text={t(
+							`settings.backends.remove.refused.${why === "update" && !version ? "updateUnknown" : why}`,
+							{
+								version: version ?? "",
+								team: listOf(plan?.stops.teams ?? []),
+								folder: listOf(folders),
+							},
+						)}
 						name={folders}
 						className={FOLDER}
 					/>
@@ -220,8 +241,7 @@ export function BackendRemoveDialog({
 					plan={read.plan}
 					onClose={onClose}
 					onConfirm={() => {
-						if (read.plan.token === null) return;
-						removal.remove({ profileId, hostId }, read.plan.token);
+						removal.remove({ profileId, hostId }, read.plan);
 						onClose();
 					}}
 				/>
@@ -236,9 +256,7 @@ export function BackendRemoveDialog({
 					</DialogDescription>
 					<DialogActionFooter
 						onCancel={onClose}
-						confirmLabel={
-							<ServerButtonLabel which="confirm" name={name} />
-						}
+						confirmLabel={<ServerButtonLabel which="confirm" name={name} />}
 						variant="destructive"
 						wholeLabel
 						disabled
@@ -299,6 +317,37 @@ function RemoveFrame({
 			</DialogContent>
 		</Dialog>
 	);
+}
+
+/** Which agent a settings file there belongs to. */
+const SETTINGS_OF = [
+	[/\.claude/, "Claude"],
+	[/\.codex/, "Codex"],
+] as const;
+
+/** What the removal deletes or changes on the server, in one sentence. */
+function whatGoes({ removes }: BackendRemovalPlan): string {
+	const agents = SETTINGS_OF.filter(([path]) =>
+		removes.providerSettings.some((file) => path.test(file)),
+	).map(([, agent]) => agent);
+	return t("settings.backends.remove.removes.text", {
+		parts: listOf(
+			[
+				removes.releases.length + removes.leftovers.length > 0 &&
+					t("settings.backends.remove.removes.releases"),
+				removes.commands.length > 0 &&
+					t("settings.backends.remove.removes.commands"),
+				removes.service && t("settings.backends.remove.removes.service"),
+				agents.length > 0 &&
+					t("settings.backends.remove.removes.settings", {
+						agents: listOf(agents),
+					}),
+				removes.chatRuntime !== null &&
+					t("settings.backends.remove.removes.chatRuntime"),
+				t("settings.backends.remove.removes.rest"),
+			].filter((part) => part !== false),
+		),
+	});
 }
 
 /** The plan in words, and its one confirmation. */
@@ -377,6 +426,7 @@ function PlanAndConfirm({
 							{(
 								[
 									["releases", plan.keeps.releases.inUse],
+									["untold", plan.keeps.releases.untold],
 									["changed", plan.keeps.releases.changed],
 								] as const
 							).map(
@@ -388,6 +438,19 @@ function PlanAndConfirm({
 											})}
 										</p>
 									),
+							)}
+						</Part>
+						<Part label={t("settings.backends.remove.removes.label")}>
+							<p>{whatGoes(plan)}</p>
+							{plan.profilesHere.length > 0 && (
+								<p className="wrap-anywhere">
+									{t(
+										plan.profilesHere.length === 1
+											? "settings.backends.remove.removes.profile"
+											: "settings.backends.remove.removes.profiles",
+										{ profiles: listOf(plan.profilesHere) },
+									)}
+								</p>
 							)}
 						</Part>
 						{freed !== null && freed > 0 && (

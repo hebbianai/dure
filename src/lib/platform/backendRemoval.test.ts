@@ -1,8 +1,10 @@
+// @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
 	BackendRemovalOutcome,
 	BackendRemovalPlan,
 	BackendRemovalStage,
+	RemovalLoss,
 } from "@/lib/ipc/dureBackendRemoval";
 
 const mocks = vi.hoisted(() => ({ removeBackend: vi.fn(), recheck: vi.fn() }));
@@ -18,12 +20,14 @@ vi.mock(
 	}),
 );
 
+import { useBackendActionStore } from "@/lib/platform/backendActions";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import {
 	backendRemoval,
 	backendRemovalRefusal,
 	folderInHome,
-	forgetRefusedRemoval,
+	dismissKeptBackendNote,
+	forgetNotBegunRemoval,
 	removalFreesBytes,
 	useBackendRemovalStore,
 } from "@/lib/platform/backendRemoval";
@@ -44,25 +48,29 @@ function plan(changes: {
 }): BackendRemovalPlan {
 	return {
 		token: "t-1",
+		profilesHere: ["build"],
 		continues: false,
 		linked: [],
 		refusal: changes.code ? { code: changes.code, message: "why" } : null,
 		stops: {
 			agents: changes.agents === undefined ? [] : changes.agents,
 			schedules: [],
-			phones: [],
+			phones: ["Pixel"],
 			teams: [],
 		},
 		removes: {
 			releases: [{ name: "0.2.147+abc", bytes: 200 }],
 			leftovers: changes.leftovers ?? [],
+			commands: ["dure"],
+			service: true,
+			providerSettings: [],
 			chatRuntime: changes.chatRuntime ?? null,
 		},
 		app: null,
 		keeps: {
 			worktrees: { uncommitted: [], unread: [] },
 			data: { path: "/home/a/.dure" },
-			releases: { inUse: [], changed: [] },
+			releases: { inUse: ["0.2.144"], untold: [], changed: [] },
 		},
 	};
 }
@@ -95,6 +103,14 @@ describe("a backend's removal plan", () => {
 		expect(backendRemovalRefusal(plan({ code }))).toBe(refusal);
 	});
 
+	it("is unknown while a list it needs couldn't be read, also without a refusal", () => {
+		expect(backendRemovalRefusal(plan({ agents: null }))).toBe("unknown");
+		// The rest of a removal has nothing more to stop.
+		expect(
+			backendRemovalRefusal({ ...plan({ agents: null }), continues: true }),
+		).toBeNull();
+	});
+
 	it("says what it frees only when the server could size every part", () => {
 		expect(removalFreesBytes(plan({ chatRuntime: { bytes: 50 } }))).toBe(250);
 		// What an earlier cleanup left goes too.
@@ -118,15 +134,41 @@ describe("a backend's removal plan", () => {
 	});
 });
 
-const NOTHING_STAYS = { inUse: [], changed: [], misplaced: [] };
+const NOTHING_STAYS = { inUse: [], untold: [], changed: [], misplaced: [] };
+const SERVICE: RemovalLoss = {
+	what: "service",
+	command: "dure backend update build",
+	there: false,
+};
+const SETTINGS: RemovalLoss = {
+	what: "settings",
+	command: "dure integration install",
+	there: true,
+};
 
-describe("a removal from this window", () => {
+describe("a removal", () => {
 	afterEach(() => {
-		useBackendRemovalStore.setState({ runs: {} });
+		useBackendRemovalStore.setState({
+			runs: {},
+			notBegun: {},
+			notForgotten: {},
+		});
+		useBackendActionStore.setState({ runs: {} });
 		useBackendCompatibilityStore.setState({ backends: [] });
 		vi.clearAllMocks();
 	});
 	const runOf = () => useBackendRemovalStore.getState().runs.build;
+	const notBegun = () => useBackendRemovalStore.getState().notBegun.build;
+	const there = (kind: string | null) =>
+		useBackendCompatibilityStore.setState({
+			backends: (kind === null
+				? []
+				: [{ profileId: "build", remote: null, kind }]) as never,
+		});
+	const act = (phase: "running" | "done" | "failed", action = "update") =>
+		useBackendActionStore.setState({
+			runs: { build: { action, phase, basis: "" } } as never,
+		});
 	const failed = (
 		changes: Partial<Extract<BackendRemovalOutcome, { kind: "failed" }>>,
 	) => ({
@@ -138,76 +180,112 @@ describe("a removal from this window", () => {
 		lost: [],
 		...changes,
 	});
+	const DONE = {
+		kind: "done",
+		keptPath: "/home/a/.dure",
+		untoldPhones: ["Pixel"],
+		stays: NOTHING_STAYS,
+		profilesLeft: [],
+	};
 	/** Carries a plan out that tells of `stages` and ends with `outcome`. */
 	async function run(
 		outcome: unknown,
 		stages: readonly BackendRemovalStage[] = [],
 	) {
+		mocks.recheck.mockClear();
 		let late: (stage: BackendRemovalStage) => void = () => {};
 		mocks.removeBackend.mockImplementation(async (_id, _token, onStage) => {
 			late = onStage;
 			for (const stage of stages) {
 				onStage(stage);
-				expect(runOf()).toEqual({ phase: "running", stage });
+				expect(runOf()).toMatchObject({ phase: "running", stage });
 			}
 			return outcome;
 		});
-		backendRemoval.remove({ profileId: "build", hostId: "ssh-1" }, "t-1");
+		backendRemoval.remove({ profileId: "build", hostId: "ssh-1" }, plan({}));
 		await vi.waitFor(() => expect(mocks.recheck).toHaveBeenCalledOnce());
 		late("files");
 	}
 
 	it("says each step, then what stays on the server, and reads the backends anew", async () => {
-		await run(
-			{
-				kind: "done",
-				keptPath: "/home/a/.dure",
-				untoldPhones: ["Pixel"],
-				stays: NOTHING_STAYS,
-				profilesLeft: [],
-			},
-			["settings", "files"],
-		);
+		await run(DONE, ["settings", "files"]);
 		expect(mocks.removeBackend).toHaveBeenCalledExactlyOnceWith(
 			"build",
 			"t-1",
 			expect.any(Function),
 		);
+		const { kind: _kind, ...done } = DONE;
 		expect(runOf()).toEqual({
 			phase: "done",
 			hostId: "ssh-1",
-			keptPath: "/home/a/.dure",
-			untoldPhones: ["Pixel"],
-			stays: NOTHING_STAYS,
-			profilesLeft: [],
+			maybeUntoldPhones: [],
+			...done,
 		});
 	});
 
-	it("keeps where it stopped and what the backend has lost by then", async () => {
-		const lost = [
-			{ what: "service", command: "dure backend update build", there: false },
-		];
-		await run(failed({ step: "phones", lost: lost as never }), ["phones"]);
-		expect(runOf()).toEqual({
+	it("keeps where it stopped and what the backend has lost, over every try", async () => {
+		await run(failed({ step: "service", lost: [SERVICE, SETTINGS] }));
+		expect(runOf()).toMatchObject({
 			phase: "stopped",
-			stage: "phones",
-			lost,
+			stage: "service",
+			goesOn: false,
+			lost: [SERVICE, SETTINGS],
 			detail: "why",
 		});
+		// The next plan no longer finds what the first try took.
+		const phones = { what: "phones", command: null, there: false } as const;
+		await run(failed({ step: "phones", lost: [phones] }));
+		expect(runOf()).toMatchObject({
+			stage: "phones",
+			lost: [SERVICE, SETTINGS, phones],
+		});
+		// A try that changes nothing takes nothing of that away.
+		await run(failed({ code: "backend_remove_host_busy" }));
+		expect(notBegun()).toEqual({ why: "busy", detail: "why" });
+		expect(runOf()).toMatchObject({ phase: "stopped", stage: "phones" });
+		// Once its files go there is no backend left to keep.
+		await run(
+			failed({ step: "files", reason: "backend_remove_files_left" }),
+		);
+		expect(runOf()).toMatchObject({ stage: "files", goesOn: false, lost: [] });
+		expect(notBegun()).toBeUndefined();
 	});
 
-	it("says that nothing changed only where the CLI knows it", async () => {
+	it("never says as a fact what a lost connection can't tell", async () => {
+		// The server finishes its files by itself.
+		await run(failed({ step: "files" }));
+		expect(runOf()).toMatchObject({ stage: "files", goesOn: true });
 		// The CLI itself ended, so the last step it told of is all that is known.
 		await run(failed({ code: "backend_update_failed" }), ["backend"]);
 		expect(runOf()).toMatchObject({ phase: "stopped", stage: "backend" });
-		mocks.recheck.mockClear();
 		await run(failed({}));
 		expect(runOf()).toMatchObject({ phase: "stopped", stage: null });
 	});
 
+	it("is through when the server finished it by itself, with what the person was shown", async () => {
+		there("unreachable");
+		await run(failed({ step: "files" }));
+		there("gone");
+		expect(runOf()).toEqual({
+			phase: "done",
+			hostId: "ssh-1",
+			keptPath: "/home/a/.dure",
+			untoldPhones: [],
+			maybeUntoldPhones: ["Pixel"],
+			stays: { ...NOTHING_STAYS, inUse: ["0.2.144"] },
+			profilesLeft: ["build"],
+		});
+		// What couldn't be deleted there isn't through because its command is gone.
+		there("unreachable");
+		await run(failed({ step: "files", reason: "backend_remove_files_left" }));
+		there("gone");
+		expect(runOf()).toMatchObject({ phase: "stopped", goesOn: false });
+	});
+
 	it.each([
 		["backend_remove_plan_changed", null, "changed"],
-		["backend_remove_token_expired", null, "changed"],
+		["backend_remove_token_expired", null, "old"],
+		["backend_remove_token_spent", null, "old"],
 		// The plan had no refusal when the person looked.
 		["backend_remove_agents_running", null, "changed"],
 		["backend_remove_team_hosted", null, "changed"],
@@ -220,49 +298,112 @@ describe("a removal from this window", () => {
 		["backend_remove_ssh_failed", null, "other"],
 	])("reads %s (%s) as nothing removed: %s", async (code, reason, why) => {
 		await run(failed({ code, reason }));
-		expect(runOf()).toEqual({ phase: "refused", why, detail: "why" });
-		forgetRefusedRemoval("build");
+		expect(notBegun()).toEqual({ why, detail: "why" });
 		expect(runOf()).toBeUndefined();
+		forgetNotBegunRemoval("build");
+		expect(notBegun()).toBeUndefined();
 	});
 
-	it("runs once at a time, and never forgets one that stopped halfway as a try that changed nothing", async () => {
+	it("runs once at a time, and only with a token", async () => {
 		useBackendRemovalStore.setState({
-			runs: { build: { phase: "running", stage: null } },
+			runs: { build: { phase: "running", stage: null, lost: [] } },
 		});
-		backendRemoval.remove({ profileId: "build", hostId: undefined }, "t-2");
+		const subject = { profileId: "build", hostId: undefined };
+		backendRemoval.remove(subject, plan({}));
+		useBackendRemovalStore.setState({ runs: {} });
+		backendRemoval.remove(subject, { ...plan({}), token: null });
 		expect(mocks.removeBackend).not.toHaveBeenCalled();
-		forgetRefusedRemoval("build");
-		expect(runOf()).toBeDefined();
 	});
 
-	it("says nothing of a backend set up there since", () => {
-		const there = (ids: readonly string[]) =>
-			useBackendCompatibilityStore.setState({
-				backends: ids.map((profileId) => ({
-					profileId,
-					remote: null,
-					kind: "checking",
-				})) as never,
-			});
-		there(["build"]);
-		useBackendRemovalStore.setState({
-			runs: {
-				build: {
-					phase: "done",
-					hostId: "ssh-1",
-					keptPath: null,
-					untoldPhones: [],
-					stays: NOTHING_STAYS,
-					profilesLeft: [],
-				},
-			},
+	describe("of a backend that goes on", () => {
+		it("makes way for an update, which brings the start at boot back, and keeps the rest until it is put away", async () => {
+			there("current");
+			await run(failed({ step: "service", lost: [SERVICE, SETTINGS] }));
+			act("running");
+			expect(runOf()).toEqual({ phase: "kept", lost: [SERVICE, SETTINGS] });
+			act("failed");
+			expect(runOf()).toEqual({ phase: "kept", lost: [SERVICE, SETTINGS] });
+			act("running");
+			act("done");
+			expect(runOf()).toEqual({ phase: "kept", lost: [SETTINGS] });
+			dismissKeptBackendNote("build");
+			expect(runOf()).toBeUndefined();
 		});
+
+		it("leaves nothing to say where it lost nothing, and never hides a later action's words", async () => {
+			await run(failed({ code: "backend_remove_host_busy" }));
+			act("running");
+			expect(notBegun()).toBeUndefined();
+			await run(failed({ step: "backend" }));
+			act("failed");
+			act("running");
+			expect(runOf()).toBeUndefined();
+		});
+
+		it("is no dismissal while it is still stopped halfway", async () => {
+			await run(failed({ step: "service", lost: [SERVICE] }));
+			dismissKeptBackendNote("build");
+			forgetNotBegunRemoval("build");
+			expect(runOf()).toMatchObject({ phase: "stopped" });
+		});
+
+		it("says what it lacks once it answers again", async () => {
+			there("unreachable");
+			await run(failed({ step: "phones", lost: [SETTINGS] }));
+			there("current");
+			expect(runOf()).toEqual({ phase: "kept", lost: [SETTINGS] });
+		});
+	});
+
+	it("says nothing of a backend set up there since, also as the profile that was left", async () => {
+		there("current");
+		await run(DONE);
 		// Read again before its profile is gone.
-		there(["build"]);
-		expect(runOf()).toBeDefined();
-		there([]);
-		expect(runOf()).toBeDefined();
-		there(["build"]);
+		there("current");
+		expect(runOf()).toMatchObject({ phase: "done" });
+		there(null);
+		expect(runOf()).toMatchObject({ phase: "done" });
+		there("current");
 		expect(runOf()).toBeUndefined();
+
+		await run({ ...DONE, profilesLeft: ["build"] });
+		there("gone");
+		expect(runOf()).toMatchObject({ phase: "done" });
+		there("current");
+		expect(runOf()).toBeUndefined();
+
+		// Stopped in its files, and set up again.
+		there("gone");
+		await run(failed({ step: "files", reason: "backend_remove_files_left" }));
+		there("current");
+		expect(runOf()).toBeUndefined();
+	});
+
+	it("stays known over a restart while it is halfway, and nothing else does", async () => {
+		const kept = () =>
+			JSON.parse(localStorage.getItem("dure-backend-removals") ?? "{}").state
+				?.runs;
+		await run(failed({ step: "service", lost: [SERVICE] }));
+		await vi.waitFor(() =>
+			expect(kept()?.build).toMatchObject({ phase: "stopped", lost: [SERVICE] }),
+		);
+		const stored = localStorage.getItem("dure-backend-removals") as string;
+		useBackendRemovalStore.setState({ runs: {} });
+		localStorage.setItem("dure-backend-removals", stored);
+		await useBackendRemovalStore.persist.rehydrate();
+		expect(runOf()).toMatchObject({ phase: "stopped", stage: "service" });
+
+		await run(DONE);
+		await vi.waitFor(() => expect(kept()).toEqual({}));
+		// Whatever else lies there is no removal.
+		localStorage.setItem(
+			"dure-backend-removals",
+			JSON.stringify({
+				version: 1,
+				state: { runs: { a: { phase: "done" }, b: null, c: { phase: "kept" } } },
+			}),
+		);
+		await useBackendRemovalStore.persist.rehydrate();
+		expect(useBackendRemovalStore.getState().runs).toEqual({});
 	});
 });

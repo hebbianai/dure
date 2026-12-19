@@ -136,7 +136,7 @@ afterEach(() => {
 	vi.clearAllMocks();
 	useBackendCompatibilityStore.setState({ compatibility: null, backends: [] });
 	useBackendActionStore.setState({ runs: {}, stopsAtLogout: {} });
-	useBackendRemovalStore.setState({ runs: {}, notForgotten: {} });
+	useBackendRemovalStore.setState({ runs: {}, notBegun: {}, notForgotten: {} });
 	useStore.setState({ sshHosts: [] });
 });
 
@@ -1112,14 +1112,22 @@ describe("BackendsPage with SSH Hosts", () => {
 			app: null,
 			linked: [],
 			stops: { agents: [], schedules: [], phones: [], teams: [] },
-			removes: { releases: [], leftovers: [], chatRuntime: null },
+			removes: {
+				releases: [],
+				leftovers: [],
+				chatRuntime: null,
+				commands: ["dure"],
+				service: true,
+				providerSettings: [],
+			},
 			keeps: {
 				worktrees: { uncommitted: [], unread: [] },
 				data: { path: "/home/dure/.dure" },
-				releases: { inUse: [], changed: [] },
+				releases: { inUse: [], untold: [], changed: [] },
 			},
+			profilesHere: ["build"],
 		};
-		const NOTHING_STAYS = { inUse: [], changed: [], misplaced: [] };
+		const NOTHING_STAYS = { inUse: [], untold: [], changed: [], misplaced: [] };
 		const press = async (name: string) => {
 			fireEvent.click(screen.getByRole("button", { name }));
 			await act(async () => {});
@@ -1178,6 +1186,7 @@ describe("BackendsPage with SSH Hosts", () => {
 				untoldPhones: ["Pixel"],
 				stays: {
 					inUse: ["0.2.144"],
+					untold: ["0.2.130"],
 					changed: ["0.2.118"],
 					misplaced: ["/home/dure/.local/share/hebbian-ide-cli/.aside.0.2.9.1"],
 				},
@@ -1193,6 +1202,7 @@ describe("BackendsPage with SSH Hosts", () => {
 			);
 			expect(said).toContain("show it as unreachable until you remove it there: Pixel.");
 			expect(said).toContain("Still in use there, so it stays: Dure 0.2.144.");
+			expect(said).toContain("Dure can't tell whether something there still uses it, so it stays: Dure 0.2.130.");
 			expect(said).toContain("Changed since Dure installed it, so it stays: Dure 0.2.118.");
 			expect(said).toContain("once that has ended: /home/dure/.local/share/hebbian-ide-cli/.aside.0.2.9.1.");
 		});
@@ -1298,6 +1308,97 @@ describe("BackendsPage with SSH Hosts", () => {
 			cleanup();
 			await showRead([pinned()], [{ profileId: "build", remote, kind: "gone" }], [build]);
 			expect(names()).toEqual(["forget"]);
+		});
+
+		const stopped = (changes = {}) =>
+			failed({
+				step: "service",
+				lost: [
+					{ what: "settings", command: "dure integration install", there: true },
+				],
+				...changes,
+			});
+
+		it("shows an update's own words after a removal that stopped, and what the backend still lacks", async () => {
+			await showRead([pinned()], [{ ...linked, kind: "behind", version: "0.2.110" } as BackendStatus], [build]);
+			const { end } = await removeIt();
+			await end(stopped());
+			vi.mocked(readDureBackendRemovalPlan).mockResolvedValue({
+				kind: "plan",
+				plan: { ...PLAN, token: null, refusal: { code: "backend_remove_backend_silent", message: "silent" } },
+			});
+			await press("Continue removing…");
+			vi.mocked(updateDureBackend).mockResolvedValue({
+				kind: "refused",
+				code: "backend_install_lingering_refused",
+				message: "the install's own sentence",
+			});
+			fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Update" }));
+			await act(async () => {});
+			const said = () => row("build")?.textContent;
+			expect(said()).toContain("the install's own sentence");
+			expect(said()).not.toContain("Stopped halfway");
+			// The backend goes on, so it can be removed or kept like any other.
+			expect(said()).toContain("Remove backend…");
+			expect(said()).toContain("A removal of this backend stopped halfway.");
+			expect(said()).toContain("dure integration install");
+			await press("Hide this");
+			expect(said()).not.toContain("dure integration install");
+		});
+
+		it("keeps an update's progress in sight while the backend can't be reached", async () => {
+			vi.mocked(updateDureBackend).mockReturnValue(new Promise(() => {}));
+			const behind = { ...linked, kind: "behind", version: "0.2.110" } as BackendStatus;
+			await showRead([pinned()], [behind], [build]);
+			await press("Update");
+			act(() =>
+				useBackendCompatibilityStore.setState({
+					backends: [{ profileId: "build", remote, kind: "unreachable" }],
+				}),
+			);
+			expect(row("build")?.textContent).toContain("Updating…");
+			expect(row("build")?.textContent).not.toContain("Try again");
+		});
+
+		it("goes on from a Host's row when the command is gone there and the files aren't", async () => {
+			await showRead([pinned()], [linked], [build]);
+			const { end } = await removeIt();
+			await end(stopped({ step: "files", reason: "backend_remove_files_left", lost: [] }));
+			act(() =>
+				useBackendCompatibilityStore.setState({
+					backends: [{ profileId: "build", remote, kind: "gone" }],
+				}),
+			);
+			const said = () => hostRow("ssh-build")?.textContent;
+			expect(said()).toContain("some of its files are still there");
+			expect(said()).not.toContain("Set up…");
+			await press("Continue removing…");
+			expect(screen.getByRole("dialog").textContent).toContain(
+				"Remove the Dure backend from Build box?",
+			);
+		});
+
+		it("says what the person was shown once the server has finished by itself", async () => {
+			await showRead([pinned()], [linked], [build]);
+			const { end } = await removeIt();
+			await end(stopped({ step: "files", lost: [] }));
+			expect(row("build")?.textContent).toContain("The server finishes that by itself");
+			act(() =>
+				useBackendCompatibilityStore.setState({
+					backends: [{ profileId: "build", remote, kind: "gone" }],
+				}),
+			);
+			expect(hostRow("ssh-build")?.textContent).toContain(
+				"Sign-ins and history are still in /home/dure/.dure there.",
+			);
+		});
+
+		it("asks to forget, from removing its Host, a backend that nobody can look at any more", async () => {
+			askBackendRemoval("ssh-build");
+			await showRead([pinned()], [{ profileId: "build", remote, kind: "gone" }], [build]);
+			expect(screen.getByRole("dialog").textContent).toContain(
+				"Forget the backend on Build box here?",
+			);
 		});
 
 		it("opens the question that removing its Host offers first", async () => {

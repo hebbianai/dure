@@ -21,6 +21,8 @@ export interface RowLine {
 	readonly spins?: true;
 	/** A command `text` names, set whole in the code face. */
 	readonly code?: string;
+	/** A folder `text` names, whole: broken only where no line holds it. */
+	readonly folder?: string;
 	/** A Host or jump host `text` names, kept on one line. */
 	readonly host?: string;
 	/** A command to run next, on its own line to copy, after `text`. */
@@ -56,10 +58,12 @@ export function StepLine({ step }: { step: RowLine }) {
 			{step.spins && <DureLoader decorative />}
 			<KeepWhole
 				text={step.text}
-				name={step.code ?? step.host}
-				className={
-					step.code && "rounded-sm bg-surface-sunken px-1 font-mono text-[0.88em]"
-				}
+				name={step.code ?? step.folder ?? step.host}
+				className={cn(
+					(step.code ?? step.folder) &&
+						"rounded-sm bg-surface-sunken px-1 font-mono text-[0.88em]",
+					step.folder && "whitespace-normal wrap-anywhere",
+				)}
 			/>
 			{docs && !command && <> {docs}</>}
 		</span>

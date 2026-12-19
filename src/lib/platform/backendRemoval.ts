@@ -1,21 +1,28 @@
 // Removing the backend on an SSH Host (#2245), read for the person: why it
 // can't be removed now, what is freed, and where a removal from this window
-// stands, or how it ended. The CLI owns the plan and its refusals.
+// stands, or how it ended. The CLI owns the plan and its refusals. What a
+// removal that stopped halfway has left stays known over a restart, until it is
+// finished, the backend is set up or kept, or the person puts it away.
 import { create } from "zustand";
+import { persist } from "zustand/middleware";
 import { removeDureBackendProfile } from "@/lib/ipc/dureBackendActions";
 import {
 	type BackendRemovalOutcome,
 	type BackendRemovalPlan,
 	type BackendRemovalPlanRead,
 	type BackendRemovalStage,
+	type BackendRemovalStays,
 	type RemovalLoss,
 	readDureBackendRemovalPlan,
 	removeDureBackend,
 } from "@/lib/ipc/dureBackendRemoval";
+import { createReferenceAwareLocalStorage } from "@/lib/persistence/persistStorage";
+import { useBackendActionStore } from "@/lib/platform/backendActions";
 import {
 	recheckBackends,
 	useBackendCompatibilityStore,
 } from "@/lib/platform/backendCompatibilityStore";
+import type { BackendStatus } from "@/lib/platform/backendStatus";
 
 /** Why a backend can't be removed as things stand. */
 export type BackendRemovalRefusal =
@@ -49,9 +56,12 @@ const REFUSALS: Readonly<Record<string, BackendRemovalRefusal>> = {
 
 export function backendRemovalRefusal({
 	refusal,
+	continues,
 	stops,
 }: BackendRemovalPlan): BackendRemovalRefusal | null {
-	if (refusal === null) return null;
+	if (refusal === null)
+		// A list nobody could read is never shown as an empty one.
+		return !continues && Object.values(stops).includes(null) ? "unknown" : null;
 	// Without their list nobody can say which to stop.
 	if (refusal.code === "backend_remove_agents_running")
 		return stops.agents?.length ? "agents" : "unknown";
@@ -99,16 +109,16 @@ export function folderInHome(
 }
 
 /** Why a removal changed nothing: the server isn't as its plan said any more,
- * something is being installed there, an older backend is still in the way, or
- * what the CLI says. */
-type RemovalNotBegun = "changed" | "busy" | "older" | "other";
+ * the plan was too old or used already, something is being installed there, an
+ * older backend is still in the way, or what the CLI says. */
+type RemovalNotBegun = "changed" | "old" | "busy" | "older" | "other";
 
 const NOT_BEGUN: Readonly<Record<string, RemovalNotBegun>> = {
 	backend_remove_plan_changed: "changed",
-	backend_remove_token_expired: "changed",
-	backend_remove_token_spent: "changed",
 	backend_remove_changed: "changed",
 	backend_remove_agents_running: "changed",
+	backend_remove_token_expired: "old",
+	backend_remove_token_spent: "old",
 	backend_remove_host_busy: "busy",
 	backend_remove_install_locked: "busy",
 	backend_remove_starting: "busy",
@@ -116,29 +126,51 @@ const NOT_BEGUN: Readonly<Record<string, RemovalNotBegun>> = {
 	backend_remove_older_in_way: "older",
 };
 
-/** Where the removal of a backend stands, from this window. */
+/** What the person was shown and confirmed, for when the server's own answer
+ * never comes. */
+interface ConfirmedRemoval {
+	readonly hostId: string | undefined;
+	readonly keptPath: string | null;
+	readonly phones: readonly string[];
+	readonly stays: BackendRemovalStays;
+}
+
+/** Where the removal of a backend stands. */
 export type BackendRemovalRun =
-	| { readonly phase: "running"; readonly stage: BackendRemovalStage | null }
+	| {
+			readonly phase: "running";
+			readonly stage: BackendRemovalStage | null;
+			/** What an earlier try that stopped had taken from it already. */
+			readonly lost: readonly RemovalLoss[];
+	  }
 	| ({
 			readonly phase: "done";
 			/** The registered Host it was the backend of, whose row says it once its
 			 * own is gone. */
 			readonly hostId: string | undefined;
+			/** The phones that may not have heard, when the server's answer never
+			 * came. */
+			readonly maybeUntoldPhones: readonly string[];
 	  } & Omit<Extract<BackendRemovalOutcome, { kind: "done" }>, "kind">)
-	/** Nothing was removed and nothing changed. */
-	| {
-			readonly phase: "refused";
-			readonly why: RemovalNotBegun;
-			readonly detail: string;
-	  }
 	/** It stopped after it had begun `stage`, and what went before it stays
 	 * done; with none, nobody can say how far it got. */
 	| {
 			readonly phase: "stopped";
 			readonly stage: BackendRemovalStage | null;
+			/** The connection ended at a step the server finishes by itself. */
+			readonly goesOn: boolean;
 			readonly lost: readonly RemovalLoss[];
 			readonly detail: string;
-	  };
+			readonly confirmed: ConfirmedRemoval;
+	  }
+	/** It stopped, and the backend goes on: what it still lacks. */
+	| { readonly phase: "kept"; readonly lost: readonly RemovalLoss[] };
+
+/** A try that removed nothing and changed nothing. */
+interface RemovalNotBegunNote {
+	readonly why: RemovalNotBegun;
+	readonly detail: string;
+}
 
 /** A removal that may have begun: it stopped, or the CLI itself ended without
  * an answer, so that nobody can say whether it changed anything. */
@@ -150,80 +182,169 @@ const MAY_HAVE_BEGUN: ReadonlySet<string> = new Set([
 	"",
 ]);
 
-/** How a removal that didn't go through ended, having told of `heard` last. */
-function endedRun(
-	{
-		code,
-		reason,
-		message,
-		step,
-		lost,
-	}: Extract<BackendRemovalOutcome, { kind: "failed" }>,
-	heard: BackendRemovalStage | null,
-): BackendRemovalRun {
-	if (MAY_HAVE_BEGUN.has(code))
-		return { phase: "stopped", stage: step ?? heard, lost, detail: message };
-	return {
-		phase: "refused",
-		why:
-			NOT_BEGUN[reason ?? ""] ??
-			NOT_BEGUN[code] ??
-			// Its plan had no refusal when the person looked.
-			(code in REFUSALS ? "changed" : "other"),
-		detail: message,
-	};
-}
+const notBegunWhy = (code: string, reason: string | null): RemovalNotBegun =>
+	NOT_BEGUN[reason ?? ""] ??
+	NOT_BEGUN[code] ??
+	// Its plan had no refusal when the person looked.
+	(code in REFUSALS ? "changed" : "other");
+
+/** What both tries took: the later one no longer finds what the first took. */
+const bothLost = (
+	first: readonly RemovalLoss[],
+	then: readonly RemovalLoss[],
+): readonly RemovalLoss[] => [
+	...first.filter(({ what }) => !then.some((loss) => loss.what === what)),
+	...then,
+];
 
 interface BackendRemovalState {
 	/** Each backend's latest removal, by profile ID. */
 	readonly runs: Readonly<Record<string, BackendRemovalRun>>;
+	/** The latest try for a profile that changed nothing, until the next one. */
+	readonly notBegun: Readonly<Record<string, RemovalNotBegunNote>>;
 	/** What the CLI said when this computer couldn't forget a profile, by its
 	 * ID, until the next try. */
 	readonly notForgotten: Readonly<Record<string, string>>;
 }
 
-export const useBackendRemovalStore = create<BackendRemovalState>(() => ({
-	runs: {},
-	notForgotten: {},
-}));
+type HalfwayRun = Extract<BackendRemovalRun, { phase: "stopped" | "kept" }>;
 
-function setRun(key: string, run: BackendRemovalRun | null) {
-	useBackendRemovalStore.setState(({ runs }) => {
-		const { [key]: _dropped, ...rest } = runs;
-		return { runs: run ? { ...rest, [key]: run } : rest };
+const isHalfway = (run: unknown): run is HalfwayRun => {
+	const { phase, lost } = (run ?? {}) as Partial<HalfwayRun>;
+	return (phase === "stopped" || phase === "kept") && Array.isArray(lost);
+};
+
+const halfwayOf = (runs: unknown) =>
+	Object.fromEntries(
+		Object.entries((runs ?? {}) as BackendRemovalState["runs"]).filter(
+			(entry): entry is [string, HalfwayRun] => isHalfway(entry[1]),
+		),
+	);
+
+export const useBackendRemovalStore = create<BackendRemovalState>()(
+	persist(
+		(): BackendRemovalState => ({ runs: {}, notBegun: {}, notForgotten: {} }),
+		{
+			name: "dure-backend-removals",
+			version: 1,
+			storage: createReferenceAwareLocalStorage(),
+			partialize: ({ runs }) => ({ runs: halfwayOf(runs) }),
+			merge: (kept, current) => ({
+				...current,
+				runs: halfwayOf((kept as Partial<BackendRemovalState> | null)?.runs),
+			}),
+		},
+	),
+);
+
+/** Puts `value` at `key`, or takes what is there away. */
+function put<Field extends keyof BackendRemovalState>(
+	field: Field,
+	key: string,
+	value: BackendRemovalState[Field][string] | null,
+) {
+	useBackendRemovalStore.setState((state) => {
+		const { [key]: held, ...rest } = state[field];
+		if (value === null && held === undefined) return {};
+		return { [field]: value === null ? rest : { ...rest, [key]: value } };
 	});
 }
 
-// A profile that is there anew is another backend's: one set up since.
+const runOf = (profileId: string) =>
+	useBackendRemovalStore.getState().runs[profileId];
+
+/** The backend of a removal that stopped goes on: only what it lost is still
+ * to be said. */
+function keep(profileId: string, lost: readonly RemovalLoss[]) {
+	put("runs", profileId, lost.length > 0 ? { phase: "kept", lost } : null);
+}
+
+const withoutService = (lost: readonly RemovalLoss[]) =>
+	lost.filter(({ what }) => what !== "service");
+
+/** Whether a backend answers, whatever it lacks. */
+const ANSWERS: ReadonlySet<BackendStatus["kind"]> = new Set([
+	"current",
+	"behind",
+	"outdated",
+]);
+
 useBackendCompatibilityStore.subscribe(({ backends }, previous) => {
 	if (backends === previous.backends) return;
-	for (const { profileId } of backends) {
-		if (
-			useBackendRemovalStore.getState().runs[profileId]?.phase === "done" &&
-			!previous.backends.some((backend) => backend.profileId === profileId)
-		)
-			setRun(profileId, null);
+	for (const { profileId, kind } of backends) {
+		const run = runOf(profileId);
+		if (!run || run.phase === "running") continue;
+		const was = previous.backends.find(
+			(backend) => backend.profileId === profileId,
+		)?.kind;
+		if (ANSWERS.has(kind) && !(was && ANSWERS.has(was))) {
+			// It was set up again, or started, or the way to it is back.
+			if (run.phase === "done") put("runs", profileId, null);
+			else
+				keep(profileId, was === "gone" ? withoutService(run.lost) : run.lost);
+		} else if (
+			kind === "gone" &&
+			run.phase === "stopped" &&
+			(run.goesOn || run.stage === null)
+		) {
+			// The server finished by itself; its answer never came.
+			const { hostId, keptPath, phones, stays } = run.confirmed;
+			put("runs", profileId, {
+				phase: "done",
+				hostId,
+				keptPath,
+				untoldPhones: [],
+				maybeUntoldPhones: phones,
+				stays,
+				profilesLeft: [profileId],
+			});
+		}
 	}
 });
 
-/** Forgets what the row of profile `profileId` says of a removal that changed
- * nothing. */
-export function forgetRefusedRemoval(profileId: string): void {
-	if (useBackendRemovalStore.getState().runs[profileId]?.phase === "refused")
-		setRun(profileId, null);
+// An update is the person's way to keep the backend: its own words are the
+// row's from then on, and it brings the start at boot back.
+useBackendActionStore.subscribe(({ runs }, previous) => {
+	for (const [profileId, action] of Object.entries(runs)) {
+		const was = previous.runs[profileId];
+		if (action === was) continue;
+		const run = runOf(profileId);
+		if (action.phase === "running" && was?.phase !== "running") {
+			put("notBegun", profileId, null);
+			if (run?.phase === "stopped") keep(profileId, run.lost);
+		} else if (
+			action.phase === "done" &&
+			action.action === "update" &&
+			run?.phase === "kept"
+		) {
+			keep(profileId, withoutService(run.lost));
+		}
+	}
+});
+
+/** Forgets what the row of profile `profileId` says of a try that changed
+ * nothing: another one begins. */
+export function forgetNotBegunRemoval(profileId: string): void {
+	put("notBegun", profileId, null);
+}
+
+/** Puts away what the backend of profile `profileId` still lacks after a
+ * removal that stopped: the person has read it. */
+export function dismissKeptBackendNote(profileId: string): void {
+	if (runOf(profileId)?.phase === "kept") put("runs", profileId, null);
 }
 
 /** What Settings → Backends needs to remove a backend. */
 export interface BackendRemoval {
 	readonly readPlan: (profileId: string) => Promise<BackendRemovalPlanRead>;
-	/** Carries out the plan that `token` stands for, on the backend of profile
-	 * `profileId`, which serves the registered Host `hostId`, if any. */
+	/** Carries `plan` out on the backend of profile `profileId`, which serves
+	 * the registered Host `hostId`, if any. */
 	readonly remove: (
 		subject: {
 			readonly profileId: string;
 			readonly hostId: string | undefined;
 		},
-		token: string,
+		plan: BackendRemovalPlan,
 	) => void;
 	/** Takes the backend's profile, its pinned key, its link and its consents
 	 * off this computer; nothing on the server changes. */
@@ -232,52 +353,77 @@ export interface BackendRemoval {
 
 async function remove(
 	{ profileId, hostId }: Parameters<BackendRemoval["remove"]>[0],
-	token: string,
+	plan: BackendRemovalPlan,
 ): Promise<void> {
-	const { runs } = useBackendRemovalStore.getState();
-	if (runs[profileId]?.phase === "running") return;
+	const before = runOf(profileId);
+	if (plan.token === null || before?.phase === "running") return;
+	const halfway = before?.phase === "done" ? undefined : before;
+	const lostBefore = halfway?.lost ?? [];
+	const confirmed: ConfirmedRemoval = {
+		hostId,
+		keptPath: plan.keeps.data?.path ?? null,
+		phones: plan.stops.phones ?? [],
+		stays: { ...plan.keeps.releases, misplaced: [] },
+	};
 	// A step can arrive after the answer; the removal has ended by then.
 	let ended = false;
 	let heard: BackendRemovalStage | null = null;
-	setRun(profileId, { phase: "running", stage: null });
-	const outcome = await removeDureBackend(profileId, token, (stage) => {
+	const at = (stage: BackendRemovalStage | null) =>
+		put("runs", profileId, { phase: "running", stage, lost: lostBefore });
+	put("notBegun", profileId, null);
+	at(null);
+	const outcome = await removeDureBackend(profileId, plan.token, (stage) => {
 		if (ended) return;
 		heard = stage;
-		setRun(profileId, { phase: "running", stage });
+		at(stage);
 	});
 	ended = true;
-	if (outcome.kind === "failed") {
-		setRun(profileId, endedRun(outcome, heard));
-	} else {
+	if (outcome.kind === "done") {
 		const { kind: _done, ...kept } = outcome;
-		setRun(profileId, { phase: "done", hostId, ...kept });
+		put("runs", profileId, {
+			phase: "done",
+			hostId,
+			maybeUntoldPhones: [],
+			...kept,
+		});
+	} else if (MAY_HAVE_BEGUN.has(outcome.code)) {
+		const stage = outcome.step ?? heard;
+		put("runs", profileId, {
+			phase: "stopped",
+			stage,
+			goesOn: stage === "files" && outcome.reason === null,
+			// From that step on there is no backend left to keep.
+			lost: stage === "files" ? [] : bothLost(lostBefore, outcome.lost),
+			detail: outcome.message,
+			confirmed,
+		});
+	} else {
+		// Nothing has changed, so what an earlier try left is still so.
+		put("runs", profileId, halfway ?? null);
+		put("notBegun", profileId, {
+			why: notBegunWhy(outcome.code, outcome.reason),
+			detail: outcome.message,
+		});
 	}
 	recheckBackends();
 }
 
-function noteNotForgotten(profileId: string, why: string | null) {
-	useBackendRemovalStore.setState(({ notForgotten }) => {
-		const { [profileId]: _dropped, ...rest } = notForgotten;
-		return {
-			notForgotten: why === null ? rest : { ...rest, [profileId]: why },
-		};
-	});
-}
-
 async function forget(profileId: string): Promise<void> {
-	noteNotForgotten(profileId, null);
+	put("notForgotten", profileId, null);
 	const outcome = await removeDureBackendProfile(profileId);
 	if (
 		outcome.kind === "refused" &&
 		// Gone here already: that is what was asked for.
 		outcome.code !== "backend_profiles_selection_not_found"
 	) {
-		noteNotForgotten(profileId, outcome.message || outcome.code);
+		put("notForgotten", profileId, outcome.message || outcome.code);
 		return;
 	}
-	const run = useBackendRemovalStore.getState().runs[profileId];
+	put("notBegun", profileId, null);
+	const run = runOf(profileId);
 	// What its removal left on the server is still worth saying.
-	setRun(
+	put(
+		"runs",
 		profileId,
 		run?.phase === "done"
 			? {
@@ -291,6 +437,6 @@ async function forget(profileId: string): Promise<void> {
 
 export const backendRemoval: BackendRemoval = {
 	readPlan: readDureBackendRemovalPlan,
-	remove: (subject, token) => void remove(subject, token),
+	remove: (subject, plan) => void remove(subject, plan),
 	forget: (profileId) => void forget(profileId),
 };

@@ -57,6 +57,7 @@ const read = (
 	kind: "plan",
 	plan: {
 		token: code ? null : "t-1",
+		profilesHere: ["build"],
 		continues: false,
 		linked: [],
 		refusal: code ? { code, message: "the CLI's own sentence" } : null,
@@ -68,12 +69,15 @@ const read = (
 		removes: {
 			releases: [{ name: "r", bytes: 1024 * 1024 * 5 }],
 			leftovers: [],
+			commands: ["dure"],
+			service: true,
+			providerSettings: ["~/.claude.json", "~/.codex/config.toml"],
 			chatRuntime: null,
 		},
 		keeps: {
 			worktrees,
 			data: { path: PATH },
-			releases: { inUse: [], changed: [] },
+			releases: { inUse: [], untold: [], changed: [] },
 		},
 		...more,
 	},
@@ -128,7 +132,7 @@ describe("the dialog that removes a backend", () => {
 		fireEvent.click(button(CONFIRM));
 		expect(remove).toHaveBeenCalledExactlyOnceWith(
 			{ profileId: "build", hostId: "ssh-1" },
-			"t-1",
+			expect.objectContaining({ token: "t-1" }),
 		);
 		expect(onClose).toHaveBeenCalledOnce();
 	});
@@ -165,7 +169,11 @@ describe("the dialog that removes a backend", () => {
 					...plain.plan,
 					keeps: {
 						...plain.plan.keeps,
-						releases: { inUse: ["0.2.144"], changed: ["0.2.118"] },
+						releases: {
+							inUse: ["0.2.144"],
+							untold: ["0.2.130"],
+							changed: ["0.2.118"],
+						},
 					},
 				},
 			},
@@ -174,9 +182,72 @@ describe("the dialog that removes a backend", () => {
 		expect(kept().textContent).toContain(
 			t("settings.backends.remove.done.releases", { releases: "0.2.144" }),
 		);
+		// Not "in use", as nobody could say so.
+		expect(kept().textContent).toContain(
+			t("settings.backends.remove.done.untold", { releases: "0.2.130" }),
+		);
 		expect(kept().textContent).toContain(
 			t("settings.backends.remove.done.changed", { releases: "0.2.118" }),
 		);
+	});
+
+	const goes = () =>
+		screen.getByText(t("settings.backends.remove.removes.label"))
+			.nextElementSibling?.textContent;
+
+	it("says everything that goes: there, in the agents' settings, and each profile here", async () => {
+		const say = (key: string, values?: Record<string, string>) =>
+			t(`settings.backends.remove.removes.${key}`, values);
+		open([read({}, undefined, undefined, { profilesHere: ["build", "build-2"] })]);
+		await waitFor(() => expect(button(CONFIRM).disabled).toBe(false));
+		expect(goes()).toBe(
+			say("text", {
+				parts: listOf([
+					say("releases"),
+					say("commands"),
+					say("service"),
+					say("settings", { agents: listOf(["Claude", "Codex"]) }),
+					say("rest"),
+				]),
+			}) + say("profiles", { profiles: listOf(["build", "build-2"]) }),
+		);
+		cleanup();
+		const bare = read();
+		if (bare.kind !== "plan") throw new Error("no plan");
+		open([
+			{
+				kind: "plan",
+				plan: {
+					...bare.plan,
+					removes: {
+						...bare.plan.removes,
+						service: false,
+						providerSettings: [],
+					},
+				},
+			},
+		]);
+		await waitFor(() => expect(button(CONFIRM).disabled).toBe(false));
+		expect(goes()).not.toContain(say("service"));
+		expect(goes()).not.toContain("Claude");
+		expect(goes()).toContain(say("profile", { profiles: "build" }));
+	});
+
+	it("never shows a list that nobody could read as an empty one", async () => {
+		open([read({ phones: null })]);
+		await screen.findByText(t("settings.backends.remove.refused.unknown"));
+		expect(
+			screen.queryByRole("button", { name: t(CONFIRM, { host: "build-box" }) }),
+		).toBeNull();
+	});
+
+	it("says so when this computer has no profile for it any more", async () => {
+		open([{ kind: "forgotten", message: "no such profile" }]);
+		await screen.findByText(t("settings.backends.remove.refused.forgotten"));
+		expect(button("common.close").disabled).toBe(false);
+		expect(
+			screen.queryByRole("button", { name: t("settings.backends.remove.tryAgain") }),
+		).toBeNull();
 	});
 
 	it("finishes a removal that stopped halfway, and says that nothing more is lost", async () => {
