@@ -567,7 +567,8 @@ stays at the limit until recovery or someone sends it input after the reset.
 `dure ls` observes Sessions. `dure runs list --json` reads durable Run records,
 including headless Runs after an app restart. Follow `nextCursor` with `--cursor`
 until null, keeping the same backend. `launchState` records the original launch;
-it does not prove that a process is still running.
+it does not prove that a process is still running. For a Run that did not launch,
+`dure runs show` names the stage and the error (`launch` in `--json`).
 
 ```sh
 dure runs show worker --json
@@ -757,7 +758,7 @@ queued turn and no open question. A schedule saved in the app while Default
 agent pane is Terminal records that choice, and its runs start as terminal
 sessions.
 A start that fails after planning names the failed stage's code and its
-`dure runs show` command. A provider that is not signed in on that host shows
+`dure runs show` command, which names the stage too. A provider that is not signed in on that host shows
 `Start blocked`: sign in there with the provider's CLI, then run it again.
 
 Project-root runs share files; they provide no per-run Git isolation. Do not
