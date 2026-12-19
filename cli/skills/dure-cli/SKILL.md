@@ -278,8 +278,11 @@ When recovery will continue an agent by itself after its usage limit resets,
 over and ends the wait.
 An agent whose last turn stopped at its provider's limit shows `error:usage_limit`
 or `error:rate_limit` in `dure ls` `ACTIVITY` (`agentRuntimeState.turnFailure` in
-`--json`; Claude reports its 5-hour, weekly and per-model limits as
-`rate_limit`). Do not send it work before the limit resets: that message starts
+`--json`, `chatRuntime.turnFailure` for a chat agent; Claude reports its 5-hour,
+weekly and per-model limits as `rate_limit`). For a chat agent that recovery does
+not continue, `CONTINUES` also says when that limit resets (`no, limit resets in
+2d 3h`, `chatRuntime.limitResetsAtMs`), when its provider or this machine's usage
+readings say. Do not send it work before the limit resets: that message starts
 a turn that stops the same way. On current Hosts a `--track` message waits
 instead while this machine's usage readings show the limit has not reset; its
 wake is held until then and delivered within minutes after the reset, which

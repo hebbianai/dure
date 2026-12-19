@@ -3,7 +3,10 @@
 //! agent of that computer started here leaves its results the same way.
 use tokio::time::{Duration, Instant};
 
-use super::child_result_delivery_tests::{report_child, spawn_child_linked_to};
+use super::child_limit_stop_tests::limited_turn;
+use super::child_result_delivery_tests::{
+    ChatConversation, move_child_to_chat, report_child, spawn_child_linked_to,
+};
 use super::*;
 use crate::child_result_delivery::{self, ChildResultDeliveries};
 
@@ -542,6 +545,50 @@ async fn a_run_started_from_a_computer_leaves_its_results_for_that_agent() {
         .await
         .unwrap();
     assert_eq!(later["entries"], json!([]), "{later}");
+}
+
+/// A child stopped at its provider's limit leaves what this backend knows of
+/// the limit for the computer to quote: an outcome alone says only `error`
+/// (#2672).
+#[tokio::test]
+async fn a_result_left_for_a_computer_says_which_limit_stopped_the_child() {
+    let (_root, state, _launcher, _prompts) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+    let (child, _repository) = spawn_child_linked_to(
+        &state,
+        json!({ "parentClient": { "clientId": COMPUTER, "agentId": "agent-on-the-computer" } }),
+    )
+    .await;
+    let read = || {
+        outbox_request(
+            &state,
+            "client_outbox.read",
+            read_body_accepting(0, &["message", "child_result"]),
+        )
+    };
+    // The read links the computer.
+    read().await.unwrap();
+    let mut chat = ChatConversation {
+        binding: move_child_to_chat(&state, &child.plan.agent_id).await,
+        sequence: 0,
+    };
+    // 1970-01-03 00:00 UTC, two days after the fixture's failure.
+    let rows = limited_turn(&chat, "1", "rate_limit", Some(172_800_000));
+    chat.commit(&state, rows).await;
+    child_result_delivery::tick(&state, &mut ChildResultDeliveries::new(&state))
+        .await
+        .unwrap();
+    assert_eq!(
+        read().await.unwrap()["entries"][0]["content"],
+        json!({
+            "kind": "child_result",
+            "operationId": child.operation_id.as_str(),
+            "outcome": "error",
+            "response": "It stopped at its provider's limit. The limit resets at \
+                1970-01-03 00:00 UTC. Account recovery does not continue it, and the reset \
+                alone does not start it again."
+        })
+    );
 }
 
 /// A Run started by an agent on a computer records that agent as its

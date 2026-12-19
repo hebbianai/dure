@@ -17,6 +17,8 @@ use serde_json::Value;
 
 use crate::ServiceState;
 use crate::agent_conversation_activity::{AgentActivityV1, observe};
+use crate::agent_conversation_outcome::{ConversationAttention, read_tail};
+use crate::limit_stop::chat_limit_stop;
 
 /// The row field that carries it.
 const FIELD: &str = "chatRuntime";
@@ -37,6 +39,13 @@ struct SessionChatRuntimeV1 {
     name: Option<String>,
     /// The account the runtime was started on.
     execution_profile: AgentExecutionProfileV1,
+    /// Why its last turn failed, while it waits on that error, as a terminal
+    /// row's Host names it (#2672).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    turn_failure: Option<&'static str>,
+    /// When the limit that failure stopped at resets, if anything says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    limit_resets_at_ms: Option<i64>,
 }
 
 /// Adds the Chat runtime that runs in each row, where one does: also one
@@ -74,11 +83,27 @@ async fn chat_runtime(state: &ServiceState, binding: AgentInteractionBindingV1) 
     if activity.interaction_session_id != binding.interaction_session_id {
         return None;
     }
+    let failed = if activity.attention == ConversationAttention::Error.as_str() {
+        read_tail(&state.store, &binding, 1).await.ok().flatten()
+    } else {
+        None
+    };
+    let (turn_failure, limit) = match &failed {
+        Some(page) => (
+            page.latest_failure
+                .as_ref()
+                .map(|failure| failure.reason.as_token()),
+            chat_limit_stop(state, page).await,
+        ),
+        None => (None, None),
+    };
     let name = state.store.agent(&binding.agent_id).await.ok().flatten();
     serde_json::to_value(SessionChatRuntimeV1 {
         activity,
         name: name.map(|agent| agent.display_name),
         execution_profile: binding.execution_profile,
+        turn_failure,
+        limit_resets_at_ms: limit.and_then(|limit| limit.resets_at_ms),
     })
     .ok()
 }

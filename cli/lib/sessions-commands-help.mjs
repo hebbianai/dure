@@ -104,9 +104,14 @@ turn starts. On such a row, ACTIVITY is what the Agent's conversation says, as
 the backend that runs it reads it and the app shows it: working during a turn,
 otherwise waiting or the attention it needs. chatRuntime holds it
 ({agentId, name, interactionSessionId, timelineEpoch, lifecycle, activity,
-attention, attentionId, turnCompletedSequence, accountReference}); it is null
-on every other row and from backends that predate it. name is the Agent's name
-as that backend records it, null from backends that predate it.`,
+attention, attentionId, turnFailure, limitResetsAtMs, turnCompletedSequence,
+accountReference}); it is null on every other row and from backends that predate
+it. name is the Agent's name as that backend records it, null from backends that
+predate it. turnFailure is why its last turn failed, shown after error: in
+ACTIVITY: the reasons above, authentication_failed, context_window_exceeded or
+runtime_replaced. limitResetsAtMs is when the limit it stopped at resets, as its
+provider or that machine's usage readings say. Both are null while the Agent
+isn't in error, when nothing says and from backends that predate them.`,
     },
     {
       about: ["list", "show"],
@@ -124,7 +129,9 @@ that stopped them resets (see dure recovery --help), read from the backend
 that owns the row; plain dure ls asks this machine's backend only when it
 already runs. CONTINUES shows - and recoveryWaits is [] when none of them
 waits; CONTINUES shows unknown and recoveryWaits is null when that backend
-cannot say.`,
+cannot say. For a Chat agent stopped at a limit that recovery does not continue,
+CONTINUES says no and when that limit resets (chatRuntime.limitResetsAtMs): the
+reset alone starts nothing, so send the agent a message after it.`,
     },
     {
       about: ["list", "show"],

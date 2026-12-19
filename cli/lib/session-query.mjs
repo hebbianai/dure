@@ -10,6 +10,7 @@ import { folderQuestionNotices } from "./run-startup-gate.mjs";
 import { supportsHmuxCapability } from "./runtime-diagnostics.mjs";
 import { activityColumn } from "./session-activity.mjs";
 import { sessionFailureDetail } from "./session-failure-detail.mjs";
+import { continuesColumn } from "./recovery-waits.mjs";
 import { bindingProjection, namingProjection } from "./session-naming.mjs";
 import {
   HMUX_SESSION_PAGINATION_CAPABILITY, SESSION_PAGINATION_CAPABILITY,
@@ -952,19 +953,6 @@ function heldColumn(session) {
   return held
     ? `${held.count} for ${formatDuration(session.liveness.observedAtMs - held.sinceMs)}`
     : "-";
-}
-
-// When recovery continues a row's waiting Agents, measured against the same
-// observation as IDLE. A row that names Agents its backend could not report
-// on is unknown; a wait whose time has come is due.
-function continuesColumn(session) {
-  const waits = session.recoveryWaits;
-  if (waits === null) return namingProjection(session).agents.length > 0 ? "unknown" : "-";
-  if (!waits?.length) return "-";
-  return waits.map((wait) => {
-    const remainingMs = wait.resumeAtMs - session.liveness.observedAtMs;
-    return remainingMs > 0 ? `in ${formatDuration(remainingMs)}` : "due";
-  }).join(",");
 }
 
 export const SESSION_TABLE_HEADER =

@@ -1,6 +1,7 @@
 //! The app's chat runtime tier (#732): one subscription reports what each
 //! chat Agent on the backend is doing, from its committed conversation and
 //! its runtime projection, without a pane open.
+use super::child_limit_stop_tests::limited_turn;
 use super::child_result_delivery_tests::ChatConversation;
 use super::*;
 use crate::agent_conversation_activity::{
@@ -467,6 +468,59 @@ async fn a_session_a_chat_runtime_runs_in_names_its_agent_and_state() {
         rows[0]["chatRuntime"],
         chat_runtime_row(&binding, "working")
     );
+}
+
+/// A row whose conversation waits on a failed turn says why it failed, as a
+/// terminal row's Host does, and when the limit it stopped at resets (#2672).
+/// The next turn clears both.
+#[tokio::test]
+async fn a_chat_row_stopped_at_its_providers_limit_says_so_and_when_it_resets() {
+    let ChatAgent {
+        _root,
+        mut state,
+        binding,
+        ..
+    } = chat_agent().await;
+    let relay = relay_of(&binding);
+    host_chat_runtime(
+        &mut state,
+        HostingChatRuntime {
+            session: relay.clone(),
+            binding: binding.clone(),
+            recorded_relay: None,
+        },
+    );
+    let mut conversation = ChatConversation {
+        binding,
+        sequence: 0,
+    };
+    let resets_at_ms = conversation.at_ms() + 60 * 60 * 1_000;
+    for (id, reason, reset, shown_reset) in [
+        ("1", "rate_limit", Some(resets_at_ms), json!(resets_at_ms)),
+        ("2", "usage_limit", None, Value::Null),
+        ("3", "provider_error", None, Value::Null),
+    ] {
+        let rows = limited_turn(&conversation, id, reason, reset);
+        conversation.commit(&state, rows).await;
+        let mut rows = vec![session_row(&relay, "healthy")];
+        crate::session_chat_runtime::attach(&state, &mut rows).await;
+        let chat = &rows[0]["chatRuntime"];
+        assert_eq!(chat["attention"], "error", "{chat}");
+        assert_eq!(chat["turnFailure"], reason, "{chat}");
+        assert_eq!(chat["limitResetsAtMs"], shown_reset, "{chat}");
+    }
+    conversation
+        .commit(
+            &state,
+            vec![
+                conversation.message("user-4", AgentTimelineMessageRoleV1::User, "Go on"),
+                conversation.lifecycle("started-4", AgentTimelineLifecycleStateV1::TurnStarted),
+            ],
+        )
+        .await;
+    let mut rows = vec![session_row(&relay, "healthy")];
+    crate::session_chat_runtime::attach(&state, &mut rows).await;
+    assert!(rows[0]["chatRuntime"].get("turnFailure").is_none());
 }
 
 /// Right after a backend starts, its recovery has not attached a Chat

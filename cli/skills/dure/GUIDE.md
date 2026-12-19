@@ -296,6 +296,13 @@ request was opened and merged. `dure runs list` shows it in a `PULL REQUEST`
 column and `dure runs show` with its link (`pullRequests` in `--json`). A
 repository the backend can't ask about gets one line saying why.
 
+A child that stopped at its provider's usage or rate limit says so, with when the
+limit resets if that is known. The parent hears nothing while account recovery
+moves the child to another account, for up to ten minutes. Otherwise the Message
+says whether recovery continues the child by itself after the reset. If it does
+not, send the child work once the limit has reset, or move it to another account
+first with `dure runs switch-account`.
+
 A chatty child, such as one that also talks to other agents, finishes many
 turns. Choose which outcomes reach the parent with `dure run --notify MODE` or
 later with `dure runs notify CHILD MODE`
@@ -554,8 +561,11 @@ When recovery will continue an agent by itself after its usage limit resets,
 over and ends the wait.
 An agent whose last turn stopped at its provider's limit shows `error:usage_limit`
 or `error:rate_limit` in `dure ls` `ACTIVITY` (`agentRuntimeState.turnFailure` in
-`--json`; Claude reports its 5-hour, weekly and per-model limits as
-`rate_limit`). Do not send it work before the limit resets: that message starts
+`--json`, `chatRuntime.turnFailure` for a chat agent; Claude reports its 5-hour,
+weekly and per-model limits as `rate_limit`). For a chat agent that recovery does
+not continue, `CONTINUES` also says when that limit resets (`no, limit resets in
+2d 3h`, `chatRuntime.limitResetsAtMs`), when its provider or this machine's usage
+readings say. Do not send it work before the limit resets: that message starts
 a turn that stops the same way. On current Hosts a `--track` message waits
 instead while this machine's usage readings show the limit has not reset; its
 wake is held until then and delivered within minutes after the reset, which
