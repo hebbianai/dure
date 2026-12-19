@@ -2174,8 +2174,17 @@ mod tests {
         };
         chmod("+a");
         let launches = [(); 2].map(|()| preparer.prepare(&codex, &account).is_ok());
+        // With another home the account would miss something.
+        std::fs::write(&shared, "model = 'second'\n").unwrap();
+        let refused = preparer.prepare(&codex, &account).err();
         chmod("-a");
         assert_eq!(launches, [true, true]);
+        let reason = refused.unwrap().detail.unwrap();
+        assert!(
+            reason.starts_with("credential_overlay_unwritable: write the new file: ")
+                && reason.contains("may have changed"),
+            "{reason}"
+        );
         assert_eq!(
             std::fs::read_to_string(account.join("config.toml")).unwrap(),
             "model = 'own'\n"

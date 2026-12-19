@@ -313,7 +313,9 @@ log_events! {
 
     /// An account's settings files could not be written again from the
     /// provider's home, or an old one could not be kept. The agent started
-    /// with the files the account had.
+    /// with the files the account had, as the home's had not changed since
+    /// they were written. With a changed home it is refused, and the person
+    /// told, without a line here.
     account_settings_not_written(
         provider: Option<AccountProvider>,
         step: SettingsStep,

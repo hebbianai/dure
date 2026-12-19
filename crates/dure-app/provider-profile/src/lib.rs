@@ -1667,10 +1667,8 @@ fn prepare_reviewed_overlay(
             unrefreshed::clear(&account_directory);
             None
         }
-        // Not up to date is better than not started.
-        Err(WriteFailure::Disk { step, error })
-            if starts_as_it_is(&canonical, &account_directory, policy) =>
-        {
+        // The account's own files are as good: the refresh says so.
+        Err(WriteFailure::Disk { step, error }) => {
             let code = error.raw_os_error();
             unrefreshed::first(&account_directory).then_some(Unrefreshed { step, code })
         }
@@ -1697,7 +1695,9 @@ fn starts_as_it_is(canonical: &Path, account_directory: &Path, policy: &OverlayP
 
 /// Writes the account's spawn-synced files again from the provider's home and
 /// keeps each one a person would lose a setting with. All of it or nothing: a
-/// failure puts back every file as it was.
+/// failure puts back every file as it was. [`WriteFailure::Disk`] means that
+/// the account can start with them all the same: the home's settings are the
+/// ones it got from there the last time, so it misses nothing, no limit either.
 fn refresh_spawn_files(
     home: &Path,
     canonical: &Path,
@@ -1707,7 +1707,13 @@ fn refresh_spawn_files(
     fault: &mut FaultInjection,
 ) -> Result<(), WriteFailure> {
     let mut transaction = OverlayTransaction::default();
-    let mut keeper = SettingsKeeper::open(policy.settings_files, account_directory, fault.disk);
+    let mut keeper = SettingsKeeper::open(
+        policy.settings_files,
+        account_directory,
+        canonical,
+        fault.disk,
+    );
+    let is_home_unchanged = keeper.is_home_unchanged();
     let written = (|| -> Result<(), WriteFailure> {
         for name in policy.spawn_sync_files {
             // Codex config is composed once below, before publishing, so canonical
@@ -1739,12 +1745,23 @@ fn refresh_spawn_files(
         // Every file is in place by now. A backup that can't be removed is a
         // leftover, not a reason to refuse the launch.
         let _ = transaction.commit();
-        keeper.finish(canonical);
+        keeper.finish();
     } else {
         drop(transaction);
         keeper.undo();
     }
-    written
+    written.map_err(|failure| {
+        if matches!(failure, WriteFailure::Refused(_))
+            || (is_home_unchanged && starts_as_it_is(canonical, account_directory, policy))
+        {
+            return failure;
+        }
+        WriteFailure::Refused(format!(
+            "{}. The provider's own settings may have changed since this account last started, \
+             and it can't start without them.",
+            String::from(failure)
+        ))
+    })
 }
 
 fn prepare_codex_overlay(
@@ -2264,7 +2281,12 @@ fn sync_codex_overlay_config_for_test(
         account,
         notify,
         &mut transaction,
-        &mut SettingsKeeper::open(kept_settings::CODEX_FILES, account, DiskFault::default()),
+        &mut SettingsKeeper::open(
+            kept_settings::CODEX_FILES,
+            account,
+            &home.join(".codex"),
+            DiskFault::default(),
+        ),
         &mut FaultInjection::default(),
     )?;
     transaction.commit()

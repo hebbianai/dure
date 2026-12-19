@@ -15,6 +15,7 @@ use super::{
     atomic_replace_regular_file, is_managed_notify, read_settings_file,
 };
 use chrono::{DateTime, NaiveDateTime, TimeDelta, Utc};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,7 +27,7 @@ use std::path::{Path, PathBuf};
 const KEPT_COPIES: usize = 5;
 /// The UTC time in a kept copy's name, as in `config.toml.kept-2026-12-19T035512Z`.
 const KEPT_AT: &str = "%Y-%m-%dT%H%M%SZ";
-/// The settings in the account's files that came from the home, as digests.
+/// What the last launch wrote from the home, as digests ([`Record`]).
 pub(super) const RECORD_FILE: &str = ".dure-written-settings-v1";
 
 /// A file Dure writes into an account before each launch, and in which the
@@ -182,28 +183,57 @@ fn digest(content: &[u8]) -> String {
     format!("{:x}", Sha256::digest(content))
 }
 
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+struct Record {
+    /// The settings in the account's files that came from the home, by file.
+    settings: BTreeMap<String, Settings>,
+    /// Each of the home's files as a whole, so that any change shows, one that
+    /// [`SettingsFile::strip`] takes out too.
+    home: BTreeMap<String, String>,
+}
+
 /// Keeps one account's settings files through one launch. The caller holds the
 /// account's lock, and ends with [`Self::finish`] or [`Self::undo`].
 pub(super) struct SettingsKeeper<'a> {
     files: &'a [SettingsFile],
     directory: &'a Path,
-    /// What came from the home, by file. Without a readable record nothing is
-    /// known to, so more is kept.
-    recorded: BTreeMap<String, Settings>,
+    canonical: &'a Path,
+    /// Without a readable record nothing is known to come from the home, so
+    /// more is kept.
+    recorded: Record,
+    /// The home's files when this launch began, none when one can't be read.
+    home: Option<BTreeMap<String, String>>,
     /// The files this launch kept, with the name each copy got.
     kept: Vec<(PathBuf, PathBuf)>,
     disk: DiskFault,
 }
 
 impl<'a> SettingsKeeper<'a> {
-    pub(super) fn open(files: &'a [SettingsFile], directory: &'a Path, disk: DiskFault) -> Self {
+    pub(super) fn open(
+        files: &'a [SettingsFile],
+        directory: &'a Path,
+        canonical: &'a Path,
+        disk: DiskFault,
+    ) -> Self {
         Self {
             files,
             directory,
+            canonical,
             recorded: read_record(&directory.join(RECORD_FILE)),
+            home: whole_files(files, canonical),
             kept: Vec::new(),
             disk,
         }
+    }
+
+    /// Whether the home's files are the ones the last launch wrote from. One
+    /// the home doesn't have is none a launch writes. In doubt they are not.
+    pub(super) fn is_home_unchanged(&self) -> bool {
+        self.home.as_ref().is_some_and(|home| {
+            home.iter()
+                .all(|(name, content)| self.recorded.home.get(name) == Some(content))
+        })
     }
 
     /// Keeps the account's `name` when it holds a setting that isn't in `next`
@@ -225,13 +255,14 @@ impl<'a> SettingsKeeper<'a> {
             .read(replaced)
             .unwrap_or_else(|_| Settings::from([UNREADABLE.to_string()]));
         let mut lost = &current - &next;
-        if let Some(from_home) = self.recorded.get(name) {
+        let from_home = self.recorded.settings.get(name);
+        // A launch that ends before [`Self::finish`] must not leave a record of
+        // what the home had before this.
+        if !self.is_home_unchanged() || from_home.is_some_and(|it| !it.is_subset(&next)) {
+            let _ = std::fs::remove_file(self.directory.join(RECORD_FILE));
+        }
+        if let Some(from_home) = from_home {
             lost = &lost - from_home;
-            // A launch that ends before [`Self::finish`] must not leave a
-            // record of what the home had before this.
-            if !from_home.is_subset(&next) {
-                let _ = std::fs::remove_file(self.directory.join(RECORD_FILE));
-            }
         }
         if lost.is_empty() {
             return Ok(());
@@ -256,21 +287,28 @@ impl<'a> SettingsKeeper<'a> {
 
     /// The launch's files are in place: records what came from the home and
     /// removes the oldest copies beyond the last few.
-    pub(super) fn finish(self, canonical: &Path) {
-        let mut record = BTreeMap::new();
+    pub(super) fn finish(self) {
+        let mut record = Record::default();
+        // One that changed meanwhile may not be what was written.
+        if let Some(home) = &self.home
+            && whole_files(self.files, self.canonical).as_ref() == Some(home)
+        {
+            record.home = home.clone();
+        }
         for file in self.files {
             let published = file
                 .read(&self.directory.join(file.name))
                 .unwrap_or_default();
             // While the home has no such file, the account keeps the values it
             // had from there, and they are still not the person's.
-            let home = read_settings_file(&canonical.join(file.name))
+            let home = read_settings_file(&self.canonical.join(file.name))
                 .ok()
                 .flatten()
                 .map(|(content, _)| file.settings(&content))
-                .or_else(|| self.recorded.get(file.name).cloned())
+                .or_else(|| self.recorded.settings.get(file.name).cloned())
                 .unwrap_or_default();
-            record.insert(file.name.to_string(), &published & &home);
+            let from_home = &published & &home;
+            record.settings.insert(file.name.to_string(), from_home);
 
             let copies = file.kept_copies(self.directory);
             for (_, copy) in copies.iter().rev().skip(KEPT_COPIES) {
@@ -300,7 +338,7 @@ impl<'a> SettingsKeeper<'a> {
     /// Saves `record`, unless the account has it already. An old one could
     /// pass a person's setting off as the home's, so one that can't be saved
     /// is removed. Without a record the next launch only keeps more.
-    fn record(&self, record: &BTreeMap<String, Settings>) {
+    fn record(&self, record: &Record) {
         let path = self.directory.join(RECORD_FILE);
         if *record == read_record(&path) {
             return;
@@ -311,8 +349,20 @@ impl<'a> SettingsKeeper<'a> {
     }
 }
 
+/// The digest of each of `files` in `folder` as a whole, without those that
+/// are not there. None when one can't be read.
+fn whole_files(files: &[SettingsFile], folder: &Path) -> Option<BTreeMap<String, String>> {
+    let mut whole = BTreeMap::new();
+    for file in files {
+        if let Some((content, _)) = read_settings_file(&folder.join(file.name)).ok()? {
+            whole.insert(file.name.to_string(), digest(&content));
+        }
+    }
+    Some(whole)
+}
+
 /// The record at `path`, empty when there is none that can be read.
-fn read_record(path: &Path) -> BTreeMap<String, Settings> {
+fn read_record(path: &Path) -> Record {
     read_settings_file(path)
         .ok()
         .flatten()
@@ -320,7 +370,7 @@ fn read_record(path: &Path) -> BTreeMap<String, Settings> {
         .unwrap_or_default()
 }
 
-fn save(path: &Path, record: &BTreeMap<String, Settings>) -> Result<(), String> {
+fn save(path: &Path, record: &Record) -> Result<(), String> {
     let record = serde_json::json!(record).to_string();
     let mut transaction = OverlayTransaction::default();
     atomic_replace_regular_file(
