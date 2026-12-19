@@ -80,7 +80,7 @@ mod app_home {
     pub const LEGACY_DIR_NAME: &str = ".hebbian";
 }
 
-use codex_approvals::{Rewritten, still_in_place};
+use codex_approvals::{Rewritten, made_in_the_account};
 use dure_app::provider_credential_environment_policy_v1;
 use fs2::FileExt;
 use hmux_runtime_contract::ProviderStateEnvironment;
@@ -1869,15 +1869,15 @@ fn sync_codex_overlay_config(
             let merged = toml::from_str::<toml::Table>(source).ok();
             let rewritten: Vec<_> = rekey_pairs
                 .iter()
-                .map(|(_, prefix)| {
-                    if prefix.ends_with(&format!("/{CODEX_HOOKS_FILE}:")) {
-                        Rewritten::new(prefix, hooks_before, hooks_now.as_ref())
+                .map(|prefixes| {
+                    if prefixes.1.ends_with(&format!("/{CODEX_HOOKS_FILE}:")) {
+                        Rewritten::new(prefixes, hooks_before, hooks_now.as_ref())
                     } else {
-                        Rewritten::new(prefix, local.as_ref(), merged.as_ref())
+                        Rewritten::new(prefixes, local.as_ref(), merged.as_ref())
                     }
                 })
                 .collect();
-            let local_state = local_state.map(|state| still_in_place(state, &rewritten));
+            let local_state = local_state.map(|state| made_in_the_account(state, &rewritten));
             composed_codex_overlay_config(source, notify_script, &rekey_pairs, local_state.as_ref())
                 .map(String::into_bytes)
         },

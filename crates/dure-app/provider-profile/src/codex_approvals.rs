@@ -7,20 +7,23 @@ use serde_json::Value;
 
 /// The hooks of one settings file before a launch writes it, and after.
 pub(super) struct Rewritten {
-    /// What the keys of the file's decisions start with.
+    /// What the keys of its decisions start with, and those of the home's file,
+    /// which Dure writes into the account as well.
     prefix: String,
+    homes_prefix: String,
     before: Value,
     after: Value,
 }
 
 impl Rewritten {
     pub(super) fn new(
-        prefix: &str,
+        (homes_prefix, prefix): &(String, String),
         before: Option<&impl Serialize>,
         after: Option<&impl Serialize>,
     ) -> Self {
         Self {
-            prefix: prefix.into(),
+            prefix: prefix.clone(),
+            homes_prefix: homes_prefix.clone(),
             before: hooks_of(before),
             after: hooks_of(after),
         }
@@ -97,12 +100,23 @@ fn hooks_of(file: Option<&impl Serialize>) -> Value {
     file.map_or(Value::Null, |mut file| file["hooks"].take())
 }
 
-/// `decisions` without those about a hook that stands elsewhere now. Codex asks
-/// about it again: Dure approves nothing for a person.
-pub(super) fn still_in_place(decisions: &toml::Table, files: &[Rewritten]) -> toml::Table {
+/// The decisions a person made in the account, out of all in its file. The home's
+/// count for the rest: one that was only copied from there, and one about a hook
+/// that stands elsewhere now. Codex asks about that again, as Dure approves
+/// nothing for a person.
+pub(super) fn made_in_the_account(decisions: &toml::Table, files: &[Rewritten]) -> toml::Table {
+    let is_own = |key: &str, decision: &toml::Value| {
+        files.iter().all(|file| {
+            let copied = key.strip_prefix(&file.prefix).is_some_and(|position| {
+                let homes = decisions.get(&format!("{}{position}", file.homes_prefix));
+                homes == Some(decision)
+            });
+            !copied && !key.starts_with(&file.homes_prefix) && !file.has_moved(key)
+        })
+    };
     let decisions = decisions.iter();
     decisions
-        .filter(|(key, _)| !files.iter().any(|file| file.has_moved(key)))
-        .map(|(key, value)| (key.clone(), value.clone()))
+        .filter(|(key, decision)| is_own(key, decision))
+        .map(|(key, decision)| (key.clone(), decision.clone()))
         .collect()
 }
