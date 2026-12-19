@@ -744,6 +744,7 @@ export function AccountsPage({
 														)}
 														onConfirm={() => {
 															setConfirmingRemoveId(null);
+															setError(null);
 															void removeAccountFromApp(a, registry).then(
 																(outcome) =>
 																	outcome === "recovery_failed" &&

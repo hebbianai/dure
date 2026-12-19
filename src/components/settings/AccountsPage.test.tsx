@@ -818,7 +818,6 @@ describe("AccountsPage account rows", () => {
 		return registry;
 	};
 	const confirmRemoval = async () => {
-		render(<AccountsPage onClose={() => {}} />);
 		const [menu] = screen.getAllByTitle(t("settings.accounts.actionsMenu"));
 		fireEvent.pointerDown(menu, { button: 0, ctrlKey: false });
 		fireEvent.click(
@@ -838,6 +837,7 @@ describe("AccountsPage account rows", () => {
 		});
 		const registry = inRecovery();
 		recoveryPut.mockResolvedValue({});
+		render(<AccountsPage onClose={() => {}} />);
 		await confirmRemoval();
 		await waitFor(() => expect(useStore.getState().accounts).toEqual([]));
 		expect(recoveryPut).toHaveBeenCalledWith(
@@ -856,12 +856,17 @@ describe("AccountsPage account rows", () => {
 		});
 		inRecovery();
 		recoveryPut.mockRejectedValue(new Error("revision changed"));
+		render(<AccountsPage onClose={() => {}} />);
 		await confirmRemoval();
-		expect(
-			await screen.findByText(t("settings.accounts.removeKeptInRecovery", { name: "Office" })),
-		).toBeTruthy();
+		const kept = t("settings.accounts.removeKeptInRecovery", { name: "Office" });
+		expect(await screen.findByText(kept)).toBeTruthy();
 		expect(useStore.getState().accounts).toHaveLength(1);
 		expect(forgetAccountNameMock).not.toHaveBeenCalled();
+		// Tried again and given up this time, the account leaves and the message with it.
+		recoveryPut.mockResolvedValue({});
+		await confirmRemoval();
+		await waitFor(() => expect(useStore.getState().accounts).toEqual([]));
+		expect(screen.queryByText(kept)).toBeNull();
 	});
 
 	it("never adds a second account of a provider under a name one has, in any case (#2659)", async () => {
