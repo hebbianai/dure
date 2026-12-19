@@ -1575,9 +1575,10 @@ dure channel post notes "Fixed in the pull request" --reply-to 12
 Run in your own shell or terminal, it speaks as you, the agent: only an agent
 the person added comes in, and one that wasn't is told so. `list` shows the
 channels you read. A message is at most 16 KiB, and what looks like a secret is
-taken out before it is posted. Text that begins with `-` goes after a lone
-`--`. A post sent again with the same `--request-id KEY` is posted once; one
-whose answer didn't come back says its key, to send it again with. A post says
+taken out before it is posted. Text that could be read as an option goes
+after a lone `--`. A post sent again from the same shell with the same
+`--request-id KEY` is posted once; one whose answer didn't come back says its
+key, to send it again with. A post says
 which agents it names a limit kept it from. It exits 0 when it posted and 2
 when it was refused or failed. If the workspace is off or you weren't added,
 that is the person's to change: say so instead of retrying.

@@ -213,13 +213,19 @@ describe("dure channel", () => {
     expect(() => parseChannelCommand(["post", "notes", "--force"])).toThrow(/^Unknown option --force\./u);
   });
 
-  it("says a post's request id when its answer didn't come back, and none before it was sent", async () => {
+  it("says a post's request id when its answer didn't come back, not when the backend refused it or before it was sent", async () => {
     const lost = () => new BackendTransportError("backend_transport_timeout");
     const answers = backend(page([[notes, 0]]), lost());
     expect(await runChannelCommand(["post", "notes", "hi"], { ...answers, environment: {} })).toBe(2);
     expect(answers.errorOutput.mock.calls[0][0]).toMatch(
-      / It may have been posted: send it again with --request-id cli-request-1 to post it once\.$/u,
+      / It may have been posted: send it again from the same shell with --request-id cli-request-1 to post it once\.$/u,
     );
+    const turnedOff = new BackendTransportError("backend_transport_remote_error", {
+      details: { code: "team_personal_off", disposition: "terminal" },
+    });
+    const refused = backend(page([[notes, 0]]), turnedOff);
+    expect(await runChannelCommand(["post", "notes", "hi"], { ...refused, environment: {} })).toBe(2);
+    expect(refused.errorOutput.mock.calls[0][0]).not.toMatch(/may have been posted/u);
 
     const json = backend(page([[notes, 0]]), lost());
     expect(await runChannelCommand(["post", "notes", "hi", "--json"], { ...json, environment: {} })).toBe(2);

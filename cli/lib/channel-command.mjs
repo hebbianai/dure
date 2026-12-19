@@ -30,7 +30,8 @@ must have been added; anywhere else it speaks as you. list shows the channels
 the speaker reads. CHANNEL is a channel's name, with or without #, or its id.
 After a lone --, the rest is TEXT, even what looks like an option. --reply-to N
 posts in the thread of message N. A post sent again with the same --request-id
-is posted once; a post that may not have gone through says its request id.
+is posted once by the same speaker; a post that may not have gone through says
+its request id.
 
 Exit status: 0 done, 2 refused or failed.`;
 
@@ -186,7 +187,10 @@ export async function runChannelCommand(
     if (command.json) {
       output(JSON.stringify({ error: { ...failure, ...(sent ? { requestId } : {}) } }));
     } else {
-      const again = sent ? ` It may have been posted: send it again with --request-id ${requestId} to post it once.` : "";
+      // Only a failure without the backend's answer leaves the post in doubt.
+      const again = sent && failure.remoteCode === undefined
+        ? ` It may have been posted: send it again from the same shell with --request-id ${requestId} to post it once.`
+        : "";
       errorOutput(`${errorText(failure, backend?.profile)}${again}`);
     }
     return 2;
