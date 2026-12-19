@@ -43,6 +43,14 @@
 //! dialog, as it reads the key then, so an answer that none followed by then
 //! began none.
 //!
+//! Once the provider's turn ended beside background work it left, the
+//! program says it works, for that work, until it ends: no busy report tells
+//! a turn an Enter began, and an Enter on the empty prompt or a local command
+//! waited until that work ended (#2705). Where the provider reports ordered
+//! events, it reports a turn the Enter began within `REPORT_DELAY` of it, so
+//! one at the prompt then started none when none was reported by then and the
+//! prompt is back as above.
+//!
 //! Where the provider reports turns, the same note of how the program stood
 //! at the Enter tells a fresh brief's Enter that reached the program before
 //! it could read keys, and keeps a sender behind a fresh brief's Enter until
@@ -54,6 +62,7 @@ use super::agent_runtime::{InputAcknowledgement, SubmitWrite, SubmittedInput};
 use super::brief_submit::UnreadBrief;
 use super::line_reading::PromptFrame;
 use super::provider_prompt::REPORT_DELAY;
+use crate::local_protocol::{AgentRuntimeAttention, AgentRuntimeLifecycle, ProgramStatusState};
 
 /// How the program stood when the earliest Enter nothing acknowledged yet
 /// arrived: what tells whether that Enter started a turn.
@@ -81,6 +90,13 @@ pub(super) enum Standing {
     /// It reported a dialog open, which the Enter answered, and since when
     /// it reports it left that dialog, if it does.
     InDialog { left_at: Option<Instant> },
+    /// It worked for the background work the provider's turn left, beside
+    /// the prompt (`rests_beside_its_work`), when the Enter arrived `at`. The
+    /// prompt it was pressed at as in `Rested`.
+    BesideWork {
+        pressed_at: Option<PromptFrame>,
+        at: Instant,
+    },
 }
 
 impl TerminalReplay {
@@ -112,6 +128,9 @@ impl TerminalReplay {
                     standing:
                         Standing::Rested {
                             pressed_at: shared, ..
+                        }
+                        | Standing::BesideWork {
+                            pressed_at: shared, ..
                         },
                     ..
                 }) => *shared = shared.take().or(pressed_at),
@@ -140,8 +159,14 @@ impl TerminalReplay {
             })
         } else if answers_dialog {
             Some(Standing::InDialog { left_at: None })
+        } else if brief {
+            Some(Standing::BeforeItsPrompt(UnreadBrief::noted(now)))
         } else {
-            brief.then(|| Standing::BeforeItsPrompt(UnreadBrief::noted(now)))
+            self.rests_beside_its_work()
+                .then_some(Standing::BesideWork {
+                    pressed_at,
+                    at: now,
+                })
         };
         self.submit_note = standing.map(|standing| SubmitNote {
             busy_reports: self.program_status.busy_reports(),
@@ -179,7 +204,7 @@ impl TerminalReplay {
             let left_at = *left_at;
             self.settle_dialog_answer(left_at, now);
         } else {
-            self.settle_submit_at_rest(now);
+            self.settle_submit_at_prompt(now);
         }
     }
 
@@ -196,18 +221,33 @@ impl TerminalReplay {
     /// Ends the wait of an Enter at the program's prompt once it is back
     /// there empty, so a frame the program is still drawing is not taken
     /// for its prompt. Only while the submit itself waits, with nothing
-    /// typed since: typed text has its own look (`counted_text_gone`).
-    fn settle_submit_at_rest(&mut self, now: Instant) {
+    /// typed since (typed text has its own look, `counted_text_gone`), and
+    /// while the program has reported itself busy no more and still rests,
+    /// or the agent still rests beside its background work and a turn the
+    /// Enter began had to be reported by now.
+    fn settle_submit_at_prompt(&mut self, now: Instant) {
         let Some(SubmitNote {
             busy_reports,
-            standing: Standing::Rested { pressed_at, .. },
+            standing,
         }) = &self.submit_note
         else {
             return;
         };
+        // Whether it still rests, and whether a turn the Enter began may
+        // still be reported: the program's busy report tells one at once,
+        // the provider's report within `REPORT_DELAY`.
+        let (pressed_at, rests, turn_may_be_reported) = match standing {
+            Standing::Rested { pressed_at, .. } => (pressed_at, self.program_rests(), false),
+            Standing::BesideWork { pressed_at, at } => (
+                pressed_at,
+                self.rests_beside_its_work(),
+                now.saturating_duration_since(*at) < REPORT_DELAY,
+            ),
+            Standing::BeforeItsPrompt(_) | Standing::InDialog { .. } => return,
+        };
         if !(self.pending_controller_input.is_submitted()
             && *busy_reports == self.program_status.busy_reports()
-            && self.program_rests())
+            && rests)
         {
             return;
         }
@@ -217,8 +257,23 @@ impl TerminalReplay {
                 .back_at_empty_prompt(&row, pressed_at.as_ref(), now),
             Err(_) => false,
         };
-        if back_at_empty_prompt {
+        if back_at_empty_prompt && !turn_may_be_reported {
             self.acknowledge_controller_submit(InputAcknowledgement::NoTurnStarted);
         }
+    }
+
+    /// Whether the agent rests beside the background work its provider's
+    /// turn left: the provider, which orders its reports, last said that
+    /// turn ended with that work running and asks nothing, and the program
+    /// says it works, for that work.
+    fn rests_beside_its_work(&self) -> bool {
+        self.provider_reports_ordered_events()
+            && self.program_state() == Some(ProgramStatusState::Working)
+            && !self.has_open_provider_prompt()
+            && self.agent_runtime_state.as_ref().is_some_and(|state| {
+                state.lifecycle == AgentRuntimeLifecycle::Running
+                    && state.background_work
+                    && state.attention == AgentRuntimeAttention::None
+            })
     }
 }
