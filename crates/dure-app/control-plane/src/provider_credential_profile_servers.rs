@@ -1,7 +1,8 @@
 //! The two calls for copying an MCP server between two accounts on this
-//! computer (#2557). Only the app here sends them: `operations.json` lists them
-//! under `local`. Nothing of a server's values is in an answer, an error or the
-//! log (`dure_provider_profile::ServerAccounts`).
+//! computer (#2557). They are for the app here and nobody else: no phone, no
+//! linked backend and no relay sends them, and the CLI asks for names alone
+//! (`scripts/copied-server-senders.test.mjs`). Nothing of a server's values is
+//! in an answer, an error or the log (`dure_provider_profile::ServerAccounts`).
 
 use super::*;
 use dure_provider_profile::{AccountServer, ChosenServer, CopiedServer, ServerAccounts};

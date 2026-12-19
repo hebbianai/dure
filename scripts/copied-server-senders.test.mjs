@@ -9,7 +9,7 @@ const ROOT = new URL("..", import.meta.url);
 const CALL = /provider_credential_profile\.servers\.(copy|list|v1)/g;
 
 describe("who sends the calls about an account's servers", () => {
-  it("is the app here, and the CLI for the names alone", () => {
+  it("is the CLI, for the names alone, until the app has its screen", () => {
     const files = execFileSync("git", ["ls-files", "-z", "cli", "crates", "hmux", "mobile", "packages", "src", "src-tauri"],
       { cwd: ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).split("\0");
     const named = {};
@@ -25,9 +25,6 @@ describe("who sends the calls about an account's servers", () => {
       "cli/lib/servers-staying.mjs": "list v1",
       [`${backend}provider_credential_profile_servers.rs`]: "copy list",
       [`${backend}workflow_tests/account_server_tests.rs`]: "v1",
-      "src-tauri/src/dure_backend_transport/operation_capability.rs": "copy list v1",
-      // Under `local`, which goes to this computer's backend alone.
-      "src-tauri/src/dure_backend_transport/operations.json": "copy list v1",
     });
   });
 });
