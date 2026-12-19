@@ -499,6 +499,29 @@ async fn a_mention_goes_at_its_turns_end_behind_65_stopped_agents() {
     assert_eq!(mentioned.busy().await, busy);
 }
 
+/// An agent whose turn runs is read at every pass, wherever the pages of
+/// busy agents are: its turn's end lets its mention go at the next pass,
+/// also with 65 stopped agents whose names come first.
+#[tokio::test]
+async fn an_agent_whose_turn_runs_is_read_at_every_pass() {
+    let mentioned = Mentioned::start().await;
+    let turns = Turns::new(counted(3, true));
+    let mut route = Route::default();
+    let (_, delivery) = mentioned.mention("@coordinator after this", "c-1").await;
+    mentioned.pass(&mut route, &turns).await;
+    let stopped = (0..65).map(|at| gone_claim(&format!("agent-stopped-{at:03}")));
+    mentioned.keep(stopped.collect(), Vec::new()).await;
+
+    turns.set(counted(4, false));
+    let passed = mentioned.pass(&mut route, &turns).await;
+    assert!(passed.moved, "{passed:?}");
+    assert_eq!(
+        mentioned.state_of(&delivery).await,
+        Some(DeliveryState::Taken)
+    );
+    assert_eq!(mentioned.wakes.requests().len(), 1);
+}
+
 /// A removed agent reads nothing again: what claimed its next turn is let
 /// go, which a stopped agent keeps.
 #[tokio::test]
