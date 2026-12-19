@@ -74,7 +74,7 @@ use dure_provider_profile::transcript::hub;
 use hmux_client::{
     AgentApprovalChoice, ClientError, LocalSessionCatalog, ProviderConversationIdentitySeed,
     SessionClass, SessionDescriptor, SessionFence, SessionHealth, SessionInspection,
-    SessionLifecycle, SessionSelector, TerminalSurfaceAttachment,
+    SessionLifecycle, SessionSelector, TerminalAgentPromptError, TerminalSurfaceAttachment,
 };
 use hmux_session_protocol::AgentApprovalRequest;
 use std::path::{Path, PathBuf};
@@ -713,12 +713,19 @@ fn is_on(
 /// The Host refusals whose reason the Host does not name: idle admission
 /// (`agent_runtime_changed`) and the rest (`refused`, a stale terminal epoch
 /// among them).
-#[must_use]
-pub fn refusal_needs_a_second_look(code: &str) -> bool {
+fn refusal_needs_a_second_look(code: &str) -> bool {
     matches!(
         code,
         "hmux_agent_prompt_runtime_changed" | "hmux_agent_prompt_refused"
     )
+}
+
+/// A prompt the Host refused, writing nothing, with one of the reasons it
+/// does not name ([`refusal_needs_a_second_look`]): its sender names it from
+/// a second look ([`second_look_at_refusal`]).
+#[must_use]
+pub fn takes_a_second_look(error: &TerminalAgentPromptError) -> bool {
+    error.delivery_state() == "not_written" && refusal_needs_a_second_look(error.code())
 }
 
 /// Name the Host's answer to a prompt it did not confirm.
@@ -773,7 +780,7 @@ pub fn prompt_failure(
     }
 }
 
-/// Name a Host refusal that needs a second look ([`refusal_needs_a_second_look`])
+/// Name a Host refusal that needs a second look ([`takes_a_second_look`])
 /// from an inspection of `descriptor`'s session taken now, after the
 /// refusal ([`refusal_after_second_look`]). Nothing was written. The phone's
 /// prompts and the desktop's Chat read their refusals this one way.
@@ -1369,18 +1376,13 @@ impl ConversationSink for LocalConversations {
                 receipt.terminal_epoch(),
                 receipt.input().in_reply_to_record_id.to_string(),
             ),
-            Err(error)
-                if error.delivery_state() == "not_written"
-                    && refusal_needs_a_second_look(error.code()) =>
-            {
-                second_look_at_refusal(
-                    &catalog,
-                    descriptor,
-                    error.code(),
-                    &request.expected_terminal_epoch,
-                    &expected,
-                )
-            }
+            Err(error) if takes_a_second_look(&error) => second_look_at_refusal(
+                &catalog,
+                descriptor,
+                error.code(),
+                &request.expected_terminal_epoch,
+                &expected,
+            ),
             Err(error) => prompt_failure(
                 error.code(),
                 error.delivery_state(),

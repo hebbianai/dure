@@ -3,7 +3,7 @@ use super::*;
 use agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
 use dure_app::{AgentRuntimeBindingAuthorityV1, AgentRuntimeSelectionV1};
 use dure_hub_protocol::conversation::ConversationRefusal;
-use dure_phone_hub::conversation::{refusal_needs_a_second_look, second_look_at_refusal};
+use dure_phone_hub::conversation::{second_look_at_refusal, takes_a_second_look};
 use dure_provider_profile::transcript;
 use hmux_client::{
     LocalSessionCatalog, ProviderConversationIdentitySeed, SessionFence, SessionSelector,
@@ -411,7 +411,7 @@ fn input_refusal(
     if error.delivery_state() == "unknown" {
         return "agent_runtime_native_input_unconfirmed".into();
     }
-    if error.delivery_state() != "not_written" || !refusal_needs_a_second_look(error.code()) {
+    if !takes_a_second_look(error) {
         return error.code().into();
     }
     let found = catalog
