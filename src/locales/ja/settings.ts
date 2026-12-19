@@ -380,6 +380,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.removals.code.stopText": "このコンピューターでは使えないままです。{servers} はこのコードを引き続き受け入れる可能性があり、Dure がそこで取り消しを再び試みることはありません。",
 	"settings.mobile.removals.code.stopTextMore": "このコンピューターでは使えないままです。{servers} とほかのサーバーはこのコードを引き続き受け入れる可能性があり、Dure がそこで取り消しを再び試みることはありません。",
 	"settings.mobile.removals.code.stopTextUnsure": "このコンピューターでは使えないままです。このコードを引き続き受け入れるサーバーがある可能性があり、Dure が取り消しを再び試みることはありません。",
+	"settings.mobile.removals.connections": "{servers} で接続が終了したか確認できませんでした。サーバー管理者にスマホの SSH 接続の終了を依頼してください。Hmux を更新するには、サーバーがオンラインのときに最新版の Dure を開き直してください。",
 	"settings.mobile.removals.gone": "まだ受け入れる可能性があるものの、Dure からバックエンドが削除されたため再試行できないサーバー: {servers}。",
 	"settings.mobile.removals.unsureToo": "ほかのサーバーはまだ確認できていません。",
 	"settings.mobile.removals.unsaved": "保存できませんでした。保存できる前に Dure を終了すると、再試行は止まり、このコンピューターに再び接続できるようになる可能性があります。",

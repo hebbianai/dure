@@ -121,6 +121,7 @@ impl Keys {
         let left = left.iter().map(|name| PairingRevokeFailure {
             name: name.to_string(),
             failure: "No route to host".into(),
+            connection_only: false,
         });
         Self {
             left: Mutex::new(vec![Ok(left.collect())]),
@@ -733,6 +734,7 @@ async fn the_record_is_private_and_small() {
     *keys.left.lock().unwrap() = vec![Ok(vec![PairingRevokeFailure {
         name: "Key box".into(),
         failure: long.clone(),
+        connection_only: false,
     }])];
     let id = &lost.device_id;
     let phone = RemovedPhone::new(id, Some("Lost".into()), vec![build_box(true)]);
@@ -1009,4 +1011,30 @@ async fn it_goes_on_until_nothing_is_left() {
     .await;
     assert_eq!(waited, [1, 2, 600, 1_200, 1_500, 4]);
     assert_eq!(tries.len(), 1);
+}
+
+#[tokio::test]
+async fn an_unchecked_connection_stays_visible_until_acknowledged() {
+    let (home, unwritten) = (tempfile::tempdir().unwrap(), Unwritten::default());
+    let removed = RemovedPhones::new(in_home(&home), &unwritten);
+    let keys = Keys::default();
+    *keys.left.lock().unwrap() = vec![Ok(vec![PairingRevokeFailure {
+        name: "Build".into(),
+        failure: "Check SSH".into(),
+        connection_only: true,
+    }])];
+    let id = "phone";
+    removed.begin(RemovedPhone::code(id));
+    let tried = attempt(
+        &Servers::with(&keys), &removed, id, Asks::TheApp,
+        async { Ok(Cut::Saved) }, async { Ok(None) },
+    ).await;
+    assert_eq!(tried, Tried::Done);
+    let listed = removed.listed(known);
+    assert_eq!(listed[0].connections, ["Build"]);
+    assert!(listed[0].left.is_empty());
+    let _ = keys.asked();
+    stop(&&keys, &removed, id).await.unwrap();
+    assert!(keys.asked().is_empty());
+    assert!(removed.listed(known).is_empty());
 }

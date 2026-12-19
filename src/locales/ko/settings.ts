@@ -380,6 +380,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.removals.code.stopText": "이 컴퓨터에서는 계속 쓸 수 없습니다. {servers}에서 이 코드를 계속 받아들일 수 있고, Dure는 그 서버에서 다시 회수를 시도하지 않습니다.",
 	"settings.mobile.removals.code.stopTextMore": "이 컴퓨터에서는 계속 쓸 수 없습니다. {servers} 및 다른 서버에서 이 코드를 계속 받아들일 수 있고, Dure는 다시 회수를 시도하지 않습니다.",
 	"settings.mobile.removals.code.stopTextUnsure": "이 컴퓨터에서는 계속 쓸 수 없습니다. 이 코드를 계속 받아들이는 서버가 있을 수 있고, Dure는 다시 회수를 시도하지 않습니다.",
+	"settings.mobile.removals.connections": "{servers}에서 연결이 끝났는지 확인할 수 없습니다. 서버 관리자에게 휴대폰의 SSH 연결을 종료해 달라고 요청하세요. Hmux를 업데이트하려면 서버가 온라인일 때 최신 버전의 Dure를 다시 여세요.",
 	"settings.mobile.removals.gone": "아직 받아들일 수 있지만, Dure에서 백엔드가 제거되어 다시 시도할 수 없는 서버: {servers}.",
 	"settings.mobile.removals.unsureToo": "다른 서버는 아직 확인하지 못했습니다.",
 	"settings.mobile.removals.unsaved": "아직 저장하지 못했습니다. 그 전에 Dure를 종료하면 더 시도하지 않고, 폰이 이 컴퓨터에 다시 연결될 수 있습니다.",

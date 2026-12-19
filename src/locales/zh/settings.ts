@@ -380,6 +380,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.removals.code.stopText": "它在这台电脑上仍然无效。{servers} 可能仍会接受它，Dure 不会再尝试在那里收回。",
 	"settings.mobile.removals.code.stopTextMore": "它在这台电脑上仍然无效。{servers} 和其他服务器可能仍会接受它，Dure 不会再尝试在那里收回。",
 	"settings.mobile.removals.code.stopTextUnsure": "它在这台电脑上仍然无效。可能仍有服务器会接受它，Dure 不会再尝试收回。",
+	"settings.mobile.removals.connections": "Dure 无法确认 {servers} 上的连接是否已断开。请联系服务器管理员断开手机的 SSH 连接。要更新 Hmux，请在服务器在线时重新打开最新版 Dure。",
 	"settings.mobile.removals.gone": "可能仍会接受它，但因后端已从 Dure 中移除而无法再次尝试的服务器：{servers}。",
 	"settings.mobile.removals.unsureToo": "其他服务器尚未确认。",
 	"settings.mobile.removals.unsaved": "Dure 无法保存此项。如果在保存之前退出，它将不再尝试，并且可能会重新获得对这台电脑的访问权限。",

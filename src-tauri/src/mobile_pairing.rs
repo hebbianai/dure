@@ -57,7 +57,7 @@ pub struct PairingFinished {
     pub detail: String,
 }
 
-/// One server whose device key could not be removed.
+/// A server whose key removal or open connections could not be confirmed.
 ///
 /// The UI owns the surrounding recovery copy, while hmux owns the concrete
 /// server and transport failure that make the recovery actionable.
@@ -65,6 +65,8 @@ pub struct PairingFinished {
 pub struct PairingRevokeFailure {
     pub name: String,
     pub failure: String,
+    #[serde(default)]
+    pub connection_only: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -77,6 +79,10 @@ struct PairingRevokeReport {
 struct PairingRevokeHost {
     name: String,
     failure: Option<String>,
+    #[serde(rename = "connectionWarning")]
+    connection_warning: Option<String>,
+    connections: Option<String>,
+    removed: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -534,10 +540,23 @@ pub(crate) fn take_back_ssh_invite(
     let binary = resolve_hmux(app)?;
     let pairing = [device_id.to_string()];
     let _one_at_a_time = one_removal_at_a_time();
-    remove_keys_and_invite(
-        || remove_ssh_keys(&binary, &pairing, forget_unreachable),
+    let mut warnings = Vec::new();
+    let mut left = remove_keys_and_invite(
+        || {
+            let mut result = remove_ssh_keys(&binary, &pairing, forget_unreachable)?;
+            // A second listing may already have forgotten this pairing.
+            result.retain(|row| {
+                if row.connection_only {
+                    warnings.push(row.clone());
+                }
+                !row.connection_only
+            });
+            Ok::<_, String>(result)
+        },
         || app.state::<PairingProcess>().stop_for(device_id),
-    )
+    )?;
+    left.extend(warnings);
+    Ok(left)
 }
 
 /// A removal lists the records first. Of two that list the same one, the
@@ -618,9 +637,9 @@ fn remove_each(
             revoke(id).map_err(|error| format!("Could not delete the server key: {error}"))?;
         let failures = pairing_revoke_failures(&String::from_utf8_lossy(&revoked.stdout))?;
         // Hmux says so too when a server keeps a key, and keeps its record.
-        let explained = !forget_unreachable && !failures.is_empty();
+        let explained = !forget_unreachable && failures.iter().any(|row| !row.connection_only);
         for failure in failures {
-            if !all_failures.iter().any(|known| known.name == failure.name) {
+            if !all_failures.iter().any(|known| known.name == failure.name && known.connection_only == failure.connection_only) {
                 all_failures.push(failure);
             }
         }
@@ -675,9 +694,16 @@ fn pairing_revoke_failures(report: &str) -> Result<Vec<PairingRevokeFailure>, St
         .hosts
         .into_iter()
         .filter_map(|host| {
-            host.failure.map(|failure| PairingRevokeFailure {
+            let connection_only = host.failure.is_none();
+            let failure = host.failure.or(host.connection_warning).or_else(|| {
+                // A local Hmux from before connection receipts.
+                (host.removed == Some(true) && host.connections.is_none())
+                    .then(|| "Hmux could not check this connection".into())
+            })?;
+            Some(PairingRevokeFailure {
                 name: host.name,
                 failure,
+                connection_only,
             })
         })
         .collect())
@@ -999,6 +1025,22 @@ mod tests {
     }
 
     #[test]
+    fn removal_separates_a_connection_warning_from_a_key_failure() {
+        let report = r#"{"hosts":[
+            {"name":"one","removed":true,"connections":"ended"},
+            {"name":"two","removed":true,"connectionWarning":"Check SSH"},
+            {"name":"three","removed":true},
+            {"name":"four","removed":false,"failure":"Offline"}
+        ]}"#;
+        let left = pairing_revoke_failures(report).unwrap();
+        assert_eq!(left.len(), 3);
+        assert_eq!(left[0].name, "two");
+        assert!(left[0].connection_only);
+        assert!(left[1].connection_only);
+        assert!(!left[2].connection_only);
+    }
+
+    #[test]
     fn revoke_report_keeps_the_failed_server_and_cause() {
         let report = r#"{
             "schemaVersion": 1,
@@ -1017,6 +1059,7 @@ mod tests {
             vec![PairingRevokeFailure {
                 name: "build box".into(),
                 failure: "Load key /old-key.pem: Operation not permitted".into(),
+                connection_only: false,
             }]
         );
     }

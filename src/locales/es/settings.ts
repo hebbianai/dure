@@ -380,6 +380,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.removals.code.stopText": "Sigue sin funcionar en este ordenador. {servers}: aún pueden aceptarlo, y Dure no volverá a intentar retirarlo de allí.",
 	"settings.mobile.removals.code.stopTextMore": "Sigue sin funcionar en este ordenador. {servers} y otros servidores aún pueden aceptarlo, y Dure no volverá a intentar retirarlo de allí.",
 	"settings.mobile.removals.code.stopTextUnsure": "Sigue sin funcionar en este ordenador. Puede que algún servidor aún lo acepte, y Dure no volverá a intentar retirarlo de allí.",
+	"settings.mobile.removals.connections": "Dure no pudo comprobar las conexiones abiertas en {servers}. Pide al administrador del servidor que cierre la conexión SSH del teléfono. Para actualizar Hmux, vuelve a abrir la última versión de Dure con el servidor en línea.",
 	"settings.mobile.removals.gone": "Aún pueden aceptarlo, y no se les puede volver a preguntar porque su backend se quitó de Dure: {servers}.",
 	"settings.mobile.removals.unsureToo": "Dure aún no pudo comprobar los demás servidores.",
 	"settings.mobile.removals.unsaved": "Dure no pudo guardarlo. Si sales antes de que pueda, dejará de intentarlo y podría recuperarse el acceso a este ordenador.",

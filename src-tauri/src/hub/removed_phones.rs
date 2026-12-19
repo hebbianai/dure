@@ -65,6 +65,8 @@ pub(super) struct RemovedPhone {
     pairings: Option<Vec<String>>,
     /// The servers that may still let it in, as of the last try.
     left: Vec<LeftServer>,
+    /// The key is gone. Only the server administrator can check these now.
+    connections: Vec<String>,
     /// Why the last try can't say which servers hold its keys.
     #[serde(skip_serializing_if = "Option::is_none")]
     unsure: Option<String>,
@@ -111,6 +113,7 @@ pub struct Removal {
     cut: bool,
     /// Empty until the servers were first asked.
     left: Vec<LeftOn>,
+    connections: Vec<String>,
     unsure: Option<String>,
     /// False while this or the cut could not be written down.
     saved: bool,
@@ -152,7 +155,13 @@ impl RemovedPhone {
     /// The servers that keep a key of it. One that holds the phone too is named
     /// once.
     fn leaves_keys(&mut self, failures: Vec<PairingRevokeFailure>) {
-        for PairingRevokeFailure { name, failure } in failures {
+        for PairingRevokeFailure { name, failure, connection_only } in failures {
+            if connection_only {
+                if !self.connections.contains(&name) {
+                    self.connections.push(name);
+                }
+                continue;
+            }
             match self.left.iter_mut().find(|server| server.name == name) {
                 Some(server) => server.holds_key = true,
                 None => self.left.push(LeftServer {
@@ -210,6 +219,7 @@ impl<'a> RemovedPhones<'a> {
                 let shown = phone.cut.is_none()
                     || first
                     || !phone.left.is_empty()
+                    || !phone.connections.is_empty()
                     || phone.unsure.is_some()
                     || !saved;
                 let gone = |server: &LeftServer| {
@@ -227,6 +237,7 @@ impl<'a> RemovedPhones<'a> {
                         })
                         .collect(),
                     saved,
+                    connections: phone.connections,
                     device_id: phone.device_id,
                     label: phone.label,
                     cut: phone.cut.is_some(),
@@ -439,10 +450,12 @@ pub(super) async fn attempt(
     take_keys(&hubs.invites(), removed, &mut phone).await;
     phone.asked = true;
     let done = phone.is_done();
+    let needs_acknowledgement = !phone.connections.is_empty();
     removed.update(device_id, |before| *before = phone);
     match (done, is_saved()) {
         (_, false) => Tried::Soon,
         (false, true) => Tried::Later,
+        (true, true) if needs_acknowledgement => Tried::Done,
         (true, true) => {
             if let Err(error) = removed.drop(device_id) {
                 eprintln!("[hub] {error}");
@@ -555,6 +568,9 @@ pub(super) async fn stop(
         return Err("The phone connection has not saved the removal yet".into());
     }
     removed.drop(device_id)?;
+    if phone.asked && phone.is_done() {
+        return Ok(());
+    }
     let others = phone.pairings.unwrap_or_default();
     for answer in [
         invites.take_back(device_id, true).await,

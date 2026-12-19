@@ -26,7 +26,7 @@ impl Connection {
         connection.verified().then_some(connection)
     }
 
-    pub(super) fn started(&self) -> u64 {
+    pub(super) fn connection_started(&self) -> u64 {
         self.identity.connection_started
     }
 
@@ -182,4 +182,20 @@ mod platform {
 
     pub(super) fn process(_: u32) -> Option<Process> { None }
     pub(super) fn connection_start(_: &Process) -> Option<u64> { None }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_openssh_connection_serving_commands_has_the_right_title() {
+        for program in ["sshd", "sshd-session"] {
+            assert!(connection_title(program, &format!("{program}: person@notty  ")));
+            for title in ["person [priv]", "person@ttys001", "/usr/sbin/sshd [listener]", "person@notty [listener]"] {
+                assert!(!connection_title(program, &format!("{program}: {title}")));
+            }
+        }
+        assert!(!connection_title("other", "other: person@notty"));
+    }
 }

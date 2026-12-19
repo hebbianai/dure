@@ -299,6 +299,20 @@ mod tests {
     }
 
     #[test]
+    fn removal_publishes_after_the_key_is_out_and_before_unlocking() {
+        let home = tempfile::tempdir().unwrap();
+        let file = AuthorizedKeysFile::in_home(home.path());
+        file.append(ENTRY).unwrap();
+        let (_, published) = file.remove(ENTRY, || {
+            assert!(std::fs::read(file.path()).unwrap().is_empty());
+            let other = File::open(file.path().parent().unwrap().join(LOCK_FILE_NAME)).unwrap();
+            assert!(other.try_lock_exclusive().is_err());
+            true
+        }).unwrap();
+        assert!(published);
+    }
+
+    #[test]
     fn a_file_edited_on_disk_keeps_its_mode_and_its_original_prefix() {
         let home = tempfile::tempdir().unwrap();
         let file = AuthorizedKeysFile::in_home(home.path());

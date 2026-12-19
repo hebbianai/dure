@@ -135,7 +135,7 @@ impl Gateway {
         // A channel can be new on a connection that predates this count.
         if let Some(removal) = &gateway.mine {
             let boot = local_boot_identity()?;
-            if !gateway.connection.as_ref().is_some_and(|c| removal.precedes(boot, c.started())) {
+            if !gateway.connection.as_ref().is_some_and(|c| removal.precedes(boot, c.connection_started())) {
                 gateway.end("cannot confirm the SSH connection started after key removal");
             }
         }
@@ -200,5 +200,52 @@ impl Watch {
         if let Some(gateway) = &self.0 {
             gateway.check();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn the_same_tick_is_earlier_and_a_new_boot_has_no_earlier_connections() {
+        let removal = Removal { count: 7, boot: "first".into(), ticks: 10 };
+        assert!(!removal.precedes("first".into(), 9));
+        assert!(!removal.precedes("first".into(), 10));
+        assert!(removal.precedes("first".into(), 11));
+        assert!(removal.precedes("second".into(), 1));
+    }
+
+    #[test]
+    fn only_a_missing_record_starts_at_zero() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = directory(home.path()).unwrap();
+        assert_eq!(read(&dir).unwrap(), None);
+        for invalid in ["", "{}", r#"{"count":2,"boot":"unknown","ticks":4}"#] {
+            fs::write(dir.join(RECORD), invalid).unwrap();
+            assert!(read(&dir).is_err());
+            assert_eq!(raise(home.path(), Instant::now()), Connections::Unchecked);
+            assert_eq!(fs::read_to_string(dir.join(RECORD)).unwrap(), invalid);
+        }
+    }
+
+    #[test]
+    fn one_deadline_covers_a_stalled_gateway_even_across_removals() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = directory(home.path()).unwrap();
+        let lock = lock_file(&dir, 0).unwrap();
+        FileExt::lock_shared(&lock).unwrap();
+        for count in [1, 2] {
+            let start = Instant::now();
+            let deadline = start + Duration::from_millis(40);
+            assert_eq!(raise(home.path(), deadline), Connections::Pending);
+            assert!(Instant::now() >= deadline && start.elapsed() < Duration::from_secs(1));
+            assert_eq!(read(&dir).unwrap().unwrap().count, count);
+        }
+        drop(lock);
+        assert_eq!(raise(home.path(), Instant::now()), Connections::Ended);
+        let mode = fs::metadata(dir.join(RECORD)).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 }
