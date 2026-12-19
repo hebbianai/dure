@@ -435,7 +435,7 @@ export const agents: Record<string, string> = {
 	"agents.servers.copyMany": "サーバー{count}件を{account}にコピー",
 	"agents.servers.leave": "{account}に残す",
 	"agents.servers.notCopied": "{account}にコピーできませんでした: {names}。{why}",
-	"agents.servers.why.changed": "その間に変更されました。メニューを開き直して確認してください。",
+	"agents.servers.why.changed": "表示した後に変更されました。",
 	"agents.servers.why.notWritten": "そのアカウントの設定ファイルに書き込めませんでした。",
 	"agents.servers.why.noAnswer": "Dureのバックエンドが応答しませんでした。",
 	"agents.add.skipPermissionsDefaultWarn": "このプロバイダはマシン既定で承認スキップ（skip permissions）の状態で起動します。",

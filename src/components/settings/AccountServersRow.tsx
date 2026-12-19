@@ -40,6 +40,9 @@ export function AccountServersRow({
 		names: string;
 		notCopied: readonly ServersNotCopied[];
 	}>();
+	const [copies, setCopies] = useState(0);
+	// Read again after a copy: one that had changed is shown as it is now.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `copies` is when
 	useEffect(() => {
 		let current = true;
 		// A backend that predates this, or can't read the file, offers nothing.
@@ -50,7 +53,7 @@ export function AccountServersRow({
 		return () => {
 			current = false;
 		};
-	}, [provider, id]);
+	}, [provider, id, copies]);
 	if (servers.length === 0) return null;
 
 	const chosen = servers.filter((server) => names.includes(server.name));
@@ -63,11 +66,14 @@ export function AccountServersRow({
 		const done = chosen.filter((server) => !failed.has(server.name));
 		setCopied({ to: to.name, names: serverNames(done), notCopied });
 		setNames([...failed]);
+		setCopies((count) => count + 1);
 	};
 	const file = serversFile(provider);
 	return (
 		<Disclosure
 			size="meta"
+			// The label starts where the account's name does.
+			className="pl-2.5"
 			summaryClassName="text-muted-foreground"
 			label={
 				<span className="flex min-w-0 gap-1.5">
@@ -98,7 +104,10 @@ export function AccountServersRow({
 								)
 							}
 						/>
-						<AccountServerText server={server} />
+						<AccountServerText
+							server={server}
+							chosen={names.includes(server.name)}
+						/>
 					</label>
 				))}
 				<div className="flex flex-wrap items-center gap-2">

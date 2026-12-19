@@ -1,4 +1,4 @@
-import { CopyPlus, FileText } from "lucide-react";
+import { Check, CopyPlus, FileText } from "lucide-react";
 import { useState } from "react";
 import { AccountServerText } from "@/components/agents/AccountServerText";
 import type { AccountServersOffer } from "@/components/agents/useAccountServersOffer";
@@ -11,6 +11,24 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { serverNames } from "@/lib/agents/accountServers";
 import { t } from "@/lib/i18n";
+import { cn } from "@/lib/utils";
+
+function TickBox({ ticked }: { ticked: boolean }) {
+	return (
+		<span className="flex h-4 w-3 shrink-0 items-center">
+			<span
+				className={cn(
+					"flex size-3 items-center justify-center rounded-[3px] border",
+					ticked
+						? "border-foreground bg-foreground text-background"
+						: "border-muted-foreground/60",
+				)}
+			>
+				{ticked && <Check className="size-2.5" strokeWidth={3} />}
+			</span>
+		</span>
+	);
+}
 
 /** The lines an agent's account menu has for servers that stay behind: one,
  * folded, until somebody opens it. */
@@ -54,17 +72,19 @@ export function AccountServersMenu({ offer }: { offer: AccountServersOffer }) {
 						<span className="text-xs break-words whitespace-normal">
 							{title}
 						</span>
-						<span className="truncate text-meta text-muted-foreground">
-							{along.length > 0
-								? t("agents.servers.along", { names: serverNames(along) })
-								: serverNames(servers)}
-						</span>
+						{!open && (
+							<span className="truncate text-meta text-muted-foreground">
+								{along.length > 0
+									? t("agents.servers.along", { names: serverNames(along) })
+									: serverNames(servers)}
+							</span>
+						)}
 					</span>
 				</DropdownMenuItem>
 			)}
 			{open && count > 0 && (
 				<>
-					<DropdownMenuLabel className="text-meta font-normal whitespace-normal text-muted-foreground">
+					<DropdownMenuLabel className="pt-0 pl-7 text-meta font-normal whitespace-normal text-muted-foreground">
 						{left
 							? t("agents.servers.fromNextStart")
 							: t("agents.servers.tickToCopy")}
@@ -72,12 +92,18 @@ export function AccountServersMenu({ offer }: { offer: AccountServersOffer }) {
 					{servers.map((server) => (
 						<DropdownMenuCheckboxItem
 							key={server.name}
-							className="items-start"
+							// The box stands in front, where an account's check is, and is
+							// there before anything is ticked.
+							className="items-start pr-2 *:data-[slot=dropdown-menu-checkbox-item-indicator]:hidden"
 							checked={chosen.has(server.name)}
 							disabled={left?.copying}
 							onSelect={keepOpen(() => toggle(server.name))}
 						>
-							<AccountServerText server={server} />
+							<TickBox ticked={chosen.has(server.name)} />
+							<AccountServerText
+								server={server}
+								chosen={chosen.has(server.name)}
+							/>
 						</DropdownMenuCheckboxItem>
 					))}
 					{file && (

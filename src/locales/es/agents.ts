@@ -434,7 +434,7 @@ export const agents: Record<string, string> = {
 	"agents.servers.copyMany": "Copiar {count} servidores a {account}",
 	"agents.servers.leave": "Dejar en {account}",
 	"agents.servers.notCopied": "No se copió a {account}: {names}. {why}",
-	"agents.servers.why.changed": "Cambió mientras tanto. Abre el menú de nuevo para verlo.",
+	"agents.servers.why.changed": "Cambió después de mostrarse.",
 	"agents.servers.why.notWritten": "Dure no pudo escribir los ajustes de esa cuenta.",
 	"agents.servers.why.noAnswer": "El backend de Dure no respondió.",
 	"agents.add.skipPermissionsDefaultWarn": "Este proveedor se inicia con aprobaciones desactivadas por defecto de la máquina (skip permissions).",

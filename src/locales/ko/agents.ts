@@ -434,7 +434,7 @@ export const agents: Record<string, string> = {
 	"agents.servers.copyMany": "서버 {count}개를 {account}에 복사",
 	"agents.servers.leave": "{account}에 그대로 두기",
 	"agents.servers.notCopied": "{account}에 복사하지 못함: {names}. {why}",
-	"agents.servers.why.changed": "그사이에 바뀌었습니다. 메뉴를 다시 열어 확인하세요.",
+	"agents.servers.why.changed": "표시한 뒤에 바뀌었습니다.",
 	"agents.servers.why.notWritten": "그 계정의 설정 파일에 쓸 수 없었습니다.",
 	"agents.servers.why.noAnswer": "Dure 백엔드가 응답하지 않았습니다.",
 	"agents.add.skipPermissionsDefaultWarn": "이 provider는 머신 기본값으로 승인 생략(skip permissions) 상태로 시작됩니다.",

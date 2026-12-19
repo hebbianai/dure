@@ -435,7 +435,7 @@ export const agents: Record<string, string> = {
 	"agents.servers.copyMany": "将 {count} 个服务器复制到 {account}",
 	"agents.servers.leave": "留在 {account}",
 	"agents.servers.notCopied": "未复制到 {account}：{names}。{why}",
-	"agents.servers.why.changed": "它在此期间发生了变化。请重新打开菜单查看。",
+	"agents.servers.why.changed": "它在显示之后发生了变化。",
 	"agents.servers.why.notWritten": "Dure 无法写入该账户的设置文件。",
 	"agents.servers.why.noAnswer": "Dure 后端没有响应。",
 	"agents.add.skipPermissionsDefaultWarn": "此提供方按机器默认以跳过审批（skip permissions）状态启动。",

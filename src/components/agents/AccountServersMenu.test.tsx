@@ -125,7 +125,11 @@ it("ticks nothing by itself, and says what a server runs and where it holds valu
 	const holds = t("agents.servers.holds", { places: "env (LINEAR_KEY)" });
 	expect(boxes[0].textContent).toBe(`linear${runs}${holds}`);
 	expect(boxes[1].textContent).toContain("mcp.example.com");
-	expect(boxes[1].textContent).toContain(t("agents.servers.browserLogin"));
+	// What becomes of a browser login matters once the server goes along.
+	const login = t("agents.servers.browserLogin");
+	expect(boxes[1].textContent).not.toContain(login);
+	await click(boxes[1]);
+	expect(tick(/cs/).textContent).toContain(login);
 	await click(item(t("agents.servers.showIn", { file: "config.toml" })));
 	expect(openPath).toHaveBeenCalledWith("/accounts/codex-work/config.toml");
 });
@@ -140,6 +144,9 @@ it("copies what is ticked before it asks for the switch", async () => {
 	render(<Menu />);
 	await click(await stays());
 	await click(tick(/linear/));
+	// Folded again, the line says what goes along.
+	expect((await stays()).textContent).not.toContain("linear");
+	await click(await stays());
 	expect((await stays()).textContent).toContain(
 		t("agents.servers.along", { names: "linear" }),
 	);
