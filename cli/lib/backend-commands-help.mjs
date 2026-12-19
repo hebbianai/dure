@@ -67,8 +67,11 @@ export const BACKEND_COMMANDS = Object.freeze({
     },
     {
       name: "prepare",
-      usage: ["dure backend prepare [--json]"],
-      summary: ["Download the Claude chat runtime this host's agents need now"],
+      usage: ["dure backend prepare [--if-used] [--json]"],
+      summary: [
+        "Download the Claude chat runtime now, before a Claude chat needs it;",
+        "with --if-used, only if Claude chats ran on this host before",
+      ],
     },
     {
       name: "releases",

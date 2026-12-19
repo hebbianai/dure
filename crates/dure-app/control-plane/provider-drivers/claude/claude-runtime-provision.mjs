@@ -1,6 +1,5 @@
 import fs from "node:fs";
 import path from "node:path";
-import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
 import {
@@ -11,99 +10,126 @@ import { spawn } from "./program-launch.mjs";
 
 const DOWNLOAD_TIMEOUT_MS = 5 * 60 * 1_000;
 const TAR = "/usr/bin/tar";
+const REGISTRY = "registry.npmjs.org";
+const PROVISION = "DURE_CLAUDE_RUNTIME_PROVISION";
+/** What checking the program before it is installed may write beside it. */
+const ROOM_MARGIN_BYTES = 16 * 1024 * 1024;
+const FULL = new Set(["ENOSPC", "EDQUOT"]);
 
-function provisionError(reason, cause) {
+const megabytes = (bytes) => Math.ceil(bytes / (1024 * 1024));
+
+/** `detail` is one line for the person whose chat could not start. */
+function provisionError(reason, { cause, detail } = {}) {
 	const error = new Error(`dure_claude_runtime_provision_${reason}`, { cause });
-	error.code = "DURE_CLAUDE_RUNTIME_PROVISION";
+	error.code = PROVISION;
 	error.eligibility = "chat_ineligible";
 	error.reason = reason;
+	error.detail =
+		detail ?? `Claude's chat runtime could not be installed on this host (${reason}).`;
 	return error;
+}
+
+const downloadFailed = (cause) =>
+	provisionError("download_failed", {
+		cause,
+		detail: `Claude's chat runtime could not be downloaded from ${REGISTRY}.`,
+	});
+
+/** The room the runtime takes under `runtimeRoot`, and what this account still
+ * has there (null when the file system doesn't say), in bytes. Only the program
+ * is ever written: its archive is unpacked as it arrives. */
+export function claudeRuntimeRoom({ executableSize, runtimeRoot }) {
+	const neededBytes = executableSize + ROOM_MARGIN_BYTES;
+	let at = runtimeRoot;
+	while (!fs.existsSync(at) && path.dirname(at) !== at) at = path.dirname(at);
+	try {
+		const { bavail, bsize } = fs.statfsSync(at);
+		return { freeBytes: bavail * bsize, neededBytes };
+	} catch {
+		return { freeBytes: null, neededBytes };
+	}
+}
+
+/** Whether `room` is known to be too little. */
+export const lacksRoom = ({ freeBytes, neededBytes }) =>
+	freeBytes !== null && freeBytes < neededBytes;
+
+function noRoom(room, cause) {
+	// A quota can be full while the file system still has room.
+	const free = lacksRoom(room) ? `${megabytes(room.freeBytes)} MB is free` : "it is full";
+	return provisionError("no_room", {
+		cause,
+		detail: `Claude's chat runtime needs ${megabytes(room.neededBytes)} MB in this host's home, and ${free}.`,
+	});
 }
 
 function tarballUrl(packageName, sdkVersion) {
 	const packageLeaf = packageName.slice(packageName.lastIndexOf("/") + 1);
-	return `https://registry.npmjs.org/${packageName}/-/${packageLeaf}-${sdkVersion}.tgz`;
+	return `https://${REGISTRY}/${packageName}/-/${packageLeaf}-${sdkVersion}.tgz`;
 }
 
-async function downloadArchive(url, target, maximumBytes, fetchRequest) {
+async function requestArchive(url, fetchRequest) {
 	let response;
 	try {
 		response = await fetchRequest(url, {
 			signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
 		});
 	} catch (cause) {
-		throw provisionError("download_failed", cause);
+		throw downloadFailed(cause);
 	}
-	if (!response.ok || !response.body) {
-		throw provisionError("download_failed");
-	}
+	if (!response.ok || !response.body) throw downloadFailed();
+	return response.body;
+}
 
-	let receivedBytes = 0;
-	const limit = new Transform({
-		transform(chunk, _encoding, callback) {
-			receivedBytes += chunk.byteLength;
-			if (receivedBytes > maximumBytes) {
-				callback(provisionError("archive_too_large"));
-				return;
-			}
-			callback(null, chunk);
-		},
-	});
+async function* atMost(chunks, maximumBytes, lost, tooMany) {
+	let bytes = 0;
 	try {
-		await pipeline(
-			Readable.fromWeb(response.body),
-			limit,
-			fs.createWriteStream(target, { flags: "wx", mode: 0o600 }),
-		);
+		for await (const chunk of chunks) {
+			bytes += chunk.byteLength;
+			if (bytes > maximumBytes) throw provisionError(tooMany);
+			yield chunk;
+		}
 	} catch (cause) {
-		if (cause?.code === "DURE_CLAUDE_RUNTIME_PROVISION") throw cause;
-		throw provisionError("download_failed", cause);
+		throw cause?.code === PROVISION ? cause : lost(cause);
 	}
 }
 
-async function extractExecutable(archive, target, entry, expectedSize) {
-	const child = spawn(TAR, ["-xOf", archive, entry], {
+/** Writes the archive's `entry` to `target` while the archive arrives. */
+async function unpackExecutable({ archive, entry, executableSize, maximumBytes, target }) {
+	const child = spawn(TAR, ["-xzOf", "-", entry], {
 		shell: false,
-		stdio: ["ignore", "pipe", "ignore"],
+		stdio: ["pipe", "pipe", "ignore"],
 	});
 	const exited = new Promise((resolve, reject) => {
 		child.once("error", reject);
-		child.once("close", (code, signal) => resolve({ code, signal }));
+		child.once("close", (code) => resolve(code));
 	});
-	let extractedBytes = 0;
-	const limit = new Transform({
-		transform(chunk, _encoding, callback) {
-			extractedBytes += chunk.byteLength;
-			if (extractedBytes > expectedSize) {
-				child.kill();
-				callback(provisionError("source_size_mismatch"));
-				return;
-			}
-			callback(null, chunk);
-		},
-	});
-	try {
-		const [, result] = await Promise.all([
-			pipeline(
-				child.stdout,
-				limit,
-				fs.createWriteStream(target, { flags: "wx", mode: 0o600 }),
-			),
-			exited,
-		]);
-		if (result.code !== 0 || result.signal !== null) {
-			throw provisionError("extract_failed");
-		}
-		if (extractedBytes !== expectedSize) {
-			throw provisionError("source_size_mismatch");
-		}
-		fs.chmodSync(target, 0o500);
-	} catch (cause) {
-		if (child.exitCode === null && !child.killed) child.kill();
-		await exited.catch(() => {});
-		if (cause?.code === "DURE_CLAUDE_RUNTIME_PROVISION") throw cause;
-		throw provisionError("extract_failed", cause);
+	const writing = pipeline(
+		atMost(child.stdout, executableSize, (cause) => cause, "source_size_mismatch"),
+		fs.createWriteStream(target, { flags: "wx", mode: 0o600 }),
+	);
+	writing.catch(() => child.kill());
+	const [received, written, exit] = await Promise.allSettled([
+		pipeline(
+			atMost(archive, maximumBytes, downloadFailed, "archive_too_large"),
+			child.stdin,
+		),
+		writing,
+		exited,
+	]);
+	if (FULL.has(written.reason?.code)) throw written.reason;
+	for (const { reason } of [received, written]) {
+		if (reason?.code === PROVISION) throw reason;
 	}
+	// What the pipe to tar says is not a cause: tar may stop reading once it
+	// has the entry. Its exit and the program's size and digest decide.
+	if (written.status === "rejected" || exit.value !== 0) {
+		throw provisionError("extract_failed", { cause: written.reason ?? exit.reason });
+	}
+	if (fs.statSync(target).size !== executableSize) {
+		throw provisionError("source_size_mismatch");
+	}
+	fs.chmodSync(target, 0o500);
 }
 
 export async function ensureClaudeRuntimeArtifact(configuration, dependencies = {}) {
@@ -119,29 +145,36 @@ export async function ensureClaudeRuntimeArtifact(configuration, dependencies = 
 		if (error?.reason !== "artifact_unavailable") throw error;
 	}
 
-	const staging = fs.mkdtempSync(path.join(configuration.runtimeRoot, ".provision-"));
-	fs.chmodSync(staging, 0o700);
+	const { runtimeSource, runtimeRoot, sdkVersion } = configuration;
+	const readRoom = dependencies.readRoom ?? claudeRuntimeRoom;
+	const room = () => readRoom({ executableSize: runtimeSource.executableSize, runtimeRoot });
+	const before = room();
+	if (lacksRoom(before)) throw noRoom(before);
+	let staging;
 	try {
-		const archive = path.join(staging, "runtime.tgz");
-		await downloadArchive(
-			tarballUrl(configuration.runtimeSource.packageName, configuration.sdkVersion),
-			archive,
-			configuration.runtimeSource.executableSize + 1024 * 1024,
-			dependencies.fetchRequest ?? globalThis.fetch,
-		);
+		staging = fs.mkdtempSync(path.join(runtimeRoot, ".provision-"));
+		fs.chmodSync(staging, 0o700);
 		const sourceExecutable = path.join(staging, "claude-source");
-		await extractExecutable(
-			archive,
-			sourceExecutable,
-			`package/${configuration.runtimeSource.binary}`,
-			configuration.runtimeSource.executableSize,
-		);
+		await unpackExecutable({
+			archive: await requestArchive(
+				tarballUrl(runtimeSource.packageName, sdkVersion),
+				dependencies.fetchRequest ?? globalThis.fetch,
+			),
+			entry: `package/${runtimeSource.binary}`,
+			executableSize: runtimeSource.executableSize,
+			maximumBytes: runtimeSource.executableSize + 1024 * 1024,
+			target: sourceExecutable,
+		});
 		return await installClaudeRuntimeArtifact({
 			...tuple,
+			moveSource: true,
 			sourceExecutable,
-			sourceSha256: configuration.runtimeSource.executableSha256,
+			sourceSha256: runtimeSource.executableSha256,
 		});
+	} catch (error) {
+		if (FULL.has(error?.code)) throw noRoom(room(), error);
+		throw error;
 	} finally {
-		fs.rmSync(staging, { force: true, recursive: true });
+		if (staging !== undefined) fs.rmSync(staging, { force: true, recursive: true });
 	}
 }

@@ -35,7 +35,7 @@ const PROGRESS = Object.freeze({
   install: () => "Installing it on the host and starting its backend…",
   connect: () => "Connecting to the new backend…",
   check: () =>
-    "Setting its start at boot, removing releases nothing uses there, downloading the Claude chat runtime and checking what else it needs…",
+    "Setting its start at boot, removing releases nothing uses there and checking what else it needs…",
 });
 
 /** Run `perform` and print its report, or its error report and exit 2. */
@@ -250,14 +250,20 @@ export async function runBackendRemoveCommand(opts, context) {
   });
 }
 
-/** `dure backend prepare`: download what this host's agents need ahead of their first turn. */
+/** `dure backend prepare [--if-used]`: download what this host's Claude chats
+ * need ahead of the next one; with --if-used, only where one ran before. */
 export async function runBackendPrepareCommand(opts, { cliScriptPath, fail }) {
-  if (opts.rest.length !== 1 || opts.backendSpecified) fail(`Usage: ${backendUsage("prepare")}`);
+  const flags = opts.rest.slice(1);
+  if (flags.some((flag) => flag !== "--if-used") || flags.length > 1 || opts.backendSpecified) {
+    fail(`Usage: ${backendUsage("prepare")}`);
+  }
   const { claudeChatRuntimeDependency, prepareClaudeChatRuntime } = await import(
     "./claude-chat-runtime.mjs"
   );
   const dependencies = [
-    claudeChatRuntimeDependency(await prepareClaudeChatRuntime({ cliScriptPath })),
+    claudeChatRuntimeDependency(
+      await prepareClaudeChatRuntime({ cliScriptPath, onlyIfUsed: flags.length === 1 }),
+    ),
   ];
   process.stdout.write(
     opts.json

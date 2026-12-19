@@ -431,6 +431,9 @@ export function attestClaudeRuntimeArtifact(artifact) {
 	return descriptor;
 }
 
+/** Installs `sourceExecutable` for its version tuple. With `moveSource`, a file
+ * of this account's on the runtime root's own file system is moved into place,
+ * so a second copy never takes room; otherwise the source stays as it is. */
 export async function installClaudeRuntimeArtifact(configuration) {
 	const configurationKeys = [
 		"claudeCodeVersion",
@@ -441,6 +444,9 @@ export async function installClaudeRuntimeArtifact(configuration) {
 	];
 	if (configuration?.sourceSha256 !== undefined) {
 		configurationKeys.push("sourceSha256");
+	}
+	if (configuration?.moveSource !== undefined) {
+		configurationKeys.push("moveSource");
 	}
 	configuration = exactKeys(
 		configuration,
@@ -500,7 +506,8 @@ export async function installClaudeRuntimeArtifact(configuration) {
 	ensureOwnerDirectory(staging, "staging_directory_unsafe");
 	try {
 		const stagedExecutable = path.join(staging, EXECUTABLE_FILE);
-		fs.copyFileSync(source, stagedExecutable, fs.constants.COPYFILE_EXCL);
+		if (configuration.moveSource === true) fs.renameSync(source, stagedExecutable);
+		else fs.copyFileSync(source, stagedExecutable, fs.constants.COPYFILE_EXCL);
 		fs.chmodSync(stagedExecutable, 0o500);
 		const stagedIdentity = await hashExecutable(stagedExecutable, {
 			managed: true,

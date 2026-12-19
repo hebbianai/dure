@@ -864,7 +864,8 @@ where
                     ClaudeConversationHostErrorV1::new(reason)
                 } else {
                     ClaudeConversationHostErrorV1::attach_unknown(reason)
-                });
+                }
+                .with_detail(error.detail()));
             }
         };
         let bind_receipt: ClaudeQueryBindReceiptV1 = match serde_json::from_value(bind_receipt) {
