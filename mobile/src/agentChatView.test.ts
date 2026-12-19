@@ -184,6 +184,45 @@ describe("the chat of a chat-owned agent", () => {
     expect(container.querySelectorAll(".chat__row--user")).toHaveLength(1);
   });
 
+  it("says which hooks don't run, in one sentence that opens onto them (#2614)", async () => {
+    const { container } = open({
+      fetch: vi.fn(async () =>
+        answer(
+          timeline({
+            items: [
+              {
+                kind: "skipped_hooks",
+                sequence: 3,
+                count: 3,
+                hooks: [
+                  { event: "Stop", source: "project", reason: "new" },
+                  { event: "SessionStart", source: "somewhere", reason: "changed" },
+                ],
+              },
+            ],
+          }),
+        ),
+      ),
+    });
+    await flush();
+    const row = container.querySelector<HTMLElement>("details[data-skipped-hooks]");
+    expect(row?.querySelector("summary")?.textContent?.trim()).toBe(t("chat.skippedHooks.other", { count: 3 }));
+    const hook = (event: string, source: string, reason: string) =>
+      t("chat.skippedHooks.hook", {
+        event,
+        source: t(`chat.skippedHooks.source.${source}`),
+        reason: t(`chat.skippedHooks.reason.${reason}`),
+      });
+    expect([...(row?.querySelectorAll("li") ?? [])].map((item) => item.textContent)).toEqual([
+      hook("Stop", "project", "new"),
+      hook("SessionStart", "other", "changed"),
+      t("chat.skippedHooks.more", { count: 1 }),
+    ]);
+    // It is no conversation yet, and nobody said it.
+    expect(container.textContent).toContain(t("chat.empty"));
+    expect(container.querySelectorAll(".chat__row--user")).toHaveLength(0);
+  });
+
   it("draws Dure's notices as the desktop does, never as the person's message (#2012, #1799)", async () => {
     const told = "Your child Run `work-5` stopped on an error.\n\nYour child Run `work-6` finished a turn.";
     const framed =

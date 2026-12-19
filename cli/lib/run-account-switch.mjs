@@ -10,6 +10,7 @@ import { readRegisteredAccountProfiles, registeredAccountLabel, registeredAccoun
   selectRegisteredAccount } from "./registered-account-profiles.mjs";
 import { namedMessage, runCommandLine, withAgentId } from "./run-reference.mjs";
 import { runRecoverySteps } from "./run-recovery.mjs";
+import { serversStaying, serversStayingLine } from "./servers-staying.mjs";
 import { agentExecutionProfile, agentRuntimeRestartableClosedSource, agentRuntimeSourceUnavailableReason,
   sameAgentExecutionProfile } from "./contracts/agent-runtime.mjs";
 import { callerIsSource, isSourceBusyRefusal, refusalLabel, retryWhileSourceBusy,
@@ -62,8 +63,9 @@ export async function collectRunAccountSwitch({
   }
   let profile;
   let accountLabel;
+  let profiles;
   if (requested !== "default") {
-    const profiles = await readRegisteredAccountProfiles({ providerId: run.providerId, backend, requestBackend });
+    profiles = await readRegisteredAccountProfiles({ providerId: run.providerId, backend, requestBackend });
     if (!profiles) {
       return failure("account_switch_profiles_invalid", "The backend returned invalid credential profile handles.");
     }
@@ -95,7 +97,13 @@ export async function collectRunAccountSwitch({
     ...(credentialGeneration ? ["--credential-generation", credentialGeneration] : []),
     "--expected-revision", String(sourceRevision), ...(onlyIfEnded ? ["--only-if-ended"] : []),
     "--idempotency-key", requestId, "--backend", backend.profile.id, "--json"];
-  const prepared = { ...base, account, ...(accountLabel ? { accountLabel } : {}), ...firstAgent, target, ok: true, state: "preview", continuation: {
+  const left = source?.executionProfile?.reference_id;
+  const names = await serversStaying({ providerId: run.providerId, from: left,
+    to: profile?.referenceId, backend, requestBackend });
+  const leftProfile = profiles?.find(({ referenceId }) => referenceId === left);
+  const staying = names ? { serversStaying: { names,
+    account: leftProfile ? registeredAccountLabel(profiles, leftProfile) : left } } : {};
+  const prepared = { ...base, account, ...(accountLabel ? { accountLabel } : {}), ...firstAgent, ...staying, target, ok: true, state: "preview", continuation: {
     requestId, start, retry: [...start],
     status: statusCommand(run.agentId, backend),
   } };
@@ -305,6 +313,7 @@ export function formatRunAccountSwitch(report, reference) {
       report.target === "terminal" ? [SCHEDULED_PREVIEW] : []),
     ...(report.state === "completed" && report.conversationId ? [`Conversation: ${report.conversationId}`] : []),
     ...(["preview", "completed"].includes(report.state) && report.accountAgentRan === false ? [firstAgentLine(reference)] : []),
+    ...(["preview", "completed"].includes(report.state) && report.serversStaying ? [serversStayingLine(report.serversStaying)] : []),
     ...(report.waited ? WAITED[report.waited.outcome](report.waited) : []),
     ...(report.error ? [`${refusalLabel(report.error)}: ` +
       namedMessage(report.error.message ?? "Account switch failed", reference)] : []),

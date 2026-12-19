@@ -65,5 +65,17 @@ export type AgentChatItem =
       client_message_id?: string | null;
       at_ms?: number | null;
     }
+  /**
+   * The hooks the agent's provider doesn't run from here on, because nobody
+   * has approved them: only the newest such row is true, and one with a
+   * `count` of 0 says there are none any more (`agentChat.shownItems`).
+   * `hooks` holds the first of them.
+   */
+  | {
+      kind: "skipped_hooks";
+      sequence: number;
+      count: number;
+      hooks?: readonly { event: string; source: string; reason: string }[];
+    }
   /** A kind of row a later computer sends. */
   | { kind: "unknown" };

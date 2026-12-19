@@ -54,6 +54,10 @@ mod brief_submit;
 mod held_fresh_prompt;
 
 #[cfg(feature = "terminal-state-stream")]
+#[path = "managed_smoke/person_enter.rs"]
+mod person_enter;
+
+#[cfg(feature = "terminal-state-stream")]
 #[path = "managed_smoke/provider_limit.rs"]
 mod provider_limit;
 

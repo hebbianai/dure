@@ -58,6 +58,7 @@ use crate::backend_runtime_root::generation_socket_path;
 use crate::fixture_executable::write_fixture_executable;
 use convergence::{HANG_DEADLINE, eventually};
 
+mod account_server_tests;
 mod agent_conversation_activity_tests;
 mod agent_conversation_history_tests;
 mod agent_conversation_recovery_tests;

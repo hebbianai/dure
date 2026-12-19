@@ -9,6 +9,13 @@ import {
   localBackendErrorReport,
 } from "./local-backend-error.mjs";
 
+/** The refusals of a request whose capability the backend, or the profile
+ * that records it, does not have. */
+export const CAPABILITY_MISSING = new Set([
+  "backend_transport_capability_missing",
+  "backend_transport_profile_capability_missing",
+]);
+
 /** Whether `error` is a backend request's own failure, which
  * backendRequestFailure reports as it is. */
 export function isBackendRequestError(error) {

@@ -328,7 +328,7 @@ describe("scriptable dure send input", () => {
     expect(result.stderr).toContain("question or approval prompt");
     expect(result.stderr).toContain("--track");
     // The override is named with its cost, never offered as the routine retry.
-    expect(result.stderr).toContain("--ignore-draft writes over the user's draft; a current local session still holds it for a prompt or dialog, but through the Dure app");
+    expect(result.stderr).toContain("--ignore-draft writes over the user's draft; a current local session still holds it for a prompt, a dialog or what their Enter opened, but through the Dure app");
     expect(result.stderr).not.toContain("resend with --ignore-draft");
     expect(result.stderr).not.toContain("--no-enter");
     expect(requests).toHaveLength(1);
@@ -497,7 +497,10 @@ describe("dure enter", () => {
     expect(result.stderr).toContain("hmux_input_draft_pending");
     expect(result.stderr).toContain("after waiting 2s");
     expect(result.stderr).toContain("or another dialog, that only they should answer");
-    expect(result.stderr).toContain("--ignore-draft writes over the user's draft; a current local session still holds it for a prompt or dialog, but through the Dure app");
+    // No program reports a list the user's Enter opened, so the refusal says what may be there and what ends it.
+    expect(result.stderr).toContain("or they pressed Enter, and what that opened (such as a /model list) may still be on screen");
+    expect(result.stderr).toContain("what their Enter opened clears once the agent starts new work or Dure sees its prompt again");
+    expect(result.stderr).toContain("--ignore-draft writes over the user's draft; a current local session still holds it for a prompt, a dialog or what their Enter opened, but through the Dure app");
     // A caller's own --no-enter text never clears by waiting; the override is its way out.
     expect(result.stderr).toContain("or to submit text you sent with dure send --no-enter");
     expect(result.stderr).toContain("so no wait clears it");

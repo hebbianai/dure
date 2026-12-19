@@ -1,7 +1,9 @@
 import { Clock3, KeyRound, LogIn, Upload, X, Zap } from "lucide-react";
 import { useState } from "react";
+import { AccountServersMenu } from "@/components/agents/AccountServersMenu";
 import { CredentialAccountMenu } from "@/components/agents/CredentialAccountMenu";
 import { RecoveryPinMenuItem } from "@/components/agents/RecoveryPinMenuItem";
+import type { AccountServersOffer } from "@/components/agents/useAccountServersOffer";
 import {
 	DropdownMenuItem,
 	DropdownMenuLabel,
@@ -58,6 +60,8 @@ interface AgentCredentialSwitcherProps {
 		login(account: AccountProfile): void;
 		copy(account: AccountProfile): void;
 	};
+	/** The servers of the account's own that a switch leaves there. */
+	servers?: AccountServersOffer;
 	/** Adds an account to this computer; absent where those aren't offered. */
 	onManageAccounts?: () => void;
 	/** Lets the owning pane open the menu, e.g. from a sign-in recovery. */
@@ -86,6 +90,7 @@ export function AgentCredentialSwitcher({
 	onApplyNow,
 	onCancel,
 	hostActions,
+	servers,
 	onManageAccounts,
 	open: controlledOpen,
 	onOpenChange,
@@ -178,6 +183,7 @@ export function AgentCredentialSwitcher({
 				</ToolbarControl>
 			}
 		>
+			{servers && <AccountServersMenu offer={servers} />}
 			{agentId && <RecoveryPinMenuItem agentId={agentId} open={open} />}
 			{pending && (
 				<>
