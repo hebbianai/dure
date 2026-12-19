@@ -6,6 +6,7 @@
 //! whether its text says everything it got and is drawn as it is written.
 
 use super::agent_chat::text_field;
+use super::agent_chat_files::{Outside, request_files};
 use super::allow::{Asked, takes_allow};
 use dure_hub_protocol::agent_chat::AgentChatPendingKind;
 use dure_hub_protocol::allow::{ALLOW_ONCE, AllowShown};
@@ -28,43 +29,81 @@ pub(super) fn permission_for_phone(provider_id: &str, payload: &Value) -> AgentC
     } else {
         presented_text(payload)
     };
-    let passed_on = payload.pointer("/presentation/whole") == Some(&Value::Bool(true));
     // What a phone can show: a name on one line, a text with its lines.
     let named = tool_name
         .as_deref()
         .map(|name| bounded(printable(name, false), MAX_TOOL_NAME_BYTES));
     let shown = summary.as_deref().map(|text| printable(text, true));
-    let whole = passed_on
-        && says_all
+    let says_everything = says_all
         && shown.is_some()
         && shown == summary
         && named == tool_name
         && tool_name.as_deref().is_none_or(is_drawn_as_written);
+    let passed_on = |flag: &str| {
+        payload.get("presentation").and_then(|says| says.get(flag)) == Some(&Value::Bool(true))
+    };
+    let allow_scope = said(payload, "allowScope");
+    let files = payload.get("presentation").and_then(request_files);
+    // A change outside the workspace is whole only with its files, so a phone
+    // that does not show them offers no Allow. They say all of one change, not
+    // of what an Allow that holds longer would let through.
+    let (whole, whole_with_files) = match files.as_ref().map(|files| files.outside) {
+        Some(Outside::None) => (passed_on("whole"), false),
+        Some(Outside::Listed) => (
+            false,
+            passed_on("wholeWithFiles") && holds_once(allow_scope.as_deref()),
+        ),
+        Some(Outside::Unlisted) => (false, false),
+        None => (passed_on("whole") && !misses_its_files(payload), false),
+    };
+    let (files, more_files) = files.map_or((Vec::new(), 0), |files| (files.listed, files.more));
     AgentChatPendingKind::Permission {
         tool_name: named,
         display_name: said(payload, "displayName"),
         summary: shown,
-        whole,
-        allow_scope: said(payload, "allowScope"),
+        whole: whole && says_everything,
+        allow_scope,
+        files,
+        more_files,
+        whole_with_files: whole_with_files && says_everything,
     }
+}
+
+fn holds_once(scope: Option<&str>) -> bool {
+    scope.is_none_or(|scope| scope == ALLOW_ONCE)
+}
+
+/// A file change asked for before this computer listed the files, which waits
+/// on after an update: nobody placed its files.
+fn misses_its_files(payload: &Value) -> bool {
+    payload
+        .pointer("/providerRequest/method")
+        .and_then(Value::as_str)
+        == Some("item/fileChange/requestApproval")
 }
 
 /// Whether the computer takes a phone's Allow for this request, read as it
 /// waits now. A phone that predates `AllowShown` showed only the tool's name,
-/// and a chat agent's card offers Allow only for a whole request.
+/// and a chat agent's card offers Allow only for a whole request, or for one
+/// that is whole with its files when it showed them. That it did is enough to
+/// know which: the store keeps what waits under a request's ID as it is
+/// (`a_request_never_changes_under_its_id` in its tests).
 pub(super) fn takes_phone_allow(
     provider_id: &str,
     payload: &Value,
     shown: Option<&AllowShown>,
 ) -> bool {
     let AgentChatPendingKind::Permission {
-        whole, allow_scope, ..
+        whole,
+        whole_with_files,
+        allow_scope,
+        ..
     } = permission_for_phone(provider_id, payload)
     else {
         return false;
     };
     let asked = Asked {
-        whole,
+        whole: whole || (whole_with_files && shown.is_some_and(|shown| shown.files)),
         scope: allow_scope.as_deref().unwrap_or(ALLOW_ONCE),
     };
     takes_allow(&asked, shown.filter(|shown| !shown.partial))
@@ -330,11 +369,13 @@ mod tests {
             scope: ALLOW_ONCE.to_string(),
             partial,
             rule: None,
+            files: false,
         };
         let turn = AllowShown {
             scope: "turn".to_string(),
             partial: false,
             rule: None,
+            files: false,
         };
         let bash = json!({ "toolName": "Bash", "input": { "command": "ls" }, "presentation": { "whole": true } });
         assert!(takes_phone_allow("claude", &bash, Some(&once(false))));
@@ -385,7 +426,123 @@ mod tests {
                 summary: Some("Allow Files to remove a file?\n\n{\n  \"id\": 7\n}".into()),
                 whole: true,
                 allow_scope: Some("turn".into()),
+                files: Vec::new(),
+                more_files: 0,
+                whole_with_files: false,
             }
         );
+    }
+
+    /// A change as the Codex bridge presents it, with `says` over it.
+    fn file_change(says: Value) -> Value {
+        let mut presentation = json!({ "description": null, "blockedPath": null });
+        for (field, value) in says.as_object().unwrap() {
+            presentation[field] = value.clone();
+        }
+        json!({
+            "presentation": presentation,
+            "input": { "changes": [{ "path": "/b", "kind": { "type": "add" }, "diff": "+1" }] },
+            "providerRequest": { "method": "item/fileChange/requestApproval" },
+        })
+    }
+
+    fn flags(payload: &Value) -> (bool, bool) {
+        match permission_for_phone("codex", payload) {
+            AgentChatPendingKind::Permission {
+                whole,
+                whole_with_files,
+                ..
+            } => (whole, whole_with_files),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Which phones may allow a change: any, only one that shows the files, or
+    /// none. A phone that predates the files says nothing of them.
+    #[test]
+    fn a_change_outside_the_workspace_is_allowed_only_by_a_phone_that_showed_its_files() {
+        let inside = json!({ "path": "a", "change": "add" });
+        let outside = json!({ "path": "/b", "change": "add", "outsideWorkspace": true });
+        let shortened = json!({ "path": "/b", "outsideWorkspace": true, "shortened": true });
+        let (any, with_files, none) = ((true, false), (false, true), (false, false));
+        for (says, expected) in [
+            (json!({ "files": [inside], "whole": true }), any),
+            (
+                json!({ "files": [outside, inside], "wholeWithFiles": true }),
+                with_files,
+            ),
+            (
+                json!({ "files": [outside], "moreFilesInside": 2, "wholeWithFiles": true, "allowScope": "once" }),
+                with_files,
+            ),
+            // An Allow that holds longer lets more through than the list says.
+            (
+                json!({ "files": [outside], "wholeWithFiles": true, "allowScope": "turn" }),
+                none,
+            ),
+            (json!({ "files": [outside] }), none),
+            (
+                json!({ "files": [outside], "moreFilesOutside": 1, "wholeWithFiles": true }),
+                none,
+            ),
+            (
+                json!({ "files": [shortened], "wholeWithFiles": true }),
+                none,
+            ),
+            // Never `whole` with a file outside, whatever its bridge says.
+            (
+                json!({ "files": [outside], "whole": true, "wholeWithFiles": true }),
+                with_files,
+            ),
+            (json!({ "files": [outside], "whole": true }), none),
+            // Asked before this computer listed the files.
+            (json!({ "whole": true }), none),
+        ] {
+            let payload = file_change(says);
+            assert_eq!(flags(&payload), expected, "{payload}");
+            let allowed = |scope: &str, files: bool| {
+                let shown = AllowShown {
+                    scope: scope.to_string(),
+                    partial: false,
+                    rule: None,
+                    files,
+                };
+                takes_phone_allow("codex", &payload, Some(&shown))
+            };
+            assert_eq!(
+                (allowed(ALLOW_ONCE, false), allowed(ALLOW_ONCE, true)),
+                (expected.0, expected.0 || expected.1),
+                "{payload}"
+            );
+            assert!(!allowed("turn", true), "{payload}");
+            assert!(!takes_phone_allow("codex", &payload, None), "{payload}");
+        }
+    }
+
+    #[test]
+    fn a_request_that_does_not_say_everything_is_not_whole_with_its_files() {
+        let outside = json!({ "path": "/b", "change": "add", "outsideWorkspace": true });
+        let mut payload = file_change(json!({ "files": [outside], "wholeWithFiles": true }));
+        assert_eq!(flags(&payload), (false, true));
+        for diff in ["x".repeat(3000), "\u{202e}".to_string()] {
+            payload["input"]["changes"][0]["diff"] = json!(diff);
+            assert_eq!(flags(&payload), (false, false));
+        }
+    }
+
+    #[test]
+    fn a_phone_gets_the_files_a_request_changes() {
+        let outside = json!({ "path": "/b", "change": "add", "outsideWorkspace": true });
+        let payload = file_change(
+            json!({ "files": [outside], "moreFilesInside": 2, "wholeWithFiles": true }),
+        );
+        let sent = serde_json::to_value(permission_for_phone("codex", &payload)).unwrap();
+        assert_eq!(
+            sent["files"],
+            json!([{ "path": "/b", "change": "add", "outside_workspace": true }])
+        );
+        assert_eq!(sent["more_files"], 2);
+        assert_eq!(sent["whole_with_files"], true);
+        assert_eq!(sent.get("whole"), None);
     }
 }

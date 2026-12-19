@@ -627,6 +627,104 @@ describe("the chat of a chat-owned agent", () => {
     }
   });
 
+  describe("a request that changes files", () => {
+    const outside = { path: "/Users/you/notes/today.md", change: "add", outside_workspace: true };
+    const inside = { path: "/work/app/src/login.ts", change: "update" };
+    const deny = t("agentChat.permission.deny");
+    const once = t("agentChat.permission.allow");
+
+    async function cardOf(request: object) {
+      const pending = [{ request_id: "r", kind: "permission", summary: "[]", ...request } as const];
+      const { container, options } = open({
+        fetch: vi.fn(async () => answer(timeline({ pending }))),
+        act: vi.fn(async (): Promise<AgentChatActionAnswer> => ({ state: "done" })),
+      });
+      await flush();
+      const card = container.querySelector<HTMLElement>(".agent-chat__card");
+      if (!card) throw new Error("no card");
+      const buttons = [...card.querySelectorAll("button")];
+      return { card, options, buttons, labels: buttons.map((button) => button.textContent) };
+    }
+
+    afterEach(() => {
+      controller?.dispose();
+      document.body.replaceChildren();
+    });
+
+    it("lists those outside the working folder first, each with what happens to it and where it really is", async () => {
+      const { card } = await cardOf({
+        files: [
+          outside,
+          { path: "link/a.txt", change: "update", target: "/etc/a.txt", moved_to: "/etc/b.txt", outside_workspace: true },
+          inside,
+        ],
+        more_files: 2,
+        whole_with_files: true,
+      });
+      expect(card.textContent).toContain(t("agentChat.permission.files"));
+      const groups = [...card.querySelectorAll(".agent-chat__file-group")].map((group) => ({
+        heading: group.querySelector("p")?.textContent,
+        rows: [...group.querySelectorAll("li")].map((row) => [...row.children].map((part) => part.textContent)),
+        last: group.querySelector("li:last-child")?.textContent,
+      }));
+      expect(groups[0]).toMatchObject({
+        heading: t("agentChat.files.outside"),
+        rows: [
+          [t("agentChat.files.add"), outside.path],
+          [
+            t("agentChat.files.move"),
+            `link/a.txt${t("agentChat.files.actualLocation")} /etc/a.txt${t("agentChat.files.newLocation")} /etc/b.txt`,
+          ],
+        ],
+      });
+      expect(groups[1]).toMatchObject({
+        heading: t("agentChat.files.inside"),
+        rows: [[t("agentChat.files.update"), inside.path], []],
+        last: t("agentChat.files.more", { count: 2 }),
+      });
+    });
+
+    it("offers Allow once its card shows every file outside, and says that it showed them", async () => {
+      const { buttons, labels, options } = await cardOf({ files: [outside, inside], whole_with_files: true });
+      expect(labels).toEqual([deny, once]);
+      await vi.waitFor(() => expect(buttons[1]?.disabled).toBe(false), { timeout: 2 * NEW_CARD_HOLD_MS });
+      buttons[1]?.click();
+      await flush();
+      expect(options.act).toHaveBeenCalledWith(
+        expect.objectContaining({ answer: { kind: "permission", allow: true, shown: { scope: "once", files: true } } }),
+      );
+    });
+
+    it("says nothing of files with the Allow of a request that is whole without them", async () => {
+      const { buttons, labels, options } = await cardOf({ files: [inside], whole: true });
+      expect(labels).toEqual([deny, once]);
+      await vi.waitFor(() => expect(buttons[1]?.disabled).toBe(false), { timeout: 2 * NEW_CARD_HOLD_MS });
+      buttons[1]?.click();
+      await flush();
+      expect(options.act).toHaveBeenCalledWith(
+        expect.objectContaining({ answer: { kind: "permission", allow: true, shown: { scope: "once" } } }),
+      );
+    });
+
+    it.each([
+      ["its computer does not say it is whole with them", { files: [outside] }],
+      ["it lists no file outside", { files: [inside], whole_with_files: true }],
+      ["it lists no file at all", { whole_with_files: true }],
+      ["Allow would hold longer", { files: [outside], whole_with_files: true, allow_scope: "turn" }],
+      ["the card cannot show its text", { files: [outside], whole_with_files: true, summary: "x".repeat(3000) }],
+    ])("offers only Deny when %s", async (_why, request) => {
+      const { card, labels } = await cardOf(request);
+      expect(labels).toEqual([deny]);
+      expect(card.textContent).toContain(t("agentChat.permission.hint"));
+    });
+
+    it("says how many files it does not list, without saying where they are", async () => {
+      const { card } = await cardOf({ files: [outside, inside], more_files: 3 });
+      expect(card.querySelector(".agent-chat__file-more")).toBeNull();
+      expect(card.textContent).toContain(t("agentChat.files.notListed", { count: 3 }));
+    });
+  });
+
   it("allows the request it shows, under the scope its card names", async () => {
     vi.useFakeTimers();
     try {
