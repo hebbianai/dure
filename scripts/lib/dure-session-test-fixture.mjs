@@ -94,6 +94,8 @@ export function installHmuxStub(
   payload,
   {
     capabilities = ["bounded_session_catalog_query_v1"],
+    // The build Hmux names as installed; real Hmux always names one.
+    installedBuildId = null,
     status = 0,
     probeBatchStatus = status,
     probeStatuses = {},
@@ -102,6 +104,11 @@ export function installHmuxStub(
   } = {},
 ) {
   const stub = join(root, "hmux-stub.mjs");
+  const manifest = {
+    schemaVersion: 2,
+    capabilities,
+    ...(installedBuildId === null ? {} : { buildInfo: { buildId: installedBuildId } }),
+  };
   writeFileSync(
     stub,
     `#!/usr/bin/env node
@@ -110,10 +117,7 @@ const args = process.argv.slice(2);
 const markerPath = ${JSON.stringify(markerPath)};
 if (markerPath !== null) writeFileSync(markerPath, "executed");
 if (args.includes("capabilities")) {
-  process.stdout.write(JSON.stringify({
-    schemaVersion: 2,
-    capabilities: ${JSON.stringify(capabilities)},
-  }) + "\\n");
+  process.stdout.write(${JSON.stringify(JSON.stringify(manifest))} + "\\n");
 } else {
 if (!args.includes("--json") || !args.includes("session")) process.exit(71);
 const required = ${JSON.stringify(requiredArguments)};
