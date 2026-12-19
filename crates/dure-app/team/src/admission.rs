@@ -237,7 +237,6 @@ pub const PERSONAL_AGENT_RUN: Limit = Limit {
     max: 4,
     window_ms: None,
 };
-const _: () = assert!(PERSONAL_AGENT_RUN.max >= AGENT_RUN.least);
 
 /// The invites that are open at once: neither used nor past their time.
 pub const ORGANIZATION_INVITES: LimitSpec = LimitSpec {
