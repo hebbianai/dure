@@ -25,6 +25,8 @@ interface RegisteredLoginRegistry {
 	providerId: Provider;
 	profiles: readonly RecoveryProfile[];
 	policy: RecoveryPolicy | null;
+	/** What the backend calls each login, by credential generation. */
+	names?: ReadonlyMap<string, string> | null;
 	accountsRoot: string;
 }
 
@@ -40,6 +42,9 @@ export interface AccountProfilesStoreSlice {
 	 * from the CLI (see unlistedLoginAccounts). */
 	addRegisteredLogins: (registry: RegisteredLoginRegistry) => void;
 	renameAccount: (id: string, name: string) => void;
+	/** Gives accounts the names this computer's backend keeps for their
+	 * logins (#2659), by account ID. */
+	nameAccounts: (names: ReadonlyMap<string, string>) => void;
 	removeAccount: (id: string) => void;
 	setActiveAccount: (provider: Provider, id?: string) => void;
 }
@@ -71,12 +76,13 @@ export function createAccountProfilesStoreSlice(
 			return acc;
 		},
 
-		addRegisteredLogins: ({ providerId, profiles, policy, accountsRoot }) =>
+		addRegisteredLogins: ({ providerId, profiles, policy, names, accountsRoot }) =>
 			set((s) => {
 				const added = unlistedLoginAccounts({
 					provider: providerId,
 					profiles,
 					policy,
+					names,
 					accounts: s.accounts,
 					accountsRoot,
 				});
@@ -87,6 +93,18 @@ export function createAccountProfilesStoreSlice(
 			set((s) => ({
 				accounts: s.accounts.map((a) => (a.id === id ? { ...a, name } : a)),
 			})),
+
+		nameAccounts: (names) =>
+			set((s) =>
+				s.accounts.some((a) => names.has(a.id) && names.get(a.id) !== a.name)
+					? {
+							accounts: s.accounts.map((a) => {
+								const name = names.get(a.id);
+								return name === undefined || name === a.name ? a : { ...a, name };
+							}),
+						}
+					: s,
+			),
 
 		removeAccount: (id) =>
 			set((s) => {

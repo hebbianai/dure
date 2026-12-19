@@ -282,6 +282,18 @@ test("list --json returns each provider's summarized logins", async () => {
   assert.equal(JSON.parse(older.output[0]).providers[0].loginsObserved, false);
 });
 
+test("list names each login as its backend keeps it, before the name its recovery policy gives it (#2659)", async () => {
+  const work = { schemaVersion: 1, providerId: "codex", referenceId: "codex-work",
+    credentialGeneration: "credential-v2-work" };
+  const f = fixture(servesListings({ codex: { ...listed("codex", [["codex-work", "credential-v2-work"],
+    ["codex-spare", "credential-v2-spare"]], { policy: { schemaVersion: 1, providerId: "codex", revision: 1,
+    enabled: false, accounts: [{ profile: work, name: "Work" }] } }),
+  names: [{ credentialGeneration: "credential-v2-work", name: "Office" }] } }));
+  assert.equal(await runAccountsCommand(["list", "codex", "--json"], f.options), true);
+  assert.deepEqual(JSON.parse(f.output[0]).providers[0].registeredAccounts.map(({ referenceId, name }) =>
+    ({ referenceId, name })), [{ referenceId: "codex-work", name: "Office" }, { referenceId: "codex-spare", name: null }]);
+});
+
 test("list reports a backend that cannot list accounts instead of a partial list", async () => {
   const missing = fixture(() => { throw new BackendTransportError("backend_transport_capability_missing",
     { details: { capability: "account_recovery.v1" } }); });

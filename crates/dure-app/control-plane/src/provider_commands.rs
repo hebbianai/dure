@@ -71,6 +71,9 @@ pub(super) async fn dispatch(
                 .map_err(provider_credential_profile_error)?;
             Ok(json!({ "schemaVersion": 1, "profile": profile }))
         }
+        provider_account_name::RENAME_OPERATION => {
+            provider_account_name::rename(state, &request.body).await
+        }
         // Served with the sign-in, which a backend advertises as
         // `provider_credential_profile.sign_in.v1`.
         provider_sign_in::REMOVE_OPERATION => {

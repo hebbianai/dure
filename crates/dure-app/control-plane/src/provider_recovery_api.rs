@@ -159,6 +159,13 @@ pub(crate) async fn invoke(
                 .app_selected_accounts(&request.provider_id)
                 .await
                 .map_err(store_error)?;
+            // What people call each login (#2659), by credential generation;
+            // older clients ignore it.
+            let names = state
+                .store
+                .provider_account_names(&request.provider_id)
+                .await
+                .map_err(store_error)?;
             let mut result = json!({
                 "schemaVersion": 1,
                 "policy": policy,
@@ -166,6 +173,7 @@ pub(crate) async fn invoke(
                 "signedOut": signed_out,
                 "agentRan": agent_ran,
                 "selectedAccounts": selected_accounts,
+                "names": names,
             });
             if let Some(logins) = logins {
                 result["logins"] = json!(logins);
