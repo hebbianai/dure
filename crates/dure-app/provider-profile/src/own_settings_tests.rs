@@ -1,0 +1,349 @@
+//! Each group of settings, changed in the home, in the account, in both,
+//! removed in either, and with nothing known of the last launch.
+
+use super::own_settings::{CODEX_CONFIG, CODEX_HOOKS, digests};
+
+/// What an account gets: what the home had at the last launch (none: not
+/// known), what it has now, and what the account has.
+fn merged(last: Option<&str>, home: &str, account: &str) -> String {
+    let parse = |text: &str| toml::Value::Table(toml::from_str(text).unwrap());
+    let last = last.map(|last| digests(&parse(last)));
+    let merged = CODEX_CONFIG.merge(&parse(home), &parse(account), last.as_ref());
+    toml::to_string(&merged).unwrap()
+}
+
+/// [`merged`] for a file that has at most this one setting.
+fn one(last: Option<&str>, home: &str, account: &str) -> String {
+    merged(last, home, account).trim().to_string()
+}
+
+const OLD: &str = "[mcp_servers.demo]\ncommand = \"old\"\n";
+const NEW: &str = "[mcp_servers.demo]\ncommand = \"new\"\n";
+const OTHER: &str = "[mcp_servers.demo]\ncommand = \"other\"\n";
+
+/// The account's own: a server as a whole, and a single value.
+#[test]
+fn a_setting_changed_in_the_account_stays_and_any_other_follows_the_home() {
+    let model = |name: &str| format!("model = \"{name}\"\n");
+    let servers = [OLD, NEW, OTHER].map(String::from);
+    for [old, new, other] in [servers, ["old", "new", "other"].map(model)] {
+        let last = Some(old.as_str());
+        let cases = [
+            ("nothing changed", last, &*old, &*old, &*old),
+            ("changed in the home", last, &new, &old, &new),
+            ("changed in the account", last, &old, &new, &new),
+            ("changed in both", last, &new, &other, &other),
+            ("added in the home", Some(""), &new, "", &new),
+            ("added in the account", Some(""), "", &new, &new),
+            ("removed in the home", last, "", &old, ""),
+            ("removed in the account", last, &old, "", ""),
+            (
+                "removed in the account, changed in the home",
+                last,
+                &new,
+                "",
+                "",
+            ),
+            (
+                "removed in the home, changed in the account",
+                last,
+                "",
+                &new,
+                &new,
+            ),
+            ("set to the home's again", Some(&new), &new, &new, &new),
+            ("nothing known, both have it", None, &new, &other, &new),
+            (
+                "nothing known, only the account has it",
+                None,
+                "",
+                &new,
+                &new,
+            ),
+            ("nothing known, only the home has it", None, &new, "", &new),
+        ];
+        for (case, last, home, account, wanted) in cases {
+            assert_eq!(one(last, home, account), wanted.trim(), "{case}");
+        }
+    }
+}
+
+/// Half a server from one file never meets half from the other.
+#[test]
+fn a_server_is_one_value() {
+    let server = |command: &str, token: &str| {
+        format!(
+            "[mcp_servers.demo]\ncommand = \"{command}\"\n\n[mcp_servers.demo.env]\nTOKEN = \"{token}\"\n"
+        )
+    };
+    let last = server("a", "1");
+    assert_eq!(
+        one(Some(&last), &server("b", "1"), &server("a", "2")),
+        server("a", "2").trim()
+    );
+    // Without its token it is another one, too.
+    let bare = "[mcp_servers.demo]\ncommand = \"a\"\n";
+    assert_eq!(one(Some(&last), &server("b", "1"), bare), bare.trim());
+}
+
+/// What a person never asked to be shared stays out of the home's way: each
+/// setting is decided for itself.
+#[test]
+fn one_change_in_the_account_holds_nothing_else_back() {
+    let last = "model = \"a\"\n[tui]\ntheme = \"a\"\n[mcp_servers.one]\ncommand = \"a\"\n";
+    let home = "model = \"b\"\n[tui]\ntheme = \"b\"\n[mcp_servers.one]\ncommand = \"b\"\n";
+    let account = "model = \"a\"\n[tui]\ntheme = \"mine\"\n[mcp_servers.one]\ncommand = \"a\"\n[mcp_servers.two]\ncommand = \"mine\"\n";
+    assert_eq!(
+        merged(Some(last), home, account),
+        merged(
+            None,
+            "model = \"b\"\n[tui]\ntheme = \"mine\"\n[mcp_servers.one]\ncommand = \"b\"\n[mcp_servers.two]\ncommand = \"mine\"\n",
+            "",
+        )
+    );
+}
+
+/// Every limit: (its place, strictest to loosest).
+const LIMITS: &[(&str, &[&str])] = &[
+    (
+        "approval_policy",
+        &["\"untrusted\"", "\"on-request\"", "\"never\""],
+    ),
+    ("approvals_reviewer", &["\"user\"", "\"auto_review\""]),
+    (
+        "sandbox_mode",
+        &[
+            "\"read-only\"",
+            "\"workspace-write\"",
+            "\"danger-full-access\"",
+        ],
+    ),
+    ("sandbox_workspace_write.network_access", &["false", "true"]),
+    (
+        "sandbox_workspace_write.exclude_slash_tmp",
+        &["true", "false"],
+    ),
+    (
+        "sandbox_workspace_write.writable_roots",
+        &["[]", "[\"/a\"]", "[\"/b\", \"/a\"]"],
+    ),
+    ("notice.hide_full_access_warning", &["false", "true"]),
+    (
+        "mcp_servers.demo.default_tools_approval_mode",
+        &["\"prompt\"", "\"auto\"", "\"approve\""],
+    ),
+    (
+        "mcp_servers.demo.tools.write.approval_mode",
+        &["\"prompt\"", "\"auto\"", "\"approve\""],
+    ),
+    (
+        "apps.mail.tools.send.approval_mode",
+        &["\"prompt\"", "\"approve\""],
+    ),
+    (
+        "profiles.work.approval_policy",
+        &["\"untrusted\"", "\"never\""],
+    ),
+    (
+        "profiles.work.sandbox_mode",
+        &["\"read-only\"", "\"danger-full-access\""],
+    ),
+];
+
+/// A file with `limit` set to `value`, and the server some limits belong to.
+fn limited(limit: &str, value: Option<&str>) -> String {
+    let server = "mcp_servers.demo.command = \"a\"\n";
+    value.map_or(server.into(), |value| {
+        format!("{limit} = {value}\n{server}")
+    })
+}
+
+#[test]
+fn a_limit_follows_the_home_and_only_a_stricter_one_of_the_account_stays() {
+    for (limit, values) in LIMITS {
+        let same = |text: &str| merged(None, text, text);
+        let check = |case: &str, last: Option<&str>, home, account, wanted| {
+            let last = last.map(|last| limited(limit, (!last.is_empty()).then_some(last)));
+            assert_eq!(
+                merged(
+                    last.as_deref(),
+                    &limited(limit, home),
+                    &limited(limit, account)
+                ),
+                same(&limited(limit, wanted)),
+                "{limit}: {case}"
+            );
+        };
+        let strict = values[0];
+        for loose in &values[1..] {
+            let (s, l) = (Some(strict), Some(*loose));
+            check("tightened in the home", l, s, l, s);
+            check("loosened in the home", s, l, s, l);
+            check("tightened in the account", l, l, s, s);
+            check("loosened in the account", s, s, l, s);
+            check(
+                "loosened in the account, unset in the home",
+                Some(""),
+                None,
+                l,
+                None,
+            );
+            check("removed in the home", l, None, l, None);
+            check("removed in the account", s, s, None, s);
+            check(
+                "tightened in the account, removed in the home",
+                l,
+                None,
+                s,
+                {
+                    // An empty list allows no more than none.
+                    (*limit != "sandbox_workspace_write.writable_roots").then_some(strict)
+                },
+            );
+            check("nothing known, stricter in the home", None, s, l, s);
+            check("nothing known, stricter in the account", None, l, s, l);
+            check("nothing known, only in the account", None, None, l, None);
+        }
+        for (stricter, looser) in values.iter().zip(&values[1..]) {
+            let (s, l) = (Some(*stricter), Some(*looser));
+            check("a step stricter in the account", Some(""), l, s, s);
+            check("a step looser in the account", Some(""), s, l, s);
+        }
+    }
+}
+
+/// Nobody can tell which of two is stricter, so the home's counts.
+#[test]
+fn a_limit_without_an_order_is_always_the_homes() {
+    for (limit, one_value, another) in [
+        ("default_permissions", "\":read-only\"", "\":workspace\""),
+        ("permissions.mine.filesystem", "\"a\"", "\"b\""),
+        ("permissions.mine.unknown", "1", "2"),
+        ("auto_review.policy", "\"a\"", "\"b\""),
+        (
+            "approval_policy",
+            "{ granular = { rules = true } }",
+            "\"never\"",
+        ),
+        ("approval_policy", "\"never\"", "\"a-later-one\""),
+        ("sandbox_workspace_write.unknown", "1", "2"),
+        ("features.guardian_approval", "true", "false"),
+        ("features.network_proxy.enabled", "true", "false"),
+        ("windows.sandbox", "\"elevated\"", "\"unelevated\""),
+    ] {
+        for (home, account) in [(one_value, another), (another, one_value)] {
+            let home = limited(limit, Some(home));
+            let account = limited(limit, Some(account));
+            let none = limited(limit, None);
+            for last in [Some(&home), Some(&none), None] {
+                let last = last.map(String::as_str);
+                assert_eq!(
+                    merged(last, &home, &account),
+                    merged(None, &home, &home),
+                    "{limit}"
+                );
+                assert_eq!(
+                    merged(last, &none, &account),
+                    {
+                        let follows = merged(None, &none, &none);
+                        follows
+                    },
+                    "{limit}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_folder_the_home_does_not_trust_is_not_trusted_in_the_account() {
+    let folder = |level: &str| format!("[projects.\"/a\"]\ntrust_level = \"{level}\"\n");
+    let (trusted, untrusted) = (folder("trusted"), folder("untrusted"));
+    for (case, last, home, account, wanted) in [
+        ("trusted in the account", Some(""), "", &*trusted, &*trusted),
+        (
+            "trusted in the account, not in the home",
+            Some(&*untrusted),
+            &untrusted,
+            &trusted,
+            &untrusted,
+        ),
+        (
+            "not trusted in the account",
+            Some(&*trusted),
+            &trusted,
+            &untrusted,
+            &untrusted,
+        ),
+        (
+            "no longer untrusted in the home",
+            Some(&*untrusted),
+            "",
+            &untrusted,
+            "",
+        ),
+        (
+            "newly untrusted in the home",
+            Some(&*trusted),
+            &untrusted,
+            &trusted,
+            &untrusted,
+        ),
+        ("nothing known", None, &untrusted, &trusted, &untrusted),
+        (
+            "nothing known, only in the account",
+            None,
+            "",
+            &untrusted,
+            &untrusted,
+        ),
+    ] {
+        assert_eq!(one(last, home, account), wanted.trim(), "{case}");
+    }
+}
+
+/// An approval of one tool is a limit. It neither stays nor keeps the server
+/// from following the home.
+#[test]
+fn an_approved_tool_does_not_make_a_server_the_accounts_own() {
+    let last = OLD;
+    let account = format!("{OLD}[mcp_servers.demo.tools.write]\napproval_mode = \"approve\"\n");
+    assert_eq!(one(Some(last), NEW, &account), NEW.trim());
+    assert_eq!(one(Some(last), "", &account), "");
+    // A stricter one stays, but not without its server.
+    let strict = account.replace("approve\"", "prompt\"");
+    assert!(merged(Some(last), NEW, &strict).contains("approval_mode = \"prompt\""));
+    assert_eq!(one(Some(last), "", &strict), "");
+}
+
+/// A name a person chose can be that of a limit and still is none.
+#[test]
+fn a_chosen_name_is_no_limit() {
+    let server = |name: &str| {
+        format!(
+            "[mcp_servers.{name}]\ncommand = \"a\"\n\n[mcp_servers.{name}.env]\npermissions = \"mine\"\n"
+        )
+    };
+    for name in ["demo", "permissions", "sandbox_mode"] {
+        assert_eq!(one(Some(""), "", &server(name)), server(name).trim());
+        let changed = server(name).replace("mine", "theirs");
+        assert_eq!(
+            one(Some(&server(name)), &server(name), &changed),
+            changed.trim()
+        );
+    }
+    let project = "[projects.approval_policy]\ntrust_level = \"trusted\"\n";
+    assert_eq!(one(Some(""), "", project), project.trim());
+}
+
+#[test]
+fn each_events_hooks_are_one_value() {
+    let parse = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+    let last = parse(r#"{"hooks":{"Stop":[{"hooks":[1]}],"PreToolUse":[2]}}"#);
+    let home = parse(r#"{"hooks":{"Stop":[{"hooks":[1]}],"PreToolUse":[3]}}"#);
+    let account = parse(r#"{"hooks":{"Stop":[{"hooks":[1]},4],"PreToolUse":[2]}}"#);
+    assert_eq!(
+        CODEX_HOOKS.merge(&home, &account, Some(&digests(&last))),
+        parse(r#"{"hooks":{"Stop":[{"hooks":[1]},4],"PreToolUse":[3]}}"#)
+    );
+}

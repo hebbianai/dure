@@ -62,6 +62,9 @@ mod kept_settings;
 #[cfg(test)]
 mod kept_settings_tests;
 mod overlay_topology;
+mod own_settings;
+#[cfg(test)]
+mod own_settings_tests;
 #[cfg(test)]
 mod refresh_tests;
 mod unrefreshed;
@@ -1719,6 +1722,13 @@ fn refresh_spawn_files(
             if !canonical_entry_exists(&source)? {
                 continue;
             }
+            if policy.canonical_directory_name == ".codex" && *name == "hooks.json" {
+                let paths = [source, account_directory.join(name)];
+                sync_merged_settings(name, paths, &mut transaction, &mut keeper, fault, |_, _| {
+                    None
+                })?;
+                continue;
+            }
             let destination = account_directory.join(name);
             let keep = |replaced: &Path, next: &Path| keeper.before_replacing(name, replaced, next);
             atomic_sync_regular_file(&source, &destination, &mut transaction, fault, keep)?;
@@ -1794,39 +1804,53 @@ fn sync_codex_overlay_config(
     keeper: &mut SettingsKeeper,
     fault: &mut FaultInjection,
 ) -> Result<bool, WriteFailure> {
-    let path = account_directory.join("config.toml");
-    let canonical_path = home.join(".codex/config.toml");
+    let name = "config.toml";
+    let paths = [home.join(".codex").join(name), account_directory.join(name)];
+    let rekey_pairs = codex_trust_rekey_pairs(home, account_directory);
+    sync_merged_settings(
+        name,
+        paths,
+        transaction,
+        keeper,
+        fault,
+        |source, current| {
+            let local = std::str::from_utf8(current)
+                .ok()
+                .and_then(|content| toml::from_str::<toml::Table>(content).ok());
+            let local_state = local
+                .as_ref()
+                .and_then(|document| document.get("hooks"))
+                .and_then(|hooks| hooks.get("state"))
+                .and_then(toml::Value::as_table);
+            let source = std::str::from_utf8(source).ok()?;
+            composed_codex_overlay_config(source, notify_script, &rekey_pairs, local_state)
+                .map(String::into_bytes)
+        },
+    )
+}
+
+/// Writes a settings file of the account from the provider's home, the first of
+/// the two paths, and from what was changed in the account, the second. `compose`
+/// is shown that and the account's present file, and returns what Dure adds.
+fn sync_merged_settings(
+    name: &str,
+    [canonical_path, path]: [PathBuf; 2],
+    transaction: &mut OverlayTransaction,
+    keeper: &mut SettingsKeeper,
+    fault: &mut FaultInjection,
+    compose: impl FnOnce(&[u8], &[u8]) -> Option<Vec<u8>>,
+) -> Result<bool, WriteFailure> {
     let canonical = read_settings_file(&canonical_path)?;
     let previous = read_settings_file(&path)?;
     let current = previous
         .as_ref()
         .map_or(&[][..], |(content, _)| content.as_slice());
-    let source = canonical
-        .as_ref()
-        .map_or(current, |(content, _)| content.as_slice());
-    let local = std::str::from_utf8(current)
-        .ok()
-        .and_then(|content| toml::from_str::<toml::Table>(content).ok());
-    let local_state = local
-        .as_ref()
-        .and_then(|document| document.get("hooks"))
-        .and_then(|hooks| hooks.get("state"))
-        .and_then(toml::Value::as_table);
-    let rekey_pairs = codex_trust_rekey_pairs(home, account_directory);
-    let next = std::str::from_utf8(source)
-        .ok()
-        .and_then(|source| {
-            composed_codex_overlay_config(source, notify_script, &rekey_pairs, local_state)
-        })
-        .map(String::into_bytes)
-        .unwrap_or_else(|| source.to_vec());
-    let unchanged = next == current
-        || local.as_ref().is_some_and(|document| {
-            std::str::from_utf8(&next)
-                .ok()
-                .and_then(|next| toml::from_str::<toml::Table>(next).ok())
-                .is_some_and(|next| next == *document)
-        });
+    let source = canonical.as_ref().map_or_else(
+        || current.to_vec(),
+        |(content, _)| keeper.merge(name, content, current),
+    );
+    let next = compose(&source, current).unwrap_or(source);
+    let unchanged = keeper.is_same(name, &next, current);
     let validate_sources = || {
         for (path, snapshot) in [(&canonical_path, &canonical), (&path, &previous)] {
             let observed = match std::fs::symlink_metadata(path) {
@@ -1837,7 +1861,7 @@ fn sync_codex_overlay_config(
             if observed != snapshot.as_ref().map(|(_, generation)| *generation) {
                 return Err(typed_error(
                     "credential_overlay_source_changed",
-                    "Codex config changed during preparation",
+                    format!("{name} changed during preparation"),
                 ));
             }
         }
@@ -1861,7 +1885,7 @@ fn sync_codex_overlay_config(
                 .map_err(WriteFailure::at(WriteStep::Stage))
         },
         validate_sources,
-        |replaced, next| keeper.before_replacing("config.toml", replaced, next),
+        |replaced, next| keeper.before_replacing(name, replaced, next),
     )
 }
 

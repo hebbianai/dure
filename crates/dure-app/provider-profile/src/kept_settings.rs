@@ -3,7 +3,8 @@
 //!
 //! A provider saves what a person changes in an account's session, such as an
 //! MCP server, in that account's own files, and every launch writes those files
-//! again from the provider's home. The [`SettingsKeeper`] of a launch links a
+//! again from the provider's home. What was changed in the account stays where
+//! a file has [`Rules`] for that. The [`SettingsKeeper`] of a launch links a
 //! file under a second name right before it is replaced, when a setting would
 //! be lost with it. When that fails, the file is not replaced.
 //!
@@ -12,7 +13,9 @@
 
 use super::{
     DiskFault, FaultInjection, OverlayTransaction, WriteFailure, WriteStep,
-    atomic_replace_regular_file, is_managed_notify, read_settings_file,
+    atomic_replace_regular_file, is_managed_notify,
+    own_settings::{self, Document, Rules, digests},
+    read_settings_file,
 };
 use chrono::{DateTime, NaiveDateTime, TimeDelta, Utc};
 use serde_json::Value;
@@ -26,8 +29,8 @@ use std::path::{Path, PathBuf};
 const KEPT_COPIES: usize = 5;
 /// The UTC time in a kept copy's name, as in `config.toml.kept-2026-12-19T035512Z`.
 const KEPT_AT: &str = "%Y-%m-%dT%H%M%SZ";
-/// The settings in the account's files that came from the home, as digests.
-pub(super) const RECORD_FILE: &str = ".dure-written-settings-v1";
+/// What the home's files had at the last launch, as [`digests`].
+pub(super) const RECORD_FILE: &str = ".dure-written-settings-v2";
 
 /// A file Dure writes into an account before each launch, and in which the
 /// provider saves what a person changes there.
@@ -36,30 +39,38 @@ pub(super) struct SettingsFile {
     /// Takes out what is in the file without a person having set it. Losing
     /// that at the next launch loses nothing of theirs.
     strip: fn(&mut Value),
+    /// Whose value counts where the account's and the home's differ. Without
+    /// them it is always the home's.
+    rules: Option<&'static Rules>,
 }
 
 pub(super) const CODEX_FILES: &[SettingsFile] = &[
     SettingsFile {
         name: "config.toml",
         strip: strip_codex_config,
+        rules: Some(&own_settings::CODEX_CONFIG),
     },
     SettingsFile {
         name: "hooks.json",
         strip: |_| {},
+        rules: Some(&own_settings::CODEX_HOOKS),
     },
 ];
 pub(super) const CLAUDE_FILES: &[SettingsFile] = &[
     SettingsFile {
         name: "CLAUDE.md",
         strip: |_| {},
+        rules: None,
     },
     SettingsFile {
         name: "settings.json",
         strip: |_| {},
+        rules: None,
     },
     SettingsFile {
         name: "settings.local.json",
         strip: |_| {},
+        rules: None,
     },
 ];
 
@@ -104,18 +115,38 @@ impl SettingsFile {
     /// The settings in `content`. A file without a structure Dure can read is
     /// one setting as a whole.
     fn settings(&self, content: &[u8]) -> Settings {
-        let mut settings = Settings::new();
-        match self.parse(content) {
-            Some(mut document) => {
+        self.parse(content).map_or_else(
+            || single_settings(&unread(content)),
+            |mut document| {
                 (self.strip)(&mut document);
-                collect(&mut Vec::new(), &document, &mut settings);
-            }
-            None if content.is_empty() => {}
-            None => {
-                settings.insert(digest(content));
-            }
+                single_settings(&digests(&document))
+            },
+        )
+    }
+
+    /// [`digests`] of `content`.
+    fn digests(&self, content: &[u8]) -> Value {
+        self.parse(content)
+            .map_or_else(|| unread(content), |document| digests(&document))
+    }
+
+    /// What the account's file gets from the home's and its own, and what the
+    /// home's file has as [`digests`], none when nobody can tell.
+    fn merge(&self, home: &[u8], account: &[u8], last: Option<&Value>) -> (Vec<u8>, Option<Value>) {
+        let Some(rules) = self.rules else {
+            return (home.to_vec(), Some(self.digests(home)));
+        };
+        if self.is_toml() {
+            rules.merge_content::<toml::Value>(home, account, last)
+        } else {
+            rules.merge_content::<Value>(home, account, last)
         }
-        settings
+    }
+
+    fn is_toml(&self) -> bool {
+        Path::new(self.name)
+            .extension()
+            .is_some_and(|it| it == "toml")
     }
 
     fn parse(&self, content: &[u8]) -> Option<Value> {
@@ -164,32 +195,56 @@ impl SettingsFile {
     }
 }
 
-fn collect(place: &mut Vec<String>, value: &Value, settings: &mut Settings) {
-    let Value::Object(entries) = value else {
-        settings.insert(digest(
-            serde_json::json!([place, value]).to_string().as_bytes(),
-        ));
-        return;
-    };
-    for (name, value) in entries {
-        place.push(name.clone());
-        collect(place, value, settings);
-        place.pop();
+/// [`digests`] of a file that can't be taken apart: one value, if any.
+fn unread(content: &[u8]) -> Value {
+    if content.is_empty() {
+        Value::Object(Default::default())
+    } else {
+        digest(content).into()
     }
 }
 
-fn digest(content: &[u8]) -> String {
+/// Every single setting in `digests`.
+fn single_settings(digests: &Value) -> Settings {
+    match digests {
+        Value::Object(entries) => entries.values().flat_map(single_settings).collect(),
+        single => single.as_str().map(String::from).into_iter().collect(),
+    }
+}
+
+/// What two [`digests`] have in common.
+fn common(one: &Value, other: &Value) -> Value {
+    let (Value::Object(one), Value::Object(other)) = (one, other) else {
+        return if one == other {
+            one.clone()
+        } else {
+            unread(&[])
+        };
+    };
+    let common = one.iter().filter_map(|(name, value)| {
+        let value = common(value, other.get(name)?);
+        Some((name.clone(), value))
+    });
+    Value::Object(common.collect())
+}
+
+pub(super) fn digest(content: &[u8]) -> String {
     format!("{:x}", Sha256::digest(content))
 }
+
+/// [`digests`] by file.
+type Record = BTreeMap<String, Value>;
 
 /// Keeps one account's settings files through one launch. The caller holds the
 /// account's lock, and ends with [`Self::finish`] or [`Self::undo`].
 pub(super) struct SettingsKeeper<'a> {
     files: &'a [SettingsFile],
     directory: &'a Path,
-    /// What came from the home, by file. Without a readable record nothing is
-    /// known to, so more is kept.
-    recorded: BTreeMap<String, Settings>,
+    /// What the home had at the last launch, by file. Without a readable
+    /// record nobody knows, so more is kept.
+    recorded: Record,
+    /// What the home has at this one, as far as a file was merged from it.
+    home: Record,
     /// The files this launch kept, with the name each copy got.
     kept: Vec<(PathBuf, PathBuf)>,
     disk: DiskFault,
@@ -201,9 +256,30 @@ impl<'a> SettingsKeeper<'a> {
             files,
             directory,
             recorded: read_record(&directory.join(RECORD_FILE)),
+            home: Record::new(),
             kept: Vec::new(),
             disk,
         }
+    }
+
+    /// What the account's `name` gets from the home's file and its own.
+    pub(super) fn merge(&mut self, name: &str, home: &[u8], account: &[u8]) -> Vec<u8> {
+        let Some(file) = self.files.iter().find(|file| file.name == name) else {
+            return home.to_vec();
+        };
+        let (content, home) = file.merge(home, account, self.recorded.get(name));
+        self.home.extend(home.map(|home| (name.to_string(), home)));
+        content
+    }
+
+    /// Whether two contents of `name` hold the same settings.
+    pub(super) fn is_same(&self, name: &str, one: &[u8], other: &[u8]) -> bool {
+        let file = self.files.iter().find(|file| file.name == name);
+        one == other
+            || file.is_some_and(|file| {
+                file.parse(one)
+                    .is_some_and(|one| Some(one) == file.parse(other))
+            })
     }
 
     /// Keeps the account's `name` when it holds a setting that isn't in `next`
@@ -225,11 +301,16 @@ impl<'a> SettingsKeeper<'a> {
             .read(replaced)
             .unwrap_or_else(|_| Settings::from([UNREADABLE.to_string()]));
         let mut lost = &current - &next;
-        if let Some(from_home) = self.recorded.get(name) {
-            lost = &lost - from_home;
+        if let Some(recorded) = self.recorded.get(name) {
+            let from_home = single_settings(recorded);
+            lost = &lost - &from_home;
             // A launch that ends before [`Self::finish`] must not leave a
             // record of what the home had before this.
-            if !from_home.is_subset(&next) {
+            let is_out_of_date = match self.home.get(name) {
+                Some(home) => home != recorded,
+                None => !from_home.is_subset(&next),
+            };
+            if is_out_of_date {
                 let _ = std::fs::remove_file(self.directory.join(RECORD_FILE));
             }
         }
@@ -254,23 +335,30 @@ impl<'a> SettingsKeeper<'a> {
         .map_err(WriteFailure::at(WriteStep::Keep))
     }
 
-    /// The launch's files are in place: records what came from the home and
-    /// removes the oldest copies beyond the last few.
-    pub(super) fn finish(self, canonical: &Path) {
-        let mut record = BTreeMap::new();
+    /// The launch's files are in place: records what the home had and removes
+    /// the oldest copies beyond the last few.
+    pub(super) fn finish(mut self, canonical: &Path) {
+        let mut record = Record::new();
         for file in self.files {
-            let published = file
-                .read(&self.directory.join(file.name))
-                .unwrap_or_default();
+            let home = self.home.remove(file.name).or_else(|| {
+                let digests = |path: &Path| {
+                    let (content, _) = read_settings_file(path).ok()??;
+                    Some(file.digests(&content))
+                };
+                // A merged file says above what it was merged from.
+                let home = file
+                    .rules
+                    .is_none()
+                    .then(|| digests(&canonical.join(file.name)));
+                let published = digests(&self.directory.join(file.name));
+                Some(common(&published?, &home??))
+            });
             // While the home has no such file, the account keeps the values it
             // had from there, and they are still not the person's.
-            let home = read_settings_file(&canonical.join(file.name))
-                .ok()
-                .flatten()
-                .map(|(content, _)| file.settings(&content))
+            let home = home
                 .or_else(|| self.recorded.get(file.name).cloned())
-                .unwrap_or_default();
-            record.insert(file.name.to_string(), &published & &home);
+                .unwrap_or_else(|| unread(&[]));
+            record.insert(file.name.to_string(), home);
 
             let copies = file.kept_copies(self.directory);
             for (_, copy) in copies.iter().rev().skip(KEPT_COPIES) {
@@ -300,7 +388,7 @@ impl<'a> SettingsKeeper<'a> {
     /// Saves `record`, unless the account has it already. An old one could
     /// pass a person's setting off as the home's, so one that can't be saved
     /// is removed. Without a record the next launch only keeps more.
-    fn record(&self, record: &BTreeMap<String, Settings>) {
+    fn record(&self, record: &Record) {
         let path = self.directory.join(RECORD_FILE);
         if *record == read_record(&path) {
             return;
@@ -312,7 +400,7 @@ impl<'a> SettingsKeeper<'a> {
 }
 
 /// The record at `path`, empty when there is none that can be read.
-fn read_record(path: &Path) -> BTreeMap<String, Settings> {
+fn read_record(path: &Path) -> Record {
     read_settings_file(path)
         .ok()
         .flatten()
@@ -320,7 +408,7 @@ fn read_record(path: &Path) -> BTreeMap<String, Settings> {
         .unwrap_or_default()
 }
 
-fn save(path: &Path, record: &BTreeMap<String, Settings>) -> Result<(), String> {
+fn save(path: &Path, record: &Record) -> Result<(), String> {
     let record = serde_json::json!(record).to_string();
     let mut transaction = OverlayTransaction::default();
     atomic_replace_regular_file(
