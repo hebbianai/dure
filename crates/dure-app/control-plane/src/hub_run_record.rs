@@ -818,38 +818,44 @@ mod tests {
                 previous_hook(info);
             }
         }));
-        let kept_of = |crash: &dyn Fn()| {
+        let crash = |crash: &dyn Fn()| {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(crash)).unwrap_err();
-            let source = fs::read_to_string(&recorder.path).unwrap();
-            assert!(!source.contains("sk-a-token"), "{source}");
-            let kept = read_record(&recorder.path).last_panic.unwrap();
-            let place = kept.location.unwrap();
-            // Cutting a text panics in Rust's own library.
-            let known = ["control-plane/src/hub_run_record.rs:", "library/core/src/"];
-            assert!(
-                known.iter().any(|known| place.starts_with(known)),
-                "{place}"
-            );
-            (kept.message, kept.fixed_message)
+            fs::read_to_string(&recorder.path).unwrap()
         };
-
-        assert_eq!(
-            kept_of(&|| panic!("a text of our own")),
-            ("a text of our own".into(), true)
-        );
         let secret = String::from("sk-a-token\u{20ac}");
         let nothing = || std::hint::black_box(None::<()>);
-        let crashes: [&dyn Fn(); 6] = [
+        let fixed = crash(&|| panic!("a text of our own"));
+        let built: [&dyn Fn(); 7] = [
             &|| panic!("could not use {secret}"),
             &|| nothing().expect(&secret),
+            // Nothing is put into this one, but Rust doesn't say so.
+            &|| nothing().expect("a text of our own"),
             &|| nothing().ok_or(&secret).unwrap(),
             &|| assert_eq!(secret, ""),
             // Rust puts the whole text into this one's message.
             &|| drop(secret[..secret.len() - 1].to_owned()),
             &|| std::panic::panic_any(secret.clone()),
         ];
-        for crash in crashes {
-            assert_eq!(kept_of(crash), (MESSAGE_NOT_KEPT.into(), false));
+        let built = built.map(crash);
+        // This test's own failures are to be seen again.
+        drop(std::panic::take_hook());
+
+        let kept = |source: &str| {
+            assert!(!source.contains("sk-a-token"), "{source}");
+            let record: HubRunRecordV1 = serde_json::from_str(source).unwrap();
+            let panic = record.last_panic.unwrap();
+            let place = panic.location.unwrap();
+            // Cutting a text panics in Rust's own library.
+            let known = ["control-plane/src/hub_run_record.rs:", "library/core/src/"];
+            assert!(
+                known.iter().any(|known| place.starts_with(known)),
+                "{place}"
+            );
+            (panic.message, panic.fixed_message)
+        };
+        assert_eq!(kept(&fixed), ("a text of our own".into(), true));
+        for source in &built {
+            assert_eq!(kept(source), (MESSAGE_NOT_KEPT.into(), false));
         }
     }
 

@@ -4,7 +4,7 @@
 //!
 //! One JSON line per event: the time, the Dure release, the backend's
 //! generation, the event's name and its fields. What an event may hold is
-//! decided by [`event`], which takes no text from anywhere.
+//! decided by [`event`], which takes no text from run time.
 //!
 //! - [`record`] never waits. A thread of its own writes; when it falls behind
 //!   or the disk refuses a line, the events it lost are counted, and the count

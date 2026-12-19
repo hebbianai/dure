@@ -126,8 +126,11 @@ fn source_file(path: &str) -> String {
     } else if path.starts_with("/rustc") {
         names.get(2..)
     } else {
-        // `registry/src/<index>/<crate>` and `git/checkouts/<name>/<commit>`.
-        after(&["registry", "src"], 1).or_else(|| after(&["git", "checkouts"], 2))
+        // `registry/src/<index>/<crate>`, `git/checkouts/<name>/<commit>` and
+        // Rust's own sources, where they are installed.
+        after(&["registry", "src"], 1)
+            .or_else(|| after(&["git", "checkouts"], 2))
+            .or_else(|| after(&["rustlib", "src", "rust"], 0))
     };
     known
         .unwrap_or_else(|| &names[names.len().saturating_sub(1)..])
@@ -150,6 +153,7 @@ impl LogField for CodePlace {
 /// What a panic said, when that is a text written in the program's source.
 /// Rust hands such a message over as a `&'static str`, and as a `String` once
 /// anything was put into it. Those can carry data and make none of these.
+/// `expect` gives a `String` whatever its text, so there the place has to do.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FixedMessage(&'static str);
 
@@ -367,6 +371,10 @@ mod tests {
             ),
             (
                 "/rustc/abc/library/core/src/option.rs",
+                "library/core/src/option.rs",
+            ),
+            (
+                "/home/jane/.rustup/toolchains/1.97/lib/rustlib/src/rust/library/core/src/option.rs",
                 "library/core/src/option.rs",
             ),
             (
