@@ -192,6 +192,19 @@ pub(crate) trait StructuredProviderRuntime: Send + Sync {
     /// (#2467).
     fn begin_ending(&self) {}
 
+    /// The conversations whose provider still runs where an earlier build of
+    /// the backend started it, with that build's code, and that this build
+    /// can move to its own (#2553). Only Claude's runtime has such hosts.
+    fn conversations_on_older_hosts(
+        &self,
+    ) -> StructuredProviderRuntimeFuture<'_, Vec<AgentInteractionBindingV1>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    /// Marks `binding`'s provider as moving to this build, or no longer: its
+    /// end then writes no row that the session ended (#2553).
+    fn mark_moving(&self, _binding: &AgentInteractionBindingV1, _moving: bool) {}
+
     /// Lets go of this runtime's providers before the backend ends, leaving
     /// them running for the next backend, until `deadline` (#2467). Those it
     /// doesn't let go of end with the process, as before.
@@ -562,6 +575,20 @@ pub(crate) async fn retire_transition_replacement_source(
 impl StructuredProviderRuntime for ClaudeStructuredRuntimeManager<SqliteDomainStore> {
     fn runtime_version(&self) -> Option<&str> {
         self.claude_code_version()
+    }
+
+    fn conversations_on_older_hosts(
+        &self,
+    ) -> StructuredProviderRuntimeFuture<'_, Vec<AgentInteractionBindingV1>> {
+        Box::pin(async {
+            ClaudeStructuredRuntimeManager::conversations_on_older_hosts(self)
+                .await
+                .map_err(claude_error)
+        })
+    }
+
+    fn mark_moving(&self, binding: &AgentInteractionBindingV1, moving: bool) {
+        ClaudeStructuredRuntimeManager::mark_moving(self, binding, moving);
     }
 
     fn workspace_move_availability(&self) -> Result<(), StructuredProviderRuntimeErrorV1> {

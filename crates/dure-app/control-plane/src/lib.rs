@@ -28,6 +28,7 @@ mod agent_runtime_native_rehost;
 mod agent_runtime_projection;
 mod agent_runtime_projection_context;
 mod agent_runtime_recovery;
+mod chat_host_move;
 mod agent_runtime_remove_apply;
 mod agent_runtime_session_lookup;
 mod agent_runtime_stake;

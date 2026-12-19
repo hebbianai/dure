@@ -136,6 +136,21 @@ where
         Ok(hosts)
     }
 
+    /// The Queries the hosts of earlier builds list, in any state: those not
+    /// moved to this build's host yet (#2553). A host that doesn't answer
+    /// lists none here; the next survey asks it again.
+    pub(crate) async fn queries_on_predecessors(
+        &self,
+    ) -> Result<BTreeSet<ClaudeDch1QueryIdentity>, ClaudeConversationHostErrorV1> {
+        Ok(self
+            .survey_predecessors()
+            .await?
+            .answered
+            .into_iter()
+            .flat_map(|(_, listing)| listing)
+            .collect())
+    }
+
     /// The host that answers for a Query some host may already run.
     pub(super) async fn host_running(
         &self,

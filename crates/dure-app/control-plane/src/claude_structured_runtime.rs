@@ -636,6 +636,57 @@ where
             .map_err(|_| ClaudeStructuredRuntimeErrorV1::HostAttachUncertain)
     }
 
+    /// The Claude Chats whose Query an earlier build's host still runs, with
+    /// that build's host code (#2553).
+    pub(crate) async fn conversations_on_older_hosts(
+        &self,
+    ) -> Result<Vec<AgentInteractionBindingV1>, ClaudeStructuredRuntimeErrorV1> {
+        const PAGE: usize = 128;
+        let older = self
+            .host
+            .queries_on_predecessors()
+            .await
+            .map_err(|_| ClaudeStructuredRuntimeErrorV1::HostAttachUncertain)?;
+        if older.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut found = Vec::new();
+        let mut after = None;
+        loop {
+            let page = self
+                .store
+                .agent_interactions(after.as_ref(), PAGE)
+                .await
+                .map_err(|_| ClaudeStructuredRuntimeErrorV1::RuntimeUnavailable)?;
+            found.extend(
+                page.iter()
+                    .filter(|binding| {
+                        binding.provider_id.as_str() == "claude"
+                            && runtime_query_identity_for_binding(binding)
+                                .is_ok_and(|identity| older.contains(&identity))
+                    })
+                    .cloned(),
+            );
+            if page.len() < PAGE {
+                return Ok(found);
+            }
+            after = page
+                .last()
+                .map(|binding| binding.interaction_session_id.clone());
+        }
+    }
+
+    /// Marks the Query of `binding` as moving to this build's host, or no
+    /// longer: its end then writes no row (#2553).
+    pub(crate) fn mark_moving(&self, binding: &AgentInteractionBindingV1, moving: bool) {
+        let moves = self.host.moves();
+        if moving {
+            moves.begin(&binding.runtime.runtime_generation);
+        } else {
+            moves.end(&binding.runtime.runtime_generation);
+        }
+    }
+
     async fn is_active_transition_source(
         &self,
         binding: &AgentInteractionBindingV1,

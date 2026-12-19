@@ -2389,3 +2389,61 @@ fn a_prompt_claude_holds_is_kept_on_that_prompts_client_message() {
         );
     }
 }
+
+/// A Query that moves to this build's host ends without a word (#2553): its
+/// exit is committed, so the replay goes on from after it, but no row says
+/// the session ended, and the next launch's start adds none either. A Query
+/// that is not moving ends as before, with a row.
+#[tokio::test]
+async fn a_moving_query_ends_without_a_row() {
+    for moving in [true, false] {
+        let temp_dir = TempDir::new().unwrap();
+        let store = fixture(&temp_dir.path().join("domain.sqlite")).await;
+        let exit = json!({
+            "events": [{
+                "sequence": 1,
+                "kind": "query_exited",
+                "payload": { "code": 0, "signal": null }
+            }],
+            "gap": null,
+            "hasMore": false,
+            "latestSequence": 1,
+            "nextAfterSequence": 1
+        });
+        let snapshot = json!({ "observedThroughSequence": 1, "requests": [] });
+        let transport = FakeTransport::new(Arc::clone(&store), [exit], [snapshot]);
+        let moves = Arc::new(ClaudeQueryMoves::default());
+        if moving {
+            moves.begin(&identity().runtime_generation);
+        }
+        let bridge = ClaudeTimelineBridge::new(
+            Arc::new(AgentConversationService::new(Arc::clone(&store))),
+            transport,
+            AgentInteractionSessionIdV1::new("interaction-claude").unwrap(),
+            identity(),
+        )
+        .unwrap()
+        .with_moves(moves);
+        bridge
+            .reconcile_retired_provider_projection()
+            .await
+            .unwrap();
+
+        let exits = tail(&store)
+            .await
+            .rows
+            .iter()
+            .filter(|row| {
+                matches!(
+                    row.item.body,
+                    AgentTimelineItemBodyV1::Lifecycle {
+                        state: dure_app::AgentTimelineLifecycleStateV1::SessionExited,
+                        ..
+                    }
+                )
+            })
+            .count();
+        assert_eq!(exits, usize::from(!moving), "moving: {moving}");
+        assert!(bridge.query_exited());
+    }
+}

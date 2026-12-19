@@ -402,6 +402,10 @@ pub(super) struct RelaunchingRuntime {
     kept_live: AtomicUsize,
     relaunch_attempts: AtomicUsize,
     credential_unavailable: AtomicBool,
+    /// The conversations it says an older build's host runs (#2553).
+    on_older_hosts: std::sync::Mutex<Vec<AgentInteractionBindingV1>>,
+    /// Each move mark, in order: true when a move begins, false when it ends.
+    move_marks: std::sync::Mutex<Vec<bool>>,
 }
 
 impl RelaunchingRuntime {
@@ -451,6 +455,20 @@ impl RelaunchingRuntime {
 }
 
 impl structured_provider_runtime::StructuredProviderRuntime for RelaunchingRuntime {
+    fn conversations_on_older_hosts(
+        &self,
+    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<
+        '_,
+        Vec<AgentInteractionBindingV1>,
+    > {
+        let conversations = self.on_older_hosts.lock().unwrap().clone();
+        Box::pin(async move { Ok(conversations) })
+    }
+
+    fn mark_moving(&self, _binding: &AgentInteractionBindingV1, moving: bool) {
+        self.move_marks.lock().unwrap().push(moving);
+    }
+
     fn open(
         &self,
         _request: structured_provider_runtime::StructuredProviderOpenRequestV1,
@@ -573,6 +591,8 @@ fn use_relaunching_runtime(
         kept_live: AtomicUsize::new(0),
         relaunch_attempts: AtomicUsize::new(0),
         credential_unavailable: AtomicBool::new(credential_unavailable),
+        on_older_hosts: std::sync::Mutex::new(Vec::new()),
+        move_marks: std::sync::Mutex::new(Vec::new()),
     });
     let mut runtimes = structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
     runtimes
@@ -651,6 +671,85 @@ async fn queued_input_relaunches_a_headless_chat_whose_provider_ended() {
     for task in loops {
         task.abort();
     }
+}
+
+/// A quiet Chat that an older build's host still runs moves to this build
+/// at once (#2553): hibernated and woken in one go, on the same
+/// conversation, marked as moving while it does. Asked again right after,
+/// it stays: the move counts as activity, and it is quiet for less than
+/// five minutes.
+#[tokio::test]
+async fn a_quiet_chat_on_an_older_host_moves_at_once() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    runtime.on_older_hosts.lock().unwrap().push(binding.clone());
+    for task in loops {
+        task.abort();
+    }
+
+    let moved = crate::chat_host_move::move_if_quiet(&state, runtime.as_ref(), &binding)
+        .await
+        .unwrap();
+
+    assert!(moved);
+    assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 1);
+    assert_eq!(*runtime.move_marks.lock().unwrap(), [true, false]);
+    let current = state
+        .store
+        .agent_interaction_for_agent(&binding.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(current.runtime, binding.runtime);
+    assert_eq!(
+        current.provider_conversation_ref,
+        binding.provider_conversation_ref
+    );
+    assert!(matches!(
+        crate::agent_runtime_projection::read_from(&state.store, &binding.agent_id)
+            .await
+            .unwrap(),
+        crate::agent_runtime_projection::AgentRuntimeObservedV1::Stable { .. }
+    ));
+    let again = crate::chat_host_move::move_if_quiet(&state, runtime.as_ref(), &current)
+        .await
+        .unwrap();
+    assert!(!again);
+    assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 1);
+}
+
+/// A Chat with a turn running stays on the older build's host, however long
+/// ago it began (#2553).
+#[tokio::test]
+async fn a_chat_with_a_turn_running_stays_on_the_older_host() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    for task in loops {
+        task.abort();
+    }
+    state
+        .store
+        .record_agent_turn_intent(
+            &dure_app::AgentStartTurnIntentV1 {
+                schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+                interaction_session_id: binding.interaction_session_id.clone(),
+                runtime: binding.runtime.clone(),
+                turn_id: dure_app::AgentTurnIdV1::new("turn-running").unwrap(),
+                client_message_id: dure_app::AgentClientMessageIdV1::new("message-running")
+                    .unwrap(),
+                input: "a long answer".into(),
+                requested_at_ms: binding.updated_at_ms + 1,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+
+    let moved = crate::chat_host_move::move_if_quiet(&state, runtime.as_ref(), &binding)
+        .await
+        .unwrap();
+
+    assert!(!moved);
+    assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 0);
+    assert!(runtime.move_marks.lock().unwrap().is_empty());
 }
 
 /// Queued input asks for a relaunch that is refused. Each refused relaunch
