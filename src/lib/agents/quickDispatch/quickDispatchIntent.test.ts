@@ -23,77 +23,77 @@ const input = {
 
 describe("quick-dispatch intent journal", () => {
 	beforeEach(() => localStorage.clear());
-	it("retains the exact remote target across journal reload and refuses malformed targets", () => {
+	it("retains the exact remote target across journal reload and refuses malformed targets", async () => {
 		const remoteTarget = { hostId: "host", path: "/repo", host: "build.test", port: 22, user: "dev", registrationGeneration: "generation", sshConfigAlias: null };
-		const intent = beginQuickDispatchIntent({ ...input, remoteTarget });
+		const intent = await beginQuickDispatchIntent({ ...input, remoteTarget });
 		expect(readQuickDispatchIntents()[0].remoteTarget).toEqual(remoteTarget);
 		for (const patch of [{ port: 0 }, { hostId: "" }, { path: "relative" }, { extra: true }]) {
 			localStorage.setItem("dure:quick-dispatch-intents:v1", JSON.stringify({ schemaVersion: 1, intents: [{ ...intent, remoteTarget: { ...remoteTarget, ...patch } }] }));
 			expect(readQuickDispatchIntents()).toEqual([]);
 		}
 	});
-	it.each([false, true])("retains the worktree choice across reload and resolution (%s)", (useWorktree) => {
-		const intent = beginQuickDispatchIntent({ ...input, useWorktree });
+	it.each([false, true])("retains the worktree choice across reload and resolution (%s)", async (useWorktree) => {
+		const intent = await beginQuickDispatchIntent({ ...input, useWorktree });
 		const resolution = { resolvedName: "fix-it", resolvedBaseSha: useWorktree ? "a".repeat(40) : null, resolvedSetupCommand: null };
-		pinQuickDispatchIntentResolution(intent.intentId, resolution);
+		await pinQuickDispatchIntentResolution(intent.intentId, resolution);
 		expect(readQuickDispatchIntents()[0]).toMatchObject({ useWorktree, ...resolution });
-		expect(pinQuickDispatchIntentResolution(intent.intentId, { ...resolution, resolvedName: "other" })).toEqual(resolution);
+		expect(await pinQuickDispatchIntentResolution(intent.intentId, { ...resolution, resolvedName: "other" })).toEqual(resolution);
 	});
 
 	it.each([
 		{ useWorktree: false, resolvedBaseSha: "a".repeat(40) },
 		{ useWorktree: true, resolvedBaseSha: null },
 		{ useWorktree: false, resolvedSetupCommand: "pnpm install" },
-	])("rejects resolution inconsistent with the selected worktree mode: %j", (invalid) => {
-		const intent = beginQuickDispatchIntent(input);
+	])("rejects resolution inconsistent with the selected worktree mode: %j", async (invalid) => {
+		const intent = await beginQuickDispatchIntent(input);
 		localStorage.setItem("dure:quick-dispatch-intents:v1", JSON.stringify({ schemaVersion: 1, intents: [{ ...intent, ...invalid }] }));
 		expect(readQuickDispatchIntents()).toEqual([]);
 	});
 
-	it("keeps who starts the agent from the first attempt on", () => {
-		const { intentId } = beginQuickDispatchIntent(input);
-		expect(claimQuickDispatchStart(intentId, "backend")).toBe("backend");
-		expect(claimQuickDispatchStart(intentId, "app")).toBe("backend");
+	it("keeps who starts the agent from the first attempt on", async () => {
+		const { intentId } = await beginQuickDispatchIntent(input);
+		expect(await claimQuickDispatchStart(intentId, "backend")).toBe("backend");
+		expect(await claimQuickDispatchStart(intentId, "app")).toBe("backend");
 		expect(readQuickDispatchIntents()[0]).toMatchObject({ startedBy: "backend" });
-		expect(() => claimQuickDispatchStart("qd_missing", "app")).toThrow(
+		await expect(claimQuickDispatchStart("qd_missing", "app")).rejects.toThrow(
 			"quick_dispatch_intent_not_found",
 		);
 	});
 
-	it("preserves the exact auto-edit permission in the journal", () => {
-		beginQuickDispatchIntent({ ...input, permissionOverride: "auto_edit" } as Parameters<typeof beginQuickDispatchIntent>[0]);
+	it("preserves the exact auto-edit permission in the journal", async () => {
+		await beginQuickDispatchIntent({ ...input, permissionOverride: "auto_edit" } as Parameters<typeof beginQuickDispatchIntent>[0]);
 		expect(readQuickDispatchIntents()[0]).toMatchObject({ permissionOverride: "auto_edit" });
 	});
 
-	it("preserves per-dispatch advanced choices across journal reload", () => {
+	it("preserves per-dispatch advanced choices across journal reload", async () => {
 		const advanced = { ...input, permissionOverride: "require_approvals" as const, runSetup: false };
-		beginQuickDispatchIntent(advanced);
+		await beginQuickDispatchIntent(advanced);
 		expect(readQuickDispatchIntents()[0]).toMatchObject({ permissionOverride: "require_approvals", runSetup: false });
 	});
 
-	it.each([{ permissionOverride: "unknown" }, { runSetup: "false" }, { useWorktree: "false" }])("rejects malformed advanced choices on the journal boundary: %j", (invalid) => {
-		const intent = beginQuickDispatchIntent(input);
+	it.each([{ permissionOverride: "unknown" }, { runSetup: "false" }, { useWorktree: "false" }])("rejects malformed advanced choices on the journal boundary: %j", async (invalid) => {
+		const intent = await beginQuickDispatchIntent(input);
 		localStorage.setItem("dure:quick-dispatch-intents:v1", JSON.stringify({ schemaVersion: 1, intents: [{ ...intent, ...invalid }] }));
 		expect(readQuickDispatchIntents()).toEqual([]);
 	});
 
-	it("does not invent overrides when reloading a legacy intent", () => {
-		beginQuickDispatchIntent(input);
+	it("does not invent overrides when reloading a legacy intent", async () => {
+		await beginQuickDispatchIntent(input);
 		const [stored] = readQuickDispatchIntents();
 		expect(stored.permissionOverride).toBeUndefined();
 		expect(stored.runSetup).toBeUndefined();
 	});
 
-	it("persists on begin and disappears on complete", () => {
-		const intent = beginQuickDispatchIntent(input);
+	it("persists on begin and disappears on complete", async () => {
+		const intent = await beginQuickDispatchIntent(input);
 		expect(readQuickDispatchIntents()).toHaveLength(1);
-		completeQuickDispatchIntent(intent.intentId);
+		await completeQuickDispatchIntent(intent.intentId);
 		expect(readQuickDispatchIntents()).toHaveLength(0);
 	});
 
-	it("marks failures with a code and keeps the record", () => {
-		const intent = beginQuickDispatchIntent(input);
-		failQuickDispatchIntent(intent.intentId, {
+	it("marks failures with a code and keeps the record", async () => {
+		const intent = await beginQuickDispatchIntent(input);
+		await failQuickDispatchIntent(intent.intentId, {
 			code: "x",
 			message: "boom",
 			atMs: 1,
@@ -112,15 +112,15 @@ describe("quick-dispatch intent journal", () => {
 		expect(newQuickDispatchIntentId()).toMatch(/^qd_[a-f0-9]{32}$/);
 	});
 
-	it("bounds the stored intent count", () => {
-		for (let i = 0; i < 20; i += 1) beginQuickDispatchIntent(input);
+	it("bounds the stored intent count", async () => {
+		for (let i = 0; i < 20; i += 1) await beginQuickDispatchIntent(input);
 		expect(readQuickDispatchIntents().length).toBeLessThanOrEqual(16);
 	});
 
-	it("evicts the oldest intent first when the bound is exceeded", () => {
+	it("evicts the oldest intent first when the bound is exceeded", async () => {
 		const ids: string[] = [];
 		for (let i = 0; i < 17; i += 1) {
-			ids.push(beginQuickDispatchIntent(input).intentId);
+			ids.push((await beginQuickDispatchIntent(input)).intentId);
 		}
 		const stored = readQuickDispatchIntents().map((intent) => intent.intentId);
 		expect(stored).toHaveLength(16);
@@ -129,19 +129,19 @@ describe("quick-dispatch intent journal", () => {
 		expect(stored).toEqual(ids.slice(1));
 	});
 
-	it("completeQuickDispatchIntent also removes a failed record", () => {
-		const intent = beginQuickDispatchIntent(input);
-		failQuickDispatchIntent(intent.intentId, {
+	it("completeQuickDispatchIntent also removes a failed record", async () => {
+		const intent = await beginQuickDispatchIntent(input);
+		await failQuickDispatchIntent(intent.intentId, {
 			code: "x",
 			message: "boom",
 			atMs: 1,
 		});
-		completeQuickDispatchIntent(intent.intentId);
+		await completeQuickDispatchIntent(intent.intentId);
 		expect(readQuickDispatchIntents()).toHaveLength(0);
 	});
 
-	it("drops the whole set when the stored envelope shape is wrong", () => {
-		beginQuickDispatchIntent(input);
+	it("drops the whole set when the stored envelope shape is wrong", async () => {
+		await beginQuickDispatchIntent(input);
 		localStorage.setItem(
 			"dure:quick-dispatch-intents:v1",
 			JSON.stringify({ schemaVersion: 1, intents: [{ nope: true }] }),
@@ -149,8 +149,8 @@ describe("quick-dispatch intent journal", () => {
 		expect(readQuickDispatchIntents()).toEqual([]);
 	});
 
-	it("round-trips every stored field including attachments and overrides", () => {
-		const intent = beginQuickDispatchIntent({
+	it("round-trips every stored field including attachments and overrides", async () => {
+		const intent = await beginQuickDispatchIntent({
 			promptText: "do the thing",
 			attachmentPaths: ["/a/1.png", "/a/2.png"],
 			projectId: "p2",
@@ -180,24 +180,24 @@ describe("quick-dispatch intent journal", () => {
 	// F4: the on-disk attachment directory is named after the id the overlay
 	// pre-generates before the journal write, so the journal must be able to
 	// reuse that exact id instead of minting its own.
-	it("uses a supplied intentId instead of minting its own", () => {
+	it("uses a supplied intentId instead of minting its own", async () => {
 		const suppliedId = newQuickDispatchIntentId();
-		const intent = beginQuickDispatchIntent(input, suppliedId);
+		const intent = await beginQuickDispatchIntent(input, suppliedId);
 		expect(intent.intentId).toBe(suppliedId);
 		const [stored] = readQuickDispatchIntents();
 		expect(stored.intentId).toBe(suppliedId);
 	});
 
-	it("rejects a supplied intentId that doesn't match the qd_<hex32> shape", () => {
-		expect(() => beginQuickDispatchIntent(input, "not-a-valid-id")).toThrow();
+	it("rejects a supplied intentId that doesn't match the qd_<hex32> shape", async () => {
+		await expect(beginQuickDispatchIntent(input, "not-a-valid-id")).rejects.toThrow();
 		expect(readQuickDispatchIntents()).toHaveLength(0);
 	});
 
 	// F3: attachment-only dispatch (empty task text, at least one attachment)
 	// must be accepted — the assembled prompt (buildQuickDispatchPrompt) is
 	// non-empty from the attachment reference lines alone.
-	it("accepts empty promptText when at least one attachment is present", () => {
-		const intent = beginQuickDispatchIntent({
+	it("accepts empty promptText when at least one attachment is present", async () => {
+		const intent = await beginQuickDispatchIntent({
 			...input,
 			promptText: "",
 			attachmentPaths: ["/a/1.png"],
@@ -206,26 +206,22 @@ describe("quick-dispatch intent journal", () => {
 		expect(readQuickDispatchIntents()).toHaveLength(1);
 	});
 
-	it("still rejects empty promptText with no attachments", () => {
-		expect(() =>
-			beginQuickDispatchIntent({
+	it("still rejects empty promptText with no attachments", async () => {
+		await expect(beginQuickDispatchIntent({
 				...input,
 				promptText: "",
 				attachmentPaths: [],
-			}),
-		).toThrow();
+			})).rejects.toThrow();
 		expect(readQuickDispatchIntents()).toHaveLength(0);
 	});
 
-	it("rejects a model longer than the shared transport bound", () => {
-		expect(() =>
-			beginQuickDispatchIntent({ ...input, model: "a".repeat(257) }),
-		).toThrow();
+	it("rejects a model longer than the shared transport bound", async () => {
+		await expect(beginQuickDispatchIntent({ ...input, model: "a".repeat(257) })).rejects.toThrow();
 	});
 
-	it("persists a namespaced model at the shared transport boundary", () => {
+	it("persists a namespaced model at the shared transport boundary", async () => {
 		const model = `provider/${"a".repeat(247)}`;
-		const intent = beginQuickDispatchIntent({
+		const intent = await beginQuickDispatchIntent({
 			...input,
 			model,
 		});
@@ -233,19 +229,15 @@ describe("quick-dispatch intent journal", () => {
 		expect(readQuickDispatchIntents()[0].model).toBe(model);
 	});
 
-	it("rejects an effort that breaks the transport selection rule", () => {
-		expect(() =>
-			beginQuickDispatchIntent({ ...input, effort: "-bad effort-" }),
-		).toThrow();
-		expect(() =>
-			beginQuickDispatchIntent({ ...input, effort: "a".repeat(65) }),
-		).toThrow();
+	it("rejects an effort that breaks the transport selection rule", async () => {
+		await expect(beginQuickDispatchIntent({ ...input, effort: "-bad effort-" })).rejects.toThrow();
+		await expect(beginQuickDispatchIntent({ ...input, effort: "a".repeat(65) })).rejects.toThrow();
 	});
 
 	// Effort is a later addition to the v1 record: journal entries written
 	// before it existed carry no `effort` key and must stay readable.
-	it("keeps reading records journaled before the effort field existed", () => {
-		const intent = beginQuickDispatchIntent(input);
+	it("keeps reading records journaled before the effort field existed", async () => {
+		const intent = await beginQuickDispatchIntent(input);
 		const raw = localStorage.getItem("dure:quick-dispatch-intents:v1");
 		expect(raw).not.toBeNull();
 		expect(raw).not.toContain('"effort"');
@@ -254,8 +246,8 @@ describe("quick-dispatch intent journal", () => {
 		expect(stored.effort).toBeUndefined();
 	});
 
-	it("keeps reading records journaled before credential selection existed", () => {
-		const intent = beginQuickDispatchIntent(input);
+	it("keeps reading records journaled before credential selection existed", async () => {
+		const intent = await beginQuickDispatchIntent(input);
 		const key = "dure:quick-dispatch-intents:v1";
 		const journal = JSON.parse(localStorage.getItem(key) ?? "") as {
 			intents: Array<Record<string, unknown>>;
@@ -268,17 +260,13 @@ describe("quick-dispatch intent journal", () => {
 		expect(stored.accountId).toBeUndefined();
 	});
 
-	it("rejects an invalid credential identifier", () => {
-		expect(() =>
-			beginQuickDispatchIntent({ ...input, accountId: "bad\ncredential" }),
-		).toThrow();
-		expect(() =>
-			beginQuickDispatchIntent({ ...input, accountId: "" }),
-		).toThrow();
+	it("rejects an invalid credential identifier", async () => {
+		await expect(beginQuickDispatchIntent({ ...input, accountId: "bad\ncredential" })).rejects.toThrow();
+		await expect(beginQuickDispatchIntent({ ...input, accountId: "" })).rejects.toThrow();
 	});
 
-	it("preserves a legacy partial resolution while filling its missing inputs", () => {
-		const intent = beginQuickDispatchIntent(input);
+	it("preserves a legacy partial resolution while filling its missing inputs", async () => {
+		const intent = await beginQuickDispatchIntent(input);
 		const key = "dure:quick-dispatch-intents:v1";
 		const journal = JSON.parse(localStorage.getItem(key) ?? "") as {
 			intents: Array<Record<string, unknown>>;
@@ -288,7 +276,7 @@ describe("quick-dispatch intent journal", () => {
 
 		const [legacy] = readQuickDispatchIntents();
 		expect(legacy.resolvedName).toBe("legacy-name");
-		const pinned = pinQuickDispatchIntentResolution(intent.intentId, {
+		const pinned = await pinQuickDispatchIntentResolution(intent.intentId, {
 			resolvedName: "new-name",
 			resolvedBaseSha: "a".repeat(40),
 			resolvedSetupCommand: null,
@@ -305,10 +293,10 @@ describe("quick-dispatch intent journal", () => {
 	// a resume after a crash reuses them instead of re-deriving possibly
 	// different values.
 	describe("pinQuickDispatchIntentResolution", () => {
-		it("pins name, base SHA, and setup decision together", () => {
-			const intent = beginQuickDispatchIntent(input);
+		it("pins name, base SHA, and setup decision together", async () => {
+			const intent = await beginQuickDispatchIntent(input);
 			const sha = "a".repeat(40);
-			const pinned = pinQuickDispatchIntentResolution(intent.intentId, {
+			const pinned = await pinQuickDispatchIntentResolution(intent.intentId, {
 				resolvedName: "fix-sidebar-flicker",
 				resolvedBaseSha: sha,
 				resolvedSetupCommand: null,
@@ -324,14 +312,14 @@ describe("quick-dispatch intent journal", () => {
 			expect(stored.resolvedSetupCommand).toBeNull();
 		});
 
-		it("returns the first resolution instead of overwriting its authority", () => {
-			const intent = beginQuickDispatchIntent(input);
-			const first = pinQuickDispatchIntentResolution(intent.intentId, {
+		it("returns the first resolution instead of overwriting its authority", async () => {
+			const intent = await beginQuickDispatchIntent(input);
+			const first = await pinQuickDispatchIntentResolution(intent.intentId, {
 				resolvedName: "fix-sidebar-flicker",
 				resolvedBaseSha: "b".repeat(40),
 				resolvedSetupCommand: null,
 			});
-			const second = pinQuickDispatchIntentResolution(intent.intentId, {
+			const second = await pinQuickDispatchIntentResolution(intent.intentId, {
 				resolvedName: "fix-terminal-flicker",
 				resolvedBaseSha: "c".repeat(40),
 				resolvedSetupCommand: "pnpm install",
@@ -343,43 +331,37 @@ describe("quick-dispatch intent journal", () => {
 			expect(stored.resolvedSetupCommand).toBeNull();
 		});
 
-		it("rejects a resolvedName that fails the canonical agent-name rule", () => {
-			const intent = beginQuickDispatchIntent(input);
-			expect(() =>
-				pinQuickDispatchIntentResolution(intent.intentId, {
+		it("rejects a resolvedName that fails the canonical agent-name rule", async () => {
+			const intent = await beginQuickDispatchIntent(input);
+			await expect(pinQuickDispatchIntentResolution(intent.intentId, {
 					resolvedName: "Not Canonical!",
 					resolvedBaseSha: "b".repeat(40),
 					resolvedSetupCommand: null,
-				}),
-			).toThrow();
+				})).rejects.toThrow();
 		});
 
-		it("rejects a resolvedBaseSha that isn't a full commit SHA", () => {
-			const intent = beginQuickDispatchIntent(input);
-			expect(() =>
-				pinQuickDispatchIntentResolution(intent.intentId, {
+		it("rejects a resolvedBaseSha that isn't a full commit SHA", async () => {
+			const intent = await beginQuickDispatchIntent(input);
+			await expect(pinQuickDispatchIntentResolution(intent.intentId, {
 					resolvedName: "fix-sidebar-flicker",
 					resolvedBaseSha: "not-a-sha",
 					resolvedSetupCommand: null,
-				}),
-			).toThrow();
+				})).rejects.toThrow();
 		});
 
-		it("throws when the intent doesn't exist", () => {
-			expect(() =>
-				pinQuickDispatchIntentResolution("qd_missing", {
+		it("throws when the intent doesn't exist", async () => {
+			await expect(pinQuickDispatchIntentResolution("qd_missing", {
 					resolvedName: "x",
 					resolvedBaseSha: "b".repeat(40),
 					resolvedSetupCommand: null,
-				}),
-			).toThrow();
+				})).rejects.toThrow();
 		});
 	});
 
 	describe("canRetryQuickDispatchFailure and doNotReplay persistence", () => {
-		it("round-trips doNotReplay failures and rejects retry for prompt-uncertain codes", () => {
-			const intent = beginQuickDispatchIntent(input);
-			failQuickDispatchIntent(intent.intentId, {
+		it("round-trips doNotReplay failures and rejects retry for prompt-uncertain codes", async () => {
+			const intent = await beginQuickDispatchIntent(input);
+			await failQuickDispatchIntent(intent.intentId, {
 				code: "agent_spawn_prompt_behind_workspace_trust",
 				message: "trust the folder in its terminal",
 				atMs: 123,

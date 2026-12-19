@@ -25,7 +25,6 @@ import {
 } from "@/lib/sessions/cleanup/exitedManagedAgentCleanup";
 import type { CleanupCompensationStorage } from "@/lib/sessions/cleanup/exitedManagedAgentCleanupCompensation";
 import {
-	browserCleanupCompensationStorage,
 	reconcileExitedManagedAgentCleanupCompensations,
 	stageCurrentExitedManagedAgentCleanupCompensation,
 	stageCurrentRemoteNeverCreatedManagedAgentCleanupCompensation,
@@ -107,6 +106,12 @@ interface RemoteNeverCreatedManagedAgentCleanedSyncPayload {
 	commandBridgeNonce: string;
 }
 
+/** Whether the Agent left while its clean-up waited for its turn: every window
+ * hears of it at once, and one that is done first does it for all. */
+function registrationGone(agentId: string): boolean {
+	return !useStore.getState().agents.some(({ id }) => id === agentId);
+}
+
 async function applyRemoteNeverCreatedManagedAgentCleanupSync(
 	value: Record<string, unknown>,
 	options?: { storage?: CleanupCompensationStorage },
@@ -145,13 +150,17 @@ async function applyRemoteNeverCreatedManagedAgentCleanupSync(
 		candidate.binding.sessionId !== payload.sessionId ||
 		candidate.binding.workspaceId !== payload.workspaceId ||
 		candidate.binding.createIdempotencyKey !== payload.createIdempotencyKey ||
-		candidate.binding.commandBridgeNonce !== payload.commandBridgeNonce ||
-		!stageCurrentRemoteNeverCreatedManagedAgentCleanupCompensation(
-			candidate,
-			options?.storage ? { storage: options.storage } : undefined,
-		)
+		candidate.binding.commandBridgeNonce !== payload.commandBridgeNonce
 	) {
 		return false;
+	}
+	if (
+		!(await stageCurrentRemoteNeverCreatedManagedAgentCleanupCompensation(
+			candidate,
+			options?.storage ? { storage: options.storage } : undefined,
+		))
+	) {
+		return registrationGone(agent.id);
 	}
 	return removeAgentProjectionDurably({
 		agents: [
@@ -266,12 +275,12 @@ export async function applyExitedManagedAgentCleanupSync(
 	};
 	const registration = agentRemovalRegistrationIdentity(agent);
 	if (
-		!stageCurrentExitedManagedAgentCleanupCompensation(
+		!(await stageCurrentExitedManagedAgentCleanupCompensation(
 			candidate,
 			options?.storage ? { storage: options.storage } : undefined,
-		)
+		))
 	) {
-		return false;
+		return registrationGone(agent.id);
 	}
 	return removeAgentProjectionDurably({
 		agents: [
@@ -317,20 +326,17 @@ const runtime: ExitedManagedAgentCleanupRuntime = {
 		});
 	},
 	forget: async (candidate) => {
-		if (!stageCurrentExitedManagedAgentCleanupCompensation(candidate)) {
+		if (!(await stageCurrentExitedManagedAgentCleanupCompensation(candidate))) {
 			return false;
 		}
 		const payload = cleanupSyncPayload(candidate);
 		await emit(EXITED_MANAGED_AGENT_CLEANED_EVENT, payload);
 		return applyExitedManagedAgentCleanupSync(payload);
 	},
-	reconcileReplacement: (session) => {
-		const storage = browserCleanupCompensationStorage();
-		if (!storage) return false;
-		return reconcileExitedManagedAgentCleanupCompensations([session]).some(
+	reconcileReplacement: async (session) =>
+		(await reconcileExitedManagedAgentCleanupCompensations([session])).some(
 			(receipt) => receipt.outcome !== "refused",
-		);
-	},
+		),
 };
 
 function exactSession(
