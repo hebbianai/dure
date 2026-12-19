@@ -10,6 +10,7 @@
 mod one_machine;
 mod operation_capability;
 mod profile_fit;
+mod proven_servers;
 pub(crate) mod subscription;
 
 pub(crate) use one_machine::OneMachine;
@@ -18,6 +19,7 @@ pub(crate) use operation_capability::operation_capability;
 use operation_capability::{
     declared_form, operation_body_capability, window_may_send, WindowRefusal,
 };
+pub(crate) use proven_servers::ProvenServer;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -27,6 +29,7 @@ use crate::ssh::route::remove_left_route_folders;
 use dure_app::{
     is_durable_agent_observation, AgentInputOriginV1, AGENT_PERSON_INPUT_CAPABILITY_V1,
 };
+use dure_backend_client::pinned_keys::PinnedKey;
 // The app's transport, its subscriptions and its tests use the client's
 // profile, wire and connection items as their own.
 pub(crate) use dure_backend_client::*;
@@ -62,6 +65,8 @@ const MAX_QUEUE_KIB: usize = 2 * 1024;
 struct CachedConnection {
     selected: SelectedProfile,
     connection: PersistentConnection,
+    /// The one key it is held to, if it is.
+    only_key: Option<PinnedKey>,
 }
 
 pub struct DureBackendTransportState {
@@ -69,6 +74,7 @@ pub struct DureBackendTransportState {
     queue_bytes: Arc<Semaphore>,
     connections: StdMutex<BTreeMap<String, Arc<Mutex<Option<CachedConnection>>>>>,
     subscriptions: Arc<subscription::ActiveSubscriptions>,
+    proven: proven_servers::ProvenServers,
     config: RuntimeConfig,
     recovery: crate::dure_backend_coordinator::ManagedBackendCoordinatorHandle,
 }
@@ -80,6 +86,7 @@ impl Default for DureBackendTransportState {
             queue_bytes: Arc::new(Semaphore::new(MAX_QUEUE_KIB)),
             connections: StdMutex::new(BTreeMap::new()),
             subscriptions: Arc::new(subscription::ActiveSubscriptions::default()),
+            proven: proven_servers::ProvenServers::default(),
             config: RuntimeConfig::default(),
             recovery: crate::dure_backend_coordinator::ManagedBackendCoordinatorHandle::disabled(),
         }
@@ -189,6 +196,14 @@ impl DureBackendTransportState {
         for cell in cells {
             retire_connection(&mut *cell.lock().await).await;
         }
+    }
+
+    /// The host key each server proved to this app, by its profile, as that
+    /// changes.
+    pub(crate) fn proven_servers(
+        &self,
+    ) -> tokio::sync::watch::Receiver<BTreeMap<String, ProvenServer>> {
+        self.proven.follow()
     }
 
     fn prune_connection_cells(
@@ -363,6 +378,8 @@ impl DureBackendTransportState {
         let request_kib = request_source.len().div_ceil(1024) as u32;
         let profile_key = selected.profile.id.clone();
         self.prune_connection_cells(&selected.catalog_profile_ids)?;
+        self.proven
+            .keep_only(selected, &selected.catalog_profile_ids);
         let connection = self.connection_cell(&profile_key)?;
         let deadline = Instant::now() + selected.profile.deadline();
         let queue_slot = timeout_at(deadline, Arc::clone(&self.queue_slots).acquire_owned())
@@ -390,13 +407,33 @@ impl DureBackendTransportState {
             retire_connection(&mut cached).await;
         }
         let mut last_error = None;
-        for attempt in 0..=1 {
-            if cached.is_none() {
-                let connection =
-                    PersistentConnection::connect(selected, &self.config, deadline).await?;
+        let mut connected_before = false;
+        let mut not_proved = false;
+        for attempt in 0..=2 {
+            let fresh = cached.is_none();
+            if fresh {
+                // Only the first new connection is held to one key
+                // (`proven_servers`).
+                let only_key = match std::mem::replace(&mut connected_before, true) {
+                    false => self.proven.key_to_try(selected),
+                    true => None,
+                };
+                let connection = match &only_key {
+                    Some(key) => {
+                        PersistentConnection::connect_pinned_to(
+                            selected,
+                            &self.config,
+                            deadline,
+                            key,
+                        )
+                        .await?
+                    }
+                    None => PersistentConnection::connect(selected, &self.config, deadline).await?,
+                };
                 *cached = Some(CachedConnection {
                     selected: selected.clone(),
                     connection,
+                    only_key,
                 });
             }
             let response = cached
@@ -408,11 +445,19 @@ impl DureBackendTransportState {
             let response = match response {
                 Ok(response) => response,
                 Err(error) => {
+                    // `ssh` ended: the server holds another key, or there is no
+                    // way to it. A try with all the keys says which.
+                    let missed = fresh
+                        && error.code == "backend_transport_ssh_failed"
+                        && cached
+                            .as_ref()
+                            .is_some_and(|cached| cached.only_key.is_some());
+                    not_proved |= missed;
                     retire_connection(&mut cached).await;
                     // A replaced backend answers a new connection the same way,
                     // and a route that failed fails again: its reason would
                     // only be lost to the deadline.
-                    let retry = attempt == 0
+                    let retry = (attempt == 0 || missed)
                         && Instant::now() < deadline
                         && error.code != BACKEND_REPLACED_CODE
                         && !error.of_route();
@@ -462,6 +507,14 @@ impl DureBackendTransportState {
                     "backend_transport_generation_changed",
                     "the selected backend changed while the request was in flight",
                 ));
+            }
+            if !handshake_failed {
+                let held_to = cached.as_ref().and_then(|cached| cached.only_key.as_ref());
+                if let Some(key) = held_to {
+                    self.proven.proved(selected, key);
+                } else if not_proved {
+                    self.proven.did_not_prove(selected);
+                }
             }
             if !reusable {
                 retire_connection(&mut cached).await;

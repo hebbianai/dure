@@ -7,8 +7,11 @@ import {
 	chatOwnedAgent,
 	type LayoutDesktop,
 	type LayoutSpace,
+	serverBoxes,
 	UNOPENED_DESKTOP,
 } from "@/lib/hub/sidebarLayout";
+import type { DureBackendProfileSummary } from "@/lib/ipc/dureBackendProfiles";
+import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
 
 // The phone hub seats agents this sidebar never placed in the same group,
 // and phones translate it by this name: all three read one table.
@@ -225,7 +228,36 @@ describe("buildSidebarLayout", () => {
 			desktop_order: [],
 			remote_hosts: [],
 			chat_agents: [],
+			servers: [],
 		});
+	});
+
+	it("names each Host with one backend of its own, with or without agents there", () => {
+		const host = (id: string) => ({
+			id,
+			name: id,
+			host: `${id}.test`,
+			port: 22,
+			user: "dev",
+			auth: "key" as const,
+		});
+		const on = (hostId: string): DureBackendProfileSummary["target"] => ({
+			source: "ssh",
+			appHostId: hostId,
+			remote: { host: `${hostId}.test`, port: 22, user: "dev" },
+		});
+		const servers = serverBoxes(
+			[
+				testDureBackendProfile("local", "local"),
+				testDureBackendProfile("build-backend", "ssh", { target: on("build") }),
+				testDureBackendProfile("gone-backend", "ssh", { target: on("gone") }),
+			],
+			[host("build"), host("plain")],
+		);
+		expect(servers).toEqual([
+			{ box_id: "build", backend_profile_id: "build-backend" },
+		]);
+		expect(buildSidebarLayout([], [], [], [], servers).servers).toBe(servers);
 	});
 
 	it("places a chat-owned agent by its agent id and names its backend profile once", () => {

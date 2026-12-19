@@ -15,7 +15,9 @@ use crate::ssh_key_asks::KeyAskState;
 use crate::start_agent::LaunchOfferState;
 use crate::terminal_width::Snapshot;
 use dure_hub_protocol::launch_offer::HubLaunchOffer;
+use dure_hub_protocol::offer::HostMachine;
 use dure_hub_protocol::ssh_key_ask::HubSshKeyAsk;
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 #[derive(Default)]
@@ -29,6 +31,8 @@ struct State {
     key_asks_published: bool,
     /// The person's alert rules, once the app read them.
     alert_rules: Option<AlertRules>,
+    /// The account each backend profile reaches, as far as the app proved it.
+    accounts: BTreeMap<String, HostMachine>,
     /// The task that decides who hosts owns it.
     attachment: Weak<Attachment>,
     /// Whether its hub takes the alert rules.
@@ -46,8 +50,9 @@ impl DesktopScreen {
 
     /// The main window published its sidebar: keep it in `layout`, and tell the
     /// hub this app is attached to.
-    pub fn publish_layout(&self, layout: &LayoutState, published: SidebarLayout) {
+    pub fn publish_layout(&self, layout: &LayoutState, mut published: SidebarLayout) {
         let mut state = self.state();
+        published.name_boxes(&state.accounts);
         layout.set(published.clone());
         state.layout_published = true;
         if let Some(attachment) = state.attachment.upgrade() {
@@ -55,7 +60,25 @@ impl DesktopScreen {
         }
     }
 
-    /// The same for where a phone may start an agent.
+    /// The app proved `accounts`, by backend profile, and no other from now on.
+    /// The hub hears it where that names another box of the sidebar.
+    pub fn accounts_are(&self, layout: &LayoutState, accounts: BTreeMap<String, HostMachine>) {
+        let mut state = self.state();
+        state.accounts = accounts;
+        let before = layout.get();
+        let mut named = before.clone();
+        named.name_boxes(&state.accounts);
+        // Also before the main window published a sidebar: it lists no server.
+        if named == before {
+            return;
+        }
+        layout.set(named.clone());
+        if let Some(attachment) = state.attachment.upgrade() {
+            attachment.publish_layout(named);
+        }
+    }
+
+    /// The same as [`Self::publish_layout`] for where a phone may start an agent.
     pub fn publish_launch_offer(&self, offer: &LaunchOfferState, published: HubLaunchOffer) {
         let mut state = self.state();
         offer.set(published.clone());

@@ -30,10 +30,12 @@
 use super::host::{ChatAgents, ListedChats};
 use dure_hub_protocol::agent_chat::HubChatSession;
 use dure_hub_protocol::catalog::{
-    CatalogLayout, SessionPlacement as WirePlacement, SessionPresentation,
+    CatalogLayout, HubBox, MOST_BOXES, SessionPlacement as WirePlacement, SessionPresentation,
+    readable_boxes,
 };
+use dure_hub_protocol::offer::HostMachine;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -131,9 +133,47 @@ pub struct SidebarLayout {
     /// The sidebar's chat-owned agents. Absent from an older screen.
     #[serde(default)]
     pub chat_agents: Vec<ChatAgent>,
+    /// The servers with a backend, for the app alone ([`Self::name_boxes`]): the
+    /// hub hears their accounts instead.
+    #[serde(default, skip_serializing)]
+    pub servers: Vec<ServerBox>,
+    /// The account of each server the app proved one for (#2247), also of one
+    /// the hub reads no sessions of. Bounded as a catalog's boxes are. It goes
+    /// with the app's run, so a hub keeps none without a screen. Absent from an
+    /// older screen, and an older hub ignores it.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "readable_boxes"
+    )]
+    pub box_accounts: Vec<HubBox>,
+}
+
+/// A server with a backend, as the screen lists it.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct ServerBox {
+    /// Its registered Host.
+    pub box_id: String,
+    /// The profile that reaches its backend.
+    pub backend_profile_id: String,
 }
 
 impl SidebarLayout {
+    /// Names the account of each server by `proved`: what the app's connection to
+    /// a backend profile logged in as, and the one host key that machine proved.
+    /// A server without a proof is named none.
+    pub fn name_boxes(&mut self, proved: &BTreeMap<String, HostMachine>) {
+        self.box_accounts = self
+            .servers
+            .iter()
+            .filter_map(|server| {
+                let account = proved.get(&server.backend_profile_id)?;
+                HubBox::checked(server.box_id.clone(), account.clone())
+            })
+            .take(MOST_BOXES)
+            .collect();
+    }
+
     /// Overlay UI observations without changing the catalog's runtime identity.
     pub fn present(&self, entry: &mut dure_hub_protocol::catalog::HubCatalogEntry) {
         if let Some(seat) = self.placements.get(&entry.session_id) {
@@ -217,6 +257,8 @@ impl SidebarLayout {
                 })
                 .collect(),
             chat_agents: self.chat_agents.clone(),
+            servers: Vec::new(),
+            box_accounts: Vec::new(),
         }
     }
 
@@ -609,9 +651,14 @@ mod tests {
                 provider_id: "codex".into(),
                 name: None,
             }],
+            servers: vec![server("box-1", "build")],
+            box_accounts: vec![HubBox::checked("box-1".into(), machine("me")).unwrap()],
         };
 
         let kept = layout.kept();
+
+        // The proof was the app's, and the app is gone.
+        assert_eq!((kept.servers.len(), kept.box_accounts.len()), (0, 0));
 
         assert_eq!(kept.to_catalog_layout(), layout.to_catalog_layout());
         assert_eq!(kept.placements["session"].title, seat.title);
@@ -634,6 +681,74 @@ mod tests {
             )
         );
         assert_eq!(kept.kept(), kept, "keeping twice keeps the same");
+    }
+
+    fn server(box_id: &str, backend_profile_id: &str) -> ServerBox {
+        ServerBox {
+            box_id: box_id.into(),
+            backend_profile_id: backend_profile_id.into(),
+        }
+    }
+
+    fn machine(user: &str) -> HostMachine {
+        HostMachine {
+            user: user.into(),
+            host_key_fingerprints: vec![dure_hub_protocol::fingerprint::of_der(user.as_bytes())],
+        }
+    }
+
+    /// A server without a proof, or with one no phone can tell a machine by, is
+    /// named none, and so is a profile that is no server's of the sidebar.
+    #[test]
+    fn a_server_is_named_by_the_account_its_profile_proved() {
+        let mut layout = SidebarLayout {
+            servers: vec![
+                server("box-1", "build"),
+                server("box-2", "away"),
+                server("box-3", "odd"),
+            ],
+            ..Default::default()
+        };
+        let nobody = HostMachine {
+            user: String::new(),
+            ..machine("me")
+        };
+        let mut proved = BTreeMap::from([
+            ("build".to_string(), machine("me")),
+            ("odd".to_string(), nobody),
+            ("unlisted".to_string(), machine("else")),
+        ]);
+        layout.name_boxes(&proved);
+        let named = HubBox::checked("box-1".into(), machine("me")).unwrap();
+        assert_eq!(layout.box_accounts, [named]);
+
+        // A proof that ended takes the name with it.
+        proved.remove("build");
+        layout.name_boxes(&proved);
+        assert_eq!(layout.box_accounts, []);
+    }
+
+    /// The hub hears the accounts and not the profiles they came from. A screen
+    /// from before says nothing of either, and an entry that can't be read takes
+    /// only itself away.
+    #[test]
+    fn the_accounts_cross_to_the_hub_without_the_profiles() {
+        let mut layout = SidebarLayout {
+            servers: vec![server("box-1", "build")],
+            ..Default::default()
+        };
+        let before = serde_json::to_value(&layout).unwrap();
+        assert!(before.get("servers").is_none() && before.get("box_accounts").is_none());
+        let read: SidebarLayout = serde_json::from_value(before).unwrap();
+        assert_eq!(read.box_accounts, []);
+
+        layout.name_boxes(&BTreeMap::from([("build".to_string(), machine("me"))]));
+        let mut told = serde_json::to_value(&layout).unwrap();
+        assert!(told.get("servers").is_none());
+        let accounts = told["box_accounts"].as_array_mut().unwrap();
+        accounts.insert(0, serde_json::json!({ "box_id": "box-0" }));
+        let read: SidebarLayout = serde_json::from_value(told).unwrap();
+        assert_eq!(read.box_accounts, layout.box_accounts);
     }
 
     fn placement(desktop: &str, project: &str, order: u32) -> SessionPlacement {

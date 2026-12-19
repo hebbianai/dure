@@ -5,6 +5,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProviderConversationRecord } from "@/lib/agents/providerConversationDiscovery";
 import { publishConversationTitle } from "@/lib/agents/chat/conversationPresentationState";
 import { UNOPENED_DESKTOP, type LayoutSpace, type SidebarLayout } from "@/lib/hub/sidebarLayout";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
+import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
 import { useStore } from "@/store";
 import { managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures";
 import type { Project } from "@/types";
@@ -101,6 +103,32 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		expect(presentation()).toMatchObject({ pinned: true });
 		act(() => useStore.setState({ pinnedPanes: {} }));
 		expect(presentation()).toMatchObject({ pinned: false });
+	});
+
+	it("names a server once its backend profile is found, without an agent there", () => {
+		const server = {
+			id: "build", name: "Build box", host: "build.test", port: 22, user: "dev",
+			auth: "key" as const,
+		};
+		useStore.setState({ agents: [], sshHosts: [server] });
+		const send = vi.fn();
+		renderHook(() => useHubSidebarLayout(send));
+		expect(lastSent(send).servers).toEqual([]);
+		const profiles = [testDureBackendProfile("build-backend", "ssh", {
+			target: {
+				source: "ssh", appHostId: "build",
+				remote: { host: "build.test", port: 22, user: "dev" },
+			},
+		})];
+		act(() => useBackendCompatibilityStore.setState({ profiles }));
+		expect(lastSent(send).servers).toEqual([
+			{ box_id: "build", backend_profile_id: "build-backend" },
+		]);
+		// The next pass finds the same, so nothing is sent again.
+		const sent = send.mock.calls.length;
+		act(() => useBackendCompatibilityStore.setState({ profiles: [...profiles] }));
+		expect(send).toHaveBeenCalledTimes(sent);
+		useBackendCompatibilityStore.setState({ profiles: [] });
 	});
 
 	it("tells the phone an agent's last prompt is a message, not a path", () => {
