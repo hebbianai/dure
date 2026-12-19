@@ -34,21 +34,16 @@ const megabytes = (bytes: number) => Math.round(bytes / 1024 ** 2);
  *  is under it stays usable. */
 const CLOSE_ONLY = "[&_button]:pointer-events-auto";
 
-/** What a start may wait for, or what it downloads now. The numbers move on
- *  screen only: a screen reader hears that a download began, and its end with
- *  the start's. */
-function StartDetail({ start, download }: { start: QuickDispatchStart; download?: StartDownload }) {
+/** What a start may wait for, or what it downloads now; nothing more once it
+ *  has downloaded. The numbers move on screen only: a screen reader hears that
+ *  a download began, and its end with the start's. */
+function StartDetail({ start, download }: { start: QuickDispatchStart; download?: StartDownload | null }) {
+	if (download === null) return null;
 	if (download) {
 		const { receivedBytes, totalBytes } = download;
 		return (
 			<span className="block text-muted-foreground">
-				<WholeWords
-					text={t(
-						start.host === null
-							? "agents.quickDispatch.progress.downloadingClaude"
-							: "agents.quickDispatch.progress.downloadingClaudeThere",
-					)}
-				/>
+				<WholeWords text={t("agents.quickDispatch.progress.downloadingClaude")} />
 				{totalBytes !== undefined && (
 					<span aria-hidden className="block tabular-nums">
 						{t("agents.quickDispatch.progress.downloaded", {

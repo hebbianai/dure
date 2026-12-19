@@ -1039,9 +1039,11 @@ mod tests {
                 total_bytes,
             })
         };
-        assert_eq!(supervisor.waiting_for(), waiting(0, None));
+        assert_eq!(supervisor.waiting_for(), None, "nothing arrives yet");
 
-        fs::write(folder(host.id()).join("claude-source"), vec![0; 4096]).unwrap();
+        let arriving = folder(host.id()).join("claude-source");
+        fs::write(&arriving, vec![0; 4096]).unwrap();
+        assert_eq!(supervisor.waiting_for(), waiting(4096, None));
         let runtimes = entrypoint.with_file_name("node_modules/@anthropic-ai/claude-agent-sdk");
         fs::create_dir_all(&runtimes).unwrap();
         let sizes = json!({ "darwin-arm64": { "size": 9000 }, "darwin-x64": { "size": 9000 },
@@ -1052,6 +1054,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(supervisor.waiting_for(), waiting(4096, Some(9000)));
+
+        // What an earlier process with the same ID left doesn't grow.
+        let file = OpenOptions::new().write(true).open(&arriving).unwrap();
+        let long_ago = std::time::SystemTime::now() - Duration::from_secs(61);
+        file.set_modified(long_ago).unwrap();
+        assert_eq!(supervisor.waiting_for(), None);
+        file.set_modified(std::time::SystemTime::now()).unwrap();
 
         // Another process's download isn't what this host's chats wait for.
         fs::rename(folder(host.id()), folder(1)).unwrap();

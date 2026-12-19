@@ -5,9 +5,11 @@
 // worktree; `first-chat` a Claude Chat after ten seconds; `server` the same on
 // an SSH Host with a long name; `several` three at once; `list` one while other
 // agents are in the list, its line closed; `room` one refused for want of room;
-// `late` one that failed after minutes, beside the next start; `download` and
-// `download-there` one whose backend says what it downloads, ten seconds after
-// the page opened. `?lang=ko` reads it in Korean.
+// `late` one that failed after minutes, beside the next start. From the eighth
+// second on, `download` shows one whose download goes on, `download-there` the
+// same on the SSH Host, `download-unsized` one of unknown size, `downloads` two
+// that wait for the same one, and `download-ended` one whose download is over
+// or whose process is gone. `?lang=ko` reads it in Korean.
 import { createRoot } from "react-dom/client";
 import { QuickDispatchNotices } from "@/components/agents/quickDispatch/QuickDispatchNotices";
 import { WorkList } from "@/components/work/WorkList";
@@ -63,16 +65,34 @@ async function fail(over: Partial<NewQuickDispatchIntent>, cause: unknown, code:
 	await failQuickDispatchIntent(intentId, { code, message, atMs: Date.now() });
 }
 
-/** A start whose backend answers that 120 of 291 MB have arrived. */
-async function downloading(over: Partial<NewQuickDispatchIntent> = {}) {
+/** A start whose backend answers with these megabytes, one after the other. */
+async function downloading(
+	{ arrived = [120, 138, 155], total = 291 }: { arrived?: (number | null)[]; total?: number | null } = {},
+	over: Partial<NewQuickDispatchIntent> = {},
+) {
 	const { intentId } = await ago(1, () => beginQuickDispatchIntent(request(over)));
-	const waitingFor = { kind: "claude_chat_runtime", receivedBytes: 120 * 1024 ** 2, totalBytes: 291 * 1024 ** 2 };
-	watchStartDownload(intentId, {} as never, async () => ({ waitingFor }));
+	let asked = 0;
+	watchStartDownload(
+		intentId,
+		() => ({ target: { source: "local" } }) as never,
+		async () => {
+			const megabytes = arrived[Math.min(asked++, arrived.length - 1)];
+			if (megabytes === null) return {};
+			const size = total === null ? {} : { totalBytes: total * 1024 ** 2 };
+			return { waitingFor: { kind: "claude_chat_runtime", receivedBytes: megabytes * 1024 ** 2, ...size } };
+		},
+	);
 }
 
 const SCENES: Record<string, () => Promise<unknown>> = {
 	download: () => downloading(),
-	"download-there": () => downloading(onServer),
+	"download-there": () => downloading({}, onServer),
+	"download-unsized": () => downloading({ total: null }),
+	"download-ended": () => downloading({ arrived: [288, null] }),
+	downloads: async () => {
+		await downloading();
+		await downloading();
+	},
 	starting: () => beginQuickDispatchIntent(request()),
 	worktree: () => beginQuickDispatchIntent(request({ useWorktree: true })),
 	"first-chat": () => ago(1, () => beginQuickDispatchIntent(request())),

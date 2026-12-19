@@ -37,9 +37,11 @@ describe("startDownload", () => {
 });
 
 describe("watchStartDownload", () => {
-	const authority = {} as DureBackendRouteAuthorityV1;
+	const here = { target: { source: "local" } } as DureBackendRouteAuthorityV1;
+	const there = { target: { source: "ssh" } } as DureBackendRouteAuthorityV1;
 	const shown = () => renderHook(() => useStartDownloads()).result;
 	const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+	const answering = (fields: object) => vi.fn(async (): Promise<unknown> => waiting(fields));
 	beforeEach(() => {
 		vi.useFakeTimers();
 	});
@@ -47,15 +49,15 @@ describe("watchStartDownload", () => {
 		vi.useRealTimers();
 	});
 
-	it("asks from the tenth second, follows the numbers, and forgets them at the end", async () => {
-		const ask = vi.fn(async (): Promise<unknown> => waiting({ receivedBytes: 5 * MB }));
+	it("asks before the tenth second, follows the numbers, and forgets them at the end", async () => {
+		const ask = answering({ receivedBytes: 5 * MB });
 		const downloads = shown();
-		const end = watchStartDownload("qd_1", authority, ask);
+		const end = watchStartDownload("qd_1", () => here, ask);
 
-		await pass(9_999);
+		await pass(7_999);
 		expect(ask).not.toHaveBeenCalled();
 		await pass(1);
-		expect(ask).toHaveBeenCalledWith("qd_1", authority);
+		expect(ask).toHaveBeenCalledWith("qd_1", here);
 		expect(downloads.current.get("qd_1")).toEqual({ receivedBytes: 5 * MB });
 
 		// A download that starts over counts from 0 again.
@@ -63,12 +65,6 @@ describe("watchStartDownload", () => {
 		await pass(3_000);
 		expect(downloads.current.get("qd_1")).toEqual({ receivedBytes: 0 });
 
-		ask.mockResolvedValue({ schemaVersion: 1, receipt: {} });
-		await pass(3_000);
-		expect(downloads.current.has("qd_1")).toBe(false);
-
-		ask.mockResolvedValue(waiting({ receivedBytes: 5 }));
-		await pass(3_000);
 		act(end);
 		expect(downloads.current.size).toBe(0);
 		const asked = ask.mock.calls.length;
@@ -76,16 +72,51 @@ describe("watchStartDownload", () => {
 		expect(ask).toHaveBeenCalledTimes(asked);
 	});
 
-	it("keeps no number after an answer that fails, and asks again", async () => {
-		const ask = vi.fn(async (): Promise<unknown> => waiting({ receivedBytes: 5 }));
+	it("says of a start that has downloaded that it has, and nothing of one that never did", async () => {
+		const ask = vi.fn(async (): Promise<unknown> => ({ schemaVersion: 1, receipt: {} }));
 		const downloads = shown();
-		const end = watchStartDownload("qd_1", authority, ask);
-		await pass(10_000);
+		const end = watchStartDownload("qd_1", () => here, ask);
+		await pass(8_000);
+		expect(downloads.current.has("qd_1")).toBe(false);
+
+		ask.mockResolvedValueOnce(waiting({ receivedBytes: 5 }));
+		await pass(6_000);
+		expect(downloads.current.get("qd_1")).toBeNull();
+		act(end);
+	});
+
+	it("keeps no number after an answer that fails or is late, and asks again", async () => {
+		const ask = answering({ receivedBytes: 5 });
+		const downloads = shown();
+		const end = watchStartDownload("qd_1", () => here, ask);
+		await pass(8_000);
 		ask.mockRejectedValueOnce(new Error("busy"));
 		await pass(3_000);
-		expect(downloads.current.has("qd_1")).toBe(false);
+		expect(downloads.current.get("qd_1")).toBeNull();
+
+		let answer!: (status: unknown) => void;
+		ask.mockResolvedValueOnce(waiting({ receivedBytes: 6 }));
+		ask.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
 		await pass(3_000);
-		expect(downloads.current.has("qd_1")).toBe(true);
+		expect(downloads.current.get("qd_1")).toEqual({ receivedBytes: 6 });
+		await pass(3_000 + 9_999);
+		expect(downloads.current.get("qd_1")).toEqual({ receivedBytes: 6 });
+		await pass(1);
+		expect(downloads.current.get("qd_1")).toBeNull();
+		await act(async () => answer(waiting({ receivedBytes: 7 })));
+		expect(downloads.current.get("qd_1")).toEqual({ receivedBytes: 7 });
+		act(end);
+	});
+
+	it("asks a server less often, since each question is a login, and follows the start to another backend", async () => {
+		const ask = answering({ receivedBytes: 5 });
+		let route = there;
+		const end = watchStartDownload("qd_1", () => route, ask);
+		await pass(8_000 + 14_999);
+		expect(ask).toHaveBeenCalledTimes(1);
+		route = here;
+		await pass(1 + 3_000);
+		expect(ask.mock.calls.map(([, authority]) => authority)).toEqual([there, here, here]);
 		act(end);
 	});
 
@@ -95,17 +126,19 @@ describe("watchStartDownload", () => {
 				capability: "agent_spawn.wait_observation.v1",
 			});
 		});
-		const end = watchStartDownload("qd_1", authority, ask);
+		const downloads = shown();
+		const end = watchStartDownload("qd_1", () => here, ask);
 		await pass(60_000);
 		expect(ask).toHaveBeenCalledTimes(1);
+		expect(downloads.current.has("qd_1")).toBe(false);
 		end();
 	});
 
 	it("takes no answer that comes after its end", async () => {
 		let answer!: (status: unknown) => void;
 		const downloads = shown();
-		const end = watchStartDownload("qd_1", authority, () => new Promise((resolve) => { answer = resolve; }));
-		await pass(10_000);
+		const end = watchStartDownload("qd_1", () => here, () => new Promise((resolve) => { answer = resolve; }));
+		await pass(8_000);
 		end();
 		await act(async () => answer(waiting({ receivedBytes: 5 })));
 		expect(downloads.current.size).toBe(0);

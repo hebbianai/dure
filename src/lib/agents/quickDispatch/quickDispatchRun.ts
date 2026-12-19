@@ -10,6 +10,7 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import {
 	type CanonicalAddAgentRunPolicy,
 	type CanonicalRunPaneTarget,
+	type PreparedCanonicalAddAgentRun,
 	prepareCanonicalAddAgentRun,
 	runPreparedCanonicalAddAgentPresenting,
 	shouldRetryCanonicalAddAgentAction,
@@ -409,6 +410,9 @@ async function runIntent(
 			deps
 				.readState()
 				.agents.some(({ id }) => id === quickDispatchAgentId(intent.intentId));
+		const opensClaudeChat =
+			intent.providerId === "claude" && agentSpawnRuntime(intent.providerId, state.uiPrefs) === "chat";
+		let route: PreparedCanonicalAddAgentRun["routeAuthority"] | undefined;
 		for (let failures = 0; ; ) {
 			try {
 				const prepared = begunByApp
@@ -423,8 +427,9 @@ async function runIntent(
 						await deps.runRemote(runPolicy, paneTarget, intent.remoteTarget!)
 					).id;
 				} else if (prepared) {
-					// One watch for all tries: they ask about the same start.
-					unwatch ??= deps.watchDownload(intent.intentId, prepared.routeAuthority);
+					// One watch for all tries, at the backend each of them goes to.
+					route = prepared.routeAuthority;
+					if (opensClaudeChat) unwatch ??= deps.watchDownload(intent.intentId, () => route!);
 					spawnedAgentId = (
 						await deps.runPreparedCanonical(prepared, paneTarget)
 					).run?.agentId;

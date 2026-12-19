@@ -15,7 +15,7 @@ import { useStore } from "@/store";
 import { QuickDispatchNotices } from "./QuickDispatchNotices";
 
 const mocks = vi.hoisted(() => ({
-	downloads: new Map<string, { receivedBytes: number; totalBytes?: number }>(),
+	downloads: new Map<string, { receivedBytes: number; totalBytes?: number } | null>(),
 }));
 vi.mock("@/lib/agents/quickDispatch/startWait", () => ({ useStartDownloads: () => mocks.downloads }));
 
@@ -119,7 +119,7 @@ describe("QuickDispatchNotices", () => {
 		const { intentId } = await beginQuickDispatchIntent(request({ remoteTarget }));
 		mocks.downloads.set(intentId, { receivedBytes: 120.4 * 1024 ** 2, totalBytes: 291.2 * 1024 ** 2 });
 		const { rerender } = render(<QuickDispatchNotices dialogOpen={false} />);
-		const says = `${t("agents.quickDispatch.progress.startingOn", { host: HOST })}${t("agents.quickDispatch.progress.downloadingClaudeThere")}`;
+		const says = `${t("agents.quickDispatch.progress.startingOn", { host: HOST })}${t("agents.quickDispatch.progress.downloadingClaude")}`;
 		const numbers = t("agents.quickDispatch.progress.downloaded", { received: 120, total: 291 });
 		expect(line()).toEqual([says + numbers]);
 		expect(screen.getByText(numbers).closest("[aria-hidden]")).toBeTruthy();
@@ -127,6 +127,11 @@ describe("QuickDispatchNotices", () => {
 		mocks.downloads.set(intentId, { receivedBytes: 5 });
 		rerender(<QuickDispatchNotices dialogOpen={false} />);
 		expect(line()).toEqual([says]);
+
+		// What may be downloaded is no longer said once it was.
+		mocks.downloads.set(intentId, null);
+		rerender(<QuickDispatchNotices dialogOpen={false} />);
+		expect(line()).toEqual([t("agents.quickDispatch.progress.startingOn", { host: HOST })]);
 
 		// Several starts are one line, without the details of any.
 		await act(() => beginQuickDispatchIntent(request()));

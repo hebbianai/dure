@@ -19,8 +19,14 @@ export interface StartDownload {
 	totalBytes?: number;
 }
 
-/** How often it is asked. Nothing shorter could be read. */
+/** The first answer comes just before the line would say what may take long. */
+const ASK_FROM_MS = SLOW_START_MS - 2_000;
+/** How often it is asked. Over SSH every question is a login of its own while
+ *  the start's request is under way, so it is asked less often there. */
 const ASK_EVERY_MS = 3_000;
+const ASK_EVERY_MS_OVER_SSH = 15_000;
+/** A number that nobody confirms for this long is not shown any longer. */
+const LATE_MS = 10_000;
 /** Above any runtime. A larger number is none of one. */
 const MAX_BYTES = 1024 ** 3;
 
@@ -41,22 +47,28 @@ export function startDownload(status: unknown): StartDownload | null {
 		: { receivedBytes };
 }
 
-let downloads: ReadonlyMap<string, StartDownload> = new Map();
+let downloads: ReadonlyMap<string, StartDownload | null> = new Map();
 const listeners = new Set<() => void>();
 
-function setDownload(intentId: string, download: StartDownload | null) {
-	const known = downloads.get(intentId);
-	if (
-		known?.receivedBytes === download?.receivedBytes &&
-		known?.totalBytes === download?.totalBytes
-	) {
-		return;
-	}
-	const next = new Map(downloads);
-	if (download) next.set(intentId, download);
-	else next.delete(intentId);
+function publish(next: ReadonlyMap<string, StartDownload | null>) {
 	downloads = next;
 	for (const listener of listeners) listener();
+}
+
+/** A start that has downloaded keeps its place in the map with null. */
+function setDownload(intentId: string, download: StartDownload | null) {
+	const known = downloads.get(intentId);
+	if (download === null ? !known : known?.receivedBytes === download.receivedBytes && known.totalBytes === download.totalBytes) {
+		return;
+	}
+	publish(new Map(downloads).set(intentId, download));
+}
+
+function forget(intentId: string) {
+	if (!downloads.has(intentId)) return;
+	const next = new Map(downloads);
+	next.delete(intentId);
+	publish(next);
 }
 
 const subscribe = (listener: () => void) => {
@@ -64,8 +76,9 @@ const subscribe = (listener: () => void) => {
 	return () => void listeners.delete(listener);
 };
 
-/** What the starts that this window runs download now, by their intent. */
-export const useStartDownloads = (): ReadonlyMap<string, StartDownload> =>
+/** What the starts that this window runs download, by their intent. Null is a
+ *  start that did and doesn't now, so nothing more has to be said about it. */
+export const useStartDownloads = (): ReadonlyMap<string, StartDownload | null> =>
 	useSyncExternalStore(subscribe, () => downloads);
 
 const request = createDureBackendRequester({
@@ -91,18 +104,19 @@ const askStatus = async (intentId: string, authority: DureBackendRouteAuthorityV
 		)
 	).result;
 
-/** Asks what a start waits for until the returned function is called. It
- *  begins when the start is a slow one, since a quick one waits for nothing
- *  worth a line. No number outlives an answer that fails, and a backend that
- *  can't tell isn't asked again. */
+/** Asks what a start waits for until the returned function is called, at the
+ *  backend that `route` names then. No number outlives an answer that fails or
+ *  doesn't come, and a backend that can't tell isn't asked again. */
 export function watchStartDownload(
 	intentId: string,
-	authority: DureBackendRouteAuthorityV1,
+	route: () => DureBackendRouteAuthorityV1,
 	ask: typeof askStatus = askStatus,
 ): () => void {
 	let ended = false;
 	let timer: ReturnType<typeof setTimeout>;
 	const next = async () => {
+		const authority = route();
+		const late = setTimeout(() => setDownload(intentId, null), LATE_MS);
 		try {
 			const status = await ask(intentId, authority);
 			if (ended) return;
@@ -111,13 +125,18 @@ export function watchStartDownload(
 			if (ended) return;
 			setDownload(intentId, null);
 			if (dureBackendCapabilityMissing(cause, CAPABILITY)) return;
+		} finally {
+			clearTimeout(late);
 		}
-		timer = setTimeout(() => void next(), ASK_EVERY_MS);
+		timer = setTimeout(
+			() => void next(),
+			authority.target.source === "ssh" ? ASK_EVERY_MS_OVER_SSH : ASK_EVERY_MS,
+		);
 	};
-	timer = setTimeout(() => void next(), SLOW_START_MS);
+	timer = setTimeout(() => void next(), ASK_FROM_MS);
 	return () => {
 		ended = true;
 		clearTimeout(timer);
-		setDownload(intentId, null);
+		forget(intentId);
 	};
 }

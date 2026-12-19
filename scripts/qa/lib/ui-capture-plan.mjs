@@ -23,7 +23,7 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "agent-start-line": {
     page: "scripts/qa/agent-start-line.fixture.html",
     viewport: { width: 900, height: 360 },
-    scenes: ["starting", "worktree", "first-chat", "server", "several", "list", "room", "late", "download", "download-there"],
+    scenes: ["starting", "worktree", "first-chat", "server", "several", "list", "room", "late", "download", "download-there", "download-unsized", "downloads", "download-ended"],
     about: "The line about an agent that New agent is starting, and the agent list beside it",
   },
   "backend-host-setup": {

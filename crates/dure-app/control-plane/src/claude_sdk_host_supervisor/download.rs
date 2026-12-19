@@ -8,6 +8,7 @@
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+use std::time::Duration;
 
 use super::{SDK_MANIFEST_MAX_BYTES, read_json};
 
@@ -15,11 +16,16 @@ use super::{SDK_MANIFEST_MAX_BYTES, read_json};
 const SDK_RUNTIMES: &str = "node_modules/@anthropic-ai/claude-agent-sdk/manifest.json";
 /// What a download writes into its folder.
 const ARRIVING: &str = "claude-source";
+/// The driver gives up a download that brings nothing for this long, so a file
+/// that is older is what an ended one left.
+const QUIET: Duration = Duration::from_secs(60);
 /// The driver accepts no larger runtime, so a larger number is none of one.
 const MAX_BYTES: u64 = 512 * 1024 * 1024;
 
 /// How much process `process_id` has downloaded so far, or `None` when it
-/// downloads nothing. A download that starts over counts from 0 again.
+/// downloads nothing: before the first bytes, and from the moment the whole
+/// file is taken out of the folder to be checked. A download that starts over
+/// counts from 0 again.
 pub(super) fn arrived_bytes(runtime_root: &Path, process_id: u32) -> Option<u64> {
     let prefix = format!(".provision-{process_id}-");
     fs::read_dir(runtime_root)
@@ -36,13 +42,16 @@ pub(super) fn arrived_bytes(runtime_root: &Path, process_id: u32) -> Option<u64>
             fs::symlink_metadata(entry.path())
                 .is_ok_and(|found| found.is_dir() && found.uid() == unsafe { libc::geteuid() })
         })
-        .map(|entry| {
-            fs::symlink_metadata(entry.path().join(ARRIVING))
-                .ok()
-                .filter(fs::Metadata::is_file)
-                .map_or(0, |file| file.len().min(MAX_BYTES))
-        })
+        .filter_map(|entry| fs::symlink_metadata(entry.path().join(ARRIVING)).ok())
+        .filter(|file| file.is_file() && is_arriving(file))
+        .map(|file| file.len().min(MAX_BYTES))
         .max()
+}
+
+fn is_arriving(file: &fs::Metadata) -> bool {
+    // A time in the future is a clock that was set back.
+    file.modified()
+        .is_ok_and(|at| at.elapsed().map_or(true, |age| age < QUIET))
 }
 
 /// The size of the runtime that the SDK beside `entrypoint` pins for this

@@ -193,6 +193,10 @@ pub(super) fn window_may_send(
     Ok(())
 }
 
+/// Capabilities a window asks for only to show more. Nothing is missing on a
+/// backend without them, so they don't make it an outdated one.
+const ONLY_SHOWN: &[&str] = &["agent_spawn.wait_observation.v1"];
+
 /// Every capability a window's request can need in a release: what screens
 /// send, and what their bodies can ask for beyond it. A configured backend
 /// that lacks one of them can't serve all of this app (#1751). What windows
@@ -204,6 +208,7 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
         .values()
         .map(String::as_str)
         .chain(BODY_CAPABILITIES.iter().map(|variant| variant.capability))
+        .filter(|capability| !ONLY_SHOWN.contains(capability))
 }
 
 /// Capabilities whose newer forms the app asks for wherever the backend

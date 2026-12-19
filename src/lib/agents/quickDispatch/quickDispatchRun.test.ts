@@ -809,6 +809,20 @@ describe("what a start downloads", () => {
 		expect(deps.watchDownload.mock.calls[0]).toContain(intent.intentId);
 		expect(unwatch).toHaveBeenCalledTimes(1);
 	});
+
+	it("is asked for a Claude Chat alone", async () => {
+		const another = makeDeps();
+		await runQuickDispatch({ ...intent, providerId: "codex" }, another as never);
+		const inTerminal = makeDeps();
+		inTerminal.readState = () =>
+			({ projects: [project], agents: [], accounts: [], uiPrefs: { interfaceMode: "basic" } }) as never;
+		await runQuickDispatch(intent, inTerminal as never);
+
+		for (const deps of [another, inTerminal]) {
+			expect(outcome(deps)).toEqual({ done: 1, failed: 0 });
+			expect(deps.watchDownload).not.toHaveBeenCalled();
+		}
+	});
 });
 
 describe("one window runs a start at a time", () => {
