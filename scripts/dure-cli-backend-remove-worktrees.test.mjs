@@ -170,7 +170,8 @@ describe.skipIf(process.platform === "win32")("the worktrees with uncommitted wo
     git(submodule, "add", ".gitattributes");
     git(submodule, "commit", "-q", "-m", "attributes");
     git(shop, "add", "--force", "library");
-    git(shop, "commit", "-q", "-m", "library");
+    // Older versions of Git see nothing to commit in a submodule they ignore.
+    git(shop, "-c", "submodule.library.ignore=none", "-c", "diff.ignoreSubmodules=none", "commit", "-q", "-m", "library");
     git(submodule, "config", "filter.mine.clean", `sh -c 'echo ran >> "${join(root, "ran")}"; cat'`);
     git(submodule, "config", "filter.mine.required", "true");
     const later = new Date(Date.now() + 60_000);
