@@ -102,17 +102,18 @@ const texts = (value) => (Array.isArray(value) ? value.map((entry) => hostText(S
 function waysToKeep(step, { profileId, stops, removes }) {
   const began = ["settings", "service", "phones", "backend"].indexOf(step);
   if (began < 0) return null;
-  const lost = [
-    ...(began >= 1 && removes.service ? ["no longer starts with the server"] : []),
-    ...(removes.providerSettings.length > 0 ? ["has lost Dure's entries in Claude's and Codex's settings"] : []),
-  ];
-  if (lost.length === 0) return null;
-  const back = [
-    ...(began >= 1 && removes.service ? [`dure backend update ${profileId}`] : []),
-    ...(removes.providerSettings.length > 0 ? ["on that server, dure integration install --global --approve-global-config"] : []),
-    ...(began >= 3 && stops.phones.length > 0 ? ["pair its phones again"] : []),
-  ];
-  return `Its backend may still run, but it ${lost.join(" and ")}. To keep it after all: ${back.join("; ")}`;
+  const changes = [
+    began >= 1 && removes.service && ["no longer starts with the server", `dure backend update ${profileId}`],
+    removes.providerSettings.length > 0 && [
+      "has lost Dure's entries in Claude's and Codex's settings",
+      "on that server, dure integration install --global --approve-global-config",
+    ],
+    // That step gives them up first and then waits for them to hear it.
+    began >= 2 && stops.phones.length > 0 && ["may have given up its phones", "pair its phones again"],
+  ].filter(Boolean);
+  if (changes.length === 0) return null;
+  const lost = new Intl.ListFormat("en").format(changes.map(([what]) => what));
+  return `Its backend may still run, but it ${lost}. To keep it after all: ${changes.map(([, back]) => back).join("; ")}`;
 }
 
 async function removeThere(host, plan) {

@@ -128,16 +128,24 @@ describe("carrying out the plan for removing a backend", () => {
     expect(profilesOf(halfway.root)).toContain("build");
   });
 
-  it.each([
-    ["settings", "has lost Dure's entries in Claude's and Codex's settings. To keep it after all: on that server, dure integration install --global --approve-global-config"],
-    ["service", "no longer starts with the server and has lost Dure's entries in Claude's and Codex's settings. To keep it after all: " +
-      "dure backend update build; on that server, dure integration install --global --approve-global-config"],
-    ["files", null],
-  ])("says what the backend has lost when it stopped at %s, and how to keep it", async (last, said) => {
-    const halfway = await looked({ run: () => ({ kind: "nonzero", code: 255, stdout: Buffer.from(lines(step(last))) }) });
-    const { message } = await halfway.remove(halfway.token).catch((failure) => failure);
-    if (said === null) expect(message).not.toContain("To keep it after all");
-    else expect(message).toContain(`Its backend may still run, but it ${said}`);
+  it("says what the backend has lost by the step the removal stopped at, and how to keep it", async () => {
+    const stoppedAt = async (last, answers = { "phone_hub.devices": { schemaVersion: 1, devices: [{ deviceId: "d1", label: "Pixel" }] } }) => {
+      const run = () => ({ kind: "nonzero", code: 255, stdout: Buffer.from(lines(step(last))) });
+      const { remove, token } = await looked({ run, answers });
+      return (await remove(token).catch((failure) => failure)).message.split(". Its backend may still run, but it ")[1] ?? null;
+    };
+    const entries = "has lost Dure's entries in Claude's and Codex's settings";
+    const install = "on that server, dure integration install --global --approve-global-config";
+    expect(await stoppedAt("settings")).toBe(`${entries}. To keep it after all: ${install}`);
+    expect(await stoppedAt("service")).toBe(
+      `no longer starts with the server and ${entries}. To keep it after all: dure backend update build; ${install}`);
+    for (const last of ["phones", "backend"]) {
+      expect(await stoppedAt(last)).toBe(
+        `no longer starts with the server, ${entries}, and may have given up its phones. ` +
+        `To keep it after all: dure backend update build; ${install}; pair its phones again`);
+    }
+    expect(await stoppedAt("backend", {})).not.toContain("phones");
+    expect(await stoppedAt("files")).toBe(null);
   });
 
   it("finishes where one of the profiles is gone here already", async () => {
