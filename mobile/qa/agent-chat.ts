@@ -23,6 +23,8 @@
  * - `files`: a request to change files outside the working folder, with one
  *   behind a link and one that moves (#2569). `&list=inside`: only files in
  *   it. `&list=long`: more files than a card lists, so only Deny.
+ * - `reconnect`: a connector the provider asks to reconnect (#2712).
+ *   `&open`: its page was opened.
  */
 import "../src/styles.css";
 import { createAgentChatView, renderAgentChatScreen } from "../src/agentChatView";
@@ -210,6 +212,15 @@ function fileRequest(list: string | null): AgentChatPending {
   };
 }
 
+/** A connector to reconnect, as the Codex bridge and the phone hub send it. */
+const RECONNECT: AgentChatPending = {
+  request_id: "reconnect",
+  kind: "reconnect",
+  connector: "GitHub",
+  message: "Reconnect GitHub on ChatGPT to restore access for this request.",
+  url: "https://chatgpt.com/apps/github/connector_1",
+};
+
 const shown = query.get("case") ?? "overloaded";
 const items: AgentChatItem[] = shown === "notices" ? notices() : [
   ...turn("prompt-1", "Look at why the login test is flaky.", undefined,
@@ -232,7 +243,7 @@ if (shown === "notices") {
     said("user", "Run the login suite now.", "prompt-2"),
     ...ran("Bash:running"),
   );
-} else if (shown === "none" || shown === "files" || shown === "hooks") {
+} else if (shown === "none" || shown === "files" || shown === "hooks" || shown === "reconnect") {
   items.push(...turn("prompt-2", "Run the login suite now.", undefined, "All 42 login tests pass."));
 } else {
   items.push(...turn("prompt-2", "Run the login suite now.", FAILURES[shown] ?? FAILURES.overloaded));
@@ -259,7 +270,7 @@ const timeline: AgentChatTimeline = {
       ? { sequence: last.sequence, user_input: opened?.kind === "message" ? opened.text : null }
       : null,
   live_text: null,
-  pending: shown === "files" ? [fileRequest(query.get("list"))] : [],
+  pending: shown === "files" ? [fileRequest(query.get("list"))] : shown === "reconnect" ? [RECONNECT] : [],
   queued: [],
 };
 
@@ -267,6 +278,7 @@ const chat = createAgentChatView({
   fetch: async () => ({ outcome: "timeline", timeline }),
   act: async () => ({ state: "done", delivery: "started" }),
   copyText: async () => true,
+  openLink: () => {},
 });
 document.querySelector("#root")?.replaceChildren(
   renderAgentChatScreen(
@@ -275,7 +287,11 @@ document.querySelector("#root")?.replaceChildren(
   ),
 );
 chat.setVisible(true);
-if (query.has("open")) {
+if (shown === "reconnect" && query.has("open")) {
+  const page = () => document.querySelector<HTMLButtonElement>(".agent-chat__card-actions .pair-button--solid");
+  // Once the new card takes a press.
+  setTimeout(() => page()?.click(), 900);
+} else if (query.has("open")) {
   // Once the chat has drawn its rows, and a cut line made its row openable.
   const kind = query.get("open") === "message" ? "remote_message" : "child_results";
   setTimeout(() => {
