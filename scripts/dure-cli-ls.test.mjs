@@ -865,11 +865,17 @@ describe("dure ls canonical session projection", () => {
 describe("dure ls --all-backends", () => {
   const DOWN_HOST = "down.example.test";
 
-  function installBackends(root, sessions, { unreachableHosts = [], options = {} } = {}) {
-    const remote = installRemoteBackendFixture(root, sessions, { unreachableHosts, ...options });
+  /** Two backends, or with `oneBackend` one that two profiles reach. */
+  function installBackends(root, sessions, { unreachableHosts = [], oneBackend = false, options = {} } = {}) {
+    const second = oneBackend ? "remote-generation-1" : "remote-generation-2";
+    const remote = installRemoteBackendFixture(root, sessions, {
+      unreachableHosts,
+      generations: { [DOWN_HOST]: second },
+      ...options,
+    });
     const profiles = [
       sshBackendProfile({ id: "remote-build", defaultProfile: true }),
-      sshBackendProfile({ id: "remote-down", host: DOWN_HOST }),
+      sshBackendProfile({ id: "remote-down", host: DOWN_HOST, generation: second }),
     ];
     writeFileSync(
       join(root, "backend-profiles.json"),
@@ -951,6 +957,66 @@ describe("dure ls --all-backends", () => {
     expect(report.sessions.map((session) => [session.backendProfileId, session.sessionId])).toEqual([
       ["remote-build", "session-1"],
       ["remote-down", "session-1"],
+    ]);
+  });
+
+  it("lists a backend that two profiles reach once, and names the other profile (#2498)", () => {
+    const root = temporaryRoot();
+    const environment = installBackends(root, [hmuxSession()], { oneBackend: true });
+    const list = (...options) => runSessionCli(root, unusedHmux(root), ["ls", "--all-backends", ...options], environment);
+
+    const result = list("--json");
+    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+    const report = JSON.parse(result.stdout);
+    expect(report).toMatchObject({ complete: true, partial: false, inventoryComplete: true });
+    expect(report.sessions.map((session) => [session.backendProfileId, session.sessionId])).toEqual([
+      ["remote-build", "session-1"],
+    ]);
+    expect(report.backends.map((backend) => [backend.backendProfileId, backend.status, backend.sameBackendAs])).toEqual([
+      ["remote-build", "ok", undefined],
+      ["remote-down", "ok", "remote-build"],
+    ]);
+    expect(list().stdout.trim().split("\n").slice(1)).toEqual([
+      expect.stringMatching(/^remote-build\tsession-1\t/),
+      "Backend remote-down is the same backend as remote-build: its agents are listed once.",
+    ]);
+  });
+
+  it("says nothing of a backend's other profile when no backend has an agent (#2498)", () => {
+    const root = temporaryRoot();
+    const environment = installBackends(root, [], { oneBackend: true });
+    expect(runSessionCli(root, unusedHmux(root), ["ls", "--all-backends"], environment).stdout.trim())
+      .toBe("No Dure sessions.");
+  });
+
+  /** What each profile's backend lists, by the generation the profile expects. */
+  async function listing(backends) {
+    const list = new Map(backends.map(({ id, sessions }) => [id, sessions]));
+    return collectAllBackendsSessionQuery({
+      query: {
+        action: "list",
+        requestBackend: async (profile) => ({
+          backend: { id: "remote-backend" },
+          result: { schemaVersion: 1, complete: true, sessions: list.get(profile.id) },
+        }),
+      },
+      collect: collectSessionQuery,
+      loadCatalog: () => ({ profiles: backends.map(({ id, generation }) => sshBackendProfile({ id, generation })) }),
+      resolveBackend: async (id) => ({
+        profile: sshBackendProfile({ id, generation: backends.find((backend) => backend.id === id).generation }),
+        transportOptions: {},
+      }),
+    });
+  }
+
+  it("still lists what only one answer of a backend has, so that one that claims to be it hides nothing (#2498)", async () => {
+    const report = await listing([
+      { id: "remote-claims", generation: "one", sessions: [hmuxSession()] },
+      { id: "remote-build", generation: "one", sessions: [hmuxSession(), hmuxSession(2)] },
+    ]);
+    expect(report.sessions.map((session) => [session.backendProfileId, session.sessionId])).toEqual([
+      ["remote-claims", "session-1"],
+      ["remote-build", "session-2"],
     ]);
   });
 

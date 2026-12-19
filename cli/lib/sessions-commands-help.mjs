@@ -181,7 +181,8 @@ on stderr.`,
                             BACKEND column; --json adds backendProfileId to each row
                             and a backends array with each backend's status. A backend
                             that cannot be reached is reported with its error and does
-                            not hide the others. --deadline-ms applies to each backend.
+                            not hide the others. One that two profiles reach is
+                            listed once, and the other profile is named. --deadline-ms applies to each backend.
                             Exits 2 only when no backend answered. To page one backend,
                             use --backend ID with --cursor. Not with --backend or --cursor.`,
     },
