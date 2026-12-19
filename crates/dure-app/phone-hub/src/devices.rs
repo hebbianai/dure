@@ -25,6 +25,7 @@ use fs2::FileExt as _;
 use serde::{Deserialize, Serialize};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 const DEVICES_FILE: &str = "hub-devices.json";
 
@@ -39,6 +40,10 @@ const DEVICES_VERSION: u16 = 1;
 /// time ([`PairedDevice::is_abandoned`]). Long, because a phone can hold its
 /// token and be away for days, and removing it then would undo a pairing.
 const FIRST_CONNECTION_WITHIN_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+
+/// What a host answers a removal with that took effect and is not on the disk
+/// yet ([`DeviceRegistry::is_saved`]). Whoever asked for it asks again.
+pub const REMOVAL_UNSAVED: &str = "phone_hub_removal_unsaved";
 
 /// How many removed devices the list remembers, the latest kept.
 ///
@@ -76,6 +81,17 @@ impl DeviceList {
     #[must_use]
     pub fn removed(&self, token: &str) -> bool {
         self.removed.contains(&token_digest(token))
+    }
+
+    /// Takes the devices `whom` names off the list, which remembers them.
+    fn remove(&mut self, whom: impl Fn(&DeviceToken) -> bool) -> Vec<DeviceToken> {
+        let devices = std::mem::take(&mut self.devices);
+        let (removed, remaining): (Vec<_>, Vec<_>) = devices.into_iter().partition(whom);
+        self.devices = remaining;
+        for device in &removed {
+            self.remember_removal(&device.token);
+        }
+        removed
     }
 
     fn remember_removal(&mut self, token: &str) {
@@ -168,6 +184,10 @@ impl PairedDevice {
 /// 기기 목록 파일과 그 위의 쓰기 직렬화.
 pub struct DeviceRegistry {
     path: PathBuf,
+    /// The tokens, by digest, of devices removed here while the list could not be
+    /// saved, as with a full disk. Nobody gets in by them while this process
+    /// runs, and the next write that works leaves them out.
+    unsaved: Mutex<Vec<String>>,
 }
 
 impl DeviceRegistry {
@@ -181,7 +201,12 @@ impl DeviceRegistry {
     pub fn new(root: &Path) -> Self {
         Self {
             path: root.join(DEVICES_FILE),
+            unsaved: Mutex::default(),
         }
+    }
+
+    fn unsaved(&self) -> MutexGuard<'_, Vec<String>> {
+        self.unsaved.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Every device registered now. With no list file that is nobody, which is
@@ -213,10 +238,15 @@ impl DeviceRegistry {
         if file.hub_devices_version != DEVICES_VERSION {
             return Err(IdentityError::Corrupt("Unsupported device list version"));
         }
-        Ok(Some(DeviceList {
+        let mut list = DeviceList {
             devices: file.devices,
             removed: file.removed,
-        }))
+        };
+        let unsaved = self.unsaved();
+        if !unsaved.is_empty() {
+            list.remove(|device| unsaved.contains(&token_digest(&device.token)));
+        }
+        Ok(Some(list))
     }
 
     /// 화면에 보여줄 목록.
@@ -311,19 +341,41 @@ impl DeviceRegistry {
         self.remove(|_| true)
     }
 
+    /// A list that can't be saved keeps nobody in: whoever is removed is refused
+    /// from now on all the same ([`Self::unsaved`]).
     fn remove(
+        &self,
+        whom: impl Fn(&DeviceToken) -> bool,
+    ) -> Result<Vec<DeviceToken>, IdentityError> {
+        self.remove_saved(&whom).or_else(|error| {
+            let removed = self.snapshot()?.remove(whom);
+            let mut unsaved = self.unsaved();
+            unsaved.extend(removed.iter().map(|device| token_digest(&device.token)));
+            if !unsaved.is_empty() {
+                eprintln!(
+                    "[hub] The device list keeps removed devices until it can be saved: {error}"
+                );
+            }
+            Ok(removed)
+        })
+    }
+
+    /// Whether every removal made here is on the disk too. The next host would
+    /// let in a device whose removal is not. Each further removal tries again,
+    /// also of a device that is gone.
+    #[must_use]
+    pub fn is_saved(&self) -> bool {
+        self.unsaved().is_empty()
+    }
+
+    fn remove_saved(
         &self,
         whom: impl Fn(&DeviceToken) -> bool,
     ) -> Result<Vec<DeviceToken>, IdentityError> {
         let _guard = self.writer()?;
         let mut list = self.snapshot()?;
-        let (removed, remaining): (Vec<DeviceToken>, Vec<DeviceToken>) =
-            list.devices.into_iter().partition(whom);
-        list.devices = remaining;
-        if !removed.is_empty() {
-            for device in &removed {
-                list.remember_removal(&device.token);
-            }
+        let removed = list.remove(whom);
+        if !removed.is_empty() || !self.unsaved().is_empty() {
             self.save(&list)?;
         }
         Ok(removed)
@@ -588,6 +640,8 @@ impl DeviceRegistry {
         temporary
             .persist(&self.path)
             .map_err(|error| IdentityError::Io(error.error))?;
+        // `list` was read without them.
+        self.unsaved().retain(|token| !list.removed.contains(token));
         Ok(())
     }
 }
@@ -770,6 +824,43 @@ mod tests {
         assert!(registry.load().unwrap()[0].registered);
         std::fs::write(&path, before).unwrap();
         assert!(registry.load().unwrap()[0].alerted().is_none());
+    }
+
+    /// A full disk, or a folder that can't be written to. The device is refused
+    /// at once, and the first write that works saves that, whatever it was for.
+    #[test]
+    fn a_device_is_removed_also_while_the_list_cannot_be_saved() {
+        let root = tempfile::tempdir().unwrap();
+        let lock = root.path().join(WRITER_LOCK_FILE);
+        let written = || std::fs::read_to_string(root.path().join(DEVICES_FILE)).unwrap();
+        let registry = DeviceRegistry::new(root.path());
+        let gone = registry.register("gone".into()).unwrap();
+        let kept = registry.register("kept".into()).unwrap();
+
+        // No write begins while this is no file, whoever runs the test.
+        std::fs::remove_file(&lock).unwrap();
+        std::fs::create_dir(&lock).unwrap();
+        assert_eq!(
+            registry.revoke(&gone.device_id).unwrap(),
+            Some(gone.clone())
+        );
+        let list = registry.snapshot().unwrap();
+        assert_eq!(list.devices, std::slice::from_ref(&kept));
+        assert!(
+            list.removed(&gone.token),
+            "the phone hears that it was removed"
+        );
+        assert!(written().contains(&gone.token));
+        assert_eq!(registry.revoke(&gone.device_id).unwrap(), None);
+        assert!(!registry.is_saved());
+
+        std::fs::remove_dir(&lock).unwrap();
+        assert_eq!(registry.revoke(&gone.device_id).unwrap(), None);
+        assert!(!written().contains(&gone.token));
+        assert!(registry.is_saved());
+        let reopened = DeviceRegistry::new(root.path()).snapshot().unwrap();
+        assert_eq!(reopened.devices, [kept]);
+        assert!(reopened.removed(&gone.token));
     }
 
     /// Every later write keeps what the list remembers, and the removed token

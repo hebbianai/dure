@@ -327,7 +327,7 @@ impl<R: PhoneHubRequests> HostHub<R> {
     }
 
     /// Fails for a hub that is an app's: its phones have keys on servers too,
-    /// which that app takes back (`phones::revoke_device`).
+    /// which that app takes back (`removed_phones`).
     async fn is_its_own(&self) -> Result<(), BackendHubError> {
         match self.status().await? {
             Some(_) => Ok(()),
