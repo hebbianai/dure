@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 import {
 	type AgentUpdateCandidate,
 	olderLocalAgents,
@@ -10,27 +10,21 @@ import {
 	getAgentUpdateRun,
 	subscribeAgentUpdateRun,
 } from "@/lib/agents/agentUpdateRun";
-import { backendCapabilities } from "@/lib/ipc/core";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { useStore } from "@/store";
 
 export function useAgentUpdateRun(): AgentUpdateRunState {
 	return useSyncExternalStore(subscribeAgentUpdateRun, getAgentUpdateRun);
 }
 
-/** The Dure release installed on this computer, the one a restart starts;
- * null until known. */
+/** The Dure release a restart starts on this computer: its backend's, while
+ * that backend is current with this app. Null otherwise, as while it is
+ * still read, older than the app, or waiting for the one it replaced: a
+ * restart then would not reach the installed release. */
 export function useInstalledDureVersion(): string | null {
-	const [version, setVersion] = useState<string | null>(null);
-	useEffect(() => {
-		let disposed = false;
-		void backendCapabilities().then((capabilities) => {
-			if (!disposed) setVersion(capabilities?.packageVersion ?? null);
-		});
-		return () => {
-			disposed = true;
-		};
-	}, []);
-	return version;
+	return useBackendCompatibilityStore((state) =>
+		state.localBackend?.kind === "current" ? state.localBackend.version : null,
+	);
 }
 
 /** This computer's terminal agents whose Host runs an older Dure than the
@@ -50,7 +44,7 @@ export function useOlderAgents(): AgentUpdateCandidate[] {
 }
 
 /** Each of `older` as its Host reads now: the list before a run. */
-export function useRestingRows(
+function useRestingRows(
 	older: readonly AgentUpdateCandidate[],
 ): AgentUpdateRow[] {
 	const agents = useStore((state) => state.agents);
@@ -70,6 +64,19 @@ export function useRestingRows(
 			}),
 		[older, agents, runtimes],
 	);
+}
+
+/** The list: the run's agents as they ended or stand, then the agents that
+ * run an older Dure and aren't in it, as their Hosts read. */
+export function useAgentUpdateRows(
+	run: AgentUpdateRunState,
+	older: readonly AgentUpdateCandidate[],
+): AgentUpdateRow[] {
+	const resting = useRestingRows(older);
+	return useMemo(() => {
+		const listed = new Set(run.rows.map((row) => row.agentId));
+		return [...run.rows, ...resting.filter((row) => !listed.has(row.agentId))];
+	}, [run.rows, resting]);
 }
 
 /** The version the card was answered "Not now" for, and how to answer it. */

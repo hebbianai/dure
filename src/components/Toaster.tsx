@@ -153,8 +153,9 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
   // Agents to restore outrank the telemetry question; an update outranks both.
   const restoreAllPhase = useRestoreAllState().phase;
   const restoreAll = mainWindow && restoreAllPhase !== "idle";
-  // Agents that still run an older Dure come after an update and agents to
-  // restore, before the rest (#2694).
+  // Agents that still run an older Dure come after an update, agents to
+  // restore, a server key to answer and a filling disk, before the telemetry
+  // question (#2694).
   const agentUpdateCard = useAgentUpdateCard();
   const agentUpdate = mainWindow && agentUpdateCard !== null;
   // Finished worktrees to remove on a filling disk outrank the telemetry
@@ -184,27 +185,27 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
       ) : null}
       {mainWindow ? (
         <AgentUpdateNotice
-          hidden={modalOpen || visibleNotice !== undefined || restoreAll}
+          hidden={
+            modalOpen ||
+            visibleNotice !== undefined ||
+            restoreAll ||
+            keyAsk ||
+            lowDisk
+          }
         />
       ) : null}
       {mainWindow ? <AgentUpdateDialog /> : null}
       {mainWindow ? (
         <SshKeyAskCorner
           waiting={keyAsks}
-          hidden={
-            modalOpen || visibleNotice !== undefined || restoreAll || agentUpdate
-          }
+          hidden={modalOpen || visibleNotice !== undefined || restoreAll}
         />
       ) : null}
       {mainWindow ? <SshKeyAskPhones waiting={keyAsks} /> : null}
       {mainWindow ? (
         <LowDiskSpaceNotice
           hidden={
-            modalOpen ||
-            visibleNotice !== undefined ||
-            restoreAll ||
-            agentUpdate ||
-            keyAsk
+            modalOpen || visibleNotice !== undefined || restoreAll || keyAsk
           }
         />
       ) : null}

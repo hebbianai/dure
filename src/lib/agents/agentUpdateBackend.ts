@@ -1,13 +1,16 @@
 import {
+	type AgentUpdateCandidate,
 	type AgentUpdateRowState,
+	afterRestart,
 	refusedForNow,
 	restingState,
 } from "@/lib/agents/agentUpdate";
 import type { AgentUpdateDependencies } from "@/lib/agents/agentUpdateRun";
 import { agentRuntimeTransitionRoute } from "@/lib/agents/agentRuntimeProfileSwitch";
+import { agentRuntimeRepair } from "@/lib/agents/agentRuntimeRepair";
 import { projectAgentRuntimeTransition } from "@/lib/agents/agentRuntimeStoreProjector";
+import { resumeAgentRuntimeRepair } from "@/lib/agents/agentRuntimeTransitionAction";
 import { t } from "@/lib/i18n";
-import { dureBackendRefused } from "@/lib/ipc/dureBackend";
 import {
 	createDureAgentRuntimeClient,
 	DureAgentRuntimeSourceActiveError,
@@ -38,38 +41,69 @@ function runtimeClient(agentId: string) {
 /** The store follows the backend's committed runtime, so the pane attaches
  * to the new Host. A store that moved on in between converges by itself; the
  * agent is restarted either way. */
-function follow(agentId: string, runtime: StableRuntime): AgentUpdateRowState {
+function follow(agentId: string, runtime: StableRuntime): void {
 	try {
 		projectAgentRuntimeTransition(agentId, runtime);
 	} catch (error) {
 		console.warn("[agent update] projection deferred", { agentId, error });
 	}
-	return { kind: "updated" };
 }
 
-const cannotRestart = (): AgentUpdateRowState => ({
-	kind: "refused",
-	message: t("agents.update.cannotRestart"),
-});
+const errorText = (error: unknown) =>
+	error instanceof Error ? error.message : String(error);
 
-/** The stop was recorded and the backend refused the start after it. */
-const startRefused = (): AgentUpdateRowState => ({
+const CANNOT_RESTART: AgentUpdateRowState = {
 	kind: "start_failed",
-	message: t("agents.update.startRefused"),
-});
+	cause: "cannot_restart",
+};
+
+/** What the agent reads as now, when no answer says for sure: the backend's
+ * runtime decides (afterRestart). One that can't be read isn't known yet. */
+async function check(
+	agentId: string,
+	sourceRevision: number | null,
+	message: string,
+): Promise<AgentUpdateRowState> {
+	const client = runtimeClient(agentId);
+	if (!client) return CANNOT_RESTART;
+	let observed: DureAgentRuntimeProjectionInspectResultV1;
+	try {
+		observed = await client.inspect(agentId);
+	} catch {
+		return { kind: "checking", sourceRevision, message };
+	}
+	const row = afterRestart(observed, sourceRevision, message);
+	if (row.kind === "updated" && observed.state === "stable") {
+		follow(agentId, observed);
+	}
+	return row;
+}
 
 /** One guarded restart: the backend refuses an agent that is not resting,
  * with the reason, and otherwise stops it and starts the same conversation on
- * the installed build. */
-async function update(agentId: string): Promise<AgentUpdateRowState> {
+ * the installed build. Any other answer, or none, is checked against what
+ * the agent reads as after it. */
+async function update({
+	agentId,
+	sessionId,
+}: AgentUpdateCandidate): Promise<AgentUpdateRowState> {
+	// Moved to a new session since it was counted, as by Resume in its pane:
+	// that one started on the installed build.
+	const agent = useStore.getState().agents.find((one) => one.id === agentId);
+	if (agent && agent.sessionId !== sessionId) return { kind: "updated" };
 	const client = runtimeClient(agentId);
-	if (!client) return cannotRestart();
+	if (!client) return CANNOT_RESTART;
 	const source = await client.inspect(agentId);
 	if (source.state === "transitioning") {
-		return { kind: "waiting", reason: null, message: t("agents.update.changing") };
+		return {
+			kind: "waiting",
+			reason: null,
+			message: t("agents.update.changing"),
+		};
 	}
-	if (source.state !== "stable" || source.interactionProfile !== "native_cli") {
-		return cannotRestart();
+	if (source.state !== "stable") return afterRestart(source, null, "");
+	if (source.interactionProfile !== "native_cli") {
+		return { kind: "refused", message: t("agents.update.cannotRestart") };
 	}
 	try {
 		const result = await client.hibernate({
@@ -78,7 +112,11 @@ async function update(agentId: string): Promise<AgentUpdateRowState> {
 			routeAuthority: source.routeAuthority,
 			wakeAfterStop: true,
 		});
-		return result.state === "stable" ? follow(agentId, result) : startRefused();
+		if (result.state === "stable") {
+			follow(agentId, result);
+			return { kind: "updated" };
+		}
+		return check(agentId, source.selectionRevision, "");
 	} catch (error) {
 		if (error instanceof DureAgentRuntimeSourceActiveError) {
 			const details = error.requestError.details;
@@ -88,25 +126,31 @@ async function update(agentId: string): Promise<AgentUpdateRowState> {
 				details?.backgroundWork,
 			);
 		}
-		if (dureBackendRefused(error, "agent_runtime_target_deferred")) {
-			return startRefused();
-		}
-		throw error;
+		return check(agentId, source.selectionRevision, errorText(error));
 	}
 }
 
-/** Wake an agent whose stop was recorded and whose start failed. */
+/** Start an agent the run found not running: wake a stopped one, or restart
+ * a parked one as the pane's Resume does. What it reads as afterwards
+ * decides the row, with the cause when it still doesn't run. */
 async function startAgain(agentId: string): Promise<AgentUpdateRowState> {
 	const client = runtimeClient(agentId);
-	if (!client) return cannotRestart();
-	const source = await client.inspect(agentId);
-	if (source.state === "stable") return { kind: "updated" };
-	const woken =
-		await wakeManagedRuntime<DureAgentRuntimeProjectionInspectResultV1>(
-			source,
-			{ wake: (dormant) => client.wake(dormant) },
-		);
-	return follow(agentId, woken);
+	if (!client) return CANNOT_RESTART;
+	const observed = await client.inspect(agentId).catch(() => undefined);
+	try {
+		if (observed?.state === "dormant") {
+			await wakeManagedRuntime<DureAgentRuntimeProjectionInspectResultV1>(
+				observed,
+				{ wake: (dormant) => client.wake(dormant) },
+			);
+		} else if (observed?.state === "repair_required") {
+			const repair = agentRuntimeRepair(observed);
+			if (repair) await resumeAgentRuntimeRepair(agentId, repair);
+		}
+	} catch {
+		// The runtime it leaves behind says why.
+	}
+	return check(agentId, null, "");
 }
 
 function host(agentId: string) {
@@ -146,6 +190,7 @@ function watchHosts(wake: () => void): () => void {
 
 export const agentUpdateBackend: AgentUpdateDependencies = {
 	update,
+	check,
 	startAgain,
 	host,
 	focused,

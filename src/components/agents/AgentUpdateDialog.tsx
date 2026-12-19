@@ -1,8 +1,9 @@
+import { useEffect, useRef } from "react";
 import {
+	useAgentUpdateRows,
 	useAgentUpdateRun,
 	useInstalledDureVersion,
 	useOlderAgents,
-	useRestingRows,
 } from "@/components/agents/useAgentUpdate";
 import { Button } from "@/components/ui/button";
 import {
@@ -17,25 +18,39 @@ import { agentUpdateBackend } from "@/lib/agents/agentUpdateBackend";
 import {
 	type AgentUpdateRow,
 	closeAgentUpdate,
+	goOnWithoutAgent,
 	isAgentUpdateRunning,
 	startAgentAgain,
 	startAgentUpdate,
 } from "@/lib/agents/agentUpdateRun";
-import { agentUpdateRowText } from "@/lib/agents/agentUpdateText";
+import {
+	agentUpdateRowText,
+	agentUpdateStatusText,
+} from "@/lib/agents/agentUpdateText";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { t } from "@/lib/i18n";
+import { closeSettings } from "@/lib/settings/settingsBus";
 import { cn } from "@/lib/utils";
 
 function AgentUpdateListRow({
 	row,
 	version,
+	stoppedHere,
 }: {
 	row: AgentUpdateRow;
 	version: string;
+	/** The run stopped at this agent. */
+	stoppedHere: boolean;
 }) {
 	const failed = row.state.kind === "start_failed";
+	const item = useRef<HTMLLIElement>(null);
+	// In a long list, the agent the run stopped at may be out of sight.
+	useEffect(() => {
+		if (stoppedHere) item.current?.scrollIntoView?.({ block: "nearest" });
+	}, [stoppedHere]);
 	return (
 		<li
+			ref={item}
 			className={cn(
 				"flex items-center gap-2 rounded-lg",
 				failed && "bg-destructive/10 pe-2",
@@ -48,6 +63,8 @@ function AgentUpdateListRow({
 				className="min-w-0 flex-1 rounded-lg px-2 py-1.5 text-start outline-none transition-colors hover:bg-glass-tint-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
 				onClick={() => {
 					closeAgentUpdate();
+					// Opened from Settings, the agent would open behind it.
+					closeSettings();
 					revealAgent(row.agentId);
 				}}
 			>
@@ -77,7 +94,7 @@ function AgentUpdateListRow({
 					size="sm"
 					variant="destructive"
 					className="shrink-0"
-					onClick={() => void startAgentAgain(row.agentId)}
+					onClick={() => startAgentAgain(row.agentId)}
 				>
 					{t("agents.update.startAgain")}
 				</Button>
@@ -93,28 +110,23 @@ export function AgentUpdateDialog() {
 	const run = useAgentUpdateRun();
 	const version = useInstalledDureVersion();
 	const older = useOlderAgents();
-	const resting = useRestingRows(older);
+	const rows = useAgentUpdateRows(run, older);
 	if (!run.dialogOpen || version === null) return null;
 	const running = isAgentUpdateRunning(run);
-	// Before a run, the list is who runs an older Dure now, each as its Host
-	// reads; from the first run on, that run's agents and how each ended.
-	const rows: readonly AgentUpdateRow[] =
-		run.rows.length > 0 ? run.rows : resting;
-	const waits = rows.some((row) => row.state.kind === "waiting");
+	const stopped =
+		rows.find((row) => row.agentId === run.stoppedAt)?.state.kind ===
+		"start_failed";
+	// Waiting agents are updated when they rest, but not while the run stops.
+	const waits = !stopped && rows.some((row) => row.state.kind === "waiting");
 	return (
 		<Dialog open onOpenChange={(open) => !open && closeAgentUpdate()}>
 			<DialogContent className="sm:max-w-lg">
 				<DialogHeader>
 					<DialogTitle>{t("agents.update.title")}</DialogTitle>
-					<DialogDescription>
-						{t("agents.update.line", { version })}
+					<DialogDescription role="status">
+						{agentUpdateStatusText(run, running, older.length, version)}
 					</DialogDescription>
 				</DialogHeader>
-				{older.length === 0 && !running ? (
-					<p role="status" className="text-sm text-foreground">
-						{t("agents.update.allDone", { version })}
-					</p>
-				) : null}
 				{rows.length > 0 ? (
 					<ul
 						aria-label={t("agents.update.title")}
@@ -125,6 +137,7 @@ export function AgentUpdateDialog() {
 								key={row.agentId}
 								row={row}
 								version={version}
+								stoppedHere={row.agentId === run.stoppedAt}
 							/>
 						))}
 					</ul>
@@ -136,9 +149,24 @@ export function AgentUpdateDialog() {
 				) : null}
 				<DialogFooter>
 					{running || older.length === 0 ? (
-						<Button type="button" variant="outline" onClick={closeAgentUpdate}>
-							{t("common.close")}
-						</Button>
+						<>
+							{stopped ? (
+								<Button
+									type="button"
+									variant="outline"
+									onClick={goOnWithoutAgent}
+								>
+									{t("agents.update.goOn")}
+								</Button>
+							) : null}
+							<Button
+								type="button"
+								variant="outline"
+								onClick={closeAgentUpdate}
+							>
+								{t("common.close")}
+							</Button>
+						</>
 					) : (
 						<>
 							<Button

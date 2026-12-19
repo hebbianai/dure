@@ -2,8 +2,13 @@ import {
 	type AgentRuntimeProjectionProjectV1,
 	agentRuntimeTransitionRoute,
 } from "@/lib/agents/agentRuntimeProfileSwitch";
+import {
+	type AgentRuntimeRepairCause,
+	agentRuntimeFailureCause,
+} from "@/lib/agents/agentRuntimeRepair";
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
 import type { HmuxAgentRuntimeState, HmuxSessionSummary } from "@/lib/ipc";
+import type { DureAgentRuntimeProjectionInspectResultV1 } from "@/lib/ipc/dureAgentRuntime";
 import { isNewerVersion } from "@/lib/updates/version";
 import type { Agent } from "@/types";
 
@@ -44,13 +49,28 @@ export type AgentUpdateRowState =
 	| { kind: "updated" }
 	/** `message` stands in for a reason this client does not know. */
 	| { kind: "waiting"; reason: AgentUpdateWaitReason | null; message: string }
-	/** Refused for good: the agent keeps running on its old build. */
+	/** Not restarted, and known to keep running on its old build. */
 	| { kind: "refused"; message: string }
-	/** Stopped, and its start on the new build failed: it is not running. */
-	| { kind: "start_failed"; message: string };
+	/** Not running: stopped without starting on the new build, or found so.
+	 * The run stops at it. */
+	| { kind: "start_failed"; cause: AgentUpdateStopCause }
+	/** The answer to its restart was lost or unclear, and the backend can't
+	 * say yet whether it restarted. The run waits at it and looks again;
+	 * `sourceRevision` is the runtime it was asked to leave. */
+	| { kind: "checking"; sourceRevision: number | null; message: string };
+
+/** Why a stopped agent isn't running: its sign-in or its start, as the
+ * pane's repair reads it; `cannot_restart` when Dure can't restart it at
+ * all; `null` when nothing says. */
+export type AgentUpdateStopCause =
+	| AgentRuntimeRepairCause
+	| "cannot_restart"
+	| null;
 
 export interface AgentUpdateCandidate {
 	agentId: string;
+	/** The session counted as older; another one runs a newer Host. */
+	sessionId: string;
 	name: string;
 	/** The release the agent's Host runs, as a person knows it. */
 	fromVersion: string;
@@ -84,7 +104,9 @@ export function olderLocalAgents(
 				return [];
 			}
 			const session =
-				sessions[hmuxSessionMetadataKey(binding.workspaceId, binding.sessionId)];
+				sessions[
+					hmuxSessionMetadataKey(binding.workspaceId, binding.sessionId)
+				];
 			const project = projects.find(
 				(candidate) => candidate.id === agent.projectId,
 			);
@@ -102,6 +124,7 @@ export function olderLocalAgents(
 			return [
 				{
 					agentId: agent.id,
+					sessionId: binding.sessionId,
 					name: agent.name.trim() || agent.id,
 					fromVersion,
 				},
@@ -140,7 +163,10 @@ export function restingState(
  * whether only that is pending, which a Host too old to tell leaves out. */
 function scheduledBesideUnknown(backgroundWork: unknown): boolean {
 	if (!backgroundWork || typeof backgroundWork !== "object") return false;
-	const { scheduled, scheduledOnly } = backgroundWork as Record<string, unknown>;
+	const { scheduled, scheduledOnly } = backgroundWork as Record<
+		string,
+		unknown
+	>;
 	return (
 		Array.isArray(scheduled) &&
 		scheduled.length > 0 &&
@@ -163,7 +189,8 @@ export function refusedForNow(
 	) {
 		return waiting("scheduled_beside_unknown");
 	}
-	if (reasonCode === "agent_observation_changed") return waiting("agent_working");
+	if (reasonCode === "agent_observation_changed")
+		return waiting("agent_working");
 	return typeof reasonCode === "string" && WAIT_REASONS.has(reasonCode)
 		? waiting(reasonCode as AgentUpdateWaitReason)
 		: { kind: "waiting", reason: null, message };
@@ -172,6 +199,40 @@ export function refusedForNow(
 /** A row the run still has to take. */
 export function isPending(state: AgentUpdateRowState): boolean {
 	return state.kind === "ready" || state.kind === "waiting";
+}
+
+/** A row the run stops at until it is resolved. */
+export function holdsRun(state: AgentUpdateRowState): boolean {
+	return state.kind === "start_failed" || state.kind === "checking";
+}
+
+/** What an agent reads as after a restart whose answer said nothing sure:
+ * running on the runtime it was asked to leave (`sourceRevision`), not
+ * updated, with `message`; running on a newer one, updated; stopped or
+ * parked, not running; still changing, not known yet. `null` revision: any
+ * running runtime is a new one, as after a start. */
+export function afterRestart(
+	observed: DureAgentRuntimeProjectionInspectResultV1,
+	sourceRevision: number | null,
+	message: string,
+): AgentUpdateRowState {
+	switch (observed.state) {
+		case "stable":
+			return observed.selectionRevision === sourceRevision
+				? { kind: "refused", message }
+				: { kind: "updated" };
+		case "dormant":
+			return { kind: "start_failed", cause: null };
+		case "repair_required":
+			return {
+				kind: "start_failed",
+				cause: agentRuntimeFailureCause(observed.failureKind),
+			};
+		case "transitioning":
+			return { kind: "checking", sourceRevision, message };
+		default:
+			return { kind: "start_failed", cause: "cannot_restart" };
+	}
 }
 
 /** The order the run takes `agentIds` in: as listed, with the agents in a
@@ -198,6 +259,6 @@ export function agentUpdateCounts(
 	return {
 		total: states.length,
 		updated: states.filter((state) => state.kind === "updated").length,
-		waiting: states.filter(isPending).length,
+		waiting: states.filter((state) => state.kind === "waiting").length,
 	};
 }

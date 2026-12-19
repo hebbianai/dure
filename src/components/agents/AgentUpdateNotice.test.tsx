@@ -14,6 +14,7 @@ import { agentUpdateBackend } from "@/lib/agents/agentUpdateBackend";
 import { resetAgentUpdateRunForTest } from "@/lib/agents/agentUpdateRun";
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
 import { t } from "@/lib/i18n";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { useStore } from "@/store";
 import {
 	hmuxSessionSummaryFixture,
@@ -21,16 +22,15 @@ import {
 	managedBindingFixture,
 } from "@/test/agentFixtures";
 
-vi.mock("@/lib/ipc/core", async (importOriginal) => ({
-	...(await importOriginal<typeof import("@/lib/ipc/core")>()),
-	backendCapabilities: () => Promise.resolve({ packageVersion: "0.2.150" }),
-}));
-
 vi.mock("@/lib/agents/agentUpdateBackend", () => ({
 	agentUpdateBackend: {
 		update: vi.fn(),
+		check: vi.fn(),
 		startAgain: vi.fn(),
-		host: () => ({ revision: "1", resting: { kind: "ready", scheduled: false } }),
+		host: () => ({
+			revision: "1",
+			resting: { kind: "ready", scheduled: false },
+		}),
 		focused: () => new Set<string>(),
 		watchHosts: () => () => {},
 		now: () => 0,
@@ -39,7 +39,27 @@ vi.mock("@/lib/agents/agentUpdateBackend", () => ({
 
 const initial = useStore.getState();
 
+/** An agent whose restart took: its new Host runs the installed release. */
+function restarted(index: number) {
+	const key = hmuxSessionMetadataKey("workspace-1", `session-${index}`);
+	const sessions = useStore.getState().hmuxSessionMetadata;
+	useStore.setState({
+		hmuxSessionMetadata: {
+			...sessions,
+			[key]: { ...sessions[key]!, health: "current_healthy" },
+		},
+	});
+}
+
 function seed(names: readonly string[]) {
+	useBackendCompatibilityStore.setState({
+		localBackend: {
+			profileId: "local",
+			remote: null,
+			kind: "current",
+			version: "0.2.150",
+		},
+	});
 	const agents = names.map((name, index) =>
 		managedAgentFixture({
 			id: `agent-${index}`,
@@ -54,7 +74,13 @@ function seed(names: readonly string[]) {
 	useStore.setState({
 		agents,
 		projects: [
-			{ id: "project-1", name: "repo", path: "/repo", kind: "local", isRepo: true },
+			{
+				id: "project-1",
+				name: "repo",
+				path: "/repo",
+				kind: "local",
+				isRepo: true,
+			},
 		],
 		hmuxSessionMetadata: Object.fromEntries(
 			agents.map((agent) => [
@@ -81,6 +107,7 @@ function renderCorner() {
 
 beforeEach(() => {
 	useStore.setState(initial, true);
+	useBackendCompatibilityStore.setState({ localBackend: null });
 	resetAgentUpdateRunForTest();
 });
 afterEach(() => {
@@ -103,7 +130,9 @@ describe("Update agents", () => {
 			screen.getByText(t("agents.update.cardBodyMany", { version: "0.2.150" })),
 		).toBeTruthy();
 
-		fireEvent.click(screen.getByRole("button", { name: t("agents.update.notNow") }));
+		fireEvent.click(
+			screen.getByRole("button", { name: t("agents.update.notNow") }),
+		);
 		expect(screen.queryByRole("heading")).toBeNull();
 		expect(useStore.getState().uiPrefs.agentUpdateNotNow).toBe("0.2.150");
 	});
@@ -130,18 +159,63 @@ describe("Update agents", () => {
 			}),
 		);
 		await waitFor(() =>
-			expect(screen.getAllByText(t("agents.update.state.updated"))).toHaveLength(2),
+			expect(
+				screen.getAllByText(t("agents.update.state.updated")),
+			).toHaveLength(2),
 		);
 		expect(agentUpdateBackend.update).toHaveBeenCalledTimes(2);
 	});
 
-	it("shows an agent that stopped and didn't start as the one danger row, with Start again", async () => {
+	it("offers nothing until this computer's backend runs the installed release", () => {
+		seed(["Builder"]);
+		useBackendCompatibilityStore.setState({
+			localBackend: {
+				profileId: "local",
+				remote: null,
+				// Still waiting for the one it replaces to let go: a restart
+				// now would start on that one.
+				kind: "waiting",
+				sinceMs: 0,
+				previousRelease: "0.2.142",
+				version: "0.2.150",
+			},
+		});
+		renderCorner();
+
+		expect(
+			screen.queryByRole("button", { name: t("agents.update.open") }),
+		).toBeNull();
+	});
+
+	it("says when every agent runs the installed release", async () => {
+		seed(["Builder", "Reviewer"]);
+		vi.mocked(agentUpdateBackend.update).mockImplementation(
+			async ({ agentId }) => {
+				restarted(Number(agentId.slice("agent-".length)));
+				return { kind: "updated" };
+			},
+		);
+		renderCorner();
+		fireEvent.click(
+			await screen.findByRole("button", { name: t("agents.update.open") }),
+		);
+		fireEvent.click(
+			screen.getByRole("button", {
+				name: t("agents.update.startMany", { count: 2 }),
+			}),
+		);
+
+		expect(
+			await screen.findByText(
+				t("agents.update.doneLine", { version: "0.2.150" }),
+			),
+		).toBeTruthy();
+	});
+
+	it("stops at an agent that stopped and didn't start: the one danger row, with its cause and Start again", async () => {
 		seed(["Builder", "Reviewer"]);
 		vi.mocked(agentUpdateBackend.update)
-			.mockResolvedValueOnce({
-				kind: "start_failed",
-				message: t("agents.update.startRefused"),
-			})
+			.mockResolvedValueOnce({ kind: "start_failed", cause: "sign_in" })
 			.mockResolvedValue({ kind: "updated" });
 		vi.mocked(agentUpdateBackend.startAgain).mockResolvedValue({
 			kind: "updated",
@@ -157,15 +231,20 @@ describe("Update agents", () => {
 		);
 
 		const failed = await screen.findByText(
-			t("agents.update.state.startFailed", {
-				version: "0.2.150",
-				message: t("agents.update.startRefused"),
-			}),
+			`${t("agents.update.state.startFailed", { version: "0.2.150" })} ${t(
+				"agents.chat.runtimeRepair.signInCause",
+			)}`,
 		);
 		expect(failed.className).toContain("text-destructive");
+		expect(
+			screen.getByText(t("agents.update.stoppedLine", { name: "Builder" })),
+		).toBeTruthy();
 		// The run stopped there: the other agent was not taken.
 		expect(agentUpdateBackend.update).toHaveBeenCalledTimes(1);
 		expect(screen.getByText(t("agents.update.state.ready"))).toBeTruthy();
+		expect(
+			screen.getByRole("button", { name: t("agents.update.goOn") }),
+		).toBeTruthy();
 
 		await act(async () => {
 			fireEvent.click(
@@ -173,9 +252,51 @@ describe("Update agents", () => {
 			);
 		});
 		await waitFor(() =>
-			expect(screen.getAllByText(t("agents.update.state.updated"))).toHaveLength(2),
+			expect(
+				screen.getAllByText(t("agents.update.state.updated")),
+			).toHaveLength(2),
 		);
 		expect(agentUpdateBackend.startAgain).toHaveBeenCalledWith("agent-0");
 		expect(agentUpdateBackend.update).toHaveBeenCalledTimes(2);
+		expect(
+			screen.queryByRole("button", { name: t("agents.update.goOn") }),
+		).toBeNull();
+	});
+
+	it("goes on without the agent it stopped at, which stays listed with Start again", async () => {
+		seed(["Builder", "Reviewer"]);
+		vi.mocked(agentUpdateBackend.update)
+			.mockResolvedValueOnce({ kind: "start_failed", cause: null })
+			.mockResolvedValue({ kind: "updated" });
+		renderCorner();
+		fireEvent.click(
+			await screen.findByRole("button", { name: t("agents.update.open") }),
+		);
+		fireEvent.click(
+			screen.getByRole("button", {
+				name: t("agents.update.startMany", { count: 2 }),
+			}),
+		);
+
+		await act(async () => {
+			fireEvent.click(
+				await screen.findByRole("button", { name: t("agents.update.goOn") }),
+			);
+		});
+		await waitFor(() =>
+			expect(screen.getByText(t("agents.update.state.updated"))).toBeTruthy(),
+		);
+		expect(agentUpdateBackend.update).toHaveBeenCalledTimes(2);
+		expect(
+			screen.getByText(
+				t("agents.update.state.startFailed", { version: "0.2.150" }),
+			),
+		).toBeTruthy();
+		expect(
+			screen.getByRole("button", { name: t("agents.update.startAgain") }),
+		).toBeTruthy();
+		expect(
+			screen.queryByRole("button", { name: t("agents.update.goOn") }),
+		).toBeNull();
 	});
 });

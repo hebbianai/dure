@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+	afterRestart,
 	agentUpdateCounts,
 	buildRelease,
 	olderLocalAgents,
@@ -9,6 +10,7 @@ import {
 } from "@/lib/agents/agentUpdate";
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
 import type { HmuxAgentRuntimeState, HmuxSessionSummary } from "@/lib/ipc";
+import type { DureAgentRuntimeProjectionInspectResultV1 } from "@/lib/ipc/dureAgentRuntime";
 import {
 	hmuxSessionSummaryFixture,
 	managedAgentFixture,
@@ -104,8 +106,18 @@ describe("olderLocalAgents", () => {
 		});
 
 		expect(olderLocalAgents(agents, [project], observed, "0.2.150")).toEqual([
-			{ agentId: "a", name: "Builder", fromVersion: "0.2.142" },
-			{ agentId: "b", name: "Reviewer", fromVersion: "0.2.136" },
+			{
+				agentId: "a",
+				sessionId: "session-a",
+				name: "Builder",
+				fromVersion: "0.2.142",
+			},
+			{
+				agentId: "b",
+				sessionId: "session-b",
+				name: "Reviewer",
+				fromVersion: "0.2.136",
+			},
 		]);
 	});
 
@@ -114,7 +126,12 @@ describe("olderLocalAgents", () => {
 		const observed = sessions({ a: { hostBuildVersion: undefined }, b: {} });
 
 		expect(olderLocalAgents(agents, [project], observed, "0.2.150")).toEqual([
-			{ agentId: "b", name: "Other", fromVersion: "0.2.142" },
+			{
+				agentId: "b",
+				sessionId: "session-b",
+				name: "Other",
+				fromVersion: "0.2.142",
+			},
 		]);
 		expect(olderLocalAgents(agents, [], observed, "0.2.150")).toEqual([]);
 	});
@@ -122,8 +139,14 @@ describe("olderLocalAgents", () => {
 
 describe("restingState", () => {
 	it("reads the Host's report as the backend's admission does", () => {
-		expect(restingState(undefined)).toEqual({ kind: "ready", scheduled: false });
-		expect(restingState(runtime())).toEqual({ kind: "ready", scheduled: false });
+		expect(restingState(undefined)).toEqual({
+			kind: "ready",
+			scheduled: false,
+		});
+		expect(restingState(runtime())).toEqual({
+			kind: "ready",
+			scheduled: false,
+		});
 		expect(
 			restingState(runtime({ activity: "working", scheduledOnly: true })),
 		).toEqual({ kind: "ready", scheduled: true });
@@ -160,13 +183,20 @@ describe("refusedForNow", () => {
 	});
 
 	it("says when a Host too old to tell holds scheduled work beside what may run", () => {
-		const scheduled = { items: [], counts: {}, scheduled: [{ id: "57137911" }] };
+		const scheduled = {
+			items: [],
+			counts: {},
+			scheduled: [{ id: "57137911" }],
+		};
 
 		expect(refusedForNow("agent_working", "", scheduled)).toMatchObject({
 			reason: "scheduled_beside_unknown",
 		});
 		expect(
-			refusedForNow("agent_working", "", { ...scheduled, scheduledOnly: false }),
+			refusedForNow("agent_working", "", {
+				...scheduled,
+				scheduledOnly: false,
+			}),
 		).toMatchObject({ reason: "agent_working" });
 		expect(
 			refusedForNow("agent_attention_required", "", scheduled),
@@ -183,7 +213,7 @@ describe("the run's order and count", () => {
 		]);
 	});
 
-	it("counts the updated and the ones still to take", () => {
+	it("counts the updated and the ones waiting until they rest", () => {
 		expect(
 			agentUpdateCounts([
 				{ kind: "updated" },
@@ -192,11 +222,62 @@ describe("the run's order and count", () => {
 				{ kind: "waiting", reason: "agent_working", message: "" },
 				{ kind: "refused", message: "no" },
 			]),
-		).toEqual({ total: 5, updated: 1, waiting: 2 });
+		).toEqual({ total: 5, updated: 1, waiting: 1 });
 	});
 
 	it("names a build by its release", () => {
 		expect(buildRelease("0.2.136+f384a6bb3981")).toBe("0.2.136");
 		expect(buildRelease("0.2.150")).toBe("0.2.150");
+	});
+});
+
+describe("afterRestart", () => {
+	const observed = (patch: Record<string, unknown>) =>
+		patch as unknown as DureAgentRuntimeProjectionInspectResultV1;
+	const stable = (selectionRevision: number) =>
+		observed({ state: "stable", selectionRevision });
+
+	it("reads the runtime it was asked to leave as not updated, and a newer one as updated", () => {
+		expect(afterRestart(stable(4), 4, "timed out")).toEqual({
+			kind: "refused",
+			message: "timed out",
+		});
+		expect(afterRestart(stable(5), 4, "timed out")).toEqual({
+			kind: "updated",
+		});
+		// After a start, any running runtime is a new one.
+		expect(afterRestart(stable(4), null, "")).toEqual({ kind: "updated" });
+	});
+
+	it("reads a stopped or parked agent as not running, with the cause its pane shows", () => {
+		const parked = (failureKind: string) =>
+			afterRestart(observed({ state: "repair_required", failureKind }), 4, "");
+
+		expect(afterRestart(observed({ state: "dormant" }), 4, "")).toEqual({
+			kind: "start_failed",
+			cause: null,
+		});
+		expect(parked("credential_stale")).toEqual({
+			kind: "start_failed",
+			cause: "sign_in",
+		});
+		expect(parked("launch_failed")).toEqual({
+			kind: "start_failed",
+			cause: "start",
+		});
+		expect(parked("target_invalid")).toEqual({
+			kind: "start_failed",
+			cause: null,
+		});
+		expect(afterRestart(observed({ state: "closed" }), 4, "")).toEqual({
+			kind: "start_failed",
+			cause: "cannot_restart",
+		});
+	});
+
+	it("waits on an agent still changing, keeping what it was asked to leave", () => {
+		expect(
+			afterRestart(observed({ state: "transitioning" }), 4, "lost"),
+		).toEqual({ kind: "checking", sourceRevision: 4, message: "lost" });
 	});
 });

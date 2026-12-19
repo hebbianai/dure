@@ -23,15 +23,16 @@ export function AgentUpdateSettingRow() {
 	const running = isAgentUpdateRunning(run);
 	if (version === null || (!running && older.length === 0)) return null;
 	const stopped = run.rows.find((row) => row.agentId === run.stoppedAt);
-	const desc = stopped
-		? t("agents.update.settings.stopped", { name: stopped.name, version })
-		: running
-			? agentUpdateProgressText(
-					agentUpdateCounts(run.rows.map((row) => row.state)),
-				)
-			: older.length === 1
-				? t("agents.update.cardTitleOne")
-				: t("agents.update.cardTitleMany", { count: older.length });
+	const desc =
+		stopped?.state.kind === "start_failed"
+			? t("agents.update.settings.stopped", { name: stopped.name, version })
+			: running
+				? agentUpdateProgressText(
+						agentUpdateCounts(run.rows.map((row) => row.state)),
+					)
+				: older.length === 1
+					? t("agents.update.cardTitleOne")
+					: t("agents.update.cardTitleMany", { count: older.length });
 	return (
 		<SettingRow
 			title={t("agents.update.settings.title")}

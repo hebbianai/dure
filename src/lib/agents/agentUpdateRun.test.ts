@@ -1,9 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AgentUpdateRowState } from "@/lib/agents/agentUpdate";
+import type {
+	AgentUpdateCandidate,
+	AgentUpdateRowState,
+} from "@/lib/agents/agentUpdate";
 import {
+	AGENT_UPDATE_CHECK_MS,
 	AGENT_UPDATE_RETRY_MS,
 	type AgentUpdateDependencies,
 	getAgentUpdateRun,
+	goOnWithoutAgent,
 	isAgentUpdateRunning,
 	resetAgentUpdateRunForTest,
 	startAgentAgain,
@@ -17,30 +22,53 @@ const WORKING: AgentUpdateRowState = {
 	message: "",
 };
 
+const NOT_STARTED: AgentUpdateRowState = {
+	kind: "start_failed",
+	cause: "start",
+};
+
 const candidate = (agentId: string) => ({
 	agentId,
+	sessionId: `session-${agentId}`,
 	name: agentId,
 	fromVersion: "0.2.142",
 });
 
-/** Backend answers per agent, in order; the last one repeats. */
-function fakeBackend(answers: Record<string, AgentUpdateRowState[]>) {
-	const hosts: Record<string, { revision?: string; resting: AgentUpdateRowState }> = {};
+const nextAnswer = (queue: AgentUpdateRowState[] | undefined) =>
+	queue && queue.length > 1
+		? queue.shift()!
+		: (queue?.[0] ?? ({ kind: "updated" } as const));
+
+/** Backend answers per agent, in order; the last one repeats. `checks` are
+ * what a look at an agent reads as. */
+function fakeBackend(
+	answers: Record<string, AgentUpdateRowState[]>,
+	checks: Record<string, AgentUpdateRowState[]> = {},
+) {
+	const hosts: Record<
+		string,
+		{ revision?: string; resting: AgentUpdateRowState }
+	> = {};
 	let wakeHosts: (() => void) | undefined;
 	let now = 1_000;
 	let inFlight = 0;
 	const calls: string[] = [];
 	const deps: AgentUpdateDependencies = {
-		update: vi.fn(async (agentId: string) => {
+		update: vi.fn(async ({ agentId }: AgentUpdateCandidate) => {
 			inFlight += 1;
 			expect(inFlight).toBe(1);
 			calls.push(agentId);
 			await Promise.resolve();
 			inFlight -= 1;
-			const queue = answers[agentId] ?? [];
-			return queue.length > 1 ? queue.shift()! : (queue[0] ?? { kind: "updated" });
+			return nextAnswer(answers[agentId]);
 		}),
-		startAgain: vi.fn(async () => ({ kind: "updated" }) as const),
+		check: vi.fn(async (agentId: string) => {
+			calls.push(`check ${agentId}`);
+			return nextAnswer(checks[agentId]);
+		}),
+		startAgain: vi.fn(
+			async (): Promise<AgentUpdateRowState> => ({ kind: "updated" }),
+		),
 		host: (agentId) => hosts[agentId] ?? { revision: "1", resting: READY },
 		focused: () => new Set(["focused"]),
 		watchHosts: (wake) => {
@@ -74,10 +102,7 @@ afterEach(resetAgentUpdateRunForTest);
 describe("the Update agents run", () => {
 	it("takes one agent at a time, the focused one last", async () => {
 		const backend = fakeBackend({});
-		startAgentUpdate(
-			["focused", "a", "b"].map(candidate),
-			backend.deps,
-		);
+		startAgentUpdate(["focused", "a", "b"].map(candidate), backend.deps);
 		await settled();
 
 		expect(backend.calls).toEqual(["a", "b", "focused"]);
@@ -148,9 +173,7 @@ describe("the Update agents run", () => {
 	});
 
 	it("stops at an agent that stopped and didn't start, until it starts again", async () => {
-		const backend = fakeBackend({
-			a: [{ kind: "start_failed", message: "refused" }],
-		});
+		const backend = fakeBackend({ a: [NOT_STARTED] }, { a: [NOT_STARTED] });
 		startAgentUpdate([candidate("a"), candidate("b")], backend.deps);
 		await settled();
 
@@ -158,13 +181,98 @@ describe("the Update agents run", () => {
 		expect(getAgentUpdateRun().stoppedAt).toBe("a");
 		expect(states()).toEqual({ a: "start_failed", b: "ready" });
 		expect(isAgentUpdateRunning()).toBe(true);
+		expect(backend.watching()).toBe(true);
 
-		await startAgentAgain("a");
+		startAgentAgain("a");
+		expect(states()).toEqual({ a: "updating", b: "ready" });
 		await settled();
 		expect(backend.deps.startAgain).toHaveBeenCalledWith("a");
 		expect(getAgentUpdateRun().stoppedAt).toBeNull();
 		expect(backend.calls).toEqual(["a", "b"]);
 		expect(states()).toEqual({ a: "updated", b: "updated" });
+		expect(backend.watching()).toBe(false);
+	});
+
+	it("goes on without the agent it stopped at, which keeps its Start again", async () => {
+		const backend = fakeBackend({ a: [NOT_STARTED] }, { a: [NOT_STARTED] });
+		vi.mocked(backend.deps.startAgain).mockResolvedValueOnce(NOT_STARTED);
+		startAgentUpdate([candidate("a"), candidate("b")], backend.deps);
+		await settled();
+
+		goOnWithoutAgent();
+		await settled();
+		expect(getAgentUpdateRun().stoppedAt).toBeNull();
+		expect(states()).toEqual({ a: "start_failed", b: "updated" });
+		expect(isAgentUpdateRunning()).toBe(false);
+
+		// Started again later and still not running: listed, but the run
+		// doesn't stop at it again.
+		startAgentAgain("a");
+		await settled();
+		expect(backend.deps.startAgain).toHaveBeenCalledWith("a");
+		expect(states()).toEqual({ a: "start_failed", b: "updated" });
+		expect(getAgentUpdateRun().stoppedAt).toBeNull();
+	});
+
+	it("goes on once the agent it stopped at was started elsewhere", async () => {
+		const backend = fakeBackend(
+			{ a: [NOT_STARTED] },
+			{ a: [NOT_STARTED, { kind: "updated" }] },
+		);
+		startAgentUpdate([candidate("a"), candidate("b")], backend.deps);
+		await settled();
+
+		// Nothing new from its Host: not looked at again yet.
+		backend.hostReport();
+		await settled();
+		expect(backend.calls).toEqual(["a"]);
+
+		// Its Host moved on, still not running.
+		backend.hosts.a = { revision: "2", resting: READY };
+		backend.hostReport();
+		await settled();
+		expect(backend.calls).toEqual(["a", "check a"]);
+		expect(getAgentUpdateRun().stoppedAt).toBe("a");
+
+		// Resumed in its pane; seen on the next look, a while later.
+		backend.advance(AGENT_UPDATE_CHECK_MS);
+		backend.hostReport();
+		await settled();
+		expect(backend.calls).toEqual(["a", "check a", "check a", "b"]);
+		expect(states()).toEqual({ a: "updated", b: "updated" });
+	});
+
+	it("waits at an agent not known yet after its restart, and looks again with what it was asked to leave", async () => {
+		const CHECKING: AgentUpdateRowState = {
+			kind: "checking",
+			sourceRevision: 4,
+			message: "request timed out",
+		};
+		const backend = fakeBackend(
+			{ a: [CHECKING] },
+			{ a: [CHECKING, { kind: "updated" }] },
+		);
+		startAgentUpdate([candidate("a"), candidate("b")], backend.deps);
+		await settled();
+		expect(states()).toEqual({ a: "checking", b: "ready" });
+		expect(getAgentUpdateRun().stoppedAt).toBe("a");
+		expect(isAgentUpdateRunning()).toBe(true);
+
+		backend.advance(AGENT_UPDATE_CHECK_MS);
+		backend.hostReport();
+		await settled();
+		expect(backend.deps.check).toHaveBeenLastCalledWith(
+			"a",
+			4,
+			"request timed out",
+		);
+		expect(states()).toEqual({ a: "checking", b: "ready" });
+
+		backend.advance(AGENT_UPDATE_CHECK_MS);
+		backend.hostReport();
+		await settled();
+		expect(states()).toEqual({ a: "updated", b: "updated" });
+		expect(isAgentUpdateRunning()).toBe(false);
 	});
 
 	it("shows a refusal that throws and goes on with the rest", async () => {
@@ -180,6 +288,17 @@ describe("the Update agents run", () => {
 			message: "backend_unreachable",
 		});
 		expect(states()).toEqual({ a: "refused", b: "updated" });
+	});
+
+	it("keeps a finished run's rows listed when another starts", async () => {
+		const backend = fakeBackend({});
+		startAgentUpdate([candidate("a")], backend.deps);
+		await settled();
+		startAgentUpdate([candidate("b")], backend.deps);
+		await settled();
+
+		expect(states()).toEqual({ a: "updated", b: "updated" });
+		expect(backend.calls).toEqual(["a", "b"]);
 	});
 
 	it("keeps a going run's agents when asked to start another", async () => {
