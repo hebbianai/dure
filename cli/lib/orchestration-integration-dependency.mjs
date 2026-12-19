@@ -6,6 +6,7 @@ import { isOlderReader, olderReaderNotices } from "./older-readers.mjs";
 import {
   approvedOrchestrationIntegrationRefreshProviders,
   inspectOrchestrationIntegrations,
+  runOrchestrationIntegrationAction,
 } from "./orchestration-integration.mjs";
 
 // The app's settings page runs these commands only when they match its own
@@ -71,4 +72,30 @@ export function orchestrationIntegrationDependency({
       notices: isOlderReader(integration.version) ? notices : [],
     })),
   };
+}
+
+/**
+ * Moves each provider's global integration to this CLI's release where a
+ * person's earlier approval covers it, as the desktop app does after its own
+ * update. It approves nothing: one that was changed, that this release asks
+ * more for, or that cannot be read is left as it is, with the command that
+ * asks. Returns an entry for each provider it moved or could not.
+ */
+export function refreshApprovedIntegrations({ cliScriptPath, channel, homeDirectory, dureHome }) {
+  const options = { cliScriptPath, channel, homeDirectory, dureHome, global: true };
+  const approved = new Set(approvedOrchestrationIntegrationRefreshProviders(options));
+  return inspectOrchestrationIntegrations(options)
+    .filter(({ status }) => status !== "current" && status !== "missing")
+    .map(({ provider, status }) => {
+      const command = integrationCommand("update", provider);
+      if (!approved.has(provider)) {
+        return { provider, state: status === "invalid" ? "unreadable" : "needs_approval", command };
+      }
+      try {
+        runOrchestrationIntegrationAction("refresh", { ...options, provider });
+        return { provider, state: "refreshed" };
+      } catch (error) {
+        return { provider, state: "failed", reason: error?.message ?? String(error), command };
+      }
+    });
 }

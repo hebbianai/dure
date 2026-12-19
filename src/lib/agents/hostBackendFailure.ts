@@ -9,6 +9,7 @@ import {
 	recheckBackends,
 	useBackendCompatibilityStore,
 } from "@/lib/platform/backendCompatibilityStore";
+import { saidGone } from "@/lib/platform/backendStatus";
 import type { SshHostConfig } from "@/types";
 
 type HostBackendFailure = DureBackendReachFailure | "gone";
@@ -42,16 +43,6 @@ class HostBackendUnavailableError extends Error {
 	}
 }
 
-/** Whether Settings → Backends says the backend of profile `profileId` is
- * gone: its row's own answer, not another check (#2245). */
-function saidGone(profileId: string | undefined): boolean {
-	return useBackendCompatibilityStore
-		.getState()
-		.backends.some(
-			(backend) => backend.profileId === profileId && backend.kind === "gone",
-		);
-}
-
 /** Runs `work` on the backend of `host`, which profile `profileId` reaches
  * once that is known. A failure to reach that backend names the Host, and
  * Settings → Backends, where the way out is, reads its state again. Every
@@ -68,7 +59,8 @@ export async function onHostBackend<T>(
 		if (!failure) throw error;
 		// This request, too, found no Dure there: the server may be off now.
 		const reason =
-			dureBackendGatewayNotFound(error) && saidGone(profileId)
+			dureBackendGatewayNotFound(error) &&
+			saidGone(profileId)(useBackendCompatibilityStore.getState())
 				? "gone"
 				: failure;
 		recheckBackends();

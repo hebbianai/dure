@@ -1,5 +1,6 @@
 import { emitTo } from "@tauri-apps/api/event";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc";
+import { inDurableTurn } from "@/lib/persistence/durableWriteCoordinator";
 import { disposableListener } from "@/lib/platform/disposableListener";
 import { listenWhenReady } from "@/lib/platform/tauriBridge";
 import type { SessionAgentRuntimeSample } from "@/lib/sessions/runtime/sampledSessionAgentRuntimeObservations";
@@ -278,16 +279,23 @@ function followedSessionWindows(): Record<string, string> {
 	}
 }
 
-function writeFollowedSessionWindow(
+const storeFollowedSessionWindow = inDurableTurn(FOLLOWED_WINDOWS_KEY, (
 	windowLabel: string,
 	agentId: string | undefined,
-): void {
+): void => {
 	const { [windowLabel]: _previous, ...others } = followedSessionWindows();
+	localStorage.setItem(
+		FOLLOWED_WINDOWS_KEY,
+		JSON.stringify(agentId ? { ...others, [windowLabel]: agentId } : others),
+	);
+});
+
+async function writeFollowedSessionWindow(
+	windowLabel: string,
+	agentId: string | undefined,
+): Promise<void> {
 	try {
-		localStorage.setItem(
-			FOLLOWED_WINDOWS_KEY,
-			JSON.stringify(agentId ? { ...others, [windowLabel]: agentId } : others),
-		);
+		await storeFollowedSessionWindow(windowLabel, agentId);
 	} catch {
 		// Opening the Agent again then opens a window of its own.
 	}
@@ -298,14 +306,16 @@ export function followSessionWindow(
 	windowLabel: string,
 	agentId: string,
 ): () => void {
-	writeFollowedSessionWindow(windowLabel, agentId);
-	return () => forgetFollowedSessionWindow(windowLabel);
+	void writeFollowedSessionWindow(windowLabel, agentId);
+	return () => void forgetFollowedSessionWindow(windowLabel);
 }
 
 /** A window that is gone, or new under this label, shows the Agent it is
  * labelled for. */
-export function forgetFollowedSessionWindow(windowLabel: string): void {
-	writeFollowedSessionWindow(windowLabel, undefined);
+export function forgetFollowedSessionWindow(
+	windowLabel: string,
+): Promise<void> {
+	return writeFollowedSessionWindow(windowLabel, undefined);
 }
 
 /** Whom this large window shows, when it followed a conversation there. */

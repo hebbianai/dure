@@ -1,9 +1,10 @@
 import { Pin, RefreshCw, Server } from "lucide-react";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { LINGERING_FIX_COMMAND } from "../../../cli/lib/host-lingering.mjs";
 import { BackendLaunchFeatures } from "@/components/settings/BackendLaunchFeatures";
 import {
 	BackendMessages,
+	type ClientLinkConsentsRead,
 	useClientLinkConsents,
 } from "@/components/settings/BackendMessages";
 import { CopyableCommand } from "@/components/common/CopyableCommand";
@@ -15,6 +16,7 @@ import {
 	SettingRow,
 	SettingsSection,
 } from "@/components/settings/SettingsSection";
+import { ThisComputerRow } from "@/components/settings/ThisComputerRow";
 import { useBackendsPageState } from "@/components/settings/useBackendsPageState";
 import { Button } from "@/components/ui/button";
 import { DureLoader } from "@/components/ui/dure-loader";
@@ -35,18 +37,22 @@ import {
 	useBackendActionStore,
 	useBackendSetupRequestStore,
 } from "@/lib/platform/backendActions";
-import type { HostSetup, HostSetupNote } from "@/lib/platform/backendHostRows";
+import type {
+	BackendHostRow,
+	HostSetup,
+	HostSetupNote,
+} from "@/lib/platform/backendHostRows";
 import type { BackendFailedCheck } from "@/lib/platform/backendReleaseWatch";
 import {
 	type BackendStatus,
 	MINIMUM_BACKEND_RELEASE,
 } from "@/lib/platform/backendStatus";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
+import { usePreviousBackendStore } from "@/lib/platform/previousBackend";
 import {
 	type PublicDocsSection,
 	publicDocsSectionUrl,
 } from "@/lib/platform/publicDocs";
-import { messagesOnThroughOther } from "@/lib/settings/backendRelays";
 import { momentLabel } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
 import type { SshHostConfig } from "@/types";
@@ -64,7 +70,8 @@ import type { SshHostConfig } from "@/types";
  * whether its agents may message this computer's agents, and turns that on
  * or off, and which other backend's agents they may message through this
  * computer (#1799). Each also has its own launch features, such as Code
- * Mode (#2263). */
+ * Mode (#2263). This computer comes first while an older backend keeps this
+ * app's own from taking over (#1995). */
 export function BackendsPage({
 	onClose,
 	shown,
@@ -74,19 +81,29 @@ export function BackendsPage({
 	shown?: string;
 }) {
 	const { rows, backends, settled, appVersion } = useBackendsPageState();
-	const listed = rows.some(
-		(row) => row.kind === "backend" && row.backend.profileId === shown,
-	);
+	// Once, when the rows are final: they go on changing while the person does
+	// something else here, such as setting that backend up.
+	const sentTo = shown !== undefined && settled ? rowOf(shown, rows) : undefined;
+	const arrivedAt = useRef<string | undefined>(undefined);
 	useEffect(() => {
-		if (shown === undefined || !listed) return;
-		const row = document.querySelector<HTMLElement>(
-			`[data-backend-row="${CSS.escape(shown)}"]`,
-		);
+		if (sentTo === undefined || arrivedAt.current === shown) return;
+		arrivedAt.current = shown;
+		const row = document.querySelector<HTMLElement>(sentTo);
 		row?.scrollIntoView({ block: "center" });
 		// So the keyboard goes on from there.
 		row?.focus({ preventScroll: true });
-	}, [shown, listed]);
-	const { read, reload } = useClientLinkConsents();
+	}, [sentTo, shown]);
+	const consents = useClientLinkConsents();
+	const { reload } = consents;
+	// While an older backend is in this computer's way, nothing here can read
+	// what its own backend holds. Its row says why; the others don't repeat it.
+	const inTheWay = usePreviousBackendStore(
+		(state) => state.shown.backend !== null,
+	);
+	const read: ClientLinkConsentsRead =
+		inTheWay && consents.read.kind === "unreadable"
+			? { kind: "reading" }
+			: consents.read;
 	const [settingUp, setSettingUp] = useState<{
 		readonly host: SshHostConfig;
 		readonly profileId: string;
@@ -103,18 +120,11 @@ export function BackendsPage({
 			setSettingUp({ host: row.host, profileId: row.setup.profileId });
 		useBackendSetupRequestStore.setState({ hostId: null });
 	}, [asked, rows, settled]);
-	/** The name of the other Host whose row has this backend's messages on. */
-	const messagesOnFor = ({ profileId }: BackendStatus) => {
-		const other =
-			read.kind === "read"
-				? messagesOnThroughOther(profileId, read.consents, backends)
-				: undefined;
-		const row = rows.find(
-			(candidate) =>
-				candidate.kind === "backend" && candidate.backend.profileId === other,
-		);
-		return row?.host?.name ?? other;
-	};
+	/** The title of a backend's row. */
+	const nameOf = (profileId: string) =>
+		rows.find(
+			(row) => row.kind === "backend" && row.backend.profileId === profileId,
+		)?.host?.name ?? profileId;
 	return (
 		<>
 			<PageTitle
@@ -122,6 +132,7 @@ export function BackendsPage({
 				desc={t("settings.backends.description")}
 			/>
 			<SettingsSection first>
+				<ThisComputerRow />
 				{rows.length === 0 ? (
 					<p className="font-mono text-xs text-muted-foreground">
 						{t("settings.backends.empty")}
@@ -131,7 +142,7 @@ export function BackendsPage({
 						row.kind === "backend" ? (
 							<BackendRow
 								key={row.backend.profileId}
-								title={row.host?.name ?? row.backend.profileId}
+								title={nameOf(row.backend.profileId)}
 								backend={row.backend}
 								host={row.host}
 								appVersion={appVersion}
@@ -145,7 +156,7 @@ export function BackendsPage({
 										<BackendMessages
 											backend={row.backend}
 											read={read}
-											onFor={messagesOnFor(row.backend)}
+											nameOf={nameOf}
 											onChanged={reload}
 										/>
 										<BackendRelays
@@ -158,7 +169,7 @@ export function BackendsPage({
 								)}
 								<BackendLaunchFeatures
 									backend={row.backend}
-									name={row.host?.name ?? row.backend.profileId}
+									name={nameOf(row.backend.profileId)}
 								/>
 							</BackendRow>
 						) : (
@@ -188,6 +199,22 @@ export function BackendsPage({
 			)}
 		</>
 	);
+}
+
+/** The selector of the row for the backend profile `profileId`: its own, or the
+ * row of its Host where that offers to set it up again as this profile. */
+function rowOf(profileId: string, rows: readonly BackendHostRow[]): string | undefined {
+	for (const row of rows) {
+		if (row.kind === "backend" && row.backend.profileId === profileId)
+			return `[data-backend-row="${CSS.escape(profileId)}"]`;
+		if (
+			row.kind === "host" &&
+			row.setup.kind === "offer" &&
+			row.setup.profileId === profileId
+		)
+			return `[data-backend-host-row="${CSS.escape(row.host.id)}"]`;
+	}
+	return undefined;
 }
 
 /** Whether a backend can be used here only once its profile is pinned again:
@@ -663,6 +690,7 @@ function HostRow({
 	return (
 		<div
 			data-backend-host-row={host.id}
+			tabIndex={-1}
 			data-setup={setup.kind}
 			data-action-phase={run?.phase}
 			className="flex flex-col gap-2"

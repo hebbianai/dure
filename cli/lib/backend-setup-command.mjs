@@ -22,7 +22,8 @@ import { PROFILES_COMMANDS } from "./profiles-commands-help.mjs";
 // way. `backend update` installs this CLI's release on the host a
 // profile reaches, through that profile alone; `backend repin` pins that
 // profile to the backend now running there, after it was replaced from
-// another computer. `backend prepare` runs on the backend's own host.
+// another computer. `backend prepare` and `backend releases` run on the
+// backend's own host.
 // `profiles remove` takes a profile out again, with the host keys it pinned.
 
 export { runBackendEndPreviousCommand, runBackendPreviousCommand } from "./backend-previous.mjs";
@@ -34,7 +35,7 @@ const PROGRESS = Object.freeze({
   install: () => "Installing it on the host and starting its backend…",
   connect: () => "Connecting to the new backend…",
   check: () =>
-    "Setting its start at boot, downloading the Claude chat runtime there and checking what else it needs…",
+    "Setting its start at boot, removing releases nothing uses there, downloading the Claude chat runtime and checking what else it needs…",
 });
 
 /** Run `perform` and print its report, or its error report and exit 2. */
@@ -266,6 +267,12 @@ export async function runBackendPrepareCommand(opts, { cliScriptPath, fail }) {
           .join(""),
   );
   if (!dependencies.every((dependency) => dependency.ok)) process.exitCode = 1;
+}
+
+/** `dure backend releases`: the releases installed here, and their cleanup. */
+export async function runBackendReleasesCommand(opts, context) {
+  const { runBackendReleasesCommand: run } = await import("./backend-releases-command.mjs");
+  process.exitCode = run(opts, context);
 }
 
 /** `dure backend team-trial`: offer this computer team chat for an internal trial. */

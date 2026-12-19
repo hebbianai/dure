@@ -5,13 +5,9 @@
  */
 
 import { Server } from "lucide-react";
-import { useState } from "react";
-import {
-	CopyFailureDetailsButton,
-	FailureDetailsPanel,
-	ViewFailureDetailsButton,
-} from "@/components/common/FailureDetails";
+import { useEffect, useRef } from "react";
 import { KeepWhole } from "@/components/common/KeepWhole";
+import { FailureLine } from "@/components/settings/FailureLine";
 import { DeviceRow } from "@/components/settings/PairedDeviceList";
 import type {
 	ServerPhonesRow,
@@ -19,8 +15,11 @@ import type {
 } from "@/components/settings/useServerPhones";
 import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
+import { saidGone } from "@/lib/platform/backendStatus";
 import {
 	type PhoneServer,
+	phonesOf,
 	refusalDetails,
 	serverRowCopy,
 } from "@/lib/settings/serverPhones";
@@ -77,7 +76,14 @@ function ServerRow({
 	onRemove: (device: ServerPhone) => void;
 }) {
 	const { name } = server;
-	const copy = serverRowCopy(read);
+	const gone = useBackendCompatibilityStore(saidGone(server.profileId));
+	const copy = serverRowCopy(read, gone);
+	// Dure is there again: what was read before doesn't hold.
+	const wasGone = useRef(gone);
+	useEffect(() => {
+		if (wasGone.current && !gone) onRetry();
+		wasGone.current = gone;
+	}, [gone, onRetry]);
 	const offers = {
 		pair: onPair && { label: t("settings.mobile.servers.pairAction"), run: onPair },
 		retry: { label: t("common.retry"), run: onRetry },
@@ -96,7 +102,7 @@ function ServerRow({
 					<span className="text-sm font-medium break-words text-foreground">{name}</span>
 					{copy.id &&
 						(copy.failed && read.kind === "failed" ? (
-							<Failure text={t(copy.id)} details={refusalDetails(read.cause)} />
+							<FailureLine text={t(copy.id)} details={refusalDetails(read.cause)} />
 						) : (
 							<span className="text-xs text-muted-foreground">{t(copy.id)}</span>
 						))}
@@ -141,7 +147,7 @@ function ServerRow({
 			)}
 			{unconfirmed && (
 				<div role="alert" className="pl-7">
-					<Failure
+					<FailureLine
 						text={
 							<KeepWhole
 								text={t("settings.mobile.servers.removeFailed", {
@@ -160,26 +166,3 @@ function ServerRow({
 }
 
 type ServerPhone = ReturnType<typeof phonesOf>[number];
-
-/** The phones a row lists: those the server named, or the last it named. */
-function phonesOf(read: ServerPhonesRow["read"]) {
-	if (read.kind !== "read") return read.known;
-	return read.phones.state === "on" ? read.phones.devices : [];
-}
-
-/** A failure in words, with what the server or the connection said of it. */
-function Failure({ text, details }: { text: React.ReactNode; details: string }) {
-	const [open, setOpen] = useState(false);
-	return (
-		<span className="flex flex-col gap-2">
-			<span className="flex flex-wrap items-center gap-x-1.5">
-				<span className="text-xs text-status-warn">{text}</span>
-				<span className="flex items-center">
-					<CopyFailureDetailsButton details={details} />
-					<ViewFailureDetailsButton open={open} onToggle={() => setOpen((shown) => !shown)} />
-				</span>
-			</span>
-			{open && <FailureDetailsPanel details={details} />}
-		</span>
-	);
-}

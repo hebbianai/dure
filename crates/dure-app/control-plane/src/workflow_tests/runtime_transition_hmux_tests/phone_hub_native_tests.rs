@@ -201,6 +201,7 @@ exec cat > "$typed"
             scope: "turn".into(),
             partial: false,
             rule: None,
+            files: false,
         })))
         .await;
     assert_eq!(

@@ -53,9 +53,6 @@ pub enum ProviderRuntimeIntegrationContractErrorV1 {
     InvalidHookExecutable,
 }
 
-const CODEX_SESSION_START_MATCHER: &str = "startup|resume|clear";
-const CODEX_LIFECYCLE_HOOK_TIMEOUT_SECONDS: u64 = 3;
-
 impl fmt::Display for ProviderRuntimeIntegrationContractErrorV1 {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
@@ -124,39 +121,6 @@ impl ProviderRuntimeIntegrationV1 {
         }
         Ok(())
     }
-}
-
-/// Render the stable Codex lifecycle arguments used by both native launch
-/// paths. The command is an owner-only path from the provider integration
-/// contract, so this managed invocation can bypass Codex's interactive trust
-/// prompt without changing persistent trust for user or project hooks.
-/// Completion is delivered by the paired notify command, not a second Stop
-/// hook that repeats the same goal lookup and Host report on the blocking path.
-pub fn codex_lifecycle_hook_arguments_v1(
-    command: &str,
-) -> Result<Vec<String>, ProviderRuntimeIntegrationContractErrorV1> {
-    if !valid_bounded_value(command) || !absolute_execution_path(command) {
-        return Err(ProviderRuntimeIntegrationContractErrorV1::InvalidNotificationCommand);
-    }
-    let quoted_command = serde_json::to_string(command)
-        .map_err(|_| ProviderRuntimeIntegrationContractErrorV1::InvalidNotificationCommand)?;
-    Ok(vec![
-        "--dangerously-bypass-hook-trust".to_string(),
-        "-c".to_string(),
-        "features.hooks=true".to_string(),
-        "-c".to_string(),
-        format!(
-            "hooks.SessionStart=[{{matcher=\"{CODEX_SESSION_START_MATCHER}\",hooks=[{{type=\"command\",command={quoted_command},timeout={CODEX_LIFECYCLE_HOOK_TIMEOUT_SECONDS}}}]}}]"
-        ),
-        "-c".to_string(),
-        format!(
-            "hooks.UserPromptSubmit=[{{hooks=[{{type=\"command\",command={quoted_command},timeout={CODEX_LIFECYCLE_HOOK_TIMEOUT_SECONDS}}}]}}]"
-        ),
-        "-c".to_string(),
-        format!(
-            "hooks.Interrupt=[{{hooks=[{{type=\"command\",command={quoted_command},timeout={CODEX_LIFECYCLE_HOOK_TIMEOUT_SECONDS}}}]}}]"
-        ),
-    ])
 }
 
 /// The managed Claude settings: every hook event runs `hook_command`, which
@@ -398,43 +362,5 @@ mod tests {
                 Err(ProviderRuntimeIntegrationContractErrorV1::InvalidHookExecutable)
             );
         }
-    }
-
-    #[test]
-    fn codex_lifecycle_hook_arguments_enable_only_managed_lifecycle_handlers() {
-        let arguments =
-            codex_lifecycle_hook_arguments_v1("/fixture/managed-codex-notify.sh").unwrap();
-        assert_eq!(arguments[0], "--dangerously-bypass-hook-trust");
-        assert_eq!(arguments[1], "-c");
-        assert_eq!(arguments[2], "features.hooks=true");
-        assert!(
-            arguments
-                .iter()
-                .any(|value| value.contains("hooks.SessionStart=")
-                    && value.contains("startup|resume|clear"))
-        );
-        assert!(
-            arguments
-                .iter()
-                .any(|value| value.contains("hooks.UserPromptSubmit="))
-        );
-        assert!(!arguments.iter().any(|value| value.contains("hooks.Stop=")));
-        assert!(
-            arguments
-                .iter()
-                .any(|value| value.contains("hooks.Interrupt="))
-        );
-        assert_eq!(
-            arguments
-                .iter()
-                .filter(|value| value.contains("managed-codex-notify.sh"))
-                .count(),
-            3
-        );
-        assert!(
-            !arguments
-                .iter()
-                .any(|value| value.starts_with("hooks.state="))
-        );
     }
 }

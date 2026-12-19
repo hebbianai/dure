@@ -850,6 +850,7 @@ describe("public CI workflow wiring", () => {
     );
     expect(commands("Linux")).toEqual([
       "rustup show active-toolchain",
+      "bash scripts/fetch-pinned-node.sh",
       "node scripts/ci-prepare-pnpm.mjs",
       // The libraries the desktop's lints build against, from one script.
       workflow.jobs["linux-lints"].steps.find((step) => step.run?.includes("ci-install-tauri-libraries")).run,
@@ -857,6 +858,7 @@ describe("public CI workflow wiring", () => {
     ]);
     expect(commands("macOS")).toEqual([
       "rustup show active-toolchain",
+      "bash scripts/fetch-pinned-node.sh",
       "node scripts/ci-prepare-pnpm.mjs",
       "pnpm mobile-rust:ios",
     ]);
@@ -884,9 +886,10 @@ describe("public CI workflow wiring", () => {
     expect(job.strategy.matrix.os).toEqual(["windows-2025"]);
     expect(job["runs-on"]).toBe("${{ matrix.os }}");
     // PowerShell, a Windows job's default: the vendored OpenSSL's build needs
-    // Strawberry Perl, and Git Bash puts its own perl first.
+    // Strawberry Perl, and Git Bash puts its own perl first. Only the download
+    // of Node, which builds nothing, runs in Git Bash.
     expect(job.defaults).toBeUndefined();
-    for (const step of job.steps) expect(step.shell, step.name).toBeUndefined();
+    expect(job.steps.filter((step) => step.shell).map((step) => step.run)).toEqual(["bash scripts/fetch-pinned-node.sh"]);
     expect(job.steps.map((step) => step.run).filter(Boolean).at(-1)).toBe("pnpm app:windows:check");
     // The program the installer builds; the app's tests don't build on Windows.
     expect(packageScripts["app:windows:check"]).toBe(
@@ -921,6 +924,7 @@ describe("public CI workflow wiring", () => {
     expect(job["runs-on"]).toBe("${{ matrix.os }}");
     expect(job.steps.map((step) => step.run).filter(Boolean)).toEqual([
       "rustup show active-toolchain",
+      "bash scripts/fetch-pinned-node.sh",
       "node scripts/ci-prepare-pnpm.mjs",
       "pnpm sampler:verify",
     ]);

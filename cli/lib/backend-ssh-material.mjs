@@ -15,7 +15,7 @@ import {
 } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { TextDecoder } from "node:util";
-import { pinsAKey } from "./backend-ssh-options.mjs";
+import { pinnedHostKeys, pinsAKey } from "./backend-ssh-options.mjs";
 import { ROUTE_REPORT_FILE } from "./backend-ssh-route-command.mjs";
 import { BackendTransportError } from "./backend-transport.mjs";
 import { beforeSignalEnds } from "./process-interrupt.mjs";
@@ -189,9 +189,10 @@ export function selectPinnedKnownHosts(path, notPinned) {
     MAX_MATERIAL_BYTES,
   );
   const pins = pinsAKey(source);
+  const hostKeys = pinnedHostKeys(source);
   source.fill(0);
   if (!pins) notPinned();
-  return Object.freeze({ path, snapshot, digest });
+  return Object.freeze({ path, snapshot, digest, hostKeys });
 }
 
 // The folders this process's connections hold, removed however it ends.

@@ -24,10 +24,15 @@ import {
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import type { BackendStatus } from "@/lib/platform/backendStatus";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
+import {
+	NO_PREVIOUS_BACKEND,
+	usePreviousBackendStore,
+} from "@/lib/platform/previousBackend";
 import { useStore } from "@/store";
 import type { SshHostConfig } from "@/types";
 import { BackendsPage } from "./BackendsPage";
 import { setDesktopPlatform } from "@/test/desktopPlatform";
+import { previousBackendFixture } from "@/test/previousBackendFixture";
 import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
 
 vi.mock("@/lib/platform/externalOpen", () => ({
@@ -83,6 +88,7 @@ function show(
 	backends: BackendStatus[],
 	hosts: SshHostConfig[] = [],
 	onClose = () => {},
+	shown?: string,
 ) {
 	useStore.setState({ sshHosts: hosts });
 	useBackendCompatibilityStore.setState({
@@ -105,7 +111,7 @@ function show(
 		},
 		backends,
 	});
-	return render(<BackendsPage onClose={onClose} />);
+	return render(<BackendsPage onClose={onClose} shown={shown} />);
 }
 
 const row = (profileId: string) =>
@@ -137,7 +143,7 @@ describe("a backend another page sent the person to", () => {
 		version: "0.2.117",
 	}));
 
-	it("is brought into view and takes the focus, once the list names it", () => {
+	it("is brought into view and takes the focus, once the list names it", async () => {
 		const seen: (string | null)[] = [];
 		const original = Element.prototype.scrollIntoView;
 		Element.prototype.scrollIntoView = function scroll(this: Element) {
@@ -146,6 +152,8 @@ describe("a backend another page sent the person to", () => {
 		try {
 			useBackendCompatibilityStore.setState({ backends: [] });
 			render(<BackendsPage onClose={() => {}} shown="gpu-box" />);
+			// The rows are final once the catalog is read.
+			await act(async () => {});
 			expect(seen).toEqual([]);
 			act(() => useBackendCompatibilityStore.setState({ backends: two }));
 			expect(seen).toEqual(["gpu-box"]);
@@ -581,6 +589,23 @@ describe("BackendsPage with SSH Hosts", () => {
 		return view;
 	}
 
+	it("leaves what this computer's backend holds out of every row while an older one is in its way", async () => {
+		const unreadable =
+			"This app can't read what this computer's backend holds now. It tries again by itself.";
+		const { container } = await showRead([pinned()], [linked], [build]);
+		expect(container.textContent).toContain(unreadable);
+		act(() =>
+			usePreviousBackendStore.setState({ shown: previousBackendFixture() }),
+		);
+		expect(container.textContent).not.toContain(unreadable);
+		expect(container.textContent).toContain("so 0.2.144 can't take over");
+		expect(row("build")?.textContent).toContain("Up to date");
+		act(() =>
+			usePreviousBackendStore.setState({ shown: NO_PREVIOUS_BACKEND }),
+		);
+		expect(container.textContent).toContain(unreadable);
+	});
+
 	it("names each backend after its Host, then lists the Hosts without one on a quiet line", async () => {
 		await showRead([pinned()], [linked], [laptop, gpu, build]);
 
@@ -741,6 +766,33 @@ describe("BackendsPage with SSH Hosts", () => {
 		expect(checkDureBackendSetup).toHaveBeenCalledWith("ssh-build", "build");
 	});
 
+	it("leads to the Host's row, which sets it up again, where the backend is gone", async () => {
+		const original = Element.prototype.scrollIntoView;
+		Element.prototype.scrollIntoView = () => {};
+		try {
+			const gone: BackendStatus[] = [
+				{ profileId: "build", remote, kind: "gone" },
+				{ profileId: "stray", remote, kind: "gone" },
+			];
+			const profiles = [pinned(), testDureBackendProfile("stray", "ssh")];
+			await showRead(profiles, gone, [gpu, build], undefined, "build");
+			expect(document.activeElement).toBe(hostRow("ssh-build"));
+			// The person goes on elsewhere, and the backend is set up meanwhile.
+			const elsewhere = screen.getAllByRole("button")[0];
+			elsewhere.focus();
+			await act(async () => useBackendCompatibilityStore.setState({ backends: [linked] }));
+			expect(row("build")).toBeTruthy();
+			expect(document.activeElement).not.toBe(row("build"));
+			cleanup();
+
+			// A profile of no Host here has a row of its own.
+			await showRead(profiles, gone, [gpu, build], undefined, "stray");
+			expect(document.activeElement).toBe(row("stray"));
+		} finally {
+			Element.prototype.scrollIntoView = original;
+		}
+	});
+
 	it("never says a Host has no backend before the catalog is read, or when it can't be", async () => {
 		catalog.read.mockReturnValue(new Promise(() => {}));
 		show([linked], [build, gpu]);
@@ -779,7 +831,7 @@ describe("BackendsPage with SSH Hosts", () => {
 		expect(within(twinRow!).getByRole("button", { name: "Set up…" })).toBeTruthy();
 	});
 
-	it("turns one backend's messages on from only one of two Hosts it is set up for", async () => {
+	it("names the other Host on each of two rows that reach one backend, whose messages are on", async () => {
 		const twin = sshHost("ssh-build-2", "Build 2", { host: build.host });
 		const second = testDureBackendProfile("build-2", "ssh", {
 			target: {
@@ -793,7 +845,14 @@ describe("BackendsPage with SSH Hosts", () => {
 			asks: "presence",
 			keyUsable: true,
 			consents: [
-				{ profileId: "build", scope: "any", grantedVia: "presence", grantedAtMs: 1, holds: true },
+				{
+					profileId: "build",
+					scope: "any",
+					grantedVia: "presence",
+					grantedAtMs: 1,
+					holds: true,
+					alsoFor: ["build-2"],
+				},
 			],
 			relays: null,
 		});
@@ -810,8 +869,9 @@ describe("BackendsPage with SSH Hosts", () => {
 			row(profileId)?.querySelector("[data-backend-messages]");
 
 		expect(line("build")?.textContent).toContain("Agents there may message any of your agents.");
-		expect(line("build-2")?.textContent).toBe(
-			"Messages from this backend are on for Build box. To turn them on here, turn them off there first.",
+		expect(line("build")?.textContent).toContain("Also on for Build 2 (same backend).");
+		expect(line("build-2")?.textContent).toContain(
+			"Messages from this backend are on, through Build box.",
 		);
 	});
 

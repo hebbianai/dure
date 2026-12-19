@@ -8,6 +8,7 @@ import {
 	SERVER_PHONES_SINCE,
 	type ServerPhonesRead,
 	serverRowCopy,
+	serversToAsk,
 } from "./serverPhones";
 
 const profile = (id: string, kind: "local" | "ssh", host = `${id}.example`) =>
@@ -38,7 +39,7 @@ describe("the servers a phone can pair with", () => {
 				[host("h1", "Build box", "box.example")],
 			),
 		).toEqual([
-			{ profileId: "box", name: "Build box" },
+			{ profileId: "box", name: "Build box", hostId: "h1" },
 			{ profileId: "zeta", name: "zeta" },
 		]);
 	});
@@ -73,9 +74,82 @@ describe("the servers a phone can pair with", () => {
 			true,
 			"showInBackends",
 		]);
+		// Settings → Backends knows why it doesn't answer.
+		const whileGone = (code: string) =>
+			serverRowCopy({ kind: "failed", cause: { code, message: "" }, known: [] }, true);
+		expect(whileGone("backend_transport_ssh_failed")).toEqual({
+			id: "settings.backends.host.gone",
+			failed: true,
+			offer: "showInBackends",
+		});
+		// What it said doesn't explain these.
+		for (const code of ["backend_transport_timeout", "phone_hub_identity_broken"])
+			expect(whileGone(code)).toEqual(
+				serverRowCopy({ kind: "failed", cause: { code, message: "" }, known: [] }),
+			);
+		// One that answers is there, whatever was said of it before.
+		expect(serverRowCopy({ kind: "read", phones: { state: "off" } }, true).offer).toBe("pair");
 		expect(failed("phone_hub_home_unknown")).toEqual(["appTooOld", true, undefined]);
 		// It answered, so it is not said to be out of reach.
 		expect(failed("phone_hub_identity_broken")).toEqual(["readFailed", true, "retry"]);
+	});
+});
+
+describe("the servers to ask when a phone is removed from this computer", () => {
+	const here = { device_id: "here-1", label: "Pixel" };
+	const saying = { ...here, held_hosts: [{ box_id: "h1", device_id: "there-1" }] };
+	const there = (device_id: string, known_as?: string) => ({
+		device_id,
+		label: "Pixel",
+		...(known_as && { known_as: { computer: "SHA256:a", device_id: known_as } }),
+	});
+	const on = (...devices: ReturnType<typeof there>[]): ServerPhonesRead => ({
+		kind: "read",
+		phones: { state: "on", devices },
+	});
+	const box = { profileId: "box", name: "Build box", hostId: "h1" };
+	const asked = (phone: typeof here, read: ServerPhonesRead) =>
+		serversToAsk(phone, [{ server: box, read }]).map(({ profileId, name, ...why }) => {
+			expect({ profileId, name }).toEqual({ profileId: "box", name: "Build box" });
+			return why;
+		});
+
+	it("leave out one whose list, as read now, has no trace of it", () => {
+		expect(asked(here, on(there("there-1", "here-2"), there("there-2")))).toEqual([]);
+		expect(asked(saying, on())).toEqual([]);
+		expect(asked(saying, { kind: "read", phones: { state: "off" } })).toEqual([]);
+	});
+
+	it("wait for one whose list names it, as this phone or as the phone says", () => {
+		expect(asked(here, on(there("there-1", "here-1")))).toEqual([{ holds: true }]);
+		expect(asked(saying, on(there("there-1", "here-0")))).toEqual([
+			{ holds: true, heldAs: "there-1" },
+		]);
+	});
+
+	it("take in one that wasn't read, and wait for it where something says so", () => {
+		const away = { kind: "failed", cause: "away", known: [] } as const;
+		for (const read of [away, { kind: "reading", known: [] } as const]) {
+			expect(asked(here, read)).toEqual([{ holds: false }]);
+			expect(asked(saying, read)).toEqual([{ holds: true, heldAs: "there-1" }]);
+		}
+		expect(asked(here, { ...away, known: [there("there-1", "here-1")] })).toEqual([
+			{ holds: true },
+		]);
+	});
+
+	it("go by no word about another server, or one named after no Host", () => {
+		const away = { kind: "failed", cause: "away", known: [] } as const;
+		const servers = [
+			{ profileId: "gpu", name: "gpu", hostId: "h2" },
+			{ profileId: "old", name: "old" },
+		];
+		expect(
+			serversToAsk(
+				saying,
+				servers.map((server) => ({ server, read: away })),
+			).map(({ holds }) => holds),
+		).toEqual([false, false]);
 	});
 });
 

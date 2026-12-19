@@ -23,13 +23,9 @@
 //! may hold a newer build's session.
 
 use clap::{Args, Subcommand};
-use hmux_client::{
-    LocalProcessGenerationStatus, LocalSessionCatalog, ProcessDescriptor,
-    probe_local_process_generation,
-};
-use hmux_host::local_discovery::{DiscoveryManifest, SessionRecord};
+use hmux_client::{LocalSessionCatalog, SessionBuildUse, SessionBuilds, safe_build_id};
 use serde::Serialize;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::error::Error;
 use std::fmt;
 use std::fs;
@@ -99,7 +95,7 @@ pub(crate) fn execute(
         // No store: nothing is installed, so there is nothing to prune.
         return print_report(&Report::empty(&policy, discovery_roots, args.apply), json);
     };
-    let census = || session_keeps(catalog);
+    let census = || session_builds(catalog);
     let (plan, removed) = if args.apply {
         let _lock = if args.lock_held {
             store.require_held_lock()?;
@@ -167,18 +163,6 @@ impl fmt::Display for PruneError {
 
 impl Error for PruneError {}
 
-/// The rule `scripts/install-hmux.sh` and the desktop app name builds by.
-fn safe_build_id(value: &str) -> bool {
-    value.len() <= 128
-        && value
-            .bytes()
-            .next()
-            .is_some_and(|byte| byte.is_ascii_alphanumeric())
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'+' | b'-'))
-}
-
 /// Why a build stays, in the order a person reads them.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -206,99 +190,20 @@ impl Keep {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum HostProcess {
-    Live,
-    Absent,
-    Unknown,
-}
-
-/// The builds sessions keep, from one census.
-#[derive(Debug, Default)]
-struct SessionKeeps(BTreeMap<String, BTreeSet<Keep>>);
-
-impl SessionKeeps {
-    fn observe(
-        &mut self,
-        build_id: &str,
-        ready: bool,
-        host: HostProcess,
-    ) -> Result<(), PruneError> {
-        if !ready && host == HostProcess::Absent {
-            return Ok(());
+impl From<SessionBuildUse> for Keep {
+    fn from(reason: SessionBuildUse) -> Self {
+        match reason {
+            SessionBuildUse::LiveHost => Self::LiveHost,
+            SessionBuildUse::DurableReadyReceipt => Self::DurableReadyReceipt,
+            SessionBuildUse::ProcessLivenessIndeterminate => Self::ProcessLivenessIndeterminate,
         }
-        if !safe_build_id(build_id) {
-            return Err(PruneError::new(format!(
-                "a session names a build id that is not safe: {build_id:?}"
-            )));
-        }
-        let reasons = self.0.entry(build_id.to_owned()).or_default();
-        if ready {
-            reasons.insert(Keep::DurableReadyReceipt);
-        }
-        match host {
-            HostProcess::Live => {
-                reasons.insert(Keep::LiveHost);
-            }
-            HostProcess::Unknown => {
-                reasons.insert(Keep::ProcessLivenessIndeterminate);
-            }
-            HostProcess::Absent => {}
-        }
-        Ok(())
-    }
-
-    fn keeps(&self, build_id: &str) -> bool {
-        self.0.contains_key(build_id)
     }
 }
 
-fn session_keeps(catalog: &LocalSessionCatalog) -> Result<SessionKeeps, Box<dyn Error>> {
-    let mut keeps = SessionKeeps::default();
-    let mut unreadable = Vec::new();
-    let mut refused = None;
-    catalog.visit_session_records(|record| {
-        let manifest = match &record {
-            SessionRecord::Session(session) => &session.manifest,
-            SessionRecord::Misplaced { manifest, .. } => manifest.as_ref(),
-            SessionRecord::Unreadable(path) => {
-                unreadable.push(path.clone());
-                return;
-            }
-        };
-        if refused.is_some() {
-            return;
-        }
-        let common = manifest.common();
-        let ready = matches!(manifest, DiscoveryManifest::Ready(_));
-        let host = host_process(&ProcessDescriptor {
-            process_id: common.host_process.process_id,
-            start_marker: common.host_process.start_marker.clone(),
-        });
-        if let Err(error) = keeps.observe(&common.host_build_version, ready, host) {
-            refused = Some(error);
-        }
-    })?;
-    if let Some(error) = refused {
-        return Err(error.into());
-    }
-    if let Some(first) = unreadable.first() {
-        return Err(PruneError::new(format!(
-            "{} session record(s) cannot be read, so the builds they use are unknown and nothing more was removed (first: {})",
-            unreadable.len(),
-            first.display()
-        ))
-        .into());
-    }
-    Ok(keeps)
-}
-
-fn host_process(process: &ProcessDescriptor) -> HostProcess {
-    match probe_local_process_generation(process) {
-        Ok(LocalProcessGenerationStatus::Live) => HostProcess::Live,
-        Ok(LocalProcessGenerationStatus::Absent) => HostProcess::Absent,
-        Err(_) => HostProcess::Unknown,
-    }
+/// The builds sessions keep. Without them nothing more is removed.
+fn session_builds(catalog: &LocalSessionCatalog) -> Result<SessionBuilds, Box<dyn Error>> {
+    SessionBuilds::read(catalog)
+        .map_err(|error| PruneError::new(format!("{error}; nothing more was removed")).into())
 }
 
 struct Store {
@@ -533,7 +438,7 @@ impl Plan {
 
 fn plan_prune(
     store: &Store,
-    sessions: &SessionKeeps,
+    sessions: &SessionBuilds,
     policy: &Policy,
     now: SystemTime,
 ) -> Result<Plan, PruneError> {
@@ -550,9 +455,7 @@ fn plan_prune(
             if previous.as_deref() == Some(build.build_id.as_str()) {
                 keep.insert(Keep::Previous);
             }
-            if let Some(reasons) = sessions.0.get(&build.build_id) {
-                keep.extend(reasons);
-            }
+            keep.extend(sessions.uses(&build.build_id).map(Keep::from));
             // A folder dated ahead of this clock counts as just installed.
             let age = now.duration_since(build.modified).unwrap_or_default();
             if age < policy.recent_install {
@@ -612,7 +515,7 @@ fn plan_prune(
 fn remove_unused(
     store: &Store,
     plan: &Plan,
-    census: impl FnOnce() -> Result<SessionKeeps, Box<dyn Error>>,
+    census: impl FnOnce() -> Result<SessionBuilds, Box<dyn Error>>,
 ) -> Result<Vec<String>, Box<dyn Error>> {
     let candidates: Vec<&str> = plan
         .removals()
@@ -656,14 +559,14 @@ fn remove_unused(
 /// session has started to use it.
 fn take_out(
     store: &Store,
-    sessions: &SessionKeeps,
+    sessions: &SessionBuilds,
     build_id: &str,
 ) -> Result<Option<PathBuf>, PruneError> {
     let current = store.linked_build("current")?;
     let previous = store.linked_build("previous")?;
     if current.as_deref() == Some(build_id)
         || previous.as_deref() == Some(build_id)
-        || sessions.keeps(build_id)
+        || sessions.needs(build_id)
     {
         return Ok(None);
     }
