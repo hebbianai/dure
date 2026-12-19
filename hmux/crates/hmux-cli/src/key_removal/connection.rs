@@ -15,6 +15,7 @@ pub(super) struct Connection {
 struct Identity {
     pid: u32,
     started: u64,
+    connection_pid: u32,
     connection_started: u64,
 }
 
@@ -28,6 +29,15 @@ impl Connection {
 
     pub(super) fn connection_started(&self) -> u64 {
         self.identity.connection_started
+    }
+
+    /// Only for a different boot, including a removal on another server
+    /// sharing this account's home. Compare the same process on both clocks.
+    pub(super) fn connection_started_unix_ms(&self) -> Option<u64> {
+        let process =
+            hmux_client::exact_local_process_generation(self.identity.connection_pid).ok()?;
+        let started = hmux_client::exact_process_start_unix_ms(&process).ok()?;
+        self.verified().then_some(started)
     }
 
     fn verified(&self) -> bool {
@@ -106,11 +116,35 @@ fn ancestor() -> Option<Identity> {
     if !connection_title(&process.program, process.args.first()?) {
         return None;
     }
+    let parent = platform::process(process.parent, None);
+    let (connection_pid, connection_started) = connection_start(pid, &process, parent.as_ref());
     Some(Identity {
         pid,
         started: process.started,
-        connection_started: platform::connection_start(&process)?,
+        connection_pid,
+        connection_started,
     })
+}
+
+// A visible privilege monitor dates the connection from before authentication.
+// Remote Login can hide the root monitor. Use the serving child in that case,
+// just as for a login forked directly by the listener.
+fn connection_start(pid: u32, process: &Process, parent: Option<&Process>) -> (u32, u64) {
+    if let Some(parent) = parent
+        && parent.program == process.program
+        && parent.started <= process.started
+        && let Some(name) = process
+            .args
+            .first()
+            .and_then(|arg| arg.trim_end().strip_suffix("@notty"))
+        && parent
+            .args
+            .first()
+            .is_some_and(|title| title.trim_end() == format!("{name} [priv]"))
+    {
+        return (process.parent, parent.started);
+    }
+    (pid, process.started)
 }
 
 #[cfg(target_os = "linux")]
@@ -167,13 +201,6 @@ mod platform {
             started,
             args,
         })
-    }
-
-    // The monitor belongs to this connection from before authentication.
-    // The same-user child that serves channels can be forked later.
-    pub(super) fn connection_start(process: &Process) -> Option<u64> {
-        let (monitor, _, started) = stat(process.parent)?;
-        (monitor == process.program && started <= process.started).then_some(started)
     }
 }
 
@@ -262,11 +289,6 @@ mod platform {
             args,
         })
     }
-
-    pub(super) fn connection_start(process: &Process) -> Option<u64> {
-        // Remote Login's monitor may belong to root.
-        Some(started(process.parent.try_into().ok()?).unwrap_or(process.started))
-    }
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -280,14 +302,37 @@ mod platform {
     pub(super) fn process(_: u32, _: Option<u32>) -> Option<Process> {
         None
     }
-    pub(super) fn connection_start(_: &Process) -> Option<u64> {
-        None
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_matching_privilege_monitor_dates_a_connection() {
+        let sshd = |title: &str, started| Process {
+            program: "sshd".into(),
+            args: vec![title.into()],
+            parent: 10,
+            started,
+        };
+        let child = sshd("sshd: root@notty  ", 40);
+        assert_eq!(connection_start(20, &child, None), (20, 40));
+        for title in [
+            "sshd: /usr/sbin/sshd [listener]",
+            "sshd: person [priv]",
+            "inetd",
+        ] {
+            assert_eq!(
+                connection_start(20, &child, Some(&sshd(title, 5))),
+                (20, 40)
+            );
+        }
+        assert_eq!(
+            connection_start(20, &child, Some(&sshd("sshd: root [priv] ", 30))),
+            (10, 30)
+        );
+    }
 
     #[test]
     fn only_an_openssh_connection_serving_commands_has_the_right_title() {

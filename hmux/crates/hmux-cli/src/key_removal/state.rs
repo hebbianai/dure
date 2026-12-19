@@ -8,7 +8,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const RECORD: &str = "key-removal.json";
 const LOCK_PREFIX: &str = "gateways-";
@@ -18,11 +18,22 @@ struct Removal {
     count: u64,
     boot: String,
     ticks: u64,
+    unix_ms: u64,
 }
 
 impl Removal {
-    fn precedes(&self, boot: &str, started: u64) -> bool {
-        self.boot != boot || self.ticks < started
+    fn precedes(
+        &self,
+        boot: &str,
+        started: Option<u64>,
+        wall_start: impl FnOnce() -> Option<u64>,
+    ) -> bool {
+        if self.boot == boot {
+            return started.is_some_and(|ticks| self.ticks < ticks);
+        }
+        // A restart clears local connections, but two machines can share
+        // the record. Their monotonic clocks cannot be compared.
+        started.is_none() || wall_start().is_some_and(|ms| self.unix_ms < ms)
     }
 }
 
@@ -36,10 +47,16 @@ fn directory(home: &Path) -> io::Result<PathBuf> {
 }
 
 fn read(dir: &Path) -> io::Result<Option<Removal>> {
+    let path = dir.join(RECORD);
+    read_record(&path)
+        .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))
+}
+
+fn read_record(path: &Path) -> io::Result<Option<Removal>> {
     let file = match OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(dir.join(RECORD))
+        .open(path)
     {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -51,6 +68,7 @@ fn read(dir: &Path) -> io::Result<Option<Removal>> {
     }
     let removal: Removal = serde_json::from_reader(file.take(1025)).map_err(io::Error::other)?;
     if removal.count == 0
+        || removal.unix_ms == 0
         || uuid::Uuid::parse_str(&removal.boot)
             .ok()
             .is_none_or(|id| id.is_nil() || id.to_string() != removal.boot)
@@ -96,6 +114,12 @@ fn publish(home: &Path, deadline: Instant) -> io::Result<Connections> {
             .ok_or_else(|| io::Error::other("removal count overflow"))?,
         boot: local_boot_identity()?,
         ticks: connection::now()?,
+        unix_ms: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_millis()
+            .try_into()
+            .map_err(io::Error::other)?,
     };
     let mut file = tempfile::NamedTempFile::new_in(&dir)?;
     serde_json::to_writer(&mut file, &removal)?;
@@ -158,12 +182,13 @@ impl Gateway {
         // A channel can be new on a connection that predates this count.
         if let Some(removal) = &gateway.mine {
             let boot = local_boot_identity()?;
-            if !gateway
-                .connection
-                .as_ref()
-                .is_some_and(|c| removal.precedes(&boot, c.connection_started()))
-            {
-                gateway.end("cannot confirm the SSH connection started after key removal");
+            let ssh = gateway.connection.as_deref();
+            if !removal.precedes(
+                &boot,
+                ssh.map(connection::Connection::connection_started),
+                || ssh?.connection_started_unix_ms(),
+            ) {
+                gateway.end("cannot confirm the SSH connection started after key removal. Restart SSH on the server or restart the computer, then reconnect.");
             }
         }
         // Close the race between reading the count and acquiring its lock.
@@ -255,16 +280,22 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
-    fn the_same_tick_is_earlier_and_a_new_boot_has_no_earlier_connections() {
+    fn connections_use_ticks_locally_and_wall_time_across_boots() {
         let removal = Removal {
             count: 7,
             boot: "first".into(),
             ticks: 10,
+            unix_ms: 200,
         };
-        assert!(!removal.precedes("first", 9));
-        assert!(!removal.precedes("first", 10));
-        assert!(removal.precedes("first", 11));
-        assert!(removal.precedes("second", 1));
+        assert!(!removal.precedes("first", None, || None));
+        assert!(!removal.precedes("first", Some(9), || Some(400)));
+        assert!(!removal.precedes("first", Some(10), || Some(400)));
+        assert!(removal.precedes("first", Some(11), || Some(1)));
+        assert!(removal.precedes("second", None, || None));
+        assert!(!removal.precedes("second", Some(99), || None));
+        assert!(!removal.precedes("second", Some(99), || Some(199)));
+        assert!(!removal.precedes("second", Some(99), || Some(200)));
+        assert!(removal.precedes("second", Some(1), || Some(201)));
     }
 
     #[test]

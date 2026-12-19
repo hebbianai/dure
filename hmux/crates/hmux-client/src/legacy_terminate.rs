@@ -129,7 +129,7 @@ pub fn exact_local_process_generation(process_id: u32) -> Result<ProcessDescript
 }
 
 /// When the kernel started exactly `process`, by the wall clock.
-pub(crate) fn exact_process_start_unix_ms(process: &ProcessDescriptor) -> Result<u64, ClientError> {
+pub fn exact_process_start_unix_ms(process: &ProcessDescriptor) -> Result<u64, ClientError> {
     observe_process(process.process_id)
         .and_then(|observed| verify_process(process, observed))
         .map(|observed| observed.start_unix_ms)
