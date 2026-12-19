@@ -72,30 +72,46 @@ async function completeManagedRehost({
   };
 }
 
+/** A restart whose target did not start: the backend parked it again, and
+ * nothing runs until the next resume. */
+const parkedRestart = (prepared, error) => {
+  const reason = error.targetFailure ? ` (${error.targetFailure})` : "";
+  return { ...prepared, ok: false, state: "failed", backendExecution: "failed", publication: "unchanged",
+    error: { ...error, message: `The restart did not start the provider${reason}, so nothing is ` +
+      "running now. dure runs resume tries again; if it fails the same way, report it with dure feedback." } };
+};
+
 /** One guarded restart of a running Agent, the one the app's Update agents
  * sends: the backend stops it once it rests and starts the same conversation
  * on the installed build. While it works the backend refuses; nothing then
- * waits to try again, and the preview's native start restarts it now. */
+ * waits to try again, and the preview's restart now stops its step. */
 async function restartBetweenTurns({ prepared, backend, requestBackend }) {
+  const { restartNow, ...admitted } = prepared.continuation;
+  const { expectedSourceRevision } = admitted;
   const report = await collectAgentRuntimeCommand({
-    args: ["hibernate", prepared.agentId], expectedRevision: prepared.continuation.expectedSourceRevision,
+    args: ["hibernate", prepared.agentId], expectedRevision: expectedSourceRevision,
     wakeAfterStop: true, resolveBackend: async () => backend, requestBackend,
   });
-  if (!report.ok) {
-    return isSourceBusyRefusal(report.error)
-      ? { ...prepared, ok: false, state: "refused", backendExecution: "refused", publication: "unchanged",
-        error: { ...report.error, message: "The Agent is not resting, so Dure didn't restart it, and nothing " +
-          `waits to try again. ${report.error.message}` } }
-      : { ...prepared, ok: false, state: "unknown", backendExecution: "unconfirmed", publication: "unconfirmed",
-        error: report.error };
+  if (isSourceBusyRefusal(report.error)) {
+    return { ...prepared, ok: false, state: "refused", backendExecution: "refused", publication: "unchanged",
+      error: { ...report.error, message: "Dure didn't restart this Agent, and nothing waits to try again. " +
+        report.error.message } };
   }
-  if (report.result.state !== "stable") {
-    return { ...prepared, ok: false, state: "unknown", backendExecution: "unconfirmed", publication: "unconfirmed",
-      result: report.result, error: { code: "rehost_restart_unconfirmed",
-        message: "The backend did not confirm the restarted runtime. Inspect with the retained status command before retrying the original request." } };
+  // Past a busy refusal the backend may have stopped the Agent's session, so
+  // a restart now could start a second provider on its conversation.
+  const after = { ...prepared, continuation: admitted };
+  if (report.error?.remoteCode === "agent_runtime_repair_required") return parkedRestart(after, report.error);
+  // Like the app, only a stable runtime at a later revision is restarted.
+  const receipt = report.ok && report.result.state === "stable" ? report.result.receipt : undefined;
+  if (!receipt || receipt.selectionRevision <= expectedSourceRevision) {
+    return { ...after, ok: false, state: "unknown", backendExecution: "unconfirmed", publication: "unconfirmed",
+      ...(report.ok ? { result: report.result } : {}),
+      error: report.ok ? { code: "rehost_restart_unconfirmed",
+        message: "The backend did not confirm the restarted runtime. Inspect with the retained status command before retrying the original request." }
+        : report.error };
   }
-  return { ...prepared, state: "completed", backendExecution: "completed", publication: "published",
-    conversationId: report.result.receipt?.providerConversationRef ?? null, result: report.result };
+  return { ...after, state: "completed", backendExecution: "completed", publication: "published",
+    conversationId: receipt.providerConversationRef ?? null, result: report.result };
 }
 
 /** Compose the existing owners once; publication failure never repeats native execution.
@@ -121,12 +137,7 @@ export async function collectManagedRehostNamed({
       resolveBackend: async () => backend, requestBackend,
     });
     // The restart's own target did not start: the backend parked it again.
-    if (report.error?.remoteCode === "agent_runtime_repair_required") {
-      const reason = report.error.targetFailure ? ` (${report.error.targetFailure})` : "";
-      return { ...prepared, ok: false, state: "failed", backendExecution: "failed", publication: "unchanged",
-        error: { ...report.error, message: `The restart did not start the provider${reason}, so nothing is ` +
-          "running now. dure runs resume tries again; if it fails the same way, report it with dure feedback." } };
-    }
+    if (report.error?.remoteCode === "agent_runtime_repair_required") return parkedRestart(prepared, report.error);
     const receipt = report.ok ? report.result.receipt : undefined;
     if (!receipt || receipt.authority?.interactionProfile !== targetInteractionProfile ||
         receipt.selectionRevision <= expectedSourceRevision) {

@@ -77,8 +77,8 @@ live Session after the app lost its panes. Resume previews exact local recovery;
 --confirm-restart to execute and publish it. A confirmed stopped source waiting
 for a deferred target, as a hibernated terminal or Chat Agent is, uses backend
 wake. A running terminal Agent restarts between turns with its conversation; while
-it works the backend refuses and nothing waits, and Restart now stops its step.
-An ended native source uses native rehost; a closed, stopped Agent
+it works the backend refuses and nothing waits, and Restart now stops its step. An
+older backend restarts it at once. An ended native source uses native rehost; a closed, stopped Agent
 restarts through the app's backend transition.
 A Chat Agent uses the same backend recover as the app: it relaunches a provider
 that ended and leaves a running one as it is, so repeating it is safe. An Agent

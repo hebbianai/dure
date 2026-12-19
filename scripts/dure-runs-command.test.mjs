@@ -323,7 +323,7 @@ describe("durable Run commands", () => {
       .map(([, request]) => request.body)).toEqual([
       { schemaVersion: 1, agentId: f.entry.agentId, expectedSourceRevision: 1, wakeAfterStop: true }]);
     const text = formatRunsCommand(refused);
-    expect(text).toContain("Dure didn't restart it, and nothing waits to try again.");
+    expect(text).toContain("Dure didn't restart this Agent, and nothing waits to try again.");
     expect(text).toMatch(/^Restart now, stopping its current step: dure hmux rehost start /mu);
     expect(text).toMatch(/^Then publish its new session: dure hmux rehost publish /mu);
     expect(text).not.toContain("Retry after checking status");

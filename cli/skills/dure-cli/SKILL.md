@@ -325,8 +325,8 @@ the conversation: a confirmed stopped source with a waiting deferred target, suc
 as a hibernated terminal or Chat Agent, uses backend wake. With `--confirm-restart`, a running
 terminal Agent restarts between turns and keeps its conversation. While it works, the backend refuses:
 nothing is restarted, nothing waits to try again, and the command exits non-zero with the reason and the
-`Restart now` commands that stop its current step (`continuation.restartNow.start`, then `.publish`, in
-`--json`). A backend that can't restart between turns restarts it at once, stopping its current step. An
+`Restart now` commands that stop its current step (in `--json`, `continuation.restartNow.start`, then
+`.publish`, under `recovery` for `dure runs resume`). A backend that can't restart between turns restarts it at once, stopping its current step. An
 ended native source uses the local recovery broker. A Chat
 Agent whose provider process ended relaunches on the same conversation through
 the backend's recover; a running one is left as it is, so the restart is safe to
