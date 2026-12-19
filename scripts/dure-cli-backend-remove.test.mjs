@@ -300,7 +300,7 @@ const CAPABILITIES = [
 
 /** A computer whose profiles `build` and `build-2` reach one server, and that
  * server: `facts` and `releases` as its scripts answer, `answers` by operation. */
-function computer({ facts = FACTS, releases = "absent\n", answers = {}, ssh = null, generation = GENERATION, pinned = null } = {}) {
+function computer({ facts = FACTS, releases = "releases=absent\n", answers = {}, ssh = null, generation = GENERATION, pinned = null } = {}) {
   const root = temporary("dure-remove-computer-");
   const knownHosts = join(root, "known_hosts");
   writeFileSync(knownHosts, "build.example.test ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIpinned\n", { mode: 0o600 });
@@ -415,7 +415,8 @@ describe("the plan for removing a backend", () => {
     expect(formatBackendRemovalPlan(report)).toContain(`It can't be removed now: ${report.refusal.message}.`);
   });
 
-  const listing = (more) => JSON.stringify({ kind: "dure.releases", releases: [], unrecognized: [], leftovers: [], ...more });
+  const listing = (more) =>
+    `releases=${JSON.stringify({ kind: "dure.releases", releases: [], unrecognized: [], leftovers: [], ...more })}`;
   const used = (id, uses, changed = false) =>
     ({ id, bytes: 2 ** 20, changed, uses: Object.entries(uses).map(([use, by]) => ({ use, by })) });
 
@@ -431,7 +432,7 @@ describe("the plan for removing a backend", () => {
           used("0.2.0+f", { command: ["/home/dure/.local/bin/dure", "/home/dure/.local/bin/my-hmux"] }),
         ],
         unrecognized: ["notes"],
-        leftovers: [{ id: "0.1.9+a", bytes: 3 * 2 ** 20 }],
+        leftovers: [{ id: "0.1.9+a", bytes: 3 * 2 ** 20, uses: [] }, used("0.1.8+a", { session: ["0.1.8+c0ffee000000"] })],
       }),
     }).plan();
 
@@ -439,7 +440,7 @@ describe("the plan for removing a backend", () => {
       releases: [{ name: "0.2.5+a", bytes: 2 ** 20, processes: 2 }, { name: "0.2.4+b", processes: 0 }],
       leftovers: [{ name: "0.1.9+a", bytes: 3 * 2 ** 20 }],
     });
-    expect(report.keeps.releases.map(({ name }) => name)).toEqual(["0.2.3+c", "0.2.2+d", "0.2.1+e", "0.2.0+f"]);
+    expect(report.keeps.releases.map(({ name }) => name)).toEqual(["0.2.3+c", "0.2.2+d", "0.2.1+e", "0.2.0+f", "0.1.8+a"]);
     expect(report.keeps.unknownReleases).toEqual(["notes"]);
     const [goes, stays] = formatBackendRemovalPlan(report).split("Stays on the server:");
     expect(goes).toContain("a release that a program there still runs from by then stays");
@@ -451,9 +452,9 @@ describe("the plan for removing a backend", () => {
   });
 
   it.each([
-    ["can't tell what uses a release", JSON.stringify({ error: { message: "Dure cannot tell which releases are in use" } }),
+    ["can't tell what uses a release", `releases=${JSON.stringify({ error: { message: "Dure cannot tell which releases are in use" } })}`,
       "Dure cannot tell which releases are in use"],
-    ["answers something else", "hello\n", "the installed releases"],
+    ["answers something else", "releases=hello\n", "the installed releases"],
     ["takes too long", { kind: "timeout" }, "the installed releases"],
   ])("refuses when the release there %s", async (_what, releases, said) => {
     const report = await computer({ releases }).plan();

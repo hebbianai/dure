@@ -20,10 +20,12 @@ import {
   removeClaudeServer,
   removeHooks,
 } from "./orchestration-integration-entries.mjs";
-import { RECEIPT } from "./orchestration-integration-target.mjs";
+import { RECEIPT, selectedProviders, targetFor } from "./orchestration-integration-target.mjs";
 
 /** Between a payload's name and the process that set it aside to delete it. */
 const SET_ASIDE = ".remove-";
+/** The same for the payload an update moves away while it puts its own there. */
+const REPLACED = ".previous-";
 /** Between a file's name and the process that writes a new one beside it. */
 const UNFINISHED = ".next-";
 const PROCESS_AND_ID = /^(\d+)-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -41,8 +43,9 @@ const NAMED_FILES = 3;
  * The accounts' copies follow, when no launch can copy the entries there again.
  */
 export function prepareIntegrationRemoval({ target, global, dureHome, timeoutMs }) {
-  const installRoots = installRootPaths(target);
-  const payload = installedPayload(target, installRoots);
+  const payload = installedPayload(target, installRootPaths(target));
+  // Also where its record says the install was, before the home was renamed.
+  const installRoots = [...new Set([...installRootPaths(target), ...(payload ? [payload.receipt.installRoot] : [])])];
   // A folder of its own or a project has no copies, and its receipt, also one
   // that was set aside, is what says that Dure was installed there.
   const everywhere = global && !target.staged;
@@ -50,9 +53,10 @@ export function prepareIntegrationRemoval({ target, global, dureHome, timeoutMs 
   assertChangeable(settings(), target, payload);
 
   const remove = () => {
-    // Looked up again: a launch can have written here since the check.
+    removeFromHome(target, payload, settings().filter(({ account }) => account === undefined));
+    // The accounts are listed only now: a launch that makes one from here on
+    // reads a home without Dure's entries.
     const files = settings();
-    removeFromHome(target, payload, files.filter(({ account }) => account === undefined));
     removeFromCopies(dureHome, timeoutMs, files.filter(({ account }) => account !== undefined));
     for (const { file } of files) removeUnfinished(file);
   };
@@ -61,6 +65,23 @@ export function prepareIntegrationRemoval({ target, global, dureHome, timeoutMs 
     else remove();
     for (const left of setAsidePayloads(target)) fs.rmSync(left, { recursive: true, force: true });
   };
+}
+
+/** What each settings file of every provider, in the home and in the accounts of
+ * `dureHome`, holds besides Dure's entries: a map from the file to a function
+ * of its content. One that can't be read as settings is all the person's. */
+export function settingsWithoutDure({ homeDirectory, dureHome }) {
+  const files = selectedProviders().flatMap(([provider, adapter]) => {
+    const target = targetFor({ provider, adapter, homeDirectory, global: true });
+    return settingsFiles(target, installRootPaths(target), null, dureHome);
+  });
+  return new Map(files.map(({ file, edit }) => [file, (content) => {
+    try {
+      return edit(content);
+    } catch {
+      return content;
+    }
+  }]));
 }
 
 /** The provider's two settings files, of the person and of every account in
@@ -131,7 +152,7 @@ function removeFromHome(target, payload, files) {
     }
     // While the receipt is in its place, an uninstall that is cut short starts
     // over; once it is set aside, only deleting it is left.
-    if (payload.root === payload.receipt.installRoot) setAside(payload.root);
+    if (!payload.isSetAside) setAside(payload.root);
   } catch (error) {
     for (const putBack of undo.reverse()) putBack();
     throw error;
@@ -155,17 +176,27 @@ function setAside(root) {
 
 function removeFromCopies(dureHome, timeoutMs, files) {
   const failed = [];
-  for (const { account, file, edit } of files) {
+  for (const account of new Set(files.map((entry) => entry.account))) {
+    const copies = files.filter((entry) => entry.account === account);
+    let release;
     try {
-      if (readEntries(file, edit) === null) continue;
-      const release = acquireAccountOverlayLock({ dureHome, name: account, label: `account ${account}`, timeoutMs });
-      try {
-        replaceEntries(file, edit);
-      } finally {
-        release();
-      }
+      // Before its files are read: a launch that read the home while it still
+      // had Dure's entries writes them here under this lock.
+      release = acquireAccountOverlayLock({ dureHome, name: account, label: `account ${account}`, timeoutMs });
     } catch (error) {
-      failed.push(`${file} (${error.message})`);
+      failed.push(...copies.map(({ file }) => `${file} (${error.message})`));
+      continue;
+    }
+    try {
+      for (const { file, edit } of copies) {
+        try {
+          replaceEntries(file, edit);
+        } catch (error) {
+          failed.push(`${file} (${error.message})`);
+        }
+      }
+    } finally {
+      release();
     }
   }
   if (failed.length > 0) {
@@ -180,18 +211,30 @@ function installedPayload(target, installRoots) {
     const receipt = contentOf(path.join(root, RECEIPT));
     return receipt && JSON.parse(receipt.toString("utf8"));
   };
-  const isOwned = (receipt, roots) =>
-    receipt?.schemaVersion === 1 && receipt.provider === target.provider && roots.includes(receipt.installRoot);
+  const isOwned = (receipt, isPlace) =>
+    receipt?.schemaVersion === 1 && receipt.provider === target.provider &&
+    typeof receipt.installRoot === "string" && isPlace(receipt.installRoot);
   const root = ifThere(() => fs.realpathSync(target.installRoot));
-  const receipt = root && receiptAt(root);
+  let receipt = null;
+  try {
+    receipt = root && receiptAt(root);
+  } catch {
+    throw new Error(
+      `nothing was removed: Dure's record ${path.join(target.installRoot, RECEIPT)} is not valid JSON. ` +
+        `Delete the folder ${target.installRoot}, then run the command again`,
+    );
+  }
   if (receipt) {
-    if (isOwned(receipt, [root])) return { root, receipt };
+    // The home can have been renamed since, or a folder on the way become a
+    // link: where the payload lies in it is what the record has to agree with.
+    const place = path.relative(target.providerRoot, target.installRoot);
+    if (isOwned(receipt, (was) => [root, ...installRoots].includes(was) || was.endsWith(path.sep + place))) return { root, receipt };
     throw new Error(`refusing to remove unowned integration root: ${target.installRoot}`);
   }
   for (const root of setAsidePayloads(target)) {
     try {
       const receipt = receiptAt(root);
-      if (isOwned(receipt, installRoots)) return { root, receipt };
+      if (isOwned(receipt, (was) => installRoots.includes(was))) return { root, receipt, isSetAside: true };
     } catch {
       // Its deletion had begun: what it held of the settings was gone by then.
     }
@@ -201,12 +244,19 @@ function installedPayload(target, installRoots) {
 
 function setAsidePayloads(target) {
   const folder = path.dirname(target.installRoot);
-  const prefix = `${path.basename(target.installRoot)}${SET_ASIDE}`;
+  const name = path.basename(target.installRoot);
   if (!fs.existsSync(folder)) return [];
+  const isLeft = (entry) =>
+    [SET_ASIDE, REPLACED].some((between) => {
+      if (!entry.startsWith(name + between)) return false;
+      const [, pid] = PROCESS_AND_ID.exec(entry.slice(name.length + between.length)) ?? [];
+      // An update that still runs puts its own back if it fails.
+      return pid !== undefined && (between === SET_ASIDE || !isRunning(Number(pid)));
+    });
   return fs
     .readdirSync(folder, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && entry.name.startsWith(prefix) && PROCESS_AND_ID.test(entry.name.slice(prefix.length)))
-    .map(({ name }) => path.join(folder, name));
+    .filter((entry) => entry.isDirectory() && isLeft(entry.name))
+    .map((entry) => path.join(folder, entry.name));
 }
 
 /** Deletes the new file a process was killed beside `file` before it could put

@@ -511,6 +511,82 @@ mutateOrchestrationIntegrations(${JSON.stringify({ ...person.options, action: "u
     expect([left, writing, own].map((file) => fs.existsSync(file))).toEqual([false, true, true]);
   });
 
+  it.each([
+    ["claude", ".claude.json", ".claude.json"], ["claude", ".claude/settings.json", "settings.json"],
+    ["codex", ".codex/config.toml", "config.toml"], ["codex", ".codex/hooks.json", "hooks.json"],
+  ])("takes them out of a copy a first launch of %s still makes of %s", (provider, source, name) => {
+    const person = installed();
+    const account = person.at(".dure", "accounts", `${provider}-new`);
+    const copied = fs.readFileSync(person.at(source));
+    let made = false;
+    // The launch has read the home, and holds the new account's lock until its
+    // copy is there: the uninstall gets the lock only then.
+    const open = fs.openSync;
+    vi.spyOn(fs, "openSync").mockImplementation((file, ...rest) => {
+      if (String(file).endsWith(`${provider}-new.lock`)) {
+        fs.writeFileSync(path.join(account, name), copied);
+        made = true;
+      }
+      return open(file, ...rest);
+    });
+    // The folder comes after the first look at the accounts.
+    const rename = fs.renameSync;
+    vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      fs.mkdirSync(account, { recursive: true });
+      return rename(from, to);
+    });
+    person.uninstall({ provider });
+    expect(made).toBe(true);
+    expect(fs.readFileSync(path.join(account, name), "utf8")).not.toMatch(/dure-orchestration|orchestration-lifecycle/);
+  });
+
+  it("finishes after the home was renamed, and through a folder that became a link", () => {
+    const left = (person) => tree(person.root).filter(([file, , content]) =>
+      !file.includes(".before-dure-") && /dure-orchestration|orchestration-lifecycle/.test(content)).map(([file]) => file);
+    const linked = installed();
+    fs.renameSync(linked.at(".claude"), linked.at("dotfiles"));
+    fs.symlinkSync("dotfiles", linked.at(".claude"));
+    linked.uninstall();
+    expect(left(linked)).toEqual([]);
+
+    const renamed = installed();
+    const now = `${renamed.root}-renamed`;
+    roots.push(now);
+    fs.renameSync(renamed.root, now);
+    mutateOrchestrationIntegrations({ ...renamed.options, homeDirectory: now, action: "uninstall" });
+    expect(left({ root: now })).toEqual([]);
+    expect(fs.existsSync(path.join(now, ".codex", "dure", "orchestration"))).toBe(false);
+  });
+
+  it("finishes after an update was killed while it replaced the payload, and not while one runs", () => {
+    const person = installed();
+    const folder = person.at(".claude", "dure");
+    const away = (pid) => path.join(folder, `orchestration.previous-${pid}-00000000-0000-4000-8000-000000000000`);
+    const { pid: ended } = spawnSync(process.execPath, ["-e", ""]);
+    fs.renameSync(path.join(folder, "orchestration"), away(process.pid));
+    fs.cpSync(away(process.pid), away(ended), { recursive: true });
+    person.uninstall({ provider: "claude" });
+    expect(fs.existsSync(person.at(".claude", "skills", NAME))).toBe(false);
+    expect(readJson(person.at(".claude.json"))).toEqual({ mcpServers: { mine: { command: "mine" } } });
+    expect(fs.readdirSync(folder)).toEqual([path.basename(away(process.pid))]);
+  });
+
+  it("says how to go on when its record can't be read, and leaves another record's folder alone", () => {
+    const person = installed();
+    const folder = person.at(".claude", "dure", "orchestration");
+    const receipt = path.join(folder, "install-receipt.json");
+    const whole = readJson(receipt);
+    const before = tree(person.root).filter(([file]) => file !== receipt);
+    fs.writeFileSync(receipt, "");
+    expect(() => person.uninstall()).toThrow(`nothing was removed: Dure's record ${receipt} is not valid JSON. Delete the folder ${folder}`);
+    expect(tree(person.root).filter(([file]) => file !== receipt)).toEqual(before);
+    writeJson(receipt, { ...whole, installRoot: "/elsewhere/tool" });
+    expect(() => person.uninstall()).toThrow(/refusing to remove unowned integration root/);
+    fs.rmSync(folder, { recursive: true });
+    person.uninstall();
+    expect(readJson(person.at(".claude.json"))).toEqual({ mcpServers: { mine: { command: "mine" } } });
+  });
+
   it("lets two uninstalls run at once", async () => {
     for (let round = 0; round < 4; round += 1) {
       const person = installed();

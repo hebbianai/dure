@@ -391,6 +391,8 @@ export function removeUnusedReleases(store, { deleteTree: removeTree = deleteTre
 export function listInstalledReleases(store, options) {
   const { releases, unrecognized } = survey(store, options);
   const { intact } = checkUnchanged(releases);
+  const left = leftovers(store);
+  const leftUses = left.length > 0 ? readReleaseUses(store, left, options) : new Map();
   return {
     installRoot: store.installRoot,
     releases: releases.map((release) => ({
@@ -399,6 +401,10 @@ export function listInstalledReleases(store, options) {
       changed: !intact.has(release.id),
     })),
     unrecognized,
-    leftovers: leftovers(store).map((left) => ({ ...left, bytes: treeBytes(left.folder) })),
+    leftovers: left.map((release) => ({
+      ...release,
+      uses: leftUses.get(release.id),
+      bytes: treeBytes(release.folder),
+    })),
   };
 }

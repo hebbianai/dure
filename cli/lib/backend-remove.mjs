@@ -93,7 +93,7 @@ async function readFacts(host) {
  * what a removal goes by. One from before it could leaves them as the script
  * found them. */
 async function withReleases(facts, host) {
-  const none = { leftovers: [], keptReleases: [] };
+  const none = { leftovers: [], keptReleases: [], listsReleases: true };
   if (facts.system !== "Linux" || facts.releases.length === 0) return { ...facts, ...none };
   const exchange = await host.run(SSH_STDIN_SHELL, Buffer.from(HOST_RELEASES_SCRIPT, "utf8"), {
     deadlineMs: RELEASES_DEADLINE_MS,
@@ -104,7 +104,7 @@ async function withReleases(facts, host) {
       ? parseInstalledReleases(exchange.stdout)
       : { unread: `the installed releases: ${describeSshFailure(exchange)}` };
   if (told?.unread) return { ...facts, ...none, unread: [...facts.unread, told.unread] };
-  return { ...facts, ...none, ...told };
+  return { ...facts, ...none, ...told, listsReleases: told !== null };
 }
 
 /** The code the backend refused with, or the transport's own. */
@@ -256,6 +256,9 @@ export function planBackendRemoval({ profileId }, { environment = process.env, .
       stops,
       removes: {
         releases: facts.releases,
+        /** False where the release there is from before it could tell whether
+         * something still uses one, or its files changed. */
+        releasesChecked: facts.listsReleases,
         /** What an earlier cleanup of releases left there. */
         leftovers: facts.leftovers,
         chatRuntime: facts.chatRuntime,
@@ -304,11 +307,17 @@ const counted = (list, one, many, label = (item) => item) =>
 const agentLabel = ({ sessionId, provider, cwd, stateKnown }) =>
   `${provider} ${cwd ? `in ${cwd}` : `session ${sessionId}`}${stateKnown ? "" : " (may have ended)"}`;
 
+const GOES_ON = Object.freeze({
+  command: "your own link leads to it",
+  own_settings: "your own entries in Claude's or Codex's settings name it",
+  project_settings: "a project's settings name it",
+});
+
 /** What goes on using a release without the backend, for a person. */
 const useText = ({ use, by }) =>
   use === "session"
     ? "a terminal there runs on it"
-    : `${use === "project_settings" ? "a project's settings name it" : "your own link leads to it"} (${by.join(", ")})`;
+    : `${GOES_ON[use] ?? "something there uses it"} (${by.join(", ")})`;
 
 function stopLines({ agents, schedules, phones }) {
   return [
@@ -343,6 +352,9 @@ export function formatBackendRemovalPlan({ profileId, destination, refusal, stop
     ...section("Removed from the server:", [
       ...removes.releases.map(({ name, bytes }) => `Dure ${name} (${megabytes(bytes)})`),
       ...removes.leftovers.map(({ name, bytes }) => `what an earlier cleanup left of Dure ${name} (${megabytes(bytes)})`),
+      ...(removes.releasesChecked
+        ? []
+        : ["  if nothing else there uses them: the Dure release there is too old to tell. dure backend update brings one that can"]),
       ...(removes.releases.some(({ processes = 0 }) => processes > 0)
         ? ["  a release that a program there still runs from by then stays until a later cleanup"]
         : []),

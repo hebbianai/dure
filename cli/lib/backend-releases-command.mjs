@@ -25,6 +25,7 @@ const USES = Object.freeze({
   install_backup: () => "an install that can still be undone",
   published_file: () => "a hook Dure published",
   provider_settings: () => "Claude's or Codex's settings",
+  own_settings: () => "your own entries in Claude's or Codex's settings",
   project_settings: () => "a project's settings",
   process: (count) => `${count} running process${count === 1 ? "" : "es"}`,
   session: () => "a session",
@@ -83,13 +84,14 @@ const listedText = ({ uses, changed }) =>
 
 function formatList({ installRoot, releases, unrecognized, leftovers }) {
   const total = [...releases, ...leftovers].reduce((sum, { bytes }) => sum + (bytes ?? 0), 0);
-  const removable = leftovers.length > 0 || releases.some(({ uses, changed }) => uses.length === 0 && !changed);
+  const removable = [...releases, ...leftovers].some(({ uses, changed = false }) => uses.length === 0 && !changed);
   const width = Math.max(0, ...[...releases, ...leftovers].map(({ id }) => id.length));
   const line = (id, bytes, text) => `  ${id.padEnd(width)}  ${sizeText(bytes).padStart(9)}  ${text}`;
   return [
     `${count(releases.length, "Dure release")} in ${installRoot}, ${formatBytes(total)}`,
     ...releases.map((release) => line(release.id, release.bytes, listedText(release))),
-    ...leftovers.map(({ id, bytes }) => line(id, bytes, "left by a cleanup that was cut short")),
+    ...leftovers.map(({ id, bytes, uses }) =>
+      line(id, bytes, `left by a cleanup that was cut short${uses.length > 0 ? `, and used by ${usesText(uses)}` : ""}`)),
     ...unrecognized.map((name) => `  ${name.padEnd(width)}  not a Dure release of this account`),
     ...(removable ? ["Remove what is unused: dure backend releases prune --yes"] : []),
   ].join("\n");
