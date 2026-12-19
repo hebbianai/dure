@@ -37,8 +37,6 @@ jobs:
         # Rust toolchain. Every lockfile is audited before the job fails. An
         # advisory is ignored only per lockfile, by id, with the reason it does
         # not reach the shipped product or cannot be fixed yet:
-        # - RUSTSEC-2023-0071: rsa (Marvin timing attack) reaches the SSH
-        #   transport through russh and ssh-key; no patched rsa release exists.
         # - RUSTSEC-2026-0194, RUSTSEC-2026-0195: quick-xml under plist, which
         #   tauri uses for the app's own bundled property lists; no plist
         #   release on quick-xml 0.41 exists yet.
@@ -80,12 +78,11 @@ jobs:
             echo "::endgroup::"
           }
           audit src-tauri/Cargo.lock \
-            --ignore RUSTSEC-2023-0071 \
             --ignore RUSTSEC-2026-0194 --ignore RUSTSEC-2026-0195 \
             --ignore RUSTSEC-2026-0459
           audit crates/dure-app/Cargo.lock --ignore RUSTSEC-2026-0459
-          audit hmux/Cargo.lock --ignore RUSTSEC-2023-0071
-          audit mobile/src-tauri/Cargo.lock --ignore RUSTSEC-2023-0071
+          audit hmux/Cargo.lock
+          audit mobile/src-tauri/Cargo.lock
           exit "$status"
       - name: Audit the shipped npm packages
         # Also reports when a Cargo lockfile failed above.
