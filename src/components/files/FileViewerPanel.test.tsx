@@ -393,7 +393,7 @@ it("loads an inline PDF from a blob URL kept while it is shown, never a data: UR
       content: "JVBERi0=", size: 5, truncated: false,
     });
     const { unmount } = render(<FileViewerPanel {...panelProps({ path: "/work/brief.pdf", source: "local" })} />);
-    await waitFor(() => expect(document.querySelector("object")?.getAttribute("data")).toBe("blob:pdf-5-application/pdf"));
+    await waitFor(() => expect(document.querySelector("iframe")?.getAttribute("src")).toBe("blob:pdf-5-application/pdf"));
     expect(revokeObjectURL).not.toHaveBeenCalled();
     unmount();
     expect(revokeObjectURL).toHaveBeenCalledExactlyOnceWith("blob:pdf-5-application/pdf");
@@ -477,7 +477,7 @@ describe("streamed presented media", () => {
         <FileViewerPanel {...panelProps({ path: "/work/report.pdf", source: "local" })} />
       </FileDocumentIOContext.Provider>,
     );
-    await waitFor(() => expect(document.querySelector("object")?.getAttribute("data")).toBe("dure-media://localhost/token-pdf"));
+    await waitFor(() => expect(document.querySelector("iframe")?.getAttribute("src")).toBe("dure-media://localhost/token-pdf"));
     expect(read).toHaveBeenCalledWith(expect.objectContaining({ path: "/work/report.pdf", source: "local" }));
     expect(readFile).not.toHaveBeenCalled();
   });

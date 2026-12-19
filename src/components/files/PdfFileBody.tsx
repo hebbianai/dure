@@ -17,19 +17,23 @@ function useBlobUrl(base64: string | undefined, type: string): string | undefine
 	return blob && blob.base64 === base64 ? blob.url : undefined;
 }
 
-/** A PDF in an `<object>`. A presented file loads from its stream; inline bytes
- * load from a blob URL, because the desktop Content Security Policy lets an
- * object load blob: URLs and the stream but never data: URIs. */
-export function PdfFileBody({ file }: { file: Pick<FileContent, "stream" | "mime" | "content"> }) {
+/** A PDF in an `<iframe>`. A presented file loads from its stream; inline bytes
+ * load from a blob URL. Using `<iframe>` rather than `<object>` ensures WebKit
+ * renders `blob:` PDFs under the desktop Content Security Policy on macOS 27+. */
+export function PdfFileBody({
+	file,
+}: {
+	file: Pick<FileContent, "stream" | "mime" | "content"> & { name?: string };
+}) {
 	const streamed = file.stream ? fileMediaSource(file) : undefined;
 	const inline = useBlobUrl(streamed ? undefined : file.content, "application/pdf");
 	const source = streamed ?? inline;
 	if (!source) return null;
 	return (
-		<object data={source} type="application/pdf" className="h-full w-full">
-			<p className="p-4 text-sm text-muted-foreground">
-				{t("panels.fileViewer.pdfNotDisplayable")}
-			</p>
-		</object>
+		<iframe
+			src={source}
+			title={file.name ?? t("panels.fileViewer.pdfNotDisplayable")}
+			className="h-full w-full border-0"
+		/>
 	);
 }
