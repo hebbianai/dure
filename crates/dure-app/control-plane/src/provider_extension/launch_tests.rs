@@ -396,7 +396,7 @@ fn native_wrapper_preserves_pinned_executable_and_exact_resume_recipe() {
         "codex",
         "/fixture/pinned-codex",
         Arc::new(NativeWrapperIntegration),
-        false,
+        test_structured_sessions([]),
     );
     let codex = ProviderIdV1::new("codex").unwrap();
     let plan = provider
@@ -458,7 +458,7 @@ fn session_launch_reads_the_runtime_integration_once_for_both_commands() {
         "codex",
         "/fixture/selected-codex",
         integration.clone(),
-        false,
+        test_structured_sessions([]),
     );
     let plan = provider
         .session_launch_plan(AgentProviderSessionLaunchRequestV1 {
@@ -880,7 +880,7 @@ fn claude_with_managed_hooks(
         Arc::new(PublishedClaudeSettings(
             managed.to_string_lossy().into_owned(),
         )),
-        false,
+        test_structured_sessions([]),
     );
     (provider, managed, hooks)
 }
@@ -1087,7 +1087,7 @@ fn a_provider_missing_under_its_launcher_is_refused_before_admission() {
             "codex",
             executable,
             Arc::new(ChannelLauncher(launcher.to_str().unwrap().into())),
-            false,
+            test_structured_sessions([]),
         );
         let launch =
             provider.launch_plan(&codex, &ProviderPermissionModeV1::Default, None, None, None);

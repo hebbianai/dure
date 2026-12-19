@@ -65,28 +65,46 @@ impl ManagedProviderKind {
     }
 }
 
+/// The program a Chat runtime starts: a name looked up on the backend's PATH,
+/// or an absolute path. It is looked up for each use and never kept, because
+/// people install and upgrade a provider while the backend runs, and an
+/// upgrade can delete the versioned directory an earlier lookup found.
 #[derive(Clone, Debug)]
 pub(crate) struct ManagedProviderExecutable {
     pub(crate) kind: ManagedProviderKind,
-    pub(crate) executable: Option<PathBuf>,
+    program: PathBuf,
 }
 
 impl ManagedProviderExecutable {
-    pub(crate) fn new(kind: ManagedProviderKind, executable: Option<PathBuf>) -> Self {
-        Self { kind, executable }
+    pub(crate) fn new(kind: ManagedProviderKind, program: impl Into<PathBuf>) -> Self {
+        Self {
+            kind,
+            program: program.into(),
+        }
     }
 
-    pub(super) fn resolve(self) -> Result<Self, Error> {
+    /// A provider this host does not have.
+    #[cfg(test)]
+    pub(crate) fn missing(kind: ManagedProviderKind) -> Self {
+        Self::new(kind, "/dure-test-missing-provider")
+    }
+
+    /// The program as it is installed now.
+    pub(super) fn current(&self) -> Result<PathBuf, Error> {
         let executable = self
-            .executable
-            .map(|path| exact_executable(&path))
-            .transpose()?;
-        Ok(Self {
-            kind: self.kind,
-            executable: match self.kind {
-                ManagedProviderKind::Codex => executable.map(|path| preferred_native_codex(&path)),
-                ManagedProviderKind::OpenCode | ManagedProviderKind::Pi => executable,
-            },
+            .program
+            .to_str()
+            .and_then(|program| crate::resolve_provider_executable(program).ok())
+            .and_then(|program| exact_executable(&program).ok())
+            .ok_or_else(|| {
+                unavailable().with_detail(Some(format!(
+                    "{} executable is unavailable",
+                    self.kind.id()
+                )))
+            })?;
+        Ok(match self.kind {
+            ManagedProviderKind::Codex => preferred_native_codex(&executable),
+            ManagedProviderKind::OpenCode | ManagedProviderKind::Pi => executable,
         })
     }
 
@@ -97,7 +115,7 @@ impl ManagedProviderExecutable {
         binding: &AgentInteractionBindingV1,
         settings: &ProviderTurnSettings,
     ) -> Result<Vec<String>, Error> {
-        let executable = self.executable.as_ref().ok_or_else(unavailable)?;
+        let executable = self.current()?;
         let mut command = vec![launcher.to_string_lossy().into_owned()];
         match self.kind {
             ManagedProviderKind::Codex => command.extend([

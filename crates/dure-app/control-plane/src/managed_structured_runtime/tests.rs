@@ -104,7 +104,7 @@ fn a_configured_codex_executable_is_available_without_a_schema_allowlist() {
 
     let configuration = ManagedStructuredRuntimeConfiguration::new(
         "generation-1",
-        ManagedProviderExecutable::new(ManagedProviderKind::Codex, Some(executable.clone())),
+        ManagedProviderExecutable::new(ManagedProviderKind::Codex, executable.clone()),
         executable.clone(),
         executable,
         root.path(),
@@ -114,6 +114,53 @@ fn a_configured_codex_executable_is_available_without_a_schema_allowlist() {
     .unwrap();
 
     assert!(configuration.supports_new_sessions());
+}
+
+#[test]
+fn a_provider_installed_or_upgraded_while_the_backend_runs_is_the_one_that_starts() {
+    let root = TempDir::new().unwrap();
+    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let launcher = root.join("launcher");
+    write_fixture_executable(&launcher, "#!/bin/sh\nexit 97\n");
+    let codex = root.join("codex");
+    let install = |version: &str| {
+        let release = root.join(version);
+        fs::create_dir(&release).unwrap();
+        write_fixture_executable(release.join("codex"), "#!/bin/sh\nexit 97\n");
+        let _ = fs::remove_file(&codex);
+        std::os::unix::fs::symlink(release.join("codex"), &codex).unwrap();
+        release.join("codex")
+    };
+    let configuration = ManagedStructuredRuntimeConfiguration::new(
+        "generation-1",
+        ManagedProviderExecutable::new(ManagedProviderKind::Codex, &codex),
+        launcher.clone(),
+        launcher,
+        root.as_path(),
+        root.as_path(),
+        root.as_path(),
+    )
+    .unwrap();
+
+    let missing = configuration.new_session_availability().unwrap_err();
+    assert_eq!(missing.code, "managed_provider_unavailable");
+    assert_eq!(
+        missing.detail.as_deref(),
+        Some("codex executable is unavailable")
+    );
+
+    let first = install("1");
+    assert!(configuration.supports_new_sessions());
+    assert_eq!(configuration.provider.current().unwrap(), first);
+
+    let second = install("2");
+    fs::remove_dir_all(root.join("1")).unwrap();
+    assert_eq!(configuration.provider.current().unwrap(), second);
+
+    // A program others may rewrite is refused as before, for this provider only.
+    fs::set_permissions(&second, fs::Permissions::from_mode(0o775)).unwrap();
+    assert!(!configuration.supports_new_sessions());
 }
 
 #[tokio::test]
@@ -178,7 +225,7 @@ async fn a_missing_codex_executable_never_recreates_a_missing_exact_descriptor()
     ));
     let configuration = ManagedStructuredRuntimeConfiguration::new(
         "generation-1",
-        ManagedProviderExecutable::new(ManagedProviderKind::Codex, None),
+        ManagedProviderExecutable::missing(ManagedProviderKind::Codex),
         provider_launcher,
         hmux_runtime.clone(),
         discovery_root,
@@ -356,7 +403,7 @@ async fn missing_exact_runtime_is_replaced_before_a_successor_is_created() {
         .unwrap();
     let configuration = ManagedStructuredRuntimeConfiguration::new(
         "generation-1",
-        ManagedProviderExecutable::new(ManagedProviderKind::Codex, Some(executable.clone())),
+        ManagedProviderExecutable::new(ManagedProviderKind::Codex, executable.clone()),
         executable,
         hmux_runtime.clone(),
         discovery_root,
@@ -487,7 +534,7 @@ async fn disconnected_runtime_slot_is_released_when_exact_stop_fails() {
     let manager = ManagedStructuredRuntimeManager::new(
         ManagedStructuredRuntimeConfiguration::new(
             "generation-1",
-            ManagedProviderExecutable::new(ManagedProviderKind::Codex, Some(executable.clone())),
+            ManagedProviderExecutable::new(ManagedProviderKind::Codex, executable.clone()),
             executable.clone(),
             executable,
             discovery_root,
@@ -614,7 +661,7 @@ async fn detach_fixture(peers: &[Peer]) -> DetachFixture {
     let manager = ManagedStructuredRuntimeManager::new(
         ManagedStructuredRuntimeConfiguration::new(
             "generation-1",
-            ManagedProviderExecutable::new(ManagedProviderKind::Codex, Some(executable.clone())),
+            ManagedProviderExecutable::new(ManagedProviderKind::Codex, executable.clone()),
             executable.clone(),
             executable.clone(),
             discovery_root,
@@ -883,7 +930,7 @@ async fn a_live_chat_runtime_hosts_only_its_exact_session_generation() {
     let manager = ManagedStructuredRuntimeManager::new(
         ManagedStructuredRuntimeConfiguration::new(
             "generation-1",
-            ManagedProviderExecutable::new(ManagedProviderKind::Codex, Some(executable.clone())),
+            ManagedProviderExecutable::new(ManagedProviderKind::Codex, executable.clone()),
             executable.clone(),
             executable,
             discovery_root,
@@ -1179,7 +1226,7 @@ async fn failed_chat_retirement_advances_from_the_current_binding_generation() {
 
     let configuration = ManagedStructuredRuntimeConfiguration::new(
         "generation-1",
-        ManagedProviderExecutable::new(ManagedProviderKind::Codex, None),
+        ManagedProviderExecutable::missing(ManagedProviderKind::Codex),
         provider_launcher,
         hmux_runtime,
         discovery_root,
@@ -1326,7 +1373,7 @@ async fn a_retried_chat_replacement_keeps_its_target_after_the_history_settles()
 
     let configuration = ManagedStructuredRuntimeConfiguration::new(
         "generation-1",
-        ManagedProviderExecutable::new(ManagedProviderKind::Codex, Some(provider_launcher.clone())),
+        ManagedProviderExecutable::new(ManagedProviderKind::Codex, provider_launcher.clone()),
         provider_launcher,
         hmux_runtime,
         discovery_root,
@@ -1520,7 +1567,7 @@ async fn a_chat_move_after_the_terminal_changed_conversation_opens_its_own_timel
     };
     let configuration = ManagedStructuredRuntimeConfiguration::new(
         "generation-1",
-        ManagedProviderExecutable::new(ManagedProviderKind::Codex, Some(provider_launcher.clone())),
+        ManagedProviderExecutable::new(ManagedProviderKind::Codex, provider_launcher.clone()),
         provider_launcher,
         hmux_runtime,
         discovery_root,
@@ -2001,7 +2048,7 @@ async fn run_phase(
     ));
     let configuration = ManagedStructuredRuntimeConfiguration::new(
         backend_generation.clone(),
-        ManagedProviderExecutable::new(ManagedProviderKind::Codex, Some(paths.codex.clone())),
+        ManagedProviderExecutable::new(ManagedProviderKind::Codex, paths.codex.clone()),
         paths.provider_launcher.clone(),
         paths.hmux_runtime.clone(),
         paths.discovery_root.clone(),

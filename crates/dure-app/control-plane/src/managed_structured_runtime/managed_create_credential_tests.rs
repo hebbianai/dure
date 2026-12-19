@@ -41,10 +41,7 @@ async fn credential_changed_request_stays_prepared_until_create_receipt_is_valid
         );
         let configuration = ManagedStructuredRuntimeConfiguration {
             backend_generation: "backend-test".into(),
-            provider: ManagedProviderExecutable::new(
-                ManagedProviderKind::Codex,
-                Some(runtime.clone()),
-            ),
+            provider: ManagedProviderExecutable::new(ManagedProviderKind::Codex, runtime.clone()),
             provider_launcher_executable: runtime.clone(),
             hmux_runtime: runtime.clone(),
             discovery_root: root.path().join("discovery"),
