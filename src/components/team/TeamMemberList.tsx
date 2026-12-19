@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { activityLabel } from "@/components/agents/StatusBits";
+import { PersonalAddAgents } from "@/components/team/PersonalChannelAgents";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamAvatar } from "@/components/team/TeamAvatar";
 import { TeamInlineNotice } from "@/components/team/TeamNotice";
@@ -169,6 +170,17 @@ export function TeamMemberList({
 	const { organization } = useChannelsSelection();
 	const leftOut = organization && membersLeftOut(snapshot, organization.id, conversation);
 	const hostHasMore = leftOut === "page";
+	// In the person's own workspace, which of this computer's agents are in.
+	const present = useMemo(
+		() =>
+			new Set(
+				(members ?? []).flatMap((id) => {
+					const principal = snapshot.directory.get(id);
+					return principal?.kind === "agent" && principal.agentId !== undefined ? [principal.agentId] : [];
+				}),
+			),
+		[snapshot.directory, members],
+	);
 	// Show more goes with the last page: focus stays with the list it was in.
 	const list = useRef<HTMLDivElement>(null);
 	const asked = useRef(false);
@@ -193,7 +205,12 @@ export function TeamMemberList({
 								<li key={person.id}>
 									<MemberRow
 										principal={person}
-										secondary={person.id === snapshot.viewer ? t("team.members.you") : undefined}
+										// In their own workspace their name says it already.
+										secondary={
+											person.id === snapshot.viewer && !organization?.personal
+												? t("team.members.you")
+												: undefined
+										}
 									/>
 								</li>
 							))}
@@ -218,6 +235,9 @@ export function TeamMemberList({
 					leftOut === "unnamed" && (
 						<p className="m-0 px-4 pb-3 text-meta text-muted-foreground">{t("team.members.more")}</p>
 					)
+				)}
+				{organization?.personal && (
+					<PersonalAddAgents conversation={conversation} present={present} />
 				)}
 			</ScrollArea>
 		</TeamSidePanel>

@@ -146,7 +146,7 @@ export function TeamMessageRow({
 		[message.mentions, directory],
 	);
 	const deleted = message.deletedAtMs !== undefined;
-	const line = author && teamPrincipalLine(snapshot, author);
+	const line = author && teamPrincipalLine(snapshot, author, organization);
 
 	useEffect(() => {
 		const to = focusReturn.current;
