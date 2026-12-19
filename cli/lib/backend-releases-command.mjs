@@ -183,7 +183,7 @@ function errorReport(error) {
 
 /** Exit 0 when it did what was asked, 1 when a cleanup left something it
  * should have removed, 2 when it could not look. */
-export function runBackendReleasesCommand(opts, { cliScriptPath, channel, fail }) {
+export function runBackendReleasesCommand(opts, { cliScriptPath, channel, fail, platform }) {
   const [, action, ...rest] = opts.rest;
   const prune = action === "prune";
   if ((action !== undefined && !prune) || rest.length > 0 || opts.backendSpecified || (opts.yes && !prune)) {
@@ -191,7 +191,7 @@ export function runBackendReleasesCommand(opts, { cliScriptPath, channel, fail }
   }
   let report;
   try {
-    const store = installedReleaseStore({ cliScriptPath });
+    const store = installedReleaseStore({ cliScriptPath, platform });
     // Without --yes a prune only shows what it would remove.
     report = prune && opts.yes ? cleanupReport(store, { cliScriptPath, channel }) : listReport(store);
   } catch (error) {

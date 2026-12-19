@@ -907,7 +907,8 @@ describe("the note of what was removed", () => {
     try {
       const code = runBackendReleasesCommand(
         { rest: ["releases", "prune"], yes: true },
-        { cliScriptPath, channel: "stable", fail },
+        // Linux deletes in the same cleanup, wherever this test runs.
+        { cliScriptPath, channel: "stable", fail, platform: "linux" },
       );
       return { code, said: said.mock.calls.join("") };
     } finally {
