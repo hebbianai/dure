@@ -123,7 +123,7 @@ export function PersonalAddAgents({
 	if (addAgents === undefined) return null;
 	if (!open)
 		return (
-			<div className="px-3 pt-1 pb-3">
+			<div className="px-4 pt-1 pb-3">
 				<Button type="button" size="xs" variant="outline" onClick={() => setOpen(true)}>
 					{t("team.personal.addAgents")}
 				</Button>
@@ -140,15 +140,26 @@ export function PersonalAddAgents({
 	};
 	return (
 		<form
-			className="flex flex-col gap-2 px-3 pt-1 pb-3"
+			className="flex flex-col gap-2 px-2 pt-1 pb-3"
 			onSubmit={(event) => {
 				event.preventDefault();
 				void add();
 			}}
 		>
-			<PersonalAgentChoices agents={offered} chosen={chosen} disabled={busy} onToggle={toggle} />
-			{notice && <TeamInlineNotice notice={notice} />}
-			<div className="flex justify-end gap-2">
+			<PersonalAgentChoices
+				agents={offered}
+				chosen={chosen}
+				disabled={busy}
+				legend={t("team.personal.addAgents")}
+				inset
+				onToggle={toggle}
+			/>
+			{notice && (
+				<div className="px-2">
+					<TeamInlineNotice notice={notice} />
+				</div>
+			)}
+			<div className="flex justify-end gap-2 px-2">
 				<Button type="button" size="xs" variant="glass" disabled={busy} onClick={() => setOpen(false)}>
 					{t("common.cancel")}
 				</Button>
