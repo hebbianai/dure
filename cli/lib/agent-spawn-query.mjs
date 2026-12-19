@@ -7,7 +7,7 @@ import { CLIENT_OUTBOX_CAPABILITY } from "./client-outbox-send.mjs";
 import { isDureDomainIdV1, isDureProviderConversationRefV1, isDureSlugV1 } from "./contracts/protocol-identity.mjs";
 import { boundedText, exactKeys, exactKeysWithOptional, record } from "./contracts/wire-validation.mjs";
 import { terminalIntegrationGuidance } from "./provider-runtime-integration.mjs";
-import { spawnUnavailableText } from "./spawn-credential-refusal.mjs";
+import { runLoginGuidance, spawnUnavailableText } from "./spawn-credential-refusal.mjs";
 import { validProjectPath } from "./project-contract.mjs";
 import { spawnParentRequestFields, validRecordedSpawnParents, validSpawnParentClaim } from "./contracts/spawn-parent.mjs";
 import { projectRootRefusal } from "./project-root-refusal.mjs";
@@ -1538,12 +1538,8 @@ export function formatAgentSpawnQuery(report) {
     ...(receipt.plan.request.parent ? [`parent\t${receipt.plan.request.parent.sessionId}`] : []),
     ...(receipt.plan.request.parentAgent ? [`parent_agent\t${receipt.plan.request.parentAgent.agentId}`] : []),
     ...(receipt.plan.request.sendDelivery ? [`send_delivery\t${receipt.plan.request.sendDelivery}`] : []),
+    launch?.interactionProfile === "native_cli" ? `session\t${launch.sessionId}` : "interaction\tstructured_protocol",
   ];
-  lines.push(
-    launch?.interactionProfile === "native_cli"
-      ? `session\t${launch.sessionId}`
-      : "interaction\tstructured_protocol",
-  );
   // A Run that stopped short says why: the gate the provider is stopped at
   // and the failure the stage recorded, so nobody has to read the JSON.
   const startupGate = receipt.completed.find((stage) => stage.stage === "runtime_launch")
@@ -1553,5 +1549,7 @@ export function formatAgentSpawnQuery(report) {
   if (receipt.recovery.error_code) lines.push(`error\t${receipt.recovery.error_code}`);
   if (receipt.recovery.error_detail) lines.push(`detail\t${receipt.recovery.error_detail}`);
   if (receipt.terminalCode) lines.push(`terminal\t${receipt.terminalCode}`);
+  const guidance = runLoginGuidance(report);
+  if (guidance) lines.push(guidance);
   return lines.join("\n");
 }

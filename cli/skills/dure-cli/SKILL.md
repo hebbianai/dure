@@ -106,7 +106,8 @@ With `--json` the receipt starts with `summary` — `agentId`, `sessionId`,
 next command needs are the first keys in the output; a value the receipt cannot
 vouch for is `null`. `startupGate` names the first-run gate an unfinished
 Run is stopped at (`login` or `workspace_trust`, below). A Run that stopped
-short says why in `error` (`stage`, `code`, `detail`). A `--branch` that
+short says why in `error` (`stage`, `code`, `detail`, and what to do in
+`message` where Dure knows). A `--branch` that
 already exists is refused before anything starts
 (`agent_spawn_worktree_branch_exists`); pick a new branch or worktree name. The full
 `receipt`, `presentation` and `registration` follow unchanged. `source.backend`
@@ -139,6 +140,9 @@ stops the same way at Codex's sign-in screen. The receipt ends
 shows `signed_out`. Someone
 has to sign the account in, in that session or before the next Run; once
 signed in Codex submits the carried prompt itself, so never send it again.
+A Codex Chat Run has no sign-in screen: it ends `retry_required` with
+`codex_app_server_credential_unavailable`, nothing was sent, and the output
+says how to start on another account or keep the Run.
 
 With a hook that is new or changed Codex asks about it first ("Hooks need
 review"), and the receipt ends the same way with
@@ -170,6 +174,9 @@ the app. While the app is closed it uses the account the app last selected, or t
 provider's default login when the app selected none or never ran on this computer.
 A last-selected account that is signed out or no longer on the backend is refused
 by name before anything starts; the Run never moves to another login.
+A child Run does not take its parent's account either: on a server without the
+app, pass the account you run on (the ACCOUNT column of `dure ls`) with
+`--account`, or the child uses the provider's default login there.
 Use `dure run --account ACCOUNT_ID ...` to pin an exact app account or one
 registered on the backend (`dure recovery get PROVIDER` lists them), also while the
 app is closed, or `--account default` for the provider's default login. An explicit

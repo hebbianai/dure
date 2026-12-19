@@ -354,7 +354,9 @@ Dure types the held brief, so never send it again. Dure never answers trust
 prompts. On a Host that cannot hold the brief (Windows, or a remote Host older
 than the hold) the receipt ends `retry_required` instead: retry once trusted. A Codex Run whose account's login is missing or expired stops the
 same way at Codex's sign-in screen, with `agent_spawn_prompt_behind_login`
-and a `login` startup gate. A Claude Run on such an account gets the same
+and a `login` startup gate. A Codex Chat Run ends `retry_required` with
+`codex_app_server_credential_unavailable` instead, and the output says how to
+start on another account or keep the Run. A Claude Run on such an account gets the same
 error and gate after Claude fails the prompt's turn at sign-in; Claude does not
 retry that turn, so send the prompt again after signing in with `/login`.
 A Codex Run with a hook that is new or changed stops at Codex's question about
@@ -446,6 +448,9 @@ the app. While the app is closed it uses the account the app last selected, or t
 provider's default login when the app selected none or never ran on this computer.
 A last-selected account that is signed out or no longer on the backend is refused
 by name before anything starts; the Run never moves to another login.
+A child Run does not take its parent's account either: on a server without the
+app, pass the account you run on (the ACCOUNT column of `dure ls`) with
+`--account`, or the child uses the provider's default login there.
 Use `dure run --account ACCOUNT_ID ...` to pin an exact app account or one
 registered on the backend (`dure recovery get PROVIDER` lists them), also while the
 app is closed, or `--account default` for the provider's default login. An explicit

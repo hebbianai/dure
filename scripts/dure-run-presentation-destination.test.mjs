@@ -476,19 +476,19 @@ describe("Run receipt summary", () => {
       error: { stage: "worktree", code: "workspace_identity_conflict", detail: "branch agent/codex-1 already exists" },
     });
     delete report.receipt.recovery.error_detail;
-    expect(runReceiptSummary(report).error).toEqual({ stage: "worktree", code: "workspace_identity_conflict", detail: null });
+    expect(runReceiptSummary(report).error).toEqual({ stage: "worktree", code: "workspace_identity_conflict", detail: null, message: null });
 
     report.receipt.state = "prompt_delivery_uncertain";
     report.receipt.recovery = {
       kind: "do_not_replay_prompt", attempt: 1, error_code: "prompt_delivery_timeout",
       inputs: { stage: "prompt_delivery" },
     };
-    expect(runReceiptSummary(report).error).toEqual({ stage: "prompt_delivery", code: "prompt_delivery_timeout", detail: null });
+    expect(runReceiptSummary(report).error).toEqual({ stage: "prompt_delivery", code: "prompt_delivery_timeout", detail: null, message: null });
 
     report.receipt.state = "failed";
     report.receipt.recovery = { kind: "none" };
     report.receipt.terminalCode = "agent_spawn_runtime_launch_failed";
-    expect(runReceiptSummary(report).error).toEqual({ stage: null, code: "agent_spawn_runtime_launch_failed", detail: null });
+    expect(runReceiptSummary(report).error).toEqual({ stage: null, code: "agent_spawn_runtime_launch_failed", detail: null, message: null });
   });
 });
 
