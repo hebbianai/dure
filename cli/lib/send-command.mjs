@@ -14,7 +14,7 @@ import { listedAgentsAmbiguity } from "./run-agent-selection.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { backendProfileQueryContext } from "./backend-query-context.mjs";
 import { callerAsClient, identifyCaller, introduceCaller } from "./client-introduction.mjs";
-import { hasNoSendBackend, isSendBackendUnavailable, requireSendBackend } from "./send-backend-refusal.mjs";
+import { isSendBackendUnavailable, requireSendBackend } from "./send-backend-refusal.mjs";
 import { extractToClient, formatToClient, sendToClient as sendToClientOutbox } from "./client-outbox-send.mjs";
 import { ambiguousSendTarget, findUnlistedTarget, sendThroughBackend } from "./send-unlisted-target.mjs";
 
@@ -50,7 +50,7 @@ Options:
   --to-client --via P ID Leave it for a computer to relay to Agent ID on its profile P
   --client ID            Another computer than the one whose agent started this one, or one
                          of several that take messages from this backend
-  --window-label LABEL   Select the app window for input delivery
+  --window-label LABEL   Select the app window for terminal input or a Chat draft
   --idempotency-key KEY   Reuse a key for the same message in a Chat or through the app broker
   -h, --help             Show this help before specifying a recipient
   --                     Stop parsing options
@@ -70,8 +70,9 @@ When more than 8 Runs share a name, only the 8 started last are read. Unless tha
 one candidate, nothing is sent and the candidates are listed, the ones that run now first.
 A terminal Agent takes the text in the Session its backend runs it in now. A Chat agent, also named by the Session its chat runtime runs in, takes it in its
 conversation through its backend, never in that runtime's terminal, and the receipt reports
-sent, steered or queued only when the backend confirms it; --no-enter and --window-label
-need the app. Such a Chat agent whose runtime is dormant, as after idle hibernation, is
+sent, steered or queued only when the backend confirms it. For a Chat the app lists,
+--no-enter edits a draft in the app and --window-label can select its window.
+A Chat agent its backend finds dormant, as after idle hibernation, is
 woken through its backend's runtime wake first, with or without --track; if the backend
 does not wake it, nothing is sent and the error names why and what to do next. A stopped
 Agent is refused. A repeated send with the same --idempotency-key is not delivered twice.
@@ -198,7 +199,8 @@ Nothing reports later whether the agent read terminal input: a provider stopped 
 usage limit or signed out leaves it unread. When you need to know, send with --track;
 'dure wait --message <receiptPath> --timeout 0' then reports the message queued, its
 wake held, or read, and without --timeout 0 it waits until the agent reads it.
-Structured chat uses the running app and reports sent, steered, queued or drafted.
+Chat messages go to the conversation on its backend even when the app lists the Agent.
+Only a draft needs the app. Its receipt says drafted.
 A message queued for a Chat agent that hibernated wakes it on a current backend.
 With --no-enter, review the structured chat draft and use Send when ready.
 Errors go to stderr with non-zero exit status; uncertain delivery is not retried. With
@@ -418,7 +420,7 @@ async function deliveryRoute({ track, replaces, agent, text, terminalOnly, sendD
       `Could not read how ${name} takes dure send input: ${error.message}. Nothing was sent. ` +
       (chat ? "Retry." : "Retry, or send with --track."), { cause: error.cause }) };
   }
-  if (delivery !== "inbox") return { inbox: false, chatTracked: chat && track };
+  if (delivery !== "inbox") return { inbox: false };
   const reason = `${name} takes dure send only through its durable inbox, as chosen when its Run started`;
   if (chat) return { refusal: inboxOnly(`${reason}, and it runs as a Chat agent now, which has no inbox. Nothing was sent.`) };
   if (terminalOnly.length) return { refusal: inboxRefusal(reason, terminalOnly) };
@@ -621,7 +623,7 @@ async function sendCommand(args, {
     sendDelivery: (target) => sendDelivery(target, backend),
   });
   if (route.refusal) throw route.refusal;
-  const { inbox, chatTracked = false } = route;
+  const { inbox } = route;
   if (replaceKey !== undefined && !inbox) {
     throw invalidSendArguments("--replaces applies only to a tracked message, which waits in the inbox; send with --track. Nothing was sent.");
   }
@@ -672,12 +674,10 @@ async function sendCommand(args, {
   if (Buffer.byteLength(text, "utf8") > MAX_TEXT_INPUT_BYTES) {
     throw invalidSendArguments("Input text with its dure send header exceeds 64 KiB. Nothing was sent.");
   }
-  // The conversation owns a submitted message's key even when the app lists
-  // the Agent. Only a draft, an explicit window or an app-only installation
-  // needs the app. Never switch routes after a backend request fails.
-  const submitChat = agent.chat && opts.enter && opts.windowLabel === undefined && !hasNoSendBackend(backend);
-  if (found || chatTracked || submitChat) {
-    const sent = await sendThroughBackend(agent, text, { ...opts, track: chatTracked }, {
+  // A submitted Chat message always uses the conversation's input ID.
+  // Switching to the app broker on a retry could deliver the message twice.
+  if (found || (agent.chat && opts.enter)) {
+    const sent = await sendThroughBackend(agent, text, { ...opts, track: tracked }, {
       backend, requestBackend, sendExactSession, environment,
     });
     if (sent.refusal) throw sent.refusal;

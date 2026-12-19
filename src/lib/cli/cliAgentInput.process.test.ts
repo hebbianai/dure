@@ -290,14 +290,67 @@ it.each([
 			);
 			child.stdin.end(text);
 		});
-		expect(requestCount).toBe(1);
-		expect(requests[0]).not.toHaveProperty("targetPanelId");
 		if (enter) {
+			// A missing backend must never switch the key to the app broker.
+			expect(result.code).not.toBe(0);
+			expect(JSON.parse(result.stdout)).toMatchObject({
+				apiVersion: "dure.send/v1",
+				ok: false,
+				error: { deliveryState: "not_sent" },
+			});
+			expect(requestCount).toBe(0);
+			expect(useStore.getState().chatDrafts).toBe(draftsBefore);
+			// Older clients still submit through this HTTP endpoint.
+			const response = await fetch(
+				`http://127.0.0.1:${address.port}/agent/input`,
+				{
+					method: "POST",
+					headers: {
+						Authorization: "Bearer fixture-token",
+						"Content-Type": "application/json",
+					},
+					body: JSON.stringify({
+						name: agent.id,
+						sessionId: agent.sessionId,
+						expectedInteractionProfile: profile,
+						text: delivered,
+						enter,
+						idempotencyKey: "process-input-1",
+					}),
+				},
+			);
+			const reply = await response.json();
+			expect(requestCount).toBe(1);
 			expect(mocks.claim).toHaveBeenCalledExactlyOnceWith("process-request");
 			expect(forwardedResult).toBeNull();
 			expect(claims).toEqual([]);
 			expect(useStore.getState().chatDrafts).toBe(draftsBefore);
-		} else expect(mocks.send).not.toHaveBeenCalled();
+			if (replaced) {
+				expect(reply).toMatchObject({
+					ok: false,
+					error: { code: "pane_changed" },
+				});
+				expect(mocks.send).not.toHaveBeenCalled();
+			} else {
+				expect(reply).toMatchObject({
+					ok: true,
+					input: {
+						agentId: agent.id,
+						sessionId: profile.interactionSessionId,
+						receipt: { kind: "structured_chat", delivery: "sent" },
+					},
+				});
+				expect(mocks.send).toHaveBeenCalledExactlyOnceWith({
+					agentId: agent.id,
+					profile,
+					text: delivered,
+				});
+			}
+			return;
+		}
+		expect(requestCount).toBe(1);
+		expect(requests[0]).not.toHaveProperty("targetPanelId");
+		expect(mocks.send).not.toHaveBeenCalled();
 		if (replaced) {
 			expect(result.code).not.toBe(0);
 			// The app's refusal does not say whether anything was written.
@@ -308,21 +361,7 @@ it.each([
 			});
 			expect(result.stderr).toContain("recipient changed");
 			expect(useStore.getState().chatDrafts).toBe(draftsBefore);
-			expect(mocks.send).not.toHaveBeenCalled();
-			if (!enter) expect(claims).toEqual(["source:process-request"]);
-		} else if (enter) {
-			expect(result).toMatchObject({ code: 0, stderr: "" });
-			expect(JSON.parse(result.stdout)).toEqual({
-				apiVersion: "dure.send/v1",
-				ok: true,
-				target: { agentId: agent.id, sessionId: profile.interactionSessionId },
-				receipt: { kind: "structured_chat", delivery: "sent" },
-			});
-			expect(mocks.send).toHaveBeenCalledExactlyOnceWith({
-				agentId: agent.id,
-				profile,
-				text: delivered,
-			});
+			expect(claims).toEqual(["source:process-request"]);
 		} else {
 			expect(forwardedResult).toMatchObject({
 				ok: true,

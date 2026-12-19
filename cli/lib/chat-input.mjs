@@ -41,9 +41,9 @@ export function conversationRequest({ backend, requestBackend = performBackendPr
 }
 
 /** The input's IDs, the same for every send with the same idempotency key, so
- * a repeated send finds the first one instead of sending it again. A message
- * the conversation queues because its provider would not take it now has IDs
- * of its own: the refused attempt keeps the first ones. */
+ * a repeated send finds the first one instead of sending it again. Only a steer
+ * recorded as failed consumes the first ID without delivering the input.
+ * Keep reading the second ID first for queues written by earlier clients. */
 export function chatInputIds(idempotencyKey) {
   const key = createHash("sha256").update(idempotencyKey).digest("hex").slice(0, 32);
   return {
@@ -180,7 +180,10 @@ export async function sendChatInput({
       clientMessageId: messageIds.clientMessageId, input: text, requestedAtMs: now(),
     };
     try {
-      return delivery({ kind, receipt: (await call(operation, intent))?.receipt }, messageIds);
+      const receipt = (await call(operation, intent))?.receipt;
+      if (receipt?.intent?.interactionSessionId !== interactionSessionId || receipt.intent.input !== text ||
+          receipt.intent.turnId !== turnId) return { uncertain: true };
+      return delivery({ kind, receipt }, messageIds);
     } catch (error) {
       const code = backendRefusalCode(error);
       if (REFUSALS.has(code) || isTurnBoundaryRefusal(code)) return { refused: code, error };
@@ -202,8 +205,22 @@ export async function sendChatInput({
       ? await write(STEER_TURN, activeTurnId, ids.direct, "turn")
       : await write(START_TURN, ids.direct.turnId, ids.direct, "turn");
   }
+  // The store excludes a turn and a queue entry under the same message ID.
+  // A concurrent retry can win even between our last read and the enqueue.
+  const enqueue = async (messageIds) => {
+    const queued = await write(ENQUEUE_TURN, messageIds.turnId, messageIds, "queued");
+    return queued.refused === "agent_conversation_conflict"
+      ? (await kept(messageIds, readAfterWrite)) ?? queued : queued;
+  };
+  let observed;
+  const inspect = () => observed ??= kept(ids.direct, readAfterWrite);
   return input(await settleAgentInput(outcome, {
-    kept: () => kept(ids.direct, readAfterWrite),
-    enqueue: () => write(ENQUEUE_TURN, ids.queued.turnId, ids.queued, "queued"),
+    kept: inspect,
+    enqueue: async () => {
+      const recorded = await inspect();
+      if (!recorded) return enqueue(ids.direct);
+      // Only a recorded failed steer may use a second ID.
+      return settleAgentInput(recorded, { kept: inspect, enqueue: () => enqueue(ids.queued) });
+    },
   }));
 }

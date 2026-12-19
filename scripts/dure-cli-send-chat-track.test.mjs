@@ -119,7 +119,7 @@ describe("dure send to a Chat agent the app lists", () => {
     expect(c.printed).toMatch(/ fixture\/chatty chat · sent\nTrack: dure wait --message ".*message-receipts.*\.json" --json\n$/);
   });
 
-  it.each([["--no-enter"], ["--window-label", "main"]])("keeps app input %s in the app", async (...flags) => {
+  it.each([["--no-enter"], ["--no-enter", "--window-label", "main"]])("keeps draft input %s in the app", async (...flags) => {
     const c = await command(["chatty", ...flags, "hello"]);
     expect(c.failures).toEqual([]);
     expect(c.send).toHaveBeenCalledTimes(1);
