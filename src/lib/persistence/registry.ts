@@ -263,14 +263,19 @@ export function startRegistrySync() {
       previousPublicationLoaded = true;
       flush();
     });
+	const reconcileCleanup = (sessions: readonly HmuxSessionSummary[]) =>
+		void reconcileExitedManagedAgentCleanupCompensations(sessions).catch(
+			(error) => {
+				// The records stay, and the next census tries them again.
+				console.error(`[agent registry] clean-up recovery failed: ${String(error)}`);
+			},
+		);
   const stopCensus = subscribeHmuxControlPlaneCensus((census) => {
     censusSessions = census.sessions;
-		reconcileExitedManagedAgentCleanupCompensations(census.sessions);
+		reconcileCleanup(census.sessions);
   });
 	const stopDockviewRegistration = subscribeDockviewRegistration(() => {
-		if (censusSessions) {
-			reconcileExitedManagedAgentCleanupCompensations(censusSessions);
-		}
+		if (censusSessions) reconcileCleanup(censusSessions);
 		void recoverRemoteManagedAgentCleanupCompensations();
 	});
 	void recoverRemoteManagedAgentCleanupCompensations();

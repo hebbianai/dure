@@ -398,3 +398,17 @@ export const durableWriteCoordinator = new DurableWriteCoordinator(
 	undefined,
 	durableWriteNumbers,
 );
+
+/**
+ * Makes `change` a turn of the shared queue, for a small list that several
+ * windows change: no other window changes it between this one's read and its
+ * write. `change` reads and stores the list itself, without waiting for
+ * anything in between.
+ */
+export function inDurableTurn<Args extends unknown[], Result>(
+	storageKey: string,
+	change: (...args: Args) => Result,
+): (...args: Args) => Promise<Result> {
+	return (...args) =>
+		durableWriteCoordinator.run(storageKey, () => change(...args));
+}
