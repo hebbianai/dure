@@ -16,8 +16,10 @@
 //! 가 되고, 그 기록을 못 읽으면 취소가 풀린다. 취소는 실패해도 안전한 쪽으로
 //! 기울어야 하므로, 남길 것만 적고 통째로 바꿔 쓴다.
 
-use super::identity::{self, DeviceToken, IdentityError, Redeemed};
+use super::hosts_said::HostsSaid;
+use super::identity::{self, DeviceToken, Drawn, IdentityError, Redeemed};
 use super::push::{AlertState, PushApi};
+use dure_hub_protocol::catalog::MOST_BOXES;
 use dure_hub_protocol::held_hosts::HeldHost;
 use dure_hub_protocol::push::{PushGrant, PushSubscription};
 use dure_hub_protocol::redemption::KnownAs;
@@ -111,6 +113,12 @@ impl From<Vec<DeviceToken>> for DeviceList {
     }
 }
 
+fn since_the_epoch() -> std::time::Duration {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+}
+
 /// The device `pairing_token` names among `devices`, while it is paired.
 fn paired<'a>(
     pairing_token: &str,
@@ -140,7 +148,7 @@ pub(super) fn token_digest(token: &str) -> String {
 /// 개발자 도구와 로그에 계속 살아 있게 된다.
 ///
 /// The desktop app also reads it back from `phone_hub.devices`.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct PairedDevice {
     pub device_id: String,
     pub label: String,
@@ -166,6 +174,25 @@ pub struct PairedDevice {
     /// each before it alerts the phone too (#2247).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held_hosts: Vec<HeldHost>,
+    /// Which computer drew its code, on a full Host's own hub: the Host's
+    /// record, where [`Self::known_as`] is the phone's word (#2247).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drawn: Option<Drawn>,
+    /// Whether its app says which Hosts it holds, as it last greeted this hub.
+    /// Absent until it did, since the hub started. It chooses what is said of
+    /// the phone and nothing else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tells_held_hosts: Option<bool>,
+    /// The Hosts it said it holds before, and hasn't taken back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held_before: Vec<HeldHost>,
+    /// When it last said which Hosts it holds, in Unix milliseconds. Absent until
+    /// it did, since the hub started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said_at_ms: Option<u64>,
+    /// The boxes that are none of its Hosts, as it said then.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_held: Vec<String>,
 }
 
 impl PairedDevice {
@@ -188,6 +215,7 @@ pub struct DeviceRegistry {
     /// saved, as with a full disk. Nobody gets in by them while this process
     /// runs, and the next write that works leaves them out.
     unsaved: Mutex<Vec<String>>,
+    said: HostsSaid,
 }
 
 impl DeviceRegistry {
@@ -202,6 +230,7 @@ impl DeviceRegistry {
         Self {
             path: root.join(DEVICES_FILE),
             unsaved: Mutex::default(),
+            said: HostsSaid::default(),
         }
     }
 
@@ -253,19 +282,25 @@ impl DeviceRegistry {
     /// Every paired phone, with what Settings says of its alerts while the
     /// push service at `push_origin` is in use (None: no service to use).
     pub fn list(&self, push_origin: Option<&str>) -> Result<Vec<PairedDevice>, IdentityError> {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_secs());
+        let now = since_the_epoch().as_secs();
         Ok(self
             .load()?
             .into_iter()
-            .map(|device| PairedDevice {
-                alerts: device.alert_state(now, push_origin),
-                device_id: device.device_id,
-                label: device.label,
-                redeemed: device.redeemed,
-                known_as: device.known_as,
-                held_hosts: device.held_hosts,
+            .map(|device| {
+                let said = self.said.by(&device.device_id);
+                PairedDevice {
+                    alerts: device.alert_state(now, push_origin),
+                    device_id: device.device_id,
+                    label: device.label,
+                    redeemed: device.redeemed,
+                    known_as: device.known_as,
+                    held_hosts: device.held_hosts,
+                    drawn: device.drawn,
+                    held_before: device.held_before,
+                    tells_held_hosts: said.tells,
+                    said_at_ms: said.said_at_ms,
+                    not_held: said.not_held,
+                }
             })
             .collect())
     }
@@ -279,7 +314,8 @@ impl DeviceRegistry {
     }
 
     /// Register the phone that redeemed a one-time code at `at_ms`, under the
-    /// id the code reserved, with who it said it is elsewhere.
+    /// id the code reserved, with who it said it is elsewhere and which computer
+    /// drew the code.
     pub(super) fn register_redeemed(
         &self,
         device_id: String,
@@ -287,6 +323,7 @@ impl DeviceRegistry {
         at_ms: u64,
         redemption: String,
         known_as: Option<KnownAs>,
+        drawn: Option<Drawn>,
     ) -> Result<DeviceToken, IdentityError> {
         self.add(DeviceToken {
             redeemed: Some(Redeemed {
@@ -295,6 +332,7 @@ impl DeviceRegistry {
             }),
             redemption: Some(redemption),
             known_as,
+            drawn,
             ..identity::mint_token(device_id, label)?
         })
     }
@@ -427,22 +465,42 @@ impl DeviceRegistry {
 
     /// The phone `pairing_token` names is paired by itself with `hosts`, and
     /// with no other Host. One of another shape is left out
-    /// ([`HeldHost::is_well_formed`]). Rechecked under the writer lock, as a
-    /// subscription is ([`Self::set_push`]).
+    /// ([`HeldHost::is_well_formed`]). It says that the boxes `not_held` are none
+    /// of them. A Host it held before in neither list it may just not know by name
+    /// now, so it's kept apart. Rechecked under the writer lock, as a subscription
+    /// is ([`Self::set_push`]).
     pub fn hold_hosts(
         &self,
         pairing_token: &str,
         mut hosts: Vec<HeldHost>,
+        not_held: Vec<String>,
     ) -> Result<(), IdentityError> {
         hosts.retain(HeldHost::is_well_formed);
         let _guard = self.writer()?;
         let mut list = self.snapshot()?;
         let device = paired(pairing_token, &mut list.devices)?;
-        if device.held_hosts == hosts {
+        let mut before: Vec<HeldHost> = Vec::new();
+        for host in device.held_hosts.iter().chain(&device.held_before) {
+            let known = |among: &[HeldHost]| among.iter().any(|one| one.box_id == host.box_id);
+            let said = known(&hosts) || not_held.contains(&host.box_id);
+            if !said && !known(&before) && before.len() < MOST_BOXES {
+                before.push(host.clone());
+            }
+        }
+        let at_ms = u64::try_from(since_the_epoch().as_millis()).unwrap_or(u64::MAX);
+        self.said.said(&device.device_id, not_held, at_ms);
+        if device.held_hosts == hosts && device.held_before == before {
             return Ok(());
         }
         device.held_hosts = hosts;
+        device.held_before = before;
         self.save(&list)
+    }
+
+    /// The phone `device_id` greeted this hub, and its app says which Hosts it
+    /// holds or not.
+    pub(super) fn greeted(&self, device_id: &str, tells_held_hosts: bool) {
+        self.said.greeted(device_id, tells_held_hosts);
     }
 
     /// The device `pairing_token` names, given the subscription `change`
@@ -966,14 +1024,54 @@ mod tests {
             vec![PairedDevice {
                 device_id: phone.device_id,
                 label: "내 폰".into(),
-                redeemed: None,
                 alerts: Some(AlertState::Off),
-                known_as: None,
-                held_hosts: Vec::new(),
+                ..Default::default()
             }]
         );
         let rendered = serde_json::to_string(&listed).unwrap();
         assert!(!rendered.contains(&phone.token), "{rendered}");
+    }
+
+    /// What a phone says it isn't paired with ends what it said before. Of a box in
+    /// neither list it said nothing: no alert goes by that Host any more, and who
+    /// the phone is there stays known, also to the next hub.
+    #[test]
+    fn a_host_the_phone_says_nothing_of_is_kept_apart_until_it_takes_it_back() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = DeviceRegistry::new(root.path());
+        let phone = registry.register("Phone".into()).unwrap();
+        let held = |box_id: &str| HeldHost {
+            box_id: box_id.into(),
+            device_id: "device_there".into(),
+        };
+        let says = |hosts: &[&str], not_held: &[&str]| {
+            let hosts = hosts.iter().map(|box_id| held(box_id)).collect();
+            let not_held = not_held.iter().map(|box_id| (*box_id).into()).collect();
+            registry.hold_hosts(&phone.token, hosts, not_held).unwrap();
+        };
+        let listed = |registry: &DeviceRegistry| registry.list(None).unwrap().remove(0);
+        let kept = || {
+            let listed = listed(&registry);
+            (listed.held_hosts, listed.held_before)
+        };
+        assert_eq!(listed(&registry).said_at_ms, None);
+        let before = u64::try_from(super::since_the_epoch().as_millis()).unwrap();
+        says(&["ssh:a", "ssh:b"], &["ssh:c"]);
+        assert_eq!(kept(), (vec![held("ssh:a"), held("ssh:b")], vec![]));
+        let said = listed(&registry);
+        assert!(said.said_at_ms.unwrap() >= before);
+        assert_eq!(said.not_held, ["ssh:c"]);
+
+        // The computer names neither now, then one of them, then both.
+        says(&[], &[]);
+        assert_eq!(kept(), (vec![], vec![held("ssh:a"), held("ssh:b")]));
+        says(&["ssh:a"], &[]);
+        assert_eq!(kept(), (vec![held("ssh:a")], vec![held("ssh:b")]));
+        let next = listed(&DeviceRegistry::new(root.path()));
+        assert_eq!(next.held_before, [held("ssh:b")]);
+        assert_eq!((next.said_at_ms, next.not_held), (None, vec![]));
+        says(&["ssh:a"], &["ssh:b"]);
+        assert_eq!(kept(), (vec![held("ssh:a")], vec![]));
     }
 
     /// The whole list each time, kept with the phone and gone with it.
@@ -995,18 +1093,22 @@ mod tests {
                 .collect()
         };
         registry
-            .hold_hosts(&phone.token, vec![held("ssh:a"), held(""), held("ssh:b")])
+            .hold_hosts(
+                &phone.token,
+                vec![held("ssh:a"), held(""), held("ssh:b")],
+                vec![],
+            )
             .unwrap();
         assert_eq!(listed(), [vec![held("ssh:a"), held("ssh:b")], vec![]]);
         registry
-            .hold_hosts(&phone.token, vec![held("ssh:c")])
+            .hold_hosts(&phone.token, vec![held("ssh:c")], vec![])
             .unwrap();
-        registry.hold_hosts(&other.token, vec![]).unwrap();
+        registry.hold_hosts(&other.token, vec![], vec![]).unwrap();
         assert_eq!(listed(), [vec![held("ssh:c")], vec![]]);
         registry.revoke(&phone.device_id).unwrap();
         assert!(
             registry
-                .hold_hosts(&phone.token, vec![held("ssh:a")])
+                .hold_hosts(&phone.token, vec![held("ssh:a")], vec![])
                 .is_err()
         );
         assert_eq!(listed(), [vec![]]);
@@ -1021,9 +1123,7 @@ mod tests {
             device_id: "device_1".into(),
             label: "Phone".into(),
             redeemed,
-            alerts: None,
-            known_as: None,
-            held_hosts: Vec::new(),
+            ..Default::default()
         };
         let redeemed = |ago_ms: u64, connected| {
             device(Some(Redeemed {

@@ -11,14 +11,27 @@ use super::phones::{self, PairingOffer, DEFAULT_RELAY_ENDPOINT};
 use dure_phone_hub::pairing_codes::Withdrawal;
 use tauri::Manager as _;
 
+/// A Host's hub, and who this computer is on its list.
+#[derive(serde::Serialize)]
+pub struct HostPhonesSeenHere {
+    #[serde(flatten)]
+    phones: HostPhones,
+    /// This computer's own hub, by its certificate: which of the codes it drew.
+    /// None while it has no identity, or none that can be read now.
+    computer: Option<String>,
+}
+
 /// The phone hub of the Host the backend profile `profile_id` reaches, as it
 /// is now. Asking turns nothing on.
 #[tauri::command]
 pub async fn hub_host_phones(
     app: tauri::AppHandle,
     profile_id: String,
-) -> Result<HostPhones, HostHubFailure> {
-    Ok(HostHub::on(&app, &profile_id).phones().await?)
+) -> Result<HostPhonesSeenHere, HostHubFailure> {
+    Ok(HostPhonesSeenHere {
+        phones: HostHub::on(&app, &profile_id).phones().await?,
+        computer: own_certificate(&app).await.ok().flatten(),
+    })
 }
 
 /// Draw a code a phone pairs with that Host by, turning its hub on first

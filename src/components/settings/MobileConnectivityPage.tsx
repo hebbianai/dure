@@ -41,7 +41,7 @@ import {
 	StepCounter,
 } from "@/components/settings/PairingSteps";
 import { ServerPairStep } from "@/components/settings/ServerPairStep";
-import { ServerPhones } from "@/components/settings/ServerPhones";
+import { ServerPhones, UnmatchedPhones } from "@/components/settings/ServerPhones";
 import { StillBeingRemoved } from "@/components/settings/StillBeingRemoved";
 import { usePairingCodeState } from "@/components/settings/usePairingCodeState";
 import { useRemovals } from "@/components/settings/useRemovals";
@@ -80,10 +80,13 @@ import {
 	type PushServiceLine,
 	pushServiceLine,
 } from "@/lib/settings/mobilePairing";
+import { closeUnmatched, phoneRemoved, useAfterRemoval } from "@/lib/settings/afterRemoval";
 import {
+	anyMayConfirm,
 	type PhoneServer,
 	SERVER_PHONES_SINCE,
 	serversToAsk,
+	unmatchedPhones,
 } from "@/lib/settings/serverPhones";
 import { cn } from "@/lib/utils";
 
@@ -137,6 +140,7 @@ export function MobileConnectivityPage({
 	/** The servers whose own lists are read again once a removal asked them, by
 	 *  the device that was removed. */
 	const askedOf = useRef(new Map<string, readonly AskedServer[]>());
+	const { removed: removedOne, closed } = useAfterRemoval();
 	/** The phone that is being removed here: no other row is pressed meanwhile. */
 	const [revoking, setRevoking] = useState<string | undefined>();
 	const alive = useRef(true);
@@ -155,7 +159,10 @@ export function MobileConnectivityPage({
 	/** The code of a step that was left, while it is taken back. */
 	const leaving = useRef<Promise<void> | undefined>(undefined);
 
+	/** How often the page asked for the list. */
+	const loads = useRef(0);
 	const load = useCallback(async () => {
+		loads.current += 1;
 		try {
 			const paired = await hubDevices();
 			if (!alive.current) return paired;
@@ -200,15 +207,18 @@ export function MobileConnectivityPage({
 	);
 
 	// Each server's own row follows once it was asked.
-	const { read: readServer } = servers;
+	const { read: readServer, expectChange } = servers;
 	useEffect(() => {
 		for (const [deviceId, asked] of askedOf.current) {
 			const removal = removals.find((one) => one.deviceId === deviceId);
 			if (removal && removal.left.length === 0 && removal.unsure === null) continue;
 			askedOf.current.delete(deviceId);
-			for (const { profileId } of asked) void readServer(profileId);
+			for (const { profileId } of asked) {
+				expectChange(profileId);
+				void readServer(profileId);
+			}
 		}
-	}, [removals, readServer]);
+	}, [removals, readServer, expectChange]);
 
 	/**
 	 * 제안 하나를 만든다.
@@ -336,6 +346,7 @@ export function MobileConnectivityPage({
 			try {
 				await removeHere(deviceId, label);
 				removed = true;
+				phoneRemoved();
 			} catch (cause) {
 				if (alive.current) setError(String(cause));
 			}
@@ -349,6 +360,32 @@ export function MobileConnectivityPage({
 			}
 		})();
 	};
+
+	const here =
+		servers.certificate !== undefined && loaded && readError === undefined
+			? { certificate: servers.certificate, phones: devices }
+			: undefined;
+	// A phone confirms by itself, as it comes to this computer.
+	const waits = here !== undefined && anyMayConfirm(servers.rows, here);
+	useEffect(() => {
+		if (!waits) return;
+		// Nobody asked for it, so a read that fails says nothing: the next one may
+		// work, and the list from before stays.
+		const look = () => {
+			const before = loads.current;
+			return hubDevices().then(
+				(paired) => {
+					// One the page asked for meanwhile knows better, as after a removal.
+					if (alive.current && loads.current === before) setDevices(paired);
+				},
+				() => {},
+			);
+		};
+		const reading = setInterval(() => void look(), CONNECTION_READ_MS);
+		return () => clearInterval(reading);
+	}, [waits]);
+	// A server's list follows the end of a removal (`askedOf`).
+	const goingToo = new Set([...removals.map(({ deviceId }) => deviceId), ...askedOf.current.keys()]);
 
 	const removalRows = removals.map((removal) => ({
 		removal,
@@ -440,13 +477,26 @@ export function MobileConnectivityPage({
 			{/* Whatever this computer's own list says: a phone on a server doesn't
 			    depend on it. */}
 			{SERVER_PHONES_SINCE !== undefined && body !== "pair" && body !== "loading" && (
-				<ServerPhones
-					servers={servers}
-					// A code names this computer's own hub, which has to be put right
-					// first: the notice above says how.
-					onPair={body === "notice" ? undefined : setPairingServer}
-					onShowBackend={onShowBackend}
-				/>
+				<>
+					<UnmatchedPhones
+						servers={
+							here && removedOne
+								? unmatchedPhones(goingToo, servers.rows, here).filter(
+										({ server }) => !closed.has(server.profileId),
+									)
+								: []
+						}
+						onClose={({ profileId }) => closeUnmatched(profileId)}
+					/>
+					<ServerPhones
+						servers={servers}
+						here={here}
+						// A code names this computer's own hub, which has to be put right
+						// first: the notice above says how.
+						onPair={body === "notice" ? undefined : setPairingServer}
+						onShowBackend={onShowBackend}
+					/>
+				</>
 			)}
 		</>
 	);

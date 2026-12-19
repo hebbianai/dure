@@ -30,6 +30,9 @@ export interface ServerPhonesRow {
 	readonly unconfirmed: UnconfirmedRemoval | undefined;
 }
 
+/** Who this computer is on the servers' codes, as it was last known. */
+let lastCertificate: string | undefined;
+
 /** The servers and what each said of its phones, once `shown`. Each is asked on
  *  its own, so one that can't be reached holds up no other. Whoever reads a
  *  server's phones does it here, so the list knows what a pairing step saw. */
@@ -40,6 +43,7 @@ export function useServerPhones(shown: boolean) {
 	const [removing, setRemoving] = useState<ByServer<string>>({});
 	/** Stays until a list shows that the phone is gone, or the person tries
 	 *  again: until then the phone may have access. */
+	const [certificate, setCertificate] = useState(lastCertificate);
 	const [unconfirmed, setUnconfirmed] = useState<ByServer<UnconfirmedRemoval>>({});
 	/** The latest question to each server: an older one's answer is not shown. */
 	const asked = useRef(new Map<string, number>());
@@ -61,7 +65,11 @@ export function useServerPhones(shown: boolean) {
 			if (isLatest()) setReads((all) => ({ ...all, [profileId]: read }));
 		};
 		try {
-			const phones = await hubHostPhones(profileId);
+			const { computer, ...phones } = await hubHostPhones(profileId);
+			if (computer !== null) {
+				lastCertificate = computer;
+				if (alive.current) setCertificate(computer);
+			}
 			const listed = phones.state === "on" ? phones.devices : [];
 			lastKnown.set(profileId, listed);
 			show({ kind: "read", phones });
@@ -147,5 +155,5 @@ export function useServerPhones(shown: boolean) {
 		removing: removing[server.profileId],
 		unconfirmed: unconfirmed[server.profileId],
 	}));
-	return { rows, devices, read, expectChange, retry, remove };
+	return { rows, certificate, devices, read, expectChange, retry, remove };
 }

@@ -596,7 +596,7 @@ impl Hubs for WithHost<'_> {
 /// which computer.
 fn host_listing(phones: &[(&str, Option<(&str, &str)>)]) -> ScriptedBackend {
     let mut on = status(json!({ "running": true, "registered": true }));
-    on["features"] = json!(["host.v1", "host_hub.v1"]);
+    on["features"] = json!(["host.v1", "host_hub.v1", "drawn_codes.v1"]);
     on["hostHub"] = json!(true);
     let devices: Vec<_> = phones
         .iter()

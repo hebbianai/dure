@@ -38,6 +38,7 @@ pub mod file_diff;
 pub mod folder_browser;
 pub mod git_status;
 pub mod host;
+mod hosts_said;
 pub mod identity;
 pub mod layout;
 pub mod listener;

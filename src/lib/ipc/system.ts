@@ -488,6 +488,19 @@ export interface PairedDevice {
 	/** The servers the phone says it reaches by itself, by the SSH Host this
 	 *  computer lists each as (`box_id`). */
 	held_hosts?: { box_id: string; device_id: string }[];
+	/** On a server's own hub: which computer drew its code, by the server's
+	 *  record, and when that code was over by that computer's clock. */
+	drawn?: { by: string; over_ms: number };
+	/** Whether its app says which servers it holds, as it last greeted this
+	 *  computer since its hub started. */
+	tells_held_hosts?: boolean;
+	/** The servers it said it reaches before, and hasn't taken back: it says
+	 *  nothing of one this computer doesn't name to it now. */
+	held_before?: { box_id: string; device_id: string }[];
+	/** When it last said which servers it holds, since the hub started, and the
+	 *  ones it then said it isn't paired with. */
+	said_at_ms?: number;
+	not_held?: string[];
 }
 
 /** `AlertState` in dure-phone-hub: alerts `on`, of every kind or approvals

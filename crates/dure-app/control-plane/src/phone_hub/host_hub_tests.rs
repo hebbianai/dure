@@ -112,13 +112,29 @@ async fn a_hosts_own_hub_pairs_phones_by_code_alone() {
         CODES_ONLY
     );
 
-    let code = draw(&service).await;
+    // The computer that draws the code says which one it is, and the hub keeps
+    // that: a phone that names another computer gets nothing.
+    let drawn = json!({ "by": at_the_laptop().computer, "over_ms": 1_800_000_000_000_u64 });
+    let by = |drawn: &Value| json!({ "schemaVersion": 1, "label": "My phone", "drawn": drawn });
+    let nobody = json!({ "by": "laptop", "over_ms": 1 });
+    assert_eq!(
+        refused(&service, DRAW_CODE, by(&nobody)).await,
+        "phone_hub_request_invalid"
+    );
+    let code = operation(&service, DRAW_CODE, by(&drawn)).await;
     assert_eq!(code["serverId"], status["serverId"]);
+    let elsewhere = KnownAs {
+        computer: identity::fingerprint_of_der(b"another computer's certificate"),
+        ..at_the_laptop()
+    };
+    let other = Phone::redeeming_as(&code, "Pixel", Some(elsewhere)).await;
+    assert!(other.is_err());
     let phone = Phone::redeeming_as(&code, "Pixel", Some(at_the_laptop()))
         .await
         .unwrap();
     let devices = operation(&service, DEVICES, json!({ "schemaVersion": 1 })).await;
     assert_eq!(devices["devices"][0]["device_id"], code["deviceId"]);
+    assert_eq!(devices["devices"][0]["drawn"], drawn);
     assert_eq!(
         devices["devices"][0]["known_as"],
         serde_json::to_value(at_the_laptop()).unwrap()

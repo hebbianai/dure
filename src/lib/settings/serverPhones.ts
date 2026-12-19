@@ -79,10 +79,129 @@ export function serversToAsk(
 			({ device_id, known_as }) =>
 				known_as?.device_id === phone.device_id || device_id === heldAs,
 		);
-		if (read.kind === "read" && !listed) return [];
+		// A backend from before this says nothing of its phones here, and still
+		// removes one it is asked for.
+		const isWhole = read.kind === "read" && read.phones.state !== "needs_update";
+		if (isWhole && !listed) return [];
 		const holds = listed || heldAs !== undefined;
 		return [{ profileId, name, holds, ...(heldAs !== undefined && { heldAs }) }];
 	});
+}
+
+/** This computer, and the phones paired with it. */
+export interface ThisComputer {
+	/** Its hub's certificate, as a server keeps who drew a code. */
+	readonly certificate: string;
+	readonly phones: readonly PairedDevice[];
+}
+
+/**
+ * Which phone of this computer a phone on a server is. It's confirmed once both
+ * say the same: on the server it named this phone, and this phone, paired here
+ * itself, says it's that one there. Its word on the server alone counts for
+ * nothing, as a changed app can say anything.
+ */
+export type PhoneMatch =
+	| "confirmed"
+	/** Another computer drew its code, by the server's record. */
+	| "elsewhere"
+	/** This computer drew its code, and no phone here is the one it names. */
+	| "notPairedHere"
+	/** The app is from before phones said which servers they hold. */
+	| "olderApp"
+	/** The phone it names says since then that it's another one there, or none. */
+	| { readonly deniedBy: string }
+	/** The phone hasn't said yet. */
+	| "waiting"
+	/** Phones name a server after its SSH Host, and this one stands for none. */
+	| "cantTell";
+
+export function phoneMatch(
+	there: PairedDevice,
+	{ hostId }: PhoneServer,
+	{ certificate, phones }: ThisComputer,
+): PhoneMatch {
+	const { known_as: named, drawn } = there;
+	if (drawn && drawn.by !== certificate) return "elsewhere";
+	const phone =
+		named?.computer === certificate
+			? phones.find(({ device_id }) => device_id === named.device_id)
+			: undefined;
+	if (!phone) return "notPairedHere";
+	if (hostId === undefined) return "cantTell";
+	const { held_hosts = [], held_before = [], not_held = [], said_at_ms } = phone;
+	const isThere = [...held_hosts, ...held_before].some(
+		({ box_id, device_id }) => box_id === hostId && device_id === there.device_id,
+	);
+	if (isThere) return "confirmed";
+	// Before its code was over it may not have been paired there yet.
+	const saidSince = drawn && said_at_ms !== undefined && said_at_ms > drawn.over_ms;
+	const saysOther = held_hosts.some(({ box_id }) => box_id === hostId) || not_held.includes(hostId);
+	if (saidSince && saysOther) return { deniedBy: phone.label };
+	return phone.tells_held_hosts === false ? "olderApp" : "waiting";
+}
+
+/** Whether some phone in `rows` may yet confirm which one it is, by itself. */
+export const anyMayConfirm = (
+	rows: readonly { readonly server: PhoneServer; readonly read: ServerPhonesRead }[],
+	here: ThisComputer,
+): boolean =>
+	rows.some(({ server, read }) =>
+		phonesOf(read).some((device) => {
+			const match = phoneMatch(device, server, here);
+			return match === "waiting" || match === "olderApp" || typeof match === "object";
+		}),
+	);
+
+/** What a phone's row on a server says of it, besides its name. */
+export interface PhoneMatchCopy {
+	readonly id: string;
+	readonly values?: { readonly phone: string };
+	/** It may mean trouble, where the rest only says how things are. */
+	readonly attention?: true;
+}
+
+export function phoneMatchCopy(match: PhoneMatch): PhoneMatchCopy | undefined {
+	if (match === "confirmed") return undefined;
+	if (typeof match === "object")
+		return {
+			id: "settings.mobile.servers.match.denied",
+			values: { phone: match.deniedBy },
+			attention: true,
+		};
+	return { id: `settings.mobile.servers.match.${match}` };
+}
+
+/** A server with phones that could be one the person removed here. */
+export interface UnmatchedOn {
+	readonly server: PhoneServer;
+	readonly phones: readonly PairedDevice[];
+}
+
+/** The phones this computer's codes brought to its servers that aren't confirmed,
+ * whatever the reason: each could be one the person removed. Those that go with
+ * a phone that is still being removed (`goingToo`) are not among them, nor a phone of another
+ * computer: the removal itself says where one of these may stay. */
+export function unmatchedPhones(
+	goingToo: ReadonlySet<string>,
+	rows: readonly { readonly server: PhoneServer; readonly read: ServerPhonesRead }[],
+	here: ThisComputer,
+): UnmatchedOn[] {
+	return rows
+		.map(({ server, read }) => ({
+			server,
+			phones: phonesOf(read).filter((device) => {
+				const match = phoneMatch(device, server, here);
+				const named = device.known_as;
+				const names = named?.computer === here.certificate && here.phones.every(
+					({ device_id }) => device_id !== named.device_id,
+				);
+				// While the server is asked again, the list is from before.
+				const goesToo = names && (goingToo.has(named.device_id) || read.kind === "reading");
+				return match !== "confirmed" && match !== "elsewhere" && !goesToo;
+			}),
+		}))
+		.filter(({ phones }) => phones.length > 0);
 }
 
 /** A phone the person removed whose removal the server did not confirm. */

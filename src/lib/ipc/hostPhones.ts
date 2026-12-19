@@ -21,9 +21,10 @@ export type HostPhones =
 	| { state: "off" }
 	| { state: "on"; devices: PairedDevice[] };
 
-/** The server's phones. Asking turns nothing on. */
+/** The server's phones, and who this computer is on their codes (its hub's
+ * certificate). Null: that isn't known now. Asking turns nothing on. */
 export const hubHostPhones = (profileId: string) =>
-	invoke<HostPhones>("hub_host_phones", { profileId });
+	invoke<HostPhones & { computer: string | null }>("hub_host_phones", { profileId });
 
 /** Draw a one-time code a phone pairs with the server by. `hostLabel` is the
  * person's name for the server, which the phone shows. The default relay is

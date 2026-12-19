@@ -322,6 +322,80 @@ fn a_redemption_keeps_who_the_phone_is_at_the_computer_that_drew_the_code() {
     }
 }
 
+/// The Host keeps which computer drew the code, by that computer's request. A
+/// phone that says it is somebody at another one gets nothing, and the code is
+/// as good as before for the right phone. One that says nothing of itself is
+/// let in, and says nothing.
+#[test]
+fn a_phone_that_names_another_computer_than_the_one_that_drew_the_code_is_refused() {
+    let root = tempfile::tempdir().unwrap();
+    let registry = DeviceRegistry::new(root.path());
+    let codes = PairingCodes::default();
+    let computer = |of: &[u8]| dure_hub_protocol::fingerprint::of_der(of);
+    let drawn = Drawn {
+        by: computer(b"laptop"),
+        over_ms: 1_800_000_000_000,
+    };
+    let at = |of: &[u8]| KnownAs {
+        computer: computer(of),
+        device_id: "device_1".into(),
+    };
+    let redeem = |code: &DrawnCode, known_as: Option<&KnownAs>| {
+        let phone = Phone {
+            label: "Pixel",
+            known_as,
+        };
+        codes.redeem(
+            &registry,
+            &code.secret,
+            &named("name-1"),
+            &phone,
+            Moment::now(),
+        )
+    };
+    let code = codes.draw_for("My phone".into(), drawn.clone()).unwrap();
+    let refused = redeem(&code, Some(&at(b"desktop")));
+    assert!(matches!(refused, Err(Unredeemed::Refused)));
+    assert!(registry.load().unwrap().is_empty());
+    redeem(&code, Some(&at(b"laptop"))).unwrap();
+
+    let code = codes.draw_for("My phone".into(), drawn.clone()).unwrap();
+    redeem(&code, None).unwrap();
+    // Read again from the disk.
+    let listed = DeviceRegistry::new(root.path()).list(None).unwrap();
+    let said: Vec<_> = listed
+        .iter()
+        .map(|phone| (phone.drawn.clone(), phone.known_as.clone()))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            (Some(drawn.clone()), Some(at(b"laptop"))),
+            (Some(drawn), None)
+        ]
+    );
+}
+
+/// A computer hears from a phone's greeting whether its app says which servers
+/// it holds, and from nothing else.
+#[test]
+fn a_greeting_says_whether_the_app_tells_its_hosts() {
+    let hub = hub();
+    let code = hub.codes.draw("My phone".into()).unwrap();
+    let (device_id, token) = redeem(&hub, &code.secret, "name-1", "Pixel").unwrap();
+    let tells = || {
+        let mut phones = hub.registry().list(None).unwrap().into_iter();
+        let phone = phones.find(|phone| phone.device_id == device_id);
+        phone.unwrap().tells_held_hosts
+    };
+    assert_eq!(tells(), None);
+    greet(&hub, &token).unwrap();
+    assert_eq!(tells(), Some(false));
+    let greeting = hello::encode_phone_hello_for(&token, HubRequest::Catalog).unwrap();
+    hello::read_ack(&mut hub.send(&greeting)).unwrap();
+    assert_eq!(tells(), Some(true));
+}
+
 /// `moment`, with only one of its clocks moved on by `span`.
 fn one_clock_after(moment: Moment, span: Duration) -> [Moment; 2] {
     let later = moment.after(span);
@@ -354,7 +428,7 @@ fn a_code_ends_with_its_time_on_either_clock() {
     };
     for late in one_clock_after(drawn_at, CODE_LIFETIME) {
         let codes = PairingCodes::default();
-        let code = codes.draw_at("My phone".into(), drawn_at).unwrap();
+        let code = codes.draw_at("My phone".into(), None, drawn_at).unwrap();
         assert!(matches!(
             redeem(&codes, &code, late),
             Err(Unredeemed::Refused)
@@ -363,7 +437,7 @@ fn a_code_ends_with_its_time_on_either_clock() {
 
     // In its last second it is good, and the time to repeat starts there.
     let codes = PairingCodes::default();
-    let code = codes.draw_at("My phone".into(), drawn_at).unwrap();
+    let code = codes.draw_at("My phone".into(), None, drawn_at).unwrap();
     let redeemed_at = drawn_at.after(CODE_LIFETIME - second);
     let device = redeem(&codes, &code, redeemed_at).unwrap();
     let repeated = redeem(&codes, &code, redeemed_at.after(REPEAT_WINDOW - second)).unwrap();

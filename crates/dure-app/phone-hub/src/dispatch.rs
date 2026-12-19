@@ -126,8 +126,8 @@ pub(super) fn serve(
         ),
 
         // The catalog offers it (`held_hosts`, #2247).
-        HubRequest::HeldHostsV1 { hosts, .. } => {
-            let saved = registry.hold_hosts(&device.token, hosts).is_ok();
+        HubRequest::HeldHostsV1 { hosts, not_held } => {
+            let saved = registry.hold_hosts(&device.token, hosts, not_held).is_ok();
             write_frame(
                 &mut tls,
                 held_hosts::encode(&HubHeldHostsResult::of(saved)),

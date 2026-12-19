@@ -1631,6 +1631,7 @@ pub(super) fn serve_one(
     // requests end the same way and change nothing there (`take_back_grant` in
     // `mobile/src-tauri/src/lib.rs`).
     let lists = matches!(hello.request, HubRequest::Catalog).then(|| hello.token.clone());
+    let tells_held_hosts = hello.tells_held_hosts;
     let hello = match listener::authenticate(hello, &devices) {
         Ok(hello) => hello,
         // 이유를 돌려주지 않는다 — 붙어 보는 것만으로 어떤 기기가 등록돼 있는지
@@ -1655,6 +1656,7 @@ pub(super) fn serve_one(
     if !takes_a_phones_place(connection, registry, hello.device) {
         return;
     }
+    registry.greeted(&hello.device.device_id, tells_held_hosts);
     if hello
         .device
         .redeemed

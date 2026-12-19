@@ -351,12 +351,23 @@ pub struct DeviceToken {
     /// from before it drops it when it rewrites the list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub known_as: Option<KnownAs>,
+    /// Which computer drew its code, on a full Host's own hub, by that
+    /// computer's own request and not by the phone's word (#2247). A build from
+    /// before it drops it when it rewrites the list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drawn: Option<Drawn>,
     /// The Hosts this phone is paired with by itself, as it last said
     /// (`held_hosts.rs` in the protocol, #2247). A build from before it drops
     /// it when it rewrites the list: until the phone says it again, each of
     /// their alerts comes twice.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held_hosts: Vec<HeldHost>,
+    /// The Hosts it said it holds before, and hasn't taken back: it says nothing
+    /// of a box the computer doesn't name to it. They say who the phone is there,
+    /// and no alert goes by them. A build from before it drops it when it rewrites
+    /// the list, until the phone says it again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held_before: Vec<HeldHost>,
 }
 
 impl DeviceToken {
@@ -468,9 +479,22 @@ impl std::fmt::Debug for DeviceToken {
             .field("refused", &self.refused)
             .field("push_api", &self.push_api)
             .field("known_as", &self.known_as)
+            .field("drawn", &self.drawn)
             .field("held_hosts", &self.held_hosts)
+            .field("held_before", &self.held_before)
             .finish()
     }
+}
+
+/// A computer that drew a one-time code on a full Host's own hub.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Drawn {
+    /// The computer's own hub, by its certificate fingerprint.
+    pub by: String,
+    /// When the code was to be over, in Unix milliseconds by that computer's
+    /// clock: the phone was paired by then. Only that computer compares it, with
+    /// other times of its own.
+    pub over_ms: u64,
 }
 
 /// A phone that redeemed a one-time code.
@@ -500,7 +524,9 @@ pub fn mint_token(device_id: String, label: String) -> Result<DeviceToken, Ident
         refused: false,
         push_api: None,
         known_as: None,
+        drawn: None,
         held_hosts: Vec::new(),
+        held_before: Vec::new(),
     })
 }
 

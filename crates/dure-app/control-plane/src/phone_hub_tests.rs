@@ -160,6 +160,7 @@ async fn turning_the_hub_on_registers_and_pairs_phones() {
             "host_hub.v1",
             "host_off.v1",
             "held_mutes.v1",
+            "drawn_codes.v1",
             "live_states.v1"
         ])
     );
@@ -647,7 +648,7 @@ async fn a_phone_its_host_told_is_not_sent_the_alert_again() {
     let answer: HubHeldHostsResult = phone
         .ask(HubRequest::HeldHostsV1 {
             hosts: held.clone(),
-            not_held: Vec::new(),
+            not_held: vec!["ssh:gpu-box".into()],
         })
         .await;
     assert_eq!(answer, HubHeldHostsResult::of(true));
@@ -655,6 +656,11 @@ async fn a_phone_its_host_told_is_not_sent_the_alert_again() {
     assert_eq!(
         devices["devices"][0]["held_hosts"],
         serde_json::to_value(held).unwrap()
+    );
+    assert_eq!(
+        devices["devices"][0]["not_held"],
+        json!(["ssh:gpu-box"]),
+        "in the phone's own words"
     );
 
     let holder = phone_with_alerts(&service, "aa", PushPreference::All).await;

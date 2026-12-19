@@ -55,10 +55,13 @@ function DeviceAlerts({ alerts }: { alerts: PairedDevice["alerts"] }) {
  *  server's (#2247). */
 export function DeviceRow({
 	device,
+	note,
 	remove,
 	removing,
 }: {
 	device: PairedDevice;
+	/** What else there is to say of it, and whether that may mean trouble. */
+	note?: { readonly text: string; readonly attention?: boolean };
 	/** What Remove does, and its name where a page has several lists. Absent
 	 *  where the phone can't be removed now. */
 	remove: { run: () => void; label?: string } | undefined;
@@ -78,6 +81,16 @@ export function DeviceRow({
 					</span>
 					{device.redeemed && <RedeemedAt redeemed={device.redeemed} />}
 				</span>
+				{note && (
+					<span
+						className={cn(
+							"text-xs",
+							note.attention ? "text-status-warn" : "text-muted-foreground",
+						)}
+					>
+						{note.text}
+					</span>
+				)}
 				<DeviceAlerts alerts={device.alerts} />
 			</span>
 			{remove && (

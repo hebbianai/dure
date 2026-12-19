@@ -22,8 +22,9 @@ use super::phones::{registered_by, LastFailure, PairingOffer};
 use dure_hub_protocol::redemption::KnownAs;
 use dure_phone_hub::app_host::Home;
 use dure_phone_hub::devices::PairedDevice;
+use dure_phone_hub::identity::Drawn;
 use dure_phone_hub::pairing::{encode, offer_for_host, OfferGrant};
-use dure_phone_hub::pairing_codes::Withdrawal;
+use dure_phone_hub::pairing_codes::{Withdrawal, CODE_LIFETIME};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -37,10 +38,13 @@ const HOST_HUB: &str = "host_hub.v1";
 /// What it lists when its hub goes by the mutes it holds. A phone pairs with no
 /// other: an agent the person muted would alert from there.
 const HELD_MUTES: &str = "held_mutes.v1";
+/// What it lists when its hub keeps which computer drew each phone's code. A phone
+/// paired with another could never be told from a stranger's (#2247).
+const DRAWN_CODES: &str = "drawn_codes.v1";
 
 /// Whether a phone can pair with a Host's hub that lists `features`.
 fn takes_phones(features: &[String]) -> bool {
-    [HOST_HUB, HELD_MUTES]
+    [HOST_HUB, HELD_MUTES, DRAWN_CODES]
         .iter()
         .all(|needed| features.iter().any(|name| name == needed))
 }
@@ -254,7 +258,11 @@ impl<R: PhoneHubRequests> HostHub<R> {
             Ok::<_, HostHubFailure>(status.relay)
         })
         .await?;
-        let code = backend_hub::draw_code(&self.0, &pairing.device_label).await?;
+        let drawn = pairing.drawn_by.clone().map(|by| Drawn {
+            by,
+            over_ms: over_ms(),
+        });
+        let code = backend_hub::draw_code(&self.0, &pairing.device_label, drawn).await?;
         let (OfferGrant::Secret(_), Some(relay_endpoint)) = (&code.grant, &code.relay_endpoint)
         else {
             return Err(HostHubFailure::new(
@@ -403,6 +411,17 @@ impl<R: PhoneHubRequests> HostHub<R> {
     }
 }
 
+/// When a code drawn now is over, by this computer's clock. A clock that can't be
+/// read is never over: then no phone is said to have left a Host out.
+fn over_ms() -> u64 {
+    crate::dure_backend_transport::now_ms()
+        .ok()
+        .and_then(|now| u64::try_from(now).ok())
+        .map_or(u64::MAX, |now| {
+            now.saturating_add(u64::try_from(CODE_LIFETIME.as_millis()).unwrap_or(u64::MAX))
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::backend_hub::script::{status, ScriptedBackend};
@@ -421,7 +440,7 @@ mod tests {
         let mut answer = status(json!({ "running": true, "registered": true }));
         if let Some(host_hub) = host_hub {
             answer["hostHub"] = json!(host_hub);
-            answer["features"] = json!(["host.v1", HOST_HUB, HELD_MUTES]);
+            answer["features"] = json!(["host.v1", HOST_HUB, HELD_MUTES, DRAWN_CODES]);
         }
         answer
     }
@@ -445,7 +464,7 @@ mod tests {
     /// A hub of the Host's own whose backend holds no mutes.
     fn host_without_mutes() -> Value {
         let mut answer = host_at("hosted", true, link(true));
-        answer["features"] = json!(["host.v1", HOST_HUB]);
+        answer["features"] = json!(["host.v1", HOST_HUB, DRAWN_CODES]);
         answer
     }
 
@@ -558,7 +577,7 @@ mod tests {
     /// relay link in `relay`.
     fn host_at(home: &str, host_hub: bool, relay: Value) -> Value {
         let mut answer = host_status(Some(host_hub));
-        answer["features"] = json!(["host.v1", HOST_HUB, HELD_MUTES]);
+        answer["features"] = json!(["host.v1", HOST_HUB, HELD_MUTES, DRAWN_CODES]);
         answer["home"] = json!(home);
         answer["relay"] = relay;
         answer
@@ -576,11 +595,15 @@ mod tests {
     async fn a_host_s_phones_are_listed_where_it_has_a_hub_of_its_own() {
         let mut older = host_status(None);
         older["features"] = json!(["host.v1"]);
+        // This one would not keep who drew a code.
+        let mut old = host_status(None);
+        old["features"] = json!(["host.v1", HOST_HUB, HELD_MUTES]);
         for (answer, state) in [
             (Err(BackendHubError::Unsupported), HostPhones::NeedsUpdate),
             (Ok(older), HostPhones::NeedsUpdate),
             // A muted agent would alert from there.
             (Ok(host_without_mutes()), HostPhones::NeedsUpdate),
+            (Ok(old), HostPhones::NeedsUpdate),
             (Ok(host_at("absent", false, link(false))), HostPhones::Off),
             (Ok(host_at("copied", true, link(false))), HostPhones::Off),
             (
@@ -718,6 +741,12 @@ mod tests {
         );
         assert_eq!(asked[2].0, "phone_hub.alert_rules");
         assert_eq!(asked[2].1["agentMessages"], false);
+        // The Host hears who draws the code, and when it is over here.
+        let drawn = &asked[5].1["drawn"];
+        assert_eq!(drawn["by"], json!(pairing().drawn_by));
+        let over = drawn["over_ms"].as_u64().unwrap();
+        let now = u64::try_from(crate::dure_backend_transport::now_ms().unwrap()).unwrap();
+        assert!((now + 240_000..=now + 300_000).contains(&over), "{over}");
     }
 
     /// Pairing takes a while before it tells the Host anything. What the person

@@ -30,7 +30,7 @@
 //! redeemed it, so a screen that draws a new one never removes a phone.
 
 use super::devices::DeviceRegistry;
-use super::identity::{DeviceToken, IdentityError, Redeemed, random_token};
+use super::identity::{DeviceToken, Drawn, IdentityError, Redeemed, random_token};
 use super::listener::{self, TlsConnection};
 use dure_hub_protocol::redemption::{self, KnownAs, RedemptionId};
 use serde::{Deserialize, Serialize};
@@ -73,6 +73,8 @@ struct Code {
     device_id: String,
     /// What the device is called when the phone sends no usable name.
     label: String,
+    /// The computer that drew it, where that said so ([`PairingCodes::draw_for`]).
+    drawn: Option<Drawn>,
     /// `None` until a phone redeems it.
     redeemed_by: Option<RedemptionId>,
     /// When the code is forgotten. A repeat after that is answered from the
@@ -148,10 +150,24 @@ impl PairingCodes {
     /// # Errors
     /// When this machine gives no random bytes.
     pub fn draw(&self, label: String) -> Result<DrawnCode, IdentityError> {
-        self.draw_at(label, Moment::now())
+        self.draw_at(label, None, Moment::now())
     }
 
-    fn draw_at(&self, label: String, now: Moment) -> Result<DrawnCode, IdentityError> {
+    /// [`Self::draw`] for another computer, on a full Host's own hub. A phone
+    /// that says it is somebody at any other computer gets nothing by it.
+    ///
+    /// # Errors
+    /// As [`Self::draw`].
+    pub fn draw_for(&self, label: String, drawn: Drawn) -> Result<DrawnCode, IdentityError> {
+        self.draw_at(label, Some(drawn), Moment::now())
+    }
+
+    fn draw_at(
+        &self,
+        label: String,
+        by: Option<Drawn>,
+        now: Moment,
+    ) -> Result<DrawnCode, IdentityError> {
         let code = DrawnCode {
             device_id: super::devices::new_device_id()?,
             secret: random_token()?,
@@ -164,6 +180,7 @@ impl PairingCodes {
             secret: code.secret.clone(),
             device_id: code.device_id.clone(),
             label,
+            drawn: by,
             redeemed_by: None,
             until: now.after(CODE_LIFETIME),
         });
@@ -254,16 +271,20 @@ impl PairingCodes {
         }
         match found.and_then(|index| drawn.get_mut(index)) {
             Some(code) if code.redeemed_by.is_none() => {
+                let known_as = phone.known_as.filter(|named| named.is_well_formed());
+                if let (Some(drawn), Some(known_as)) = (&code.drawn, known_as)
+                    && drawn.by != known_as.computer
+                {
+                    return Err(Unredeemed::Refused);
+                }
                 let label = phone_label(phone.label).unwrap_or_else(|| code.label.clone());
                 let device = registry.register_redeemed(
                     code.device_id.clone(),
                     label,
                     now.unix_ms(),
                     repeat,
-                    phone
-                        .known_as
-                        .filter(|known_as| known_as.is_well_formed())
-                        .cloned(),
+                    known_as.cloned(),
+                    code.drawn.clone(),
                 )?;
                 code.redeemed_by = Some(name.clone());
                 Ok(device)

@@ -11,6 +11,7 @@
 use dure_phone_hub::app_host::{BackendStatus, Home};
 use dure_phone_hub::devices::PairedDevice;
 use dure_phone_hub::host::LOCAL_PROFILE;
+use dure_phone_hub::identity::Drawn;
 use dure_phone_hub::pairing::OfferGrant;
 use dure_phone_hub::pairing_codes::Withdrawal;
 use dure_phone_hub::push::{PushEvent, ServiceInUse};
@@ -128,12 +129,18 @@ pub(super) async fn ask<T: DeserializeOwned>(
 }
 
 /// Draw a code on the hub `requests` reaches, which registers the phone that
-/// redeems it. Only a hub that lists what it takes is asked.
+/// redeems it. `drawn` is this computer, on a full Host's own hub. Only a hub
+/// that lists what it takes is asked.
 pub(super) async fn draw_code(
     requests: &impl PhoneHubRequests,
     label: &str,
+    drawn: Option<Drawn>,
 ) -> Result<BackendPairing, BackendHubError> {
-    ask(requests, "phone_hub.draw_code", json!({ "label": label })).await
+    let mut body = json!({ "label": label });
+    if let Some(drawn) = drawn {
+        body["drawn"] = json!(drawn);
+    }
+    ask(requests, "phone_hub.draw_code", body).await
 }
 
 /// Take back a one-time code nobody redeemed.
@@ -427,7 +434,7 @@ impl<R: PhoneHubRequests> BackendHub<R> {
         if !status.hub.features.iter().any(|name| name == ONE_TIME_CODES) {
             return Ok(None);
         }
-        let pairing = draw_code(&self.requests, label).await?;
+        let pairing = draw_code(&self.requests, label, None).await?;
         self.requests.tell_sidebar_again();
         Ok(Some(pairing))
     }
@@ -844,10 +851,7 @@ mod tests {
             Ok(vec![PairedDevice {
                 device_id: "phone-1".into(),
                 label: "Phone".into(),
-                redeemed: None,
-                alerts: None,
-                known_as: None,
-                held_hosts: Vec::new(),
+                ..Default::default()
             }])
         );
     }

@@ -88,6 +88,7 @@ use crate::team::{self, TeamHome, TeamHost};
 use crate::{BackendDispatchError, HmuxToolchainIdentity, ServiceState};
 use alerts::AlertOwner;
 use dure_agent_transcripts::TranscriptLocations;
+use dure_hub_protocol::fingerprint;
 use dure_hub_protocol::push::PushId;
 use dure_phone_hub::agent_chat::BackendAgentChats;
 use dure_phone_hub::agent_read::AgentReads;
@@ -97,6 +98,7 @@ use dure_phone_hub::devices::{DeviceRegistry, REMOVAL_UNSAVED};
 use dure_phone_hub::host::{
     AgentRecovery, ChatAgents, LocalBox, THIS_BOX_ID, UnplacedAgents, this_box_label,
 };
+use dure_phone_hub::identity::Drawn;
 use dure_phone_hub::layout::LayoutState;
 use dure_phone_hub::pairing_codes::{self, PairingCodes, Whom};
 use dure_phone_hub::push::{PushEvent, PushService};
@@ -164,7 +166,10 @@ pub(crate) const CAPABILITY: &str = "phone_hub.v1";
 ///   runs (`agent_mute.v1`, #2247), and a phone changes one through it with no
 ///   screen. A computer pairs a phone with a full Host only where its hub does:
 ///   otherwise an agent the person muted would alert from there.
-pub(crate) const FEATURES: [&str; 8] = [
+/// - `drawn_codes.v1`: a code says which computer drew it ([`DrawRequest`]),
+///   the hub refuses a phone that names another, and lists each phone with the
+///   computer its code came from (#2247).
+pub(crate) const FEATURES: [&str; 9] = [
     "host.v1",
     "screen.v1",
     "alerts.v1",
@@ -172,6 +177,7 @@ pub(crate) const FEATURES: [&str; 8] = [
     "host_hub.v1",
     "host_off.v1",
     "held_mutes.v1",
+    "drawn_codes.v1",
     live_states::FEATURE,
 ];
 
@@ -1035,12 +1041,16 @@ impl PhoneHubService {
                 Ok(answer)
             }
             DRAW_CODE => {
-                let request: PairRequest = parse(body)?;
+                let request: DrawRequest = parse(body)?;
                 let identity = hosted(hosting)?;
-                let code = hosting
-                    .codes
-                    .draw(request.label)
-                    .map_err(|error| BackendDispatchError::from(error.to_string()))?;
+                let code = match request.drawn {
+                    Some(drawn) if !fingerprint::is_fingerprint(&drawn.by) => {
+                        return Err(BackendDispatchError::from("phone_hub_request_invalid"));
+                    }
+                    Some(drawn) => hosting.codes.draw_for(request.label, drawn),
+                    None => hosting.codes.draw(request.label),
+                }
+                .map_err(|error| BackendDispatchError::from(error.to_string()))?;
                 // A hub without a phone has no link: the code names the relay it
                 // registers with now.
                 self.start_wanted_link(hosting);
@@ -1826,6 +1836,16 @@ struct PairRequest {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DrawRequest {
+    schema_version: u16,
+    label: String,
+    /// The computer that asks, on a full Host's own hub (#2247).
+    #[serde(default)]
+    drawn: Option<Drawn>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RevokeRequest {
     schema_version: u16,
     device_id: String,
@@ -1873,6 +1893,7 @@ versioned!(
     DisableRequest,
     EnableRequest,
     StartOverRequest,
+    DrawRequest,
     TeamLinkRequest,
     TeamTrialRequest,
     PairRequest,

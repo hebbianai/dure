@@ -54,9 +54,12 @@ vi.mock("@/lib/scheduling/maintenanceLaneInterval", () => ({
 
 import { t } from "@/lib/i18n";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
+import { useAfterRemoval } from "@/lib/settings/afterRemoval";
+import { useStore } from "@/store";
 import { MobileConnectivityPage } from "./MobileConnectivityPage";
 
 const LIFETIME_MS = 300_000;
+const LAPTOP = "SHA256:laptop";
 const unreachable = { code: "backend_transport_ssh_failed", message: "No answer" };
 
 /** A server that keeps its phones and codes as a real one does: by its own
@@ -90,11 +93,12 @@ class StandIn {
 	}
 	count = (question: string) => this.asked.filter((asked) => asked === question).length;
 	list = () =>
-		this.answer("list", (): HostPhones =>
-			this.state === "on"
+		this.answer("list", (): HostPhones & { computer: string | null } => ({
+			...(this.state === "on"
 				? { state: "on", devices: [...this.phones] }
-				: { state: this.state },
-		);
+				: { state: this.state }),
+			computer: LAPTOP,
+		}));
 	async draw() {
 		if (this.drawMs > 0) await new Promise((resolve) => setTimeout(resolve, this.drawMs));
 		return this.answer("draw", () => {
@@ -155,8 +159,12 @@ const open = async () => {
 	await settle();
 };
 const row = (name: string) => {
-	// The row's own name comes first; a failure below may name it again.
-	const found = screen.getAllByText(name)[0].closest("li");
+	// The row's own name comes first; a failure below may name it again, and so
+	// may what is said after a removal.
+	const found = screen
+		.getAllByText(name)
+		.map((element) => element.closest("li"))
+		.find((item) => item?.closest("[role=status]") === null);
 	if (!found) throw new Error(`no row for ${name}`);
 	return within(found);
 };
@@ -203,6 +211,7 @@ afterEach(() => {
 	vi.useRealTimers();
 	vi.clearAllMocks();
 	useBackendCompatibilityStore.setState({ backends: [] });
+	useAfterRemoval.setState({ removed: false, closed: new Set() });
 });
 
 describe("the list", () => {
@@ -299,6 +308,155 @@ describe("the list", () => {
 		expect(names).toContain(
 			t("settings.mobile.servers.removePhone", { phone: "Pixel", name: "other" }),
 		);
+	});
+});
+
+describe("which phone it is", () => {
+	const drawn = { by: LAPTOP, over_ms: 1_700_000_000_000 };
+	const named = (device_id: string) => ({ computer: LAPTOP, device_id });
+	const here = (id: string, label: string, box_id?: string): PairedDevice => ({
+		...phone(id, label),
+		tells_held_hosts: true,
+		...(box_id && { held_hosts: [{ box_id, device_id: "there-1" }] }),
+	});
+	const host = { id: "host-box", name: "box", host: "box", port: 22, user: "me", auth: "key" as const };
+	beforeEach(() => {
+		useStore.setState({ sshHosts: [host] });
+		servers.box.phones = [{ ...phone("there-1", "Pixel"), drawn, known_as: named("here-1") }];
+	});
+	afterEach(() => useStore.setState({ sshHosts: [] }));
+	const waiting = () => t("settings.mobile.servers.match.waiting");
+
+	it("is said until the phone confirmed it, which the page hears by itself", async () => {
+		ipc.hubDevices.mockResolvedValue([here("here-1", "My Pixel")]);
+		await open();
+		expect(row("box").getByText(waiting())).toBeTruthy();
+		ipc.hubDevices.mockResolvedValue([here("here-1", "My Pixel", "host-box")]);
+		await wait(5_000);
+		expect(row("box").queryByText(waiting())).toBeNull();
+		// From then on nobody is asked again and again.
+		const asked = ipc.hubDevices.mock.calls.length;
+		await wait(60_000);
+		expect(ipc.hubDevices.mock.calls.length).toBe(asked);
+	});
+
+	it("is not judged while this computer's own phones can't be read", async () => {
+		ipc.hubDevices.mockRejectedValue("unreadable");
+		await open();
+		expect(row("box").getByText("Pixel")).toBeTruthy();
+		expect(row("box").queryByText(t("settings.mobile.servers.match.notPairedHere"))).toBeNull();
+	});
+
+	it("names the phones that aren't confirmed after a removal, with the way to them", async () => {
+		let mine = [here("here-1", "My Pixel"), here("here-2", "Old iPhone")];
+		ipc.hubDevices.mockImplementation(async () => mine);
+		ipc.hubDeviceRevoke.mockImplementation(async (id: string) => {
+			mine = mine.filter(({ device_id }) => device_id !== id);
+		});
+		servers.box.phones.push({ ...phone("there-2", "Galaxy"), drawn });
+		const said = () => screen.queryByRole("status")?.textContent ?? "";
+		const sentence = (id: string, phones: string) =>
+			t(`settings.mobile.servers.${id}`, { phone: phones, name: "box" });
+		const removeThere = (label: string) =>
+			press(screen.getByRole("button", { name: sentence("removePhone", label) }));
+		await open();
+		expect(said()).toBe("");
+		await press(row("Old iPhone").getByText(words.remove()));
+		expect(said()).toContain(sentence("unmatchedSeveral", "Pixel, Galaxy"));
+
+		const scrolled = vi.fn();
+		const original = Element.prototype.scrollIntoView;
+		Element.prototype.scrollIntoView = scrolled;
+		try {
+			await press(screen.getByRole("button", { name: sentence("showPhones", "") }));
+		} finally {
+			Element.prototype.scrollIntoView = original;
+		}
+		expect(scrolled).toHaveBeenCalledOnce();
+		expect(document.activeElement?.textContent).toContain("Pixel");
+
+		await removeThere("Pixel");
+		expect(said()).toContain(sentence("unmatched", "Galaxy"));
+		await removeThere("Galaxy");
+		expect(said()).toBe("");
+	});
+
+	it("says it once more after another removal when the person closed it", async () => {
+		let mine = ["here-1", "here-2", "here-3"].map((id) => here(id, `Phone ${id}`));
+		ipc.hubDevices.mockImplementation(async () => mine);
+		ipc.hubDeviceRevoke.mockImplementation(async (id: string) => {
+			mine = mine.filter(({ device_id }) => device_id !== id);
+		});
+		const said = () => screen.getByRole("status").textContent !== "";
+		await open();
+		await press(row("Phone here-2").getByText(words.remove()));
+		expect(said()).toBe(true);
+		await press(screen.getByRole("button", { name: `${t("common.close")}: box` }));
+		expect(said()).toBe(false);
+		expect(row("box").getByText(waiting())).toBeTruthy();
+		await press(row("Phone here-3").getByText(words.remove()));
+		expect(said()).toBe(true);
+	});
+
+	it("ends by itself once the phone confirmed which one it is", async () => {
+		let mine = [here("here-1", "My Pixel"), here("here-2", "Old iPhone")];
+		ipc.hubDevices.mockImplementation(async () => mine);
+		ipc.hubDeviceRevoke.mockImplementation(async () => {
+			mine = mine.slice(0, 1);
+		});
+		await open();
+		await press(row("Old iPhone").getByText(words.remove()));
+		expect(screen.getByRole("status").textContent).not.toBe("");
+		mine = [here("here-1", "My Pixel", "host-box")];
+		await wait(5_000);
+		expect(screen.getByRole("status").textContent).toBe("");
+	});
+
+	it("names the phones of a server that was away once it answers, also on another visit", async () => {
+		let mine = [here("here-1", "My Pixel"), here("here-2", "Old iPhone")];
+		ipc.hubDevices.mockImplementation(async () => mine);
+		ipc.hubDeviceRevoke.mockImplementation(async () => {
+			mine = mine.slice(0, 1);
+		});
+		servers.later = new StandIn("later");
+		servers.later.online = false;
+		servers.later.phones = [{ ...phone("there-9", "Stranger"), drawn }];
+		await open();
+		await press(row("Old iPhone").getByText(words.remove()));
+		const said = () => screen.getByRole("status").textContent;
+		expect(said()).not.toContain("Stranger");
+		cleanup();
+		servers.later.online = true;
+		await open();
+		expect(said()).toContain("Stranger");
+	});
+
+	it("keeps a removed phone off the list though a look from before answers late", async () => {
+		let mine = [here("here-1", "My Pixel"), here("here-2", "Old iPhone")];
+		ipc.hubDevices.mockImplementation(async () => mine);
+		await open();
+		let late: (phones: PairedDevice[]) => void = () => {};
+		const before = mine;
+		ipc.hubDevices.mockImplementationOnce(() => new Promise((answer) => (late = answer)));
+		await wait(5_000);
+		ipc.hubDeviceRevoke.mockImplementation(async () => {
+			mine = mine.slice(0, 1);
+		});
+		await press(row("Old iPhone").getByText(words.remove()));
+		await act(async () => late(before));
+		expect(screen.queryByText("Old iPhone")).toBeNull();
+	});
+
+	it("goes on as before when a look at this computer's phones fails", async () => {
+		ipc.hubDevices.mockResolvedValue([here("here-1", "My Pixel")]);
+		await open();
+		ipc.hubDevices.mockRejectedValueOnce("the backend starts again");
+		await wait(5_000);
+		expect(screen.queryByText(t("settings.mobile.devices.readFailed"))).toBeNull();
+		expect(row("box").getByText(waiting())).toBeTruthy();
+		ipc.hubDevices.mockResolvedValue([here("here-1", "My Pixel", "host-box")]);
+		await wait(5_000);
+		expect(row("box").queryByText(waiting())).toBeNull();
 	});
 });
 
