@@ -342,9 +342,12 @@ pub(super) enum InputAcknowledgement {
     ProviderReport,
     /// The program reported itself at rest after the dialog an Enter answered.
     ProgramAtRest,
-    /// The Enter closed a dialog that reports nothing once it is closed: the
-    /// confirmation a provider shows after its sign-in, once its grace passed
-    /// with the program not working (`SignInConfirmation::Answered`).
+    /// The Enter closed a dialog and no report of a turn it began follows:
+    /// the confirmation a provider shows after its sign-in, which reports
+    /// nothing once it is closed, once its grace passed with the program not
+    /// working (`SignInConfirmation::Answered`), or a dialog the program
+    /// reported, once no turn was reported in time after the program left it
+    /// (`turnless_submit`).
     DialogClosed,
     /// The program rested from the Enter on and is back at its empty prompt:
     /// the Enter started no turn, so no report will follow it
@@ -1230,7 +1233,7 @@ impl TerminalReplay {
             if submitted == SubmittedInput::Prompt {
                 self.note_prompt_queued();
             }
-            self.note_program_at_submit(pressed_at, write, now);
+            self.note_program_at_submit(submitted, pressed_at, write, now);
             self.pending_controller_input = self.pending_controller_input.submitted(submitted);
             // Publishes the prompts it released or the dialog wait it ended.
             return self.republish_presentation(now);

@@ -619,6 +619,9 @@ pub struct TerminalReplay {
     pending_turn_completion: Option<PendingTurnCompletion>,
     accepted_turn_completions: causal_reports::RecentTurns,
     report_causality: Option<crate::local_protocol::AgentStateReportCausality>,
+    /// The sequence of the last report that said the provider's own turn
+    /// works, not only its background work; see `turn_work_reported_since`.
+    turn_work_reported_at: Option<u64>,
     /// See `submitted_over_completed_turn`.
     submitted_over_turn: Option<causal_reports::SubmittedOverTurn>,
     /// A prompt was submitted and no turn began since that would run it. A
@@ -1050,6 +1053,7 @@ impl TerminalReplay {
             pending_turn_completion: None,
             accepted_turn_completions: Default::default(),
             report_causality: None,
+            turn_work_reported_at: None,
             submitted_over_turn: None,
             prompt_unread: false,
             prompts_queued: false,
@@ -1122,6 +1126,7 @@ impl TerminalReplay {
             pending_turn_completion: None,
             accepted_turn_completions: Default::default(),
             report_causality: None,
+            turn_work_reported_at: None,
             submitted_over_turn: None,
             prompt_unread: false,
             prompts_queued: false,
@@ -2264,6 +2269,7 @@ impl TerminalReplay {
         let previous_pending_turn_completion = self.pending_turn_completion.clone();
         let previous_accepted_turn_completions = self.accepted_turn_completions.clone();
         let previous_report_causality = self.report_causality.clone();
+        let previous_turn_work_reported_at = self.turn_work_reported_at;
         let previous_submitted_over_turn = self.submitted_over_turn.clone();
         let previous_prompt_unread = self.prompt_unread;
         let previous_prompts_queued = self.prompts_queued;
@@ -2302,6 +2308,7 @@ impl TerminalReplay {
             self.pending_turn_completion = previous_pending_turn_completion;
             self.accepted_turn_completions = previous_accepted_turn_completions;
             self.report_causality = previous_report_causality;
+            self.turn_work_reported_at = previous_turn_work_reported_at;
             self.submitted_over_turn = previous_submitted_over_turn;
             self.prompt_unread = previous_prompt_unread;
             self.prompts_queued = previous_prompts_queued;
