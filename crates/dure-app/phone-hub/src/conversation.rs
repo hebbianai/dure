@@ -713,7 +713,8 @@ fn is_on(
 /// The Host refusals whose reason the Host does not name: idle admission
 /// (`agent_runtime_changed`) and the rest (`refused`, a stale terminal epoch
 /// among them).
-fn refusal_needs_a_second_look(code: &str) -> bool {
+#[must_use]
+pub fn refusal_needs_a_second_look(code: &str) -> bool {
     matches!(
         code,
         "hmux_agent_prompt_runtime_changed" | "hmux_agent_prompt_refused"
@@ -770,6 +771,33 @@ pub fn prompt_failure(
             format!("The session did not take the prompt ({code})"),
         ),
     }
+}
+
+/// Name a Host refusal that needs a second look ([`refusal_needs_a_second_look`])
+/// from an inspection of `descriptor`'s session taken now, after the
+/// refusal ([`refusal_after_second_look`]). Nothing was written. The phone's
+/// prompts and the desktop's Chat read their refusals this one way.
+#[must_use]
+pub fn second_look_at_refusal(
+    catalog: &LocalSessionCatalog,
+    descriptor: SessionDescriptor,
+    code: &str,
+    expected_terminal_epoch: &str,
+    expected: &ProviderConversationIdentitySeed,
+) -> HubAgentPromptResult {
+    let inspection = hmux_client::inspect_local_session(catalog, descriptor);
+    let now = ObservedAgent::from_host(
+        &inspection.descriptor.terminal_epoch,
+        inspection.provider_conversation_identity.as_deref(),
+        inspection.agent_runtime_state.as_ref(),
+    );
+    refusal_after_second_look(
+        code,
+        expected_terminal_epoch,
+        expected,
+        inspection.health,
+        &now,
+    )
 }
 
 /// Name a Host refusal from the second inspection taken after it, on its own
@@ -1345,18 +1373,12 @@ impl ConversationSink for LocalConversations {
                 if error.delivery_state() == "not_written"
                     && refusal_needs_a_second_look(error.code()) =>
             {
-                let inspection = hmux_client::inspect_local_session(&catalog, descriptor);
-                let now = ObservedAgent::from_host(
-                    &inspection.descriptor.terminal_epoch,
-                    inspection.provider_conversation_identity.as_deref(),
-                    inspection.agent_runtime_state.as_ref(),
-                );
-                refusal_after_second_look(
+                second_look_at_refusal(
+                    &catalog,
+                    descriptor,
                     error.code(),
                     &request.expected_terminal_epoch,
                     &expected,
-                    inspection.health,
-                    &now,
                 )
             }
             Err(error) => prompt_failure(
