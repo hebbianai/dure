@@ -937,7 +937,7 @@ fn terminate_exact_process(process: &ProcessDescriptor, label: &str) {
         let process_id = libc::pid_t::try_from(process.process_id).unwrap();
         // The caller supplies an exact generation owned by its isolated
         // fixture; the positive id signals only that process.
-        kill_unless_gone(process_id, process, label);
+        kill_unless_gone(process_id);
     }
     wait_for_exact_process_absence(process, label);
 }
@@ -947,18 +947,18 @@ fn terminate_exact_provider_session(process: &ProcessDescriptor, label: &str) {
         let session_id = -libc::pid_t::try_from(process.process_id).unwrap();
         // Checkpoint publication proves this exact provider owns the numeric
         // POSIX session, and the fixture owns that complete session.
-        kill_unless_gone(session_id, process, label);
+        kill_unless_gone(session_id);
     }
     wait_for_exact_process_absence(process, label);
 }
 
-/// Kills `target`, the id of `process` or, negative, its group. A process can
-/// exit by itself after it was seen alive, as a provider does when its Host
-/// dies, and then nothing is left to signal: `ESRCH`, or on Darwin `EPERM`
-/// while the group's last members are not reaped yet. Darwin also answers
-/// `EPERM` when a live member refuses the signal, so a refusal counts only
-/// once `process` itself is gone.
-fn kill_unless_gone(target: libc::pid_t, process: &ProcessDescriptor, label: &str) {
+/// Kills `target`, a process or, negative, its group. A process can exit by
+/// itself after it was seen alive, as a provider does when its Host dies, and
+/// then nothing is left to signal: `ESRCH`, or on Darwin `EPERM` while the
+/// group's last members are not reaped yet. Darwin also answers `EPERM` when a
+/// live member refuses the signal; the callers' wait for the exact process to
+/// be gone tells the two apart.
+fn kill_unless_gone(target: libc::pid_t) {
     // SAFETY: the callers own the exact process or session `target` names.
     if unsafe { libc::kill(target, libc::SIGKILL) } == 0 {
         return;
@@ -969,12 +969,7 @@ fn kill_unless_gone(target: libc::pid_t, process: &ProcessDescriptor, label: &st
         Some(libc::EPERM) => cfg!(target_os = "macos"),
         _ => false,
     };
-    assert!(
-        nothing_to_signal
-            && probe_local_process_generation(process).unwrap()
-                == LocalProcessGenerationStatus::Absent,
-        "could not stop the exact {label}: {error}"
-    );
+    assert!(nothing_to_signal, "could not kill {target}: {error}");
 }
 
 fn wait_for_exact_process_absence(process: &ProcessDescriptor, label: &str) {
