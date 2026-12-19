@@ -1,0 +1,693 @@
+//! A message waits while a person's Enter hasn't started a turn: what it
+//! opened may stand where the prompt was. The prompts are those of the real
+//! programs, as a Hmux Host shows them.
+use super::super::line_reading::TURNLESS_SUBMIT_SETTLE;
+use super::emptied_line::{after_a_turn, at_prompt, input_box, presses_uncounted_key};
+use super::line_steps::{draws, ticks_for, ticks_from, types};
+use super::*;
+
+const IDLE: &[u8] = b"\x1b]7501;state=idle:app=claude-code\x07";
+const WORKING: &[u8] = b"\x1b]7501;state=working:app=claude-code\x07";
+const PANEL: &[u8] = b"\x1b[H\x1b[2JSelect model\r\n\r\n> 1. Default\r\n  2. Opus\r\n\x1b[?25l";
+/// Longer than any look the Host makes for the prompt.
+const LONG: Duration = Duration::from_secs(20);
+
+/// A provider's program as the Host sees it: its screen with a line at the
+/// prompt, and what it reports of itself at rest, if it does.
+struct Program {
+    name: &'static str,
+    screen: fn(&str) -> Vec<u8>,
+    at_rest: Option<&'static [u8]>,
+}
+
+fn claude(line: &str) -> Vec<u8> {
+    input_box(30, 100, &[line])
+}
+
+/// A line behind `marker` between two rules, `hint` showing while it is empty.
+fn between_rules(marker: &str, line: &str, hint: &str) -> Vec<u8> {
+    let rule = "─".repeat(100);
+    let hint = if line.is_empty() { hint } else { "" };
+    format!(
+        "\x1b[?25h\x1b[H\x1b[2J\x1b[27;1H{rule}\r\n{marker}{line}\x1b[2m{hint}\x1b[0m\r\n{rule}\r\n  a-model\x1b[28;{}H",
+        1 + marker.chars().count() + line.chars().count()
+    )
+    .into_bytes()
+}
+
+/// Antigravity 1.6.1.
+fn antigravity(line: &str) -> Vec<u8> {
+    between_rules("> ", line, "")
+}
+
+/// Codex 0.178.0.
+fn codex(line: &str) -> Vec<u8> {
+    between_rules("› ", line, "Ask Codex to do anything")
+}
+
+/// Pi 0.85.1 draws nothing left of its line.
+fn pi(line: &str) -> Vec<u8> {
+    between_rules("", line, "")
+}
+
+/// A prompt no rule closes, above a blank row.
+fn open_prompt(line: &str) -> Vec<u8> {
+    format!(
+        "\x1b[?25h\x1b[H\x1b[2J\x1b[20;1H› {line}\r\n\r\n  a-model · ~/project\x1b[20;{}H",
+        3 + line.chars().count()
+    )
+    .into_bytes()
+}
+
+const PROGRAMS: [Program; 5] = [
+    Program {
+        name: "Claude Code",
+        screen: claude,
+        at_rest: Some(IDLE),
+    },
+    Program {
+        name: "Antigravity",
+        screen: antigravity,
+        at_rest: Some(b"\x1b]7501;state=idle:app=antigravity\x07"),
+    },
+    Program {
+        name: "Codex",
+        screen: codex,
+        at_rest: Some(b"\x1b]7501;state=idle:app=codex\x07"),
+    },
+    Program {
+        name: "Pi",
+        screen: pi,
+        at_rest: None,
+    },
+    Program {
+        name: "a prompt no rule closes",
+        screen: open_prompt,
+        at_rest: None,
+    },
+];
+
+impl Program {
+    /// At its empty prompt, with a provider that has reported.
+    fn rests(&self) -> TerminalReplay {
+        let replay =
+            TerminalReplay::new(fence(), 30, 100, TerminalReplayLimits::default()).unwrap();
+        let (mut replay, _) = provider_ready(replay);
+        if let Some(report) = self.at_rest {
+            draws(&mut replay, report);
+        }
+        draws(&mut replay, &(self.screen)(""));
+        replay
+    }
+
+    /// The person types `line` there and presses Enter.
+    fn runs(&self, replay: &mut TerminalReplay, line: &str) {
+        types(replay, line);
+        draws(replay, &(self.screen)(line));
+        presses_enter(replay);
+    }
+
+    /// The person opens a panel with `/model`, which is still on screen.
+    fn opens_a_panel(&self, replay: &mut TerminalReplay) {
+        self.runs(replay, "/model");
+        draws(replay, PANEL);
+    }
+}
+
+fn presses_enter(replay: &mut TerminalReplay) {
+    replay
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
+        .unwrap();
+}
+
+fn reports(replay: &mut TerminalReplay, observation: AgentRuntimeObservation) {
+    replay.observe_agent_runtime_state(observation).unwrap();
+}
+
+/// Whether a guarded write waits for what holds the keys: the person's draft
+/// is not why.
+fn holds(replay: &TerminalReplay) -> bool {
+    let holds = replay.input_reserved_within(DraftGuardScope::OverDraft);
+    assert_eq!(
+        replay.input_reserved_within(DraftGuardScope::Whole),
+        holds || replay.has_unsubmitted_controller_draft()
+    );
+    holds
+}
+
+/// A message from another agent.
+fn admission(replay: &TerminalReplay) -> AgentPromptAdmission {
+    replay.agent_prompt_admission(&existing_conversation_prompt_target())
+}
+
+#[test]
+fn a_message_waits_while_what_a_persons_enter_opened_stands_there() {
+    for program in &PROGRAMS {
+        let name = program.name;
+        let mut replay = program.rests();
+        assert!(!holds(&replay), "{name}");
+        program.runs(&mut replay, "/model");
+        assert!(holds(&replay), "{name}: from the Enter on");
+        draws(&mut replay, PANEL);
+        ticks_for(&mut replay, LONG);
+        assert!(holds(&replay), "{name}: the panel is open");
+
+        // An Enter there chooses, and may open the next panel.
+        presses_enter(&mut replay);
+        ticks_for(&mut replay, LONG);
+        assert!(holds(&replay), "{name}: a choice in it");
+
+        draws(&mut replay, &(program.screen)(""));
+        let back = Instant::now();
+        ticks_from(&mut replay, back, TURNLESS_SUBMIT_SETTLE / 2);
+        assert!(holds(&replay), "{name}: it may be drawing the next one");
+        ticks_from(&mut replay, back, TURNLESS_SUBMIT_SETTLE);
+        assert!(!holds(&replay), "{name}: back at the prompt");
+    }
+}
+
+#[test]
+fn a_message_goes_after_the_turn_a_persons_enter_started_was_reported() {
+    for program in &PROGRAMS {
+        let mut replay = program.rests();
+        program.runs(&mut replay, "Say hi.");
+        assert!(holds(&replay), "{}", program.name);
+        reports(
+            &mut replay,
+            AgentRuntimeObservation::working(AgentRuntimeStateSource::ProviderEvent),
+        );
+        assert!(!holds(&replay), "{}", program.name);
+    }
+}
+
+/// A shell command of Claude's is work but no turn, so no report follows it.
+#[test]
+fn a_message_goes_once_the_enter_began_work() {
+    let mut replay = after_a_turn();
+    draws(&mut replay, IDLE);
+    types(&mut replay, "!make");
+    presses_enter(&mut replay);
+    assert!(holds(&replay));
+    draws(&mut replay, WORKING);
+    assert!(!holds(&replay));
+    assert!(
+        replay.has_pending_controller_input(),
+        "a message between agents keeps its turn"
+    );
+
+    // What the person opens after it is another Enter's.
+    draws(&mut replay, IDLE);
+    presses_enter(&mut replay);
+    assert!(holds(&replay));
+}
+
+/// What the person types at the prompt is a draft, which `--ignore-draft`
+/// goes over: the prompt takes keys.
+#[test]
+fn the_prompt_is_back_whatever_the_person_typed_there() {
+    for program in &PROGRAMS {
+        let name = program.name;
+        let mut replay = program.rests();
+        program.opens_a_panel(&mut replay);
+        presses_enter(&mut replay);
+        draws(&mut replay, &(program.screen)(""));
+        types(&mut replay, "half a thought");
+        ticks_for(&mut replay, LONG);
+        assert!(holds(&replay), "{name}: the text is not drawn yet");
+        draws(&mut replay, &(program.screen)("half a thought"));
+        ticks_for(&mut replay, LONG);
+        assert!(!holds(&replay), "{name}: text at the prompt");
+
+        // An arrow chose something in the panel before Escape closed it.
+        let mut replay = program.rests();
+        program.opens_a_panel(&mut replay);
+        presses_uncounted_key(&mut replay);
+        ticks_for(&mut replay, LONG);
+        assert!(holds(&replay), "{name}: the panel is open");
+        draws(&mut replay, &(program.screen)(""));
+        ticks_for(&mut replay, LONG);
+        assert!(!holds(&replay), "{name}: the panel is closed");
+    }
+}
+
+/// The turn that ran at the Enter goes on behind what it opened, and its end
+/// says nothing of it. Nor does a report that the agent still waits.
+#[test]
+fn only_a_turn_that_began_after_the_enter_ends_its_wait() {
+    let provider = AgentRuntimeStateSource::ProviderEvent;
+    for program in &PROGRAMS {
+        let name = program.name;
+        for ends in [
+            AgentRuntimeObservation::waiting(provider),
+            AgentRuntimeObservation::working(provider),
+        ] {
+            let mut replay = program.rests();
+            reports(&mut replay, AgentRuntimeObservation::working(provider));
+            program.opens_a_panel(&mut replay);
+            reports(&mut replay, ends);
+            reports(&mut replay, AgentRuntimeObservation::waiting(provider));
+            ticks_for(&mut replay, LONG);
+            assert!(holds(&replay), "{name}: the panel is open");
+            assert_eq!(admission(&replay), AgentPromptAdmission::Refused, "{name}");
+
+            draws(&mut replay, &(program.screen)(""));
+            ticks_for(&mut replay, LONG);
+            assert!(!holds(&replay), "{name}: back at the prompt");
+            assert_eq!(admission(&replay), AgentPromptAdmission::Eligible, "{name}");
+        }
+
+        let mut replay = program.rests();
+        reports(&mut replay, AgentRuntimeObservation::working(provider));
+        program.runs(&mut replay, "And then say bye.");
+        reports(&mut replay, AgentRuntimeObservation::waiting(provider));
+        assert!(holds(&replay), "{name}: the first turn");
+        reports(&mut replay, AgentRuntimeObservation::working(provider));
+        assert!(!holds(&replay), "{name}: the next one");
+    }
+}
+
+/// Some providers report a turn only as it ends. Then the program knows
+/// whether the Enter began it, and where it says nothing, that end is the
+/// first word of any turn.
+#[test]
+fn the_end_of_a_turn_nobody_saw_begin_ends_the_wait_unless_the_program_knows() {
+    use crate::local_protocol::{AgentRuntimeActivity, AgentRuntimeAttention};
+
+    for program in &PROGRAMS {
+        let name = program.name;
+        // The turn may end while the panel is open, or have ended before it
+        // was opened and be told of only now.
+        for works in [true, false] {
+            let mut replay = program.rests();
+            if works && program.at_rest.is_some() {
+                draws(&mut replay, WORKING);
+            }
+            program.opens_a_panel(&mut replay);
+            assert!(holds(&replay), "{name}");
+            replay
+                .apply_agent_state_report(state_report(
+                    AgentRuntimeActivity::Waiting,
+                    AgentRuntimeAttention::None,
+                    true,
+                ))
+                .unwrap();
+            assert_eq!(holds(&replay), program.at_rest.is_some(), "{name}");
+        }
+    }
+}
+
+/// Work in the background is no turn, so it says nothing of the Enter.
+#[test]
+fn background_work_ends_no_wait() {
+    use crate::local_protocol::{AgentRuntimeActivity, AgentRuntimeAttention};
+
+    for program in &PROGRAMS {
+        let mut replay = program.rests();
+        program.opens_a_panel(&mut replay);
+        let mut report = state_report(
+            AgentRuntimeActivity::Working,
+            AgentRuntimeAttention::None,
+            false,
+        );
+        report.background_work = true;
+        replay.apply_agent_state_report(report).unwrap();
+        assert!(holds(&replay), "{}", program.name);
+    }
+}
+
+/// What a turn left in the background goes on beside the prompt, so a turn
+/// begun there is a new one.
+#[test]
+fn a_turn_begun_beside_background_work_ends_the_wait() {
+    use crate::local_protocol::{AgentRuntimeActivity, AgentRuntimeAttention};
+
+    for program in &PROGRAMS {
+        let name = program.name;
+        let mut replay = program.rests();
+        let mut left_work = state_report(
+            AgentRuntimeActivity::Waiting,
+            AgentRuntimeAttention::None,
+            false,
+        );
+        left_work.background_work = true;
+        replay.apply_agent_state_report(left_work).unwrap();
+        assert!(replay.agent_runtime_state().unwrap().background_work);
+        program.runs(&mut replay, "Say hi.");
+        assert!(holds(&replay), "{name}");
+        reports(
+            &mut replay,
+            AgentRuntimeObservation::working(AgentRuntimeStateSource::ProviderEvent),
+        );
+        assert!(!holds(&replay), "{name}");
+    }
+}
+
+/// A key may open a panel without an Enter, and the Enter in it begins at no
+/// prompt. The Host still knows the one the last turn showed.
+#[test]
+fn an_enter_away_from_the_prompt_waits_for_the_one_the_host_knows() {
+    let mut replay = after_a_turn();
+    draws(&mut replay, PANEL);
+    presses_enter(&mut replay);
+    reports(
+        &mut replay,
+        AgentRuntimeObservation::waiting(AgentRuntimeStateSource::ProviderEvent),
+    );
+    ticks_for(&mut replay, LONG);
+    assert!(holds(&replay), "the panel is open");
+    draws(&mut replay, &claude(""));
+    ticks_for(&mut replay, LONG);
+    assert!(!holds(&replay), "back at the prompt");
+}
+
+/// A turn that ran at the Enter stays that turn, whenever its provider tells
+/// of it: late, after an approval in its middle, or while its end settles.
+#[test]
+fn a_turn_that_ran_at_the_enter_never_counts_as_a_new_one() {
+    use crate::local_protocol::{AgentRuntimeActivity, AgentRuntimeAttention};
+
+    let provider = AgentRuntimeStateSource::ProviderEvent;
+    let working = || AgentRuntimeObservation::working(provider);
+    for program in &PROGRAMS {
+        let name = program.name;
+        if program.at_rest.is_some() {
+            // The program says that it works, the provider only later.
+            let mut replay = program.rests();
+            program.runs(&mut replay, "Say hi.");
+            draws(&mut replay, WORKING);
+            assert!(!holds(&replay), "{name}");
+            program.opens_a_panel(&mut replay);
+            reports(&mut replay, AgentRuntimeObservation::waiting(provider));
+            reports(&mut replay, working());
+            ticks_for(&mut replay, LONG);
+            assert!(holds(&replay), "{name}: the report was late");
+        }
+
+        let mut replay = program.rests();
+        reports(&mut replay, working());
+        if program.at_rest.is_some() {
+            draws(&mut replay, WORKING);
+        }
+        program.opens_a_panel(&mut replay);
+        replay
+            .apply_agent_state_report(state_report(
+                AgentRuntimeActivity::Waiting,
+                AgentRuntimeAttention::ApprovalRequired,
+                false,
+            ))
+            .unwrap();
+        if program.at_rest.is_none() {
+            presses_enter(&mut replay);
+        }
+        reports(&mut replay, working());
+        assert!(holds(&replay), "{name}: it was approved");
+
+        // Once that turn is over, what begins next is new.
+        reports(&mut replay, AgentRuntimeObservation::waiting(provider));
+        if let Some(at_rest) = program.at_rest {
+            draws(&mut replay, at_rest);
+        }
+        ticks_for(&mut replay, LONG);
+        assert!(holds(&replay), "{name}: it ended");
+        if program.at_rest.is_some() {
+            draws(&mut replay, WORKING);
+        } else {
+            reports(&mut replay, working());
+        }
+        assert!(!holds(&replay), "{name}: the next turn");
+    }
+
+    // A provider that only tells of ends: this one is still settling.
+    let completed = |id: &str| {
+        let mut report = state_report(
+            AgentRuntimeActivity::Waiting,
+            AgentRuntimeAttention::None,
+            true,
+        );
+        report.turn_completion_id = Some(id.into());
+        report
+    };
+    let program = &PROGRAMS[4];
+    let mut replay = program.rests();
+    replay
+        .apply_agent_state_report(completed("turn-1"))
+        .unwrap();
+    program.opens_a_panel(&mut replay);
+    ticks_for(&mut replay, LONG);
+    assert!(holds(&replay), "the first turn's end");
+    replay
+        .apply_agent_state_report(completed("turn-2"))
+        .unwrap();
+    ticks_for(&mut replay, LONG);
+    assert!(!holds(&replay), "the next turn's");
+}
+
+/// The prompt belongs to the agent that drew it: another one started in the
+/// same shell has its own.
+#[test]
+fn the_prompt_of_an_agent_that_exited_is_not_looked_for() {
+    let mut replay = after_a_turn();
+    reports(&mut replay, AgentRuntimeObservation::exited());
+    types(&mut replay, "codex");
+    presses_enter(&mut replay);
+    draws(&mut replay, b"\x1b]7501;state=idle:app=codex\x07");
+    draws(&mut replay, &codex(""));
+    reports(
+        &mut replay,
+        AgentRuntimeObservation::waiting(AgentRuntimeStateSource::ProviderEvent),
+    );
+    types(&mut replay, "/model");
+    draws(&mut replay, &codex("/model"));
+    presses_enter(&mut replay);
+    draws(&mut replay, PANEL);
+    ticks_for(&mut replay, LONG);
+    assert!(holds(&replay));
+    draws(&mut replay, &codex(""));
+    ticks_for(&mut replay, LONG);
+    assert!(!holds(&replay));
+    assert!(!replay.has_pending_controller_input());
+}
+
+/// A row with nothing on it is the same at any width, and at the bottom of
+/// the screen, where there is none.
+#[test]
+fn a_prompt_above_nothing_is_the_same_after_a_resize() {
+    let at_the_bottom =
+        |rows: u16| format!("\x1b[?25h\x1b[H\x1b[2J\x1b[{rows};1H› \x1b[{rows};3H").into_bytes();
+    let open = &PROGRAMS[4];
+    for (rows, columns, back) in [(30, 120, open_prompt("")), (24, 100, at_the_bottom(24))] {
+        let mut replay = open.rests();
+        open.opens_a_panel(&mut replay);
+        replay.resize(rows, columns).unwrap();
+        ticks_for(&mut replay, LONG);
+        assert!(holds(&replay));
+        draws(&mut replay, &back);
+        ticks_for(&mut replay, LONG);
+        assert!(!holds(&replay), "{rows} x {columns}");
+    }
+}
+
+/// Work that went on already when the Enter came says nothing of it, but the
+/// prompt does, so a message need not wait for a long turn to end.
+#[test]
+fn a_message_goes_once_the_prompt_is_back_in_a_running_turn() {
+    let mut replay = after_a_turn();
+    reports(
+        &mut replay,
+        AgentRuntimeObservation::working(AgentRuntimeStateSource::ProviderEvent),
+    );
+    draws(&mut replay, WORKING);
+    types(&mut replay, "Use tabs.");
+    draws(&mut replay, &claude("Use tabs."));
+    presses_enter(&mut replay);
+    draws(
+        &mut replay,
+        b"\x1b]7501;state=working:app=claude-code:msg=VGhpbmtpbmc=\x07",
+    );
+    draws(&mut replay, &claude(""));
+    assert!(holds(&replay));
+    ticks_for(&mut replay, LONG);
+    assert!(!holds(&replay), "while the turn runs");
+}
+
+/// A program that has not taken the line up yet still shows it.
+#[test]
+fn a_prompt_that_still_shows_the_submitted_line_is_not_back() {
+    for program in &PROGRAMS {
+        let mut replay = program.rests();
+        program.runs(&mut replay, "Say hi.");
+        draws(&mut replay, &(program.screen)("Say hi."));
+        ticks_for(&mut replay, LONG);
+        assert!(holds(&replay), "{}", program.name);
+    }
+}
+
+#[test]
+fn a_frame_from_before_the_enter_frees_nothing() {
+    let mut replay = at_prompt();
+    types(&mut replay, "/model");
+    // The program stalls: its empty prompt is the one from before the text.
+    presses_enter(&mut replay);
+    ticks_for(&mut replay, LONG);
+    assert!(holds(&replay));
+    draws(&mut replay, PANEL);
+    ticks_for(&mut replay, LONG);
+    assert!(holds(&replay));
+}
+
+/// The Host can't tell when such a prompt is back, so only a report of the
+/// provider's frees the terminal.
+#[test]
+fn a_message_waits_for_a_report_where_the_host_knows_no_prompt() {
+    let (mut replay, _) = provider_ready_for_agent_prompt();
+    presses_enter(&mut replay);
+    ticks_for(&mut replay, LONG);
+    assert!(holds(&replay));
+    reports(
+        &mut replay,
+        AgentRuntimeObservation::working(AgentRuntimeStateSource::ProviderEvent),
+    );
+    assert!(!holds(&replay));
+}
+
+#[test]
+fn a_senders_own_enter_holds_no_other_sender() {
+    let mut replay = at_prompt();
+    replay
+        .record_controller_submit(SubmitWrite::Admitted, ProgramStatusRead::Settled)
+        .unwrap();
+    assert!(replay.has_pending_controller_input());
+    assert!(!holds(&replay));
+
+    // A person's earlier Enter that was taken up is no reason either.
+    let mut replay = at_prompt();
+    presses_enter(&mut replay);
+    for observation in [
+        AgentRuntimeObservation::working(AgentRuntimeStateSource::ProviderEvent),
+        AgentRuntimeObservation::waiting(AgentRuntimeStateSource::ProviderEvent),
+    ] {
+        reports(&mut replay, observation);
+    }
+    replay
+        .record_controller_submit(SubmitWrite::Admitted, ProgramStatusRead::Settled)
+        .unwrap();
+    assert!(replay.has_pending_controller_input());
+    assert!(!holds(&replay));
+}
+
+/// Antigravity reports nothing to its provider's hooks before its first turn,
+/// but its program says when it works.
+#[test]
+fn a_message_waits_before_the_agents_first_turn_where_its_program_reports_itself() {
+    let in_a_new_agent = || {
+        let mut replay =
+            TerminalReplay::new(fence(), 30, 100, TerminalReplayLimits::default()).unwrap();
+        reports(
+            &mut replay,
+            AgentRuntimeObservation::waiting(AgentRuntimeStateSource::ProcessLifecycle),
+        );
+        replay
+    };
+    let mut silent = in_a_new_agent();
+    draws(&mut silent, &open_prompt(""));
+    presses_enter(&mut silent);
+    assert!(!holds(&silent), "nothing would end the wait");
+
+    let mut replay = in_a_new_agent();
+    // Its question whether to trust the folder holds the keys itself, so what
+    // was pressed there holds nothing once it closed.
+    draws(
+        &mut replay,
+        b"\x1b]7501;state=blocked:kind=permission:app=antigravity\x07",
+    );
+    presses_enter(&mut replay);
+    assert!(holds(&replay), "the question");
+    draws(&mut replay, b"\x1b]7501;state=idle:app=antigravity\x07");
+    draws(&mut replay, &antigravity(""));
+    assert!(!holds(&replay), "at the prompt");
+
+    types(&mut replay, "/artifact");
+    draws(&mut replay, &antigravity("/artifact"));
+    presses_enter(&mut replay);
+    draws(&mut replay, PANEL);
+    ticks_for(&mut replay, LONG);
+    assert!(holds(&replay), "the panel is open");
+    draws(&mut replay, &antigravity(""));
+    ticks_for(&mut replay, LONG);
+    assert!(!holds(&replay), "back at the prompt");
+
+    types(&mut replay, "Say hi.");
+    presses_enter(&mut replay);
+    assert!(holds(&replay));
+    draws(&mut replay, b"\x1b]7501;state=working:app=antigravity\x07");
+    assert!(!holds(&replay), "the turn runs");
+}
+
+/// What an agent shows before its prompt is over once its provider reports
+/// that it waits, so the brief it was started with need not be given up.
+#[test]
+fn an_enter_before_the_agents_prompt_holds_no_brief() {
+    use crate::local_protocol::{AgentRuntimeActivity, AgentRuntimeAttention};
+
+    let mut replay =
+        TerminalReplay::new(fence(), 30, 100, TerminalReplayLimits::default()).unwrap();
+    reports(
+        &mut replay,
+        AgentRuntimeObservation::waiting(AgentRuntimeStateSource::ProcessLifecycle),
+    );
+    draws(&mut replay, b"\x1b]7501;state=idle:app=codex\x07");
+    draws(&mut replay, b"\x1b[H\x1b[2JNew hooks\r\n\r\n> 1. Continue");
+    presses_enter(&mut replay);
+    assert!(holds(&replay));
+    replay
+        .apply_agent_state_report(state_report(
+            AgentRuntimeActivity::Waiting,
+            AgentRuntimeAttention::None,
+            false,
+        ))
+        .unwrap();
+    assert!(!holds(&replay));
+}
+
+/// An agent takes its panels with it, and a shell's Enter opens none.
+#[test]
+fn an_enter_in_a_shell_holds_no_message() {
+    let mut replay = at_prompt();
+    types(&mut replay, "/exit");
+    presses_enter(&mut replay);
+    assert!(holds(&replay));
+    reports(&mut replay, AgentRuntimeObservation::exited());
+    assert!(!holds(&replay), "the agent exited");
+
+    types(&mut replay, "claude");
+    presses_enter(&mut replay);
+    assert!(!holds(&replay), "a shell");
+    reports(
+        &mut replay,
+        AgentRuntimeObservation::waiting(AgentRuntimeStateSource::ProviderEvent),
+    );
+    assert!(!holds(&replay), "the agent it started");
+    presses_enter(&mut replay);
+    assert!(holds(&replay), "an Enter in that agent");
+
+    // Any program may report itself, not only an agent's.
+    let mut never_an_agent = replay_with_limits(TerminalReplayLimits::default());
+    draws(&mut never_an_agent, b"\x1b]7501;state=idle:app=a-build\x07");
+    presses_enter(&mut never_an_agent);
+    assert!(!holds(&never_an_agent));
+}
+
+/// A dialog the program reports holds the keys itself until it is closed, so
+/// its answer holds nothing more.
+#[test]
+fn the_answer_to_a_reported_dialog_holds_no_message() {
+    let mut replay = at_prompt();
+    draws(
+        &mut replay,
+        b"\x1b]7501;state=blocked:kind=permission:app=claude-code\x07",
+    );
+    presses_enter(&mut replay);
+    assert!(holds(&replay), "the dialog is open");
+    draws(&mut replay, WORKING);
+    assert!(!holds(&replay), "it closed, and the work goes on");
+}

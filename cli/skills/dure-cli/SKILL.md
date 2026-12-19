@@ -460,19 +460,22 @@ used in `target`. Without one, the error lists Agents on the same conversation.
 
 Terminal `send` never merges into text a person has typed but not submitted, and
 never answers a question, approval prompt or other dialog the target agent shows
-its person. It waits up to `--draft-wait` seconds (default 30) for them to submit
-or for the agent to move past its prompt; otherwise it fails with `hmux_input_draft_pending`
-and nothing written. Only their Enter clears the draft; erased text does not.
+its person, and waits while what their Enter opened, such as a `/model` list, may
+be on screen. It waits up to `--draft-wait` seconds (default 30) for them to
+submit, for the agent to move past its prompt, or, after their Enter, for the agent
+to start new work or show its prompt again; otherwise it fails with
+`hmux_input_draft_pending` and nothing written. Only their Enter clears the draft; erased text does not.
 Retry later or send a `--track` message instead. `--ignore-draft` writes over
 the person's draft, and its Enter sends that draft with your text: use it only
 when the user asks for it. A current local session still holds it for a
-question, approval prompt, dialog or brief; through the Dure app (SSH agents,
-`--idempotency-key`, `--window-label`) or to a session started before guarded
-writes over a draft it goes as typed, with a stderr warning, and answers what
-is open. A session
+question, approval prompt, dialog, the person's Enter or a brief; through the
+Dure app (SSH agents, `--idempotency-key`, `--window-label`) or to a session
+started before guarded writes over a draft it goes as typed, with a stderr
+warning, and answers what is open. A session
 started before the guard gets ordinary input and a stderr
 warning; restarting it enables the guard. A session started before the guard covered
-program dialogs still writes into one; restart it after updating Dure.
+program dialogs, or the person's Enter, doesn't wait for them; restart it after
+updating Dure.
 
 A program stopped while it reports a dialog can leave that report standing in a
 shell without prompt marks, until a program reports again or the terminal
