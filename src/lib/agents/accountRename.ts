@@ -9,8 +9,9 @@ import {
 	registerDureProviderCredentialProfile,
 	renameDureProviderCredentialProfile,
 } from "@/lib/ipc/dureProviderCredentialProfile";
+import { t } from "@/lib/i18n";
 import { useStore } from "@/store";
-import type { Provider } from "@/types";
+import { PROVIDERS, type Provider } from "@/types";
 
 /** What became of a rename: done, refused because another account of the
  * provider has the name, or not saved. */
@@ -34,6 +35,18 @@ export function accountNameTaken(
 				other.provider === provider &&
 				other.name.trim().toLowerCase() === key,
 		);
+}
+
+/** What a person reads when a name was refused: another account of the
+ * provider has it, or the backend did not save it. */
+export function accountNameRefusal(
+	provider: Provider,
+	name: string,
+	outcome: Exclude<AccountRenameOutcome, "renamed">,
+): string {
+	return outcome === "taken"
+		? t("settings.accounts.nameTaken", { provider: PROVIDERS[provider].label, name })
+		: t("settings.accounts.renameFailed");
 }
 
 /** The backend will never register the login: it refused it for good, or

@@ -42,7 +42,7 @@ import { useRecentUsage } from "@/components/usage/useRecentUsage";
 import { accountsWithoutAgentRuns } from "@/lib/agents/accountAgentRuns";
 import { appAccountReadings } from "@/lib/agents/agentAccountChoices";
 import { preflightAccountProfileCreation } from "@/lib/agents/accountProfilePreflight";
-import { accountNameTaken, renameAccount } from "@/lib/agents/accountRename";
+import { accountNameRefusal, accountNameTaken, renameAccount } from "@/lib/agents/accountRename";
 import { useAvailableProviders } from "@/lib/agents/agentInstalls";
 import { useBackendLoginRegistries } from "@/lib/agents/backendLoginRegistry";
 import type { CredentialProfileRecovery } from "@/lib/agents/credentialSwitchRecovery";
@@ -548,11 +548,7 @@ export function AccountsPage({
 		onSignIn: () => signIn(provider, name, account),
 	});
 
-	const nameTakenMessage = (provider: Provider, name: string) =>
-		t("settings.accounts.nameTaken", { provider: PROVIDERS[provider].label, name });
-
-	// The name is kept on this computer's backend, for the CLI and the phone
-	// too (#2659); a refusal keeps the old name and says why.
+	// This computer's backend keeps the name (#2659); a refusal says why.
 	const commitRename = () => {
 		const account = accounts.find((entry) => entry.id === renaming);
 		const name = renameDraft.trim();
@@ -561,17 +557,11 @@ export function AccountsPage({
 		const { provider } = account;
 		void renameAccount(account.id, name).then((outcome) =>
 			setError((current) =>
-				outcome === "renamed"
-					? current?.provider === provider
+				outcome !== "renamed"
+					? { provider, message: accountNameRefusal(provider, name, outcome) }
+					: current?.provider === provider
 						? null
-						: current
-					: {
-							provider,
-							message:
-								outcome === "taken"
-									? nameTakenMessage(provider, name)
-									: t("settings.accounts.renameFailed"),
-						},
+						: current,
 			),
 		);
 	};
@@ -583,7 +573,7 @@ export function AccountsPage({
 		if (!name || submitting) return;
 		// Two accounts of one provider never share a name (#2659).
 		if (accountNameTaken(provider, name)) {
-			setError({ provider, message: nameTakenMessage(provider, name) });
+			setError({ provider, message: accountNameRefusal(provider, name, "taken") });
 			return;
 		}
 		setSubmitting(true);

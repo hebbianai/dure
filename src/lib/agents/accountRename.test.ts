@@ -14,9 +14,10 @@ vi.mock("@/lib/ipc/dureProviderCredentialProfile", async (importOriginal) => ({
 
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { ACCOUNT_NAME_CAPABILITY } from "@/lib/ipc/dureProviderCredentialProfile";
+import { t } from "@/lib/i18n";
 import { useStore } from "@/store";
-import type { AccountProfile } from "@/types";
-import { renameAccount } from "./accountRename";
+import { type AccountProfile, PROVIDERS } from "@/types";
+import { accountNameRefusal, renameAccount } from "./accountRename";
 
 const work: AccountProfile = {
 	id: "acc-work",
@@ -122,4 +123,13 @@ it("renames in the app alone on a backend that keeps no names", async () => {
 	);
 	expect(await renameAccount("acc-work", "Office")).toBe("renamed");
 	expect(names()).toEqual(["Office", "Home"]);
+});
+
+it("says which account has a refused name, and that an unsaved one keeps the old name", () => {
+	expect(accountNameRefusal("codex", "home", "taken")).toBe(
+		t("settings.accounts.nameTaken", { provider: PROVIDERS.codex.label, name: "home" }),
+	);
+	expect(accountNameRefusal("codex", "home", "failed")).toBe(
+		t("settings.accounts.renameFailed"),
+	);
 });
