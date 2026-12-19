@@ -26,6 +26,12 @@ const LIVE: Record<AgentActivity, TeamAgentLiveState> = {
 	exited: "offline",
 };
 
+/** What an agent's mark shows for what the app holds of it now: nothing
+ * where it holds no runtime of it. */
+export function liveState(activity: AgentActivity | undefined): TeamAgentLiveState | undefined {
+	return activity ? LIVE[activity] : undefined;
+}
+
 export interface LocalAgentFacts {
 	agents: readonly Agent[];
 	projects: readonly Pick<Project, "id" | "kind">[];
@@ -41,11 +47,12 @@ export function localAgents({ agents, projects, agentActivity, relations }: Loca
 		.filter((agent) => here.has(agent.projectId))
 		.map((agent) => {
 			const activity = agentActivity[agent.id];
+			const state = liveState(activity);
 			return {
 				id: agent.id,
 				name: agentDisplayName(agent),
 				provider: agent.provider,
-				...(activity ? { state: LIVE[activity] } : {}),
+				...(state ? { state } : {}),
 				running: activity !== undefined && activity !== "exited",
 				lead: relations.managedBy(agent.id).length > 0,
 			};

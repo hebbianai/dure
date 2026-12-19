@@ -61,6 +61,9 @@ export interface PersonalClientOptions {
 
 /** The most events one watch page asks for. */
 const WATCH_LIMIT = 100;
+/** The most agents one `team.personal_agents` asks about: the backend's
+ * own bound. */
+const MOST_ASKED = 512;
 /** The least time between a watch that failed and the next, doubling up to
  * the longest while it fails. */
 const RESTART_MS = 1_000;
@@ -155,9 +158,17 @@ export function createPersonalTeamClient(
 	 * this app gives them. One the app no longer knows is not listed. */
 	const people = async (): Promise<TeamAnswer | TeamRefused> => {
 		const known = options.known();
-		const asked = { agents: known.map((agent) => agent.id), principals: [] };
-		const found = await reached(() => calls.agents(asked), readFound);
-		if ("refused" in found) return found;
+		const ids = known.map((agent) => agent.id);
+		// Asked in pages: this app may hold more agents than one asks about.
+		const found: { agentId: string; principal: PrincipalId }[] = [];
+		let at = 0;
+		do {
+			const agents = ids.slice(at, at + MOST_ASKED);
+			const page = await reached(() => calls.agents({ agents, principals: [] }), readFound);
+			if ("refused" in page) return page;
+			found.push(...page);
+			at += MOST_ASKED;
+		} while (at < ids.length);
 		const byId = new Map(known.map((agent) => [agent.id, agent]));
 		const agents = found.flatMap(({ agentId, principal }) => {
 			const agent = byId.get(agentId);

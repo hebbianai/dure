@@ -480,7 +480,8 @@ export interface TeamChannelsActions {
 	): Promise<TeamOutcome<{ conversation: ConversationKey }>>;
 	/** Brings these agents of this computer's backend, by their ids there,
 	 * into a channel of the personal workspace (#2651), each into the
-	 * workspace first. Only a source over a personal workspace has it. */
+	 * workspace first. Elsewhere it is refused as unsupported; a source with
+	 * no personal workspace may leave it out. */
 	addAgents?(conversation: ConversationKey, agents: readonly string[]): Promise<TeamOutcome>;
 	/** The direct conversation with `principal`, opened if there is none. */
 	openDirectMessage(

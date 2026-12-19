@@ -16,6 +16,7 @@ import { PANEL_REPLACES_CONVERSATION } from "@/components/team/TeamSidePanel";
 import { TeamThreadPanel } from "@/components/team/TeamThreadPanel";
 import { TeamTimeline } from "@/components/team/TeamTimeline";
 import { useChannelsSelection, useReadingMark } from "@/components/team/useChannelsSelection";
+import { useAgentState } from "@/components/team/usePersonalAgents";
 import { useTellChatView } from "@/components/team/useTellChatView";
 import { Button } from "@/components/ui/button";
 import { ToolbarControl } from "@/components/ui/toolbar-control";
@@ -48,6 +49,7 @@ function ConversationHeader({
 	const { organization } = useChannelsSelection();
 	const { conversation } = listed;
 	const partner = dmPartner(snapshot, conversation);
+	const partnerState = useAgentState(partner);
 	// The members the list shows, and "+" while there are more: "50+". No
 	// number until they and the people who say their names are read.
 	const shown = membersShown(snapshot, listed.key);
@@ -55,7 +57,7 @@ function ConversationHeader({
 	const Glyph = conversation.visibility === "private" ? Lock : Hash;
 	const detail =
 		partner?.kind === "agent"
-			? [teamPrincipalLine(snapshot, partner, organization), activityLabel(agentDisplayState(partner.state))]
+			? [teamPrincipalLine(snapshot, partner, organization), activityLabel(agentDisplayState(partnerState))]
 					.filter(Boolean)
 					.join(" · ")
 			: undefined;

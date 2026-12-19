@@ -98,6 +98,23 @@ describe("the personal workspace's client", () => {
 		]);
 	});
 
+	it("asks about an app's many agents in pages the backend takes, and names those of every page", async () => {
+		// More than one ask takes: the backend refuses a longer one.
+		const known: KnownAgent[] = Array.from({ length: 1_030 }, (_, index) => ({ id: `ag-${index}`, name: `Agent ${index}` }));
+		const given = calls({
+			agents: vi.fn(async ({ agents }: { agents: readonly string[] }) => {
+				if (agents.length > 512) return { schemaVersion: 1, refused: { code: "team_request_invalid" } };
+				// In: the first and the last of the app's agents.
+				const standing = agents.filter((id) => id === "ag-0" || id === "ag-1029");
+				return { schemaVersion: 1, agents: standing.map((id) => ({ agentId: id, principal: `prn-${id}` })) };
+			}),
+		});
+		const read = await client(given, known).query("org-mine", { read: "people" });
+		expect(vi.mocked(given.agents).mock.calls.map(([asked]) => asked.agents.length)).toEqual([512, 512, 6]);
+		if (!("answer" in read) || read.answer !== "people") throw new Error(`not people: ${JSON.stringify(read)}`);
+		expect(read.people.map((each) => each.name)).toEqual(["You", "Agent 0", "Agent 1029"]);
+	});
+
 	it("sends the core's command without what only the view uses", async () => {
 		const given = calls({
 			command: vi.fn(async () => ({ schemaVersion: 1, reply: { reply: "posted", seq: 3, notDelivered: [] } })),
