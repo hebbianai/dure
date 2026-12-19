@@ -3,7 +3,7 @@ use super::*;
 pub(crate) async fn admit(
     pool: &SqlitePool,
     intent: &AgentRuntimeTransitionIntentV1,
-    deferred: bool,
+    deferred: Option<AgentRuntimeDeferredTargetV1>,
 ) -> Result<AgentRuntimeTransitionRecordV1, DomainStoreErrorV1> {
     let mut connection = pool
         .acquire()
@@ -15,7 +15,7 @@ pub(crate) async fn admit(
         let by_key = transition_by_key_on(&mut connection, &intent.idempotency_key).await?;
         if by_operation.is_some() || by_key.is_some() {
             let record = replay_admission(intent, by_operation, by_key)?;
-            if record.deferred_target.is_some() != deferred {
+            if record.deferred_target.is_some() != deferred.is_some() {
                 return Err(identity_conflict(
                     "agent runtime transition",
                     intent.operation_id.as_str(),
@@ -52,7 +52,7 @@ pub(crate) async fn admit(
             .await?
         {
             Some(close) => {
-                if deferred {
+                if deferred.is_some() {
                     return Err(identity_conflict(
                         "agent runtime transition",
                         intent.operation_id.as_str(),
@@ -72,8 +72,9 @@ pub(crate) async fn admit(
                     close.intent.operation_id,
                 )?
             }
-            None if deferred => AgentRuntimeTransitionRecordV1::admitted_deferred(intent.clone())?,
-            None => AgentRuntimeTransitionRecordV1::admitted(intent.clone())?,
+            None => {
+                AgentRuntimeTransitionRecordV1::admitted_with_activation(intent.clone(), deferred)?
+            }
         };
         workspace_move::prepare(&mut connection, intent).await?;
         insert_transition(&mut connection, &admitted).await?;

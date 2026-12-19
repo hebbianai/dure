@@ -720,6 +720,7 @@ async fn capture(
             schema_version: 1,
             agent_id: agent_id.clone(),
             expected_source_revision: selection.revision,
+            wake_after_stop: false,
             expected_idle: Some(ObservedIdleV1 {
                 source_authority: *authority,
                 runtime_revision: fence.runtime_revision(),
@@ -815,6 +816,7 @@ mod tests {
             schema_version: 1,
             agent_id: agent.clone(),
             expected_source_revision: source.0,
+            wake_after_stop: false,
             expected_idle: Some(ObservedIdleV1 {
                 source_authority: source.1.clone(),
                 runtime_revision: source.2,
