@@ -466,7 +466,7 @@ impl Hosting {
                 if !kept_file::is_own_folder(&home.directory()).unwrap_or(false) {
                     return;
                 }
-                DeviceRegistry::new(&home.directory()).recorded()
+                home.devices.recorded()
             }
             HomeState::Hosted(identity) => identity.registry.recorded(),
         };
