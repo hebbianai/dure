@@ -83,6 +83,8 @@ struct PairingRevokeHost {
     connection_warning: Option<String>,
     connections: Option<String>,
     removed: Option<bool>,
+    #[serde(default)]
+    skipped: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -572,19 +574,16 @@ fn remove_keys_and_invite(
     remove: impl Fn() -> Result<Vec<PairingRevokeFailure>, String>,
     stop: impl FnOnce() -> bool,
 ) -> Result<Vec<PairingRevokeFailure>, String> {
-    let removed = remove();
+    // A busy registry can mean the installation still holds its lease.
+    // Let it finish and leave this removal on the retry list.
+    let removed = remove()?;
     if !stop() {
-        return removed;
+        return Ok(removed);
     }
     // The first pass may have removed the key and forgotten the pairing.
     // Its connection warnings still belong to this removal.
     let mut left = remove()?;
-    left.extend(
-        removed
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|row| row.connection_only),
-    );
+    left.extend(removed.into_iter().filter(|row| row.connection_only));
     Ok(left)
 }
 
@@ -698,7 +697,7 @@ fn pairing_revoke_failures(report: &str) -> Result<Vec<PairingRevokeFailure>, St
             let connection_only = host.failure.is_none();
             let failure = host.failure.or(host.connection_warning).or_else(|| {
                 // A local Hmux from before connection receipts.
-                (host.removed == Some(true) && host.connections.is_none())
+                (host.removed.is_some() && !host.skipped && host.connections.is_none())
                     .then(|| "Hmux could not check this connection".into())
             })?;
             Some(PairingRevokeFailure {
@@ -950,6 +949,15 @@ mod tests {
     }
 
     #[test]
+    fn a_busy_registry_leaves_the_installation_for_the_next_try() {
+        let result = remove_keys_and_invite(
+            || Err("registry busy".into()),
+            || panic!("the installation must finish first"),
+        );
+        assert_eq!(result.unwrap_err(), "registry busy");
+    }
+
+    #[test]
     fn the_keys_go_before_the_invite_and_again_after_one_that_was_waiting() {
         for (waiting, expected) in [(false, "keys stop"), (true, "keys stop keys")] {
             let log = std::cell::RefCell::new(Vec::new());
@@ -1035,10 +1043,13 @@ mod tests {
             {"name":"one","removed":true,"connections":"ended"},
             {"name":"two","removed":true,"connectionWarning":"Check SSH"},
             {"name":"three","removed":true},
-            {"name":"four","removed":false,"failure":"Offline"}
+            {"name":"four","removed":false,"failure":"Offline"},
+            {"name":"retry","removed":false},
+            {"name":"unused","removed":false,"skipped":true}
         ]}"#;
         let left = pairing_revoke_failures(report).unwrap();
-        assert_eq!(left.len(), 3);
+        assert_eq!(left.len(), 4);
+        assert!(left[3].connection_only);
         assert_eq!(left[0].name, "two");
         assert!(left[0].connection_only);
         assert!(left[1].connection_only);

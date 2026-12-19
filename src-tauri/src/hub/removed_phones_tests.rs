@@ -1043,3 +1043,18 @@ async fn an_unchecked_connection_stays_visible_until_acknowledged() {
     assert!(keys.asked().is_empty());
     assert!(removed.listed(known).is_empty());
 }
+
+#[tokio::test]
+async fn acknowledging_a_connection_keeps_quiet_server_retries() {
+    let (home, unwritten) = (tempfile::tempdir().unwrap(), Unwritten::default());
+    let removed = RemovedPhones::new(in_home(&home), &unwritten);
+    let mut phone = lost(vec![build_box(false)]);
+    phone.connections.push("Build".into());
+    phone.asked = true;
+    remove(&removed, phone, cut()).await.unwrap();
+    let keys = Keys::default();
+    stop(&&keys, &removed, "phone-1").await.unwrap();
+    assert!(keys.asked().is_empty());
+    assert!(removed.listed(known).is_empty());
+    assert_eq!(removed.get("phone-1").unwrap().servers.len(), 1);
+}

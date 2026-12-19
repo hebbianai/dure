@@ -1032,6 +1032,7 @@ pub(crate) fn revoke(args: PairRevokeArgs, json: bool) -> CommandResult {
                     "port": record.port,
                     "user": record.user,
                     "removed": outcome.as_ref().ok().and_then(|v| v.as_ref()).is_some_and(|r| r.installed),
+                    "skipped": matches!(outcome, Ok(None)),
                     "connections": outcome.as_ref().ok().and_then(|v| v.as_ref()).and_then(|r| r.connections),
                     "connectionWarning": outcome.as_ref().ok().and_then(|v| v.as_ref()).and_then(|r| r.warning()),
                     "failure": outcome.as_ref().err(),
