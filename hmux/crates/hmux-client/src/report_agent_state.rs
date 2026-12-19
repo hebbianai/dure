@@ -50,7 +50,9 @@ pub struct AgentStateReport {
     pub attention: AgentRuntimeAttention,
     pub turn_completed: bool,
     /// Stable source-issued event identity. A negotiated Host applies one
-    /// id at most once within the exact terminal generation.
+    /// id at most once within the exact terminal generation. Without a
+    /// completed turn it names the one a resumed conversation had ended with;
+    /// see [`hmux_session_protocol::AgentStateReport::turn_completion_id`].
     pub turn_completion_id: Option<String>,
     /// Source order and work identity, for reporters of ordered events only;
     /// see [`hmux_session_protocol::AgentStateReport::causality`].
@@ -389,10 +391,14 @@ impl LocalSession {
                 "observation-fenced state reports cannot carry conversation identity",
             ));
         }
-        if report.turn_completion_id.is_some() && !report.turn_completed {
+        if report.turn_completion_id.is_some()
+            && !report.turn_completed
+            && (report.activity != AgentRuntimeActivity::Waiting
+                || report.attention != AgentRuntimeAttention::None)
+        {
             return Err(ClientError::transport(
                 "hmux_invalid_agent_state_report",
-                "turn completion identity requires a completed turn",
+                "turn completion identity requires a completed turn or a plain waiting report",
             ));
         }
         if report.startup_gate.is_some()
@@ -933,6 +939,10 @@ mod tests {
             AgentStateReport {
                 turn_completed: true,
                 turn_completion_id: Some("turn-0199aaaa-bbbb-7ac2".into()),
+                ..plain.clone()
+            },
+            AgentStateReport {
+                turn_completion_id: Some("the-resumed-conversations-turn".into()),
                 ..plain.clone()
             },
             AgentStateReport {

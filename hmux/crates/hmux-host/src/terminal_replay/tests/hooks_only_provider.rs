@@ -1,12 +1,13 @@
 //! A provider that reports only through its hooks: no program status of its
 //! own and no first-run question the runtime expects, as Antigravity's agy,
-//! whose brief rides its launch command. Its startup screens (sign-in, folder
-//! trust, an update notice) can be up while it already runs, and it says
-//! nothing until a turn starts; after a restart it resumes its conversation
-//! without a word. So nothing may be typed for it as a wake before its first
-//! report, and once it has reported, neither a wake nor guarded input may be
-//! held by the waits that exist for providers with a first-run question or a
-//! typed brief (#1925, #2222; #2364).
+//! whose brief rides its launch command, when its program status is off (see
+//! `open_review` for when it is on). Its startup screens (sign-in, folder trust, an update
+//! notice) can be up while it already runs, and it says nothing until a turn
+//! starts; after a restart it resumes its conversation without a word. So
+//! nothing may be typed for it as a wake before its first report, and once it
+//! has reported, neither a wake nor guarded input may be held by the waits
+//! that exist for providers with a first-run question or a typed brief
+//! (#1925, #2222; #2364).
 use super::super::first_run_prompt::{FIRST_RUN_PROMPT_GRACE, FirstRunPromptEnd};
 use super::*;
 use crate::local_protocol::AgentInputReason;
