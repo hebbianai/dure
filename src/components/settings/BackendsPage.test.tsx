@@ -136,7 +136,7 @@ afterEach(() => {
 	vi.clearAllMocks();
 	useBackendCompatibilityStore.setState({ compatibility: null, backends: [] });
 	useBackendActionStore.setState({ runs: {}, stopsAtLogout: {} });
-	useBackendRemovalStore.setState({ runs: {} });
+	useBackendRemovalStore.setState({ runs: {}, notForgotten: {} });
 	useStore.setState({ sshHosts: [] });
 });
 
@@ -1116,15 +1116,17 @@ describe("BackendsPage with SSH Hosts", () => {
 			keeps: {
 				worktrees: { uncommitted: [], unread: [] },
 				data: { path: "/home/dure/.dure" },
+				releases: { inUse: [], changed: [] },
 			},
 		};
+		const NOTHING_STAYS = { inUse: [], changed: [], misplaced: [] };
 		const press = async (name: string) => {
 			fireEvent.click(screen.getByRole("button", { name }));
 			await act(async () => {});
 		};
 		/** Confirms the removal of Build box's backend: `say` tells a step, and
 		 * `end` how it ended. */
-		async function removeIt() {
+		async function removeIt(name = "Build box") {
 			vi.mocked(readDureBackendRemovalPlan).mockResolvedValue({
 				kind: "plan",
 				plan: PLAN,
@@ -1138,7 +1140,7 @@ describe("BackendsPage with SSH Hosts", () => {
 				});
 			});
 			await press("Remove backend…");
-			await press("Remove backend");
+			await press(`Remove backend from ${name}`);
 			expect(removeDureBackend).toHaveBeenCalledWith(
 				"build",
 				"t-1",
@@ -1174,7 +1176,12 @@ describe("BackendsPage with SSH Hosts", () => {
 				kind: "done",
 				keptPath: "/home/dure/.dure",
 				untoldPhones: ["Pixel"],
-				keptReleases: ["0.2.144"],
+				stays: {
+					inUse: ["0.2.144"],
+					changed: ["0.2.118"],
+					misplaced: ["/home/dure/.local/share/hebbian-ide-cli/.aside.0.2.9.1"],
+				},
+				profilesLeft: [],
 			});
 			catalog.read.mockResolvedValue([]);
 			act(() => useBackendCompatibilityStore.setState({ backends: [] }));
@@ -1186,6 +1193,8 @@ describe("BackendsPage with SSH Hosts", () => {
 			);
 			expect(said).toContain("show it as unreachable until you remove it there: Pixel.");
 			expect(said).toContain("Still in use there, so it stays: Dure 0.2.144.");
+			expect(said).toContain("Changed since Dure installed it, so it stays: Dure 0.2.118.");
+			expect(said).toContain("once that has ended: /home/dure/.local/share/hebbian-ide-cli/.aside.0.2.9.1.");
 		});
 
 		it("names both ways out of one that stopped halfway: go on, or the commands that bring the backend back", async () => {
@@ -1233,12 +1242,46 @@ describe("BackendsPage with SSH Hosts", () => {
 
 		it("says it on a row of its own for a backend that served no Host", async () => {
 			await showRead([], [linked], []);
-			const { end } = await removeIt();
-			await end({ kind: "done", keptPath: null, untoldPhones: [], keptReleases: [] });
+			const { end } = await removeIt("build");
+			await end({ kind: "done", keptPath: null, untoldPhones: [], stays: NOTHING_STAYS, profilesLeft: [] });
 			act(() => useBackendCompatibilityStore.setState({ backends: [] }));
 			expect(
 				document.querySelector('[data-backend-removed="build"]')?.textContent,
 			).toContain("Sign-ins and history are still in ~/.dure there.");
+		});
+
+		it("offers to forget a profile that its removal couldn't take out, and says when that fails too", async () => {
+			await showRead([pinned()], [linked], [build]);
+			const { end } = await removeIt();
+			await end({
+				kind: "done",
+				keptPath: "/home/dure/.dure",
+				untoldPhones: [],
+				stays: NOTHING_STAYS,
+				profilesLeft: ["build"],
+			});
+			expect(row("build")?.textContent).toContain(
+				"This computer still has the backend profile build.",
+			);
+			vi.mocked(removeDureBackendProfile).mockResolvedValueOnce({
+				kind: "refused",
+				code: "backend_profiles_write_failed",
+				message: "the disk is full",
+			});
+			await press("Forget it on this computer…");
+			await press("Forget it");
+			expect(row("build")?.textContent).toContain(
+				"This computer couldn't forget it, and nothing was changed.",
+			);
+			expect(row("build")?.textContent).toContain("the disk is full");
+
+			await press("Forget it on this computer…");
+			await press("Forget it");
+			const said = row("build")?.textContent;
+			expect(said).not.toContain("couldn't forget it");
+			expect(said).not.toContain("still has the backend profile");
+			// What stays on the server is still said.
+			expect(said).toContain("Sign-ins and history are still in /home/dure/.dure there.");
 		});
 
 		it("offers both for one that can't be reached, and only to forget one that is gone", async () => {

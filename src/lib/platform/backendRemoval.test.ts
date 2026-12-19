@@ -62,6 +62,7 @@ function plan(changes: {
 		keeps: {
 			worktrees: { uncommitted: [], unread: [] },
 			data: { path: "/home/a/.dure" },
+			releases: { inUse: [], changed: [] },
 		},
 	};
 }
@@ -117,6 +118,8 @@ describe("a backend's removal plan", () => {
 	});
 });
 
+const NOTHING_STAYS = { inUse: [], changed: [], misplaced: [] };
+
 describe("a removal from this window", () => {
 	afterEach(() => {
 		useBackendRemovalStore.setState({ runs: {} });
@@ -160,7 +163,8 @@ describe("a removal from this window", () => {
 				kind: "done",
 				keptPath: "/home/a/.dure",
 				untoldPhones: ["Pixel"],
-				keptReleases: [],
+				stays: NOTHING_STAYS,
+				profilesLeft: [],
 			},
 			["settings", "files"],
 		);
@@ -174,7 +178,8 @@ describe("a removal from this window", () => {
 			hostId: "ssh-1",
 			keptPath: "/home/a/.dure",
 			untoldPhones: ["Pixel"],
-			keptReleases: [],
+			stays: NOTHING_STAYS,
+			profilesLeft: [],
 		});
 	});
 
@@ -247,7 +252,8 @@ describe("a removal from this window", () => {
 					hostId: "ssh-1",
 					keptPath: null,
 					untoldPhones: [],
-					keptReleases: [],
+					stays: NOTHING_STAYS,
+					profilesLeft: [],
 				},
 			},
 		});

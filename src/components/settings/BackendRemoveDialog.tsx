@@ -40,6 +40,8 @@ import type { Provider } from "@/types";
 const FOLDER =
 	"rounded-sm bg-surface-sunken px-1 font-mono text-[0.88em] whitespace-normal wrap-anywhere";
 
+/** A server named inside a sentence: whole on one line where one holds it. */
+const SERVER = "inline-block max-w-full whitespace-normal wrap-anywhere";
 /** On the server, what shows a backend that a removal told to stop and that
  * hung, with the way to end it. */
 const PREVIOUS_COMMAND = "dure backend previous";
@@ -107,6 +109,7 @@ export function BackendRemoveDialog({
 							host: name,
 						})}
 						name={name}
+						className={SERVER}
 					/>
 				</DialogDescription>
 				<Details text={read.message} />
@@ -143,10 +146,12 @@ export function BackendRemoveDialog({
 		const why = refusal ?? "unknown";
 		const updates = updateGetsPast(why);
 		const plan = read.kind === "plan" ? read.plan : undefined;
-		const folder =
+		const folders =
 			why === "linked"
-				? listOf(plan?.linked ?? [])
-				: (plan?.app?.dataFolder ?? "");
+				? (plan?.linked ?? [])
+				: plan?.app
+					? [plan.app.dataFolder]
+					: [];
 		return (
 			<RemoveFrame
 				state="refused"
@@ -159,9 +164,9 @@ export function BackendRemoveDialog({
 						text={t(`settings.backends.remove.refused.${why}`, {
 							version: version ?? "",
 							team: listOf(plan?.stops.teams ?? []),
-							folder,
+							folder: listOf(folders),
 						})}
-						name={folder}
+						name={folders}
 						className={FOLDER}
 					/>
 				</DialogDescription>
@@ -230,14 +235,37 @@ export function BackendRemoveDialog({
 					</DialogDescription>
 					<DialogActionFooter
 						onCancel={onClose}
-						confirmLabel={t("settings.backends.remove.confirm")}
+						confirmLabel={
+							<ServerButtonLabel which="confirm" name={name} />
+						}
 						variant="destructive"
+						wholeLabel
 						disabled
 						onConfirm={() => {}}
 					/>
 				</>
 			)}
 		</RemoveFrame>
+	);
+}
+
+/** The button that removes names its server, whole: on a line of its own when
+ * it doesn't fit beside the words, and broken only when no line holds it. */
+function ServerButtonLabel({
+	which,
+	name,
+}: {
+	which: "confirm" | "confirmRest";
+	name: string;
+}) {
+	return (
+		<span>
+			<KeepWhole
+				text={t(`settings.backends.remove.${which}`, { host: name })}
+				name={name}
+				className={SERVER}
+			/>
+		</span>
 	);
 }
 
@@ -263,7 +291,7 @@ function RemoveFrame({
 			>
 				<DialogHeader>
 					<DialogTitle>
-						<KeepWhole text={title} name={name} />
+						<KeepWhole text={title} name={name} className={SERVER} />
 					</DialogTitle>
 				</DialogHeader>
 				{children}
@@ -291,7 +319,7 @@ function PlanAndConfirm({
 	return (
 		<>
 			{/* One grid, so that every label and text keeps its column. */}
-			<div className="grid gap-x-5 gap-y-1 text-sm sm:grid-cols-[auto_1fr] sm:gap-y-3">
+			<div className="grid grid-cols-[minmax(0,1fr)] gap-x-5 gap-y-1 text-sm sm:grid-cols-[auto_minmax(0,1fr)] sm:gap-y-3">
 				<DialogDescription asChild>
 					<dl className="contents">
 						{/* Its backend has stopped: nothing more is lost. */}
@@ -330,8 +358,24 @@ function PlanAndConfirm({
 								<KeepWhole
 									text={t("settings.backends.remove.keep.text", { host: name })}
 									name={name}
+									className={SERVER}
 								/>
 							</p>
+							{(
+								[
+									["releases", plan.keeps.releases.inUse],
+									["changed", plan.keeps.releases.changed],
+								] as const
+							).map(
+								([why, releases]) =>
+									releases.length > 0 && (
+										<p key={why} className="text-foreground">
+											{t(`settings.backends.remove.done.${why}`, {
+												releases: listOf(releases),
+											})}
+										</p>
+									),
+							)}
 						</Part>
 						{freed !== null && freed > 0 && (
 							<Part label={t("settings.backends.remove.frees.label")}>
@@ -342,6 +386,7 @@ function PlanAndConfirm({
 											host: name,
 										})}
 										name={name}
+										className={SERVER}
 									/>
 								</p>
 							</Part>
@@ -360,12 +405,14 @@ function PlanAndConfirm({
 			</div>
 			<DialogActionFooter
 				onCancel={onClose}
-				confirmLabel={t(
-					plan.continues
-						? "settings.backends.remove.confirmRest"
-						: "settings.backends.remove.confirm",
-				)}
+				confirmLabel={
+					<ServerButtonLabel
+						which={plan.continues ? "confirmRest" : "confirm"}
+						name={name}
+					/>
+				}
 				variant="destructive"
+				wholeLabel
 				onConfirm={onConfirm}
 			/>
 		</>
@@ -521,6 +568,7 @@ export function BackendForgetDialog({
 		<KeepWhole
 			text={t(`settings.backends.forget.${key}`, { host: name })}
 			name={name}
+			className={SERVER}
 		/>
 	);
 	return (

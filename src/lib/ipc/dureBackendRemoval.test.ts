@@ -61,7 +61,10 @@ const REPORT = {
 	keeps: {
 		worktrees: { uncommitted: ["/home/a/work"], unread: [] },
 		data: { path: "/home/a/.dure", bytes: 2 },
-		releases: [],
+		releases: [
+			{ name: "0.2.144+b", bytes: 1, uses: [], changed: false },
+			{ name: "0.2.118+c", bytes: 1, uses: [], changed: true },
+		],
 	},
 	token: "mxtvhe6w-0a1b",
 };
@@ -90,6 +93,7 @@ describe("a removal's plan", () => {
 				keeps: {
 					worktrees: REPORT.keeps.worktrees,
 					data: { path: "/home/a/.dure" },
+					releases: { inUse: ["0.2.144"], changed: ["0.2.118"] },
 				},
 			},
 		});
@@ -154,8 +158,11 @@ describe("carrying it out", () => {
 				keeps: {
 					data: "/home/a/.dure",
 					releases: [{ name: "0.2.144+b", uses: [] }],
+					changedReleases: ["0.2.118+c"],
+					misplaced: ["/home/a/.local/x"],
 				},
 				untoldPhones: ["Pixel"],
+				profilesLeft: ["build-2"],
 			};
 		});
 		expect(
@@ -164,7 +171,12 @@ describe("carrying it out", () => {
 			kind: "done",
 			keptPath: "/home/a/.dure",
 			untoldPhones: ["Pixel"],
-			keptReleases: ["0.2.144+b"],
+			stays: {
+				inUse: ["0.2.144"],
+				changed: ["0.2.118"],
+				misplaced: ["/home/a/.local/x"],
+			},
+			profilesLeft: ["build-2"],
 		});
 		expect(stages).toEqual(["settings", "files"]);
 		expect(mocks.invoke).toHaveBeenCalledWith("dure_backend_remove", {

@@ -1,8 +1,15 @@
 import { CopyableCommand } from "@/components/common/CopyableCommand";
-import { type RowLine, StepLine } from "@/components/settings/BackendRowLine";
+import {
+	type RowLine,
+	RunDetails,
+	StepLine,
+} from "@/components/settings/BackendRowLine";
 import { Button } from "@/components/ui/button";
 import { listOf, t } from "@/lib/i18n";
-import type { BackendRemovalRun } from "@/lib/platform/backendRemoval";
+import {
+	type BackendRemovalRun,
+	useBackendRemovalStore,
+} from "@/lib/platform/backendRemoval";
 
 /** On the server, what shows an older backend in the way, and what to do. */
 const PREVIOUS_COMMAND = "dure backend previous";
@@ -40,26 +47,52 @@ function removalLine(run: BackendRemovalRun): RowLine {
 	}
 }
 
-/** The same with what the person does about it: the phones to tell and the
- * releases that stay, or how to keep a backend that a removal left running. */
+/** One sentence for each thing that stays, as the person may be about to hand
+ * the server on. */
+function stayingLines({
+	untoldPhones,
+	stays,
+	profilesLeft,
+}: Extract<BackendRemovalRun, { phase: "done" }>): readonly {
+	readonly what: string;
+	readonly text: string;
+}[] {
+	const say = (what: string, name: string, all: readonly string[]) =>
+		all.length === 0
+			? []
+			: [
+					{
+						what,
+						text: t(`settings.backends.remove.done.${what}`, {
+							[name]: listOf(all),
+						}),
+					},
+				];
+	return [
+		...say("phones", "phones", untoldPhones),
+		...say("releases", "releases", stays.inUse),
+		...say("changed", "releases", stays.changed),
+		...say("misplaced", "folders", stays.misplaced),
+		...say("profiles", "profiles", profilesLeft),
+	];
+}
+
+/** The same with what the person does about it: the phones to tell and what
+ * stays, or how to keep a backend that a removal left running. */
 export function RemovalLines({ run }: { run: BackendRemovalRun }) {
 	return (
 		<>
 			<StepLine step={removalLine(run)} />
-			{run.phase === "done" && run.untoldPhones.length > 0 && (
-				<span className="text-xs text-muted-foreground" data-untold-phones>
-					{t("settings.backends.remove.done.phones", {
-						phones: listOf(run.untoldPhones),
-					})}
-				</span>
-			)}
-			{run.phase === "done" && run.keptReleases.length > 0 && (
-				<span className="text-xs text-muted-foreground">
-					{t("settings.backends.remove.done.releases", {
-						releases: listOf(run.keptReleases),
-					})}
-				</span>
-			)}
+			{run.phase === "done" &&
+				stayingLines(run).map(({ what, text }) => (
+					<span
+						key={what}
+						className="text-xs text-muted-foreground wrap-anywhere"
+						data-stays={what}
+					>
+						{text}
+					</span>
+				))}
 			{run.phase === "stopped" && run.lost.length > 0 && (
 				<span
 					className="flex flex-col gap-1.5 text-xs text-muted-foreground"
@@ -80,6 +113,20 @@ export function RemovalLines({ run }: { run: BackendRemovalRun }) {
 					))}
 				</span>
 			)}
+		</>
+	);
+}
+
+/** Why this computer couldn't forget a backend, when the last try failed. */
+export function NotForgotten({ profileId }: { profileId: string }) {
+	const why = useBackendRemovalStore((state) => state.notForgotten[profileId]);
+	if (why === undefined) return null;
+	return (
+		<>
+			<StepLine
+				step={{ text: t("settings.backends.forget.failed"), tone: "failed" }}
+			/>
+			<RunDetails detail={why} />
 		</>
 	);
 }

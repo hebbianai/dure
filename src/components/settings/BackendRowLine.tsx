@@ -1,7 +1,7 @@
 import { CopyableCommand } from "@/components/common/CopyableCommand";
 import { KeepWhole } from "@/components/common/KeepWhole";
 import { DureLoader } from "@/components/ui/dure-loader";
-import { currentLang } from "@/lib/i18n";
+import { currentLang, t } from "@/lib/i18n";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
 import { type PublicDocsSection, publicDocsSectionUrl } from "@/lib/platform/publicDocs";
 import { cn } from "@/lib/utils";
@@ -72,5 +72,18 @@ export function StepLine({ step }: { step: RowLine }) {
 			<CopyableCommand command={command} wrap className="self-stretch" />
 			{docs}
 		</span>
+	);
+}
+
+/** What a refused run's CLI said, under Details. */
+export function RunDetails({ detail }: { detail: string | undefined }) {
+	if (!detail) return null;
+	return (
+		<details className="text-xs text-muted-foreground">
+			<summary className="cursor-pointer">{t("common.details")}</summary>
+			<pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono text-meta">
+				{detail}
+			</pre>
+		</details>
 	);
 }

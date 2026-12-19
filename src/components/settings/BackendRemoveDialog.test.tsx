@@ -11,7 +11,7 @@ import {
 	BackendForgetDialog,
 	BackendRemoveDialog,
 } from "@/components/settings/BackendRemoveDialog";
-import { t } from "@/lib/i18n";
+import { listOf, t } from "@/lib/i18n";
 import type {
 	BackendRemovalPlan,
 	BackendRemovalPlanRead,
@@ -70,7 +70,11 @@ const read = (
 			leftovers: [],
 			chatRuntime: null,
 		},
-		keeps: { worktrees, data: { path: PATH } },
+		keeps: {
+			worktrees,
+			data: { path: PATH },
+			releases: { inUse: [], changed: [] },
+		},
 		...more,
 	},
 });
@@ -105,7 +109,9 @@ function open(
 	return { ...spies, readPlan };
 }
 const button = (key: string) =>
-	screen.getByRole("button", { name: t(key) }) as HTMLButtonElement;
+	screen.getByRole("button", {
+		name: t(key, { host: "build-box" }),
+	}) as HTMLButtonElement;
 const CONFIRM = "settings.backends.remove.confirm";
 
 describe("the dialog that removes a backend", () => {
@@ -142,11 +148,35 @@ describe("the dialog that removes a backend", () => {
 		expect(rows[1]).toContain("API review");
 		expect(rows[2]).toContain("Codex");
 		expect(rows[2]).toContain(t("settings.backends.remove.agents.maybe"));
-		expect(screen.queryByRole("button", { name: t(CONFIRM) })).toBeNull();
+		expect(screen.queryByRole("button", { name: t(CONFIRM, { host: "build-box" }) })).toBeNull();
 		fireEvent.click(button("settings.backends.remove.tryAgain"));
 		await waitFor(() => expect(button(CONFIRM).disabled).toBe(false));
 		expect(readPlan).toHaveBeenCalledTimes(2);
 		expect(remove).not.toHaveBeenCalled();
+	});
+
+	it("names the releases that stay as clearly as what goes, and why", async () => {
+		const plain = read();
+		if (plain.kind !== "plan") throw new Error("no plan");
+		open([
+			{
+				kind: "plan",
+				plan: {
+					...plain.plan,
+					keeps: {
+						...plain.plan.keeps,
+						releases: { inUse: ["0.2.144"], changed: ["0.2.118"] },
+					},
+				},
+			},
+		]);
+		await waitFor(() => expect(button(CONFIRM).disabled).toBe(false));
+		expect(kept().textContent).toContain(
+			t("settings.backends.remove.done.releases", { releases: "0.2.144" }),
+		);
+		expect(kept().textContent).toContain(
+			t("settings.backends.remove.done.changed", { releases: "0.2.118" }),
+		);
 	});
 
 	it("finishes a removal that stopped halfway, and says that nothing more is lost", async () => {
@@ -204,7 +234,7 @@ describe("the dialog that removes a backend", () => {
 				t("settings.backends.remove.unreachable.text", { host: "build-box" }),
 			),
 		);
-		expect(screen.queryByRole("button", { name: t(CONFIRM) })).toBeNull();
+		expect(screen.queryByRole("button", { name: t(CONFIRM, { host: "build-box" }) })).toBeNull();
 		fireEvent.click(button("settings.backends.forget.action"));
 		expect(onForget).toHaveBeenCalledOnce();
 		fireEvent.click(button("settings.backends.remove.tryAgain"));
@@ -227,7 +257,7 @@ describe("the dialog that removes a backend", () => {
 				}),
 			),
 		);
-		expect(screen.queryByRole("button", { name: t(CONFIRM) })).toBeNull();
+		expect(screen.queryByRole("button", { name: t(CONFIRM, { host: "build-box" }) })).toBeNull();
 		expect(button("common.close").disabled).toBe(false);
 	});
 
@@ -254,14 +284,23 @@ describe("the dialog that removes a backend", () => {
 		cleanup();
 		open([
 			read({}, "backend_remove_folder_linked", undefined, {
-				linked: ["~/.claude"],
+				linked: ["~/.claude", "~/.codex"],
 			}),
 		]);
 		await waitFor(() =>
 			expect(screen.getByRole("dialog").textContent).toContain(
-				t("settings.backends.remove.refused.linked", { folder: "~/.claude" }),
+				t("settings.backends.remove.refused.linked", {
+					folder: listOf(["~/.claude", "~/.codex"]),
+				}),
 			),
 		);
+		// Each folder stands for itself, and the "and" between them doesn't.
+		expect(
+			Array.from(
+				screen.getByRole("dialog").querySelectorAll("span.font-mono"),
+				(chip) => chip.textContent,
+			),
+		).toEqual(["~/.claude", "~/.codex"]);
 	});
 
 	it("offers to forget one that is gone from its server", async () => {

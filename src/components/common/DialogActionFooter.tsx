@@ -16,6 +16,7 @@ export function DialogActionFooter({
 	busy = false,
 	disabled = false,
 	variant = "default",
+	wholeLabel = false,
 	icon,
 	onConfirm,
 }: {
@@ -29,6 +30,9 @@ export function DialogActionFooter({
 	/** Confirm-only disable; busy always disables both buttons. */
 	disabled?: boolean;
 	variant?: "default" | "destructive";
+	/** Lets a label that names something long, such as a server, take as many
+	 * lines as it needs. */
+	wholeLabel?: boolean;
 	/** Busy spinner override — defaults to a spinning Loader2. */
 	icon?: ReactNode;
 	onConfirm: () => void;
@@ -44,6 +48,11 @@ export function DialogActionFooter({
 			</ConfirmationButton>
 			<ConfirmationButton
 				variant={variant}
+				className={
+					wholeLabel
+						? "h-auto min-h-9 max-w-full shrink py-1.5 whitespace-normal wrap-anywhere"
+						: undefined
+				}
 				disabled={busy || disabled}
 				onClick={onConfirm}
 			>

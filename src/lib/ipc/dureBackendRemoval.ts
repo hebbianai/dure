@@ -64,6 +64,9 @@ export interface BackendRemovalPlan {
 			readonly unread: readonly string[];
 		} | null;
 		readonly data: { readonly path: string } | null;
+		/** Releases that stay: something there uses them, or their files
+		 * changed. */
+		readonly releases: Pick<BackendRemovalStays, "inUse" | "changed">;
 	};
 }
 
@@ -82,6 +85,17 @@ export interface RemovalLoss {
 	readonly there: boolean;
 }
 
+/** What of Dure's a removal leaves on the server besides sign-ins and
+ * history. */
+export interface BackendRemovalStays {
+	/** The releases that something there still uses. */
+	readonly inUse: readonly string[];
+	/** The ones whose files changed since Dure installed them. */
+	readonly changed: readonly string[];
+	/** The folders of releases out of their place that something still uses. */
+	readonly misplaced: readonly string[];
+}
+
 export type BackendRemovalOutcome =
 	| {
 			readonly kind: "done";
@@ -89,8 +103,9 @@ export type BackendRemovalOutcome =
 			readonly keptPath: string | null;
 			/** The phones that haven't heard yet that they are cut off. */
 			readonly untoldPhones: readonly string[];
-			/** The releases that stay, as something there still uses them. */
-			readonly keptReleases: readonly string[];
+			readonly stays: BackendRemovalStays;
+			/** This computer's profiles for it that couldn't be taken out. */
+			readonly profilesLeft: readonly string[];
 	  }
 	| {
 			readonly kind: "failed";
@@ -124,6 +139,9 @@ const bytes = (value: unknown) =>
 	typeof value === "number" && Number.isSafeInteger(value) && value >= 0
 		? value
 		: null;
+
+/** A release by its version, as a person knows it, without the build. */
+const versionOf = (id: string) => id.split("+", 1)[0] ?? id;
 
 const release = (value: unknown): SizedRelease | null => {
 	const name = text(record(value)?.name);
@@ -169,6 +187,16 @@ export function backendRemovalPlanOf(
 	const unread = texts(worktrees?.unread);
 	const dataFolder = text(record(report.app)?.dataFolder);
 	const kept = text(record(keeps.data)?.path);
+	const staying = (Array.isArray(keeps.releases) ? keeps.releases : []).flatMap(
+		(entry) => {
+			const name = text(record(entry)?.name);
+			return name === null
+				? []
+				: [{ name: versionOf(name), changed: record(entry)?.changed === true }];
+		},
+	);
+	const namesOf = (changed: boolean) =>
+		staying.filter((one) => one.changed === changed).map(({ name }) => name);
 	const runtime = record(removes?.chatRuntime);
 	return {
 		token: text(report.token),
@@ -192,6 +220,7 @@ export function backendRemovalPlanOf(
 		keeps: {
 			worktrees: uncommitted && unread ? { uncommitted, unread } : null,
 			data: kept === null ? null : { path: kept },
+			releases: { inUse: namesOf(false), changed: namesOf(true) },
 		},
 	};
 }
@@ -257,8 +286,14 @@ export async function removeDureBackend(
 			kind: "done",
 			keptPath: text(keeps?.data),
 			untoldPhones: texts(report?.untoldPhones) ?? [],
-			keptReleases:
-				listOfAll(keeps?.releases, (entry) => text(record(entry)?.name)) ?? [],
+			stays: {
+				inUse: (
+					listOfAll(keeps?.releases, (entry) => text(record(entry)?.name)) ?? []
+				).map(versionOf),
+				changed: (texts(keeps?.changedReleases) ?? []).map(versionOf),
+				misplaced: texts(keeps?.misplaced) ?? [],
+			},
+			profilesLeft: texts(report?.profilesLeft) ?? [],
 		};
 	} catch (error) {
 		const removal = record(record(error)?.removal);

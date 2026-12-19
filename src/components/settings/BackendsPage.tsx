@@ -7,13 +7,18 @@ import {
 	useClientLinkConsents,
 } from "@/components/settings/BackendMessages";
 import { BackendRelays } from "@/components/settings/BackendRelays";
-import { LeaveButton, RemovalLines } from "@/components/settings/BackendRemovalLines";
+import {
+	LeaveButton,
+	NotForgotten,
+	RemovalLines,
+} from "@/components/settings/BackendRemovalLines";
 import {
 	BackendForgetDialog,
 	BackendRemoveDialog,
 } from "@/components/settings/BackendRemoveDialog";
 import {
 	type RowLine,
+	RunDetails,
 	type StepsLink,
 	StepLine,
 } from "@/components/settings/BackendRowLine";
@@ -540,19 +545,6 @@ function RowControls({
 	);
 }
 
-/** What a refused run's CLI said, under Details. */
-function RunDetails({ detail }: { detail: string | undefined }) {
-	if (!detail) return null;
-	return (
-		<details className="text-xs text-muted-foreground">
-			<summary className="cursor-pointer">{t("common.details")}</summary>
-			<pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono text-meta">
-				{detail}
-			</pre>
-		</details>
-	);
-}
-
 function BackendRow({
 	title,
 	backend,
@@ -596,7 +588,11 @@ function BackendRow({
 	 * a server that answers while its backend doesn't can still be cleaned up.
 	 * Without a pinned key nobody can look at the server. */
 	const ways: readonly ("remove" | "forget")[] =
-		removal || kind === "checking" || run?.phase === "running"
+		// One that couldn't be taken out here with its backend.
+		removal?.phase === "done" &&
+		removal.profilesLeft.includes(backend.profileId)
+			? ["forget"]
+			: removal || kind === "checking" || run?.phase === "running"
 			? []
 			: kind === "gone" || kind === "notPinned"
 				? ["forget"]
@@ -622,10 +618,11 @@ function BackendRow({
 			data-status={kind}
 			data-action={run?.action}
 			data-action-phase={run?.phase}
-			className="flex flex-col gap-2"
+			className="@container flex flex-col gap-2"
 		>
 			<SettingRow
 				title={title}
+				wrapsNarrow
 				desc={
 					<span className="flex flex-col gap-1.5">
 						{(version || remote) && (
@@ -705,6 +702,7 @@ function BackendRow({
 				}
 			/>
 			{!removal && children}
+			<NotForgotten profileId={backend.profileId} />
 			{ways.length > 0 && (
 				<span className="flex flex-wrap gap-x-3">
 					{ways.map((ask) => (
@@ -800,9 +798,9 @@ function HostRow({
 			tabIndex={-1}
 			data-setup={setup.kind}
 			data-action-phase={run?.phase}
-			className="flex flex-col gap-2"
+			className="@container flex flex-col gap-2"
 		>
-			<SettingRow title={host.name}>
+			<SettingRow title={host.name} wrapsNarrow>
 				<RowControls
 					status={status && t(status)}
 					warns={false}
@@ -819,6 +817,7 @@ function HostRow({
 				step && <StepLine step={step} />
 			)}
 			<RunDetails detail={run?.phase === "failed" ? run.detail : undefined} />
+			{backend && <NotForgotten profileId={backend.profileId} />}
 			{backend?.kind === "gone" && run?.phase !== "running" && (
 				<LeaveButton ask="forget" onClick={() => onForget(backend)} />
 			)}

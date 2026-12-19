@@ -30,7 +30,9 @@
 // `remove-silent`, `remove-hung`, `remove-broken`, `remove-linked`,
 // `remove-foreign`, and `remove-rest` after a removal that stopped halfway;
 // `remove-stages` has removals under way, stopped halfway and done, and
-// `remove-ended` the other ways one ends; `remove-worktrees` has many
+// `remove-ended` the other ways one ends, `remove-left` a profile that its
+// removal couldn't take out here; `remove-long` asks about a server with a long
+// name, and `remove-staying` names releases that stay; `remove-worktrees` has many
 // worktrees with uncommitted work, and in `remove-unlooked` nobody could look
 // for any; `agents-gone` is the Work list
 // with agents on a backend that is gone and on one that can't be reached.
@@ -245,6 +247,7 @@ const plan = (changes: {
 	worktrees?: BackendRemovalPlan["keeps"]["worktrees"];
 	linked?: readonly string[];
 	continues?: boolean;
+	staying?: readonly string[];
 }): BackendRemovalPlanRead => ({
 	kind: "plan",
 	plan: {
@@ -268,6 +271,7 @@ const plan = (changes: {
 					? { uncommitted: [`${SHOP}/search-index`], unread: [] }
 					: changes.worktrees,
 			data: { path: "/home/dure/.dure" },
+			releases: { inUse: changes.staying ?? [], changed: [] },
 		},
 	},
 });
@@ -294,6 +298,9 @@ const PLANS: Record<string, BackendRemovalPlanRead> = {
 		},
 	}),
 	"remove-rest": plan({ continues: true, worktrees: null }),
+	"remove-long": plan({}),
+	"remove-long-rest": plan({ continues: true, worktrees: null }),
+	"remove-staying": plan({ staying: ["0.2.118"] }),
 	"remove-silent": refused("backend_remove_backend_silent", "its backend doesn't answer, so agents may be running there that can't be listed"),
 	"remove-hung": refused("backend_remove_hung", "an earlier removal told its backend to stop, and it still runs without answering"),
 	"remove-broken": refused("backend_remove_release_broken", "an earlier removal stopped halfway, and the Dure release that has to go on with it is missing there or broken"),
@@ -604,7 +611,14 @@ function seed() {
 	if (removes) {
 		const version = scene === "remove-update" ? "0.2.118" : VERSION;
 		useStore.setState({
-			sshHosts: [build, gpu, ci, lab],
+			sshHosts: [
+				scene.startsWith("remove-long")
+					? { ...build, name: "studio-render-workstation-in-the-back-office.example.test" }
+					: build,
+				gpu,
+				ci,
+				lab,
+			],
 			agents: REMOVAL_AGENTS.slice(0, 2).map(({ sessionId }, index) =>
 				managedAgentFixture({
 					id: sessionId,
@@ -615,7 +629,7 @@ function seed() {
 				}),
 			),
 		});
-		const stages = scene === "remove-stages" || scene === "remove-ended";
+		const stages = ["remove-stages", "remove-ended", "remove-left"].includes(scene);
 		useBackendCompatibilityStore.setState({
 			backends: [
 				backend("build-box", build, {
@@ -633,10 +647,28 @@ function seed() {
 				hostId: lab.id,
 				keptPath: "/home/dure/.dure",
 				untoldPhones: ["Mina's iPhone"],
-				keptReleases: ["0.2.118"],
+				stays: {
+					inUse: ["0.2.118"],
+					changed: ["0.2.109"],
+					misplaced: [
+						"/home/dure/.local/share/hebbian-ide-cli/.remove.0.2.101+5c1d9e07b2a4f366.3f9c02ab",
+					],
+				},
+				profilesLeft: [],
 			} as const;
 			const runs: Record<string, BackendRemovalRun> =
-				scene === "remove-ended"
+				scene === "remove-left"
+					? {
+							"build-box": { ...done, hostId: build.id, profilesLeft: ["build-box"] },
+							"gpu-rig": {
+								...done,
+								hostId: gpu.id,
+								untoldPhones: [],
+								stays: { inUse: [], changed: [], misplaced: [] },
+								profilesLeft: ["gpu-rig"],
+							},
+						}
+				: scene === "remove-ended"
 					? {
 							"build-box": { phase: "refused", why: "changed", detail: "" },
 							"gpu-rig": { phase: "refused", why: "older", detail: "" },
@@ -646,7 +678,11 @@ function seed() {
 								lost: [],
 								detail: "ssh exited with status 255",
 							},
-							"lab-server": { ...done, untoldPhones: [], keptReleases: [] },
+							"lab-server": {
+								...done,
+								untoldPhones: [],
+								stays: { inUse: [], changed: [], misplaced: [] },
+							},
 						}
 					: {
 							"build-box": { phase: "running", stage: "backend" },
@@ -673,7 +709,13 @@ function seed() {
 							},
 							"lab-server": done,
 						};
-			useBackendRemovalStore.setState({ runs });
+			useBackendRemovalStore.setState({
+				runs,
+				notForgotten:
+					scene === "remove-left"
+						? { "gpu-rig": "backend profiles couldn't be written: no space left on device" }
+						: {},
+			});
 		}
 	}
 	if (scene === "agents-gone") seedAgentsElsewhere(build, gpu);

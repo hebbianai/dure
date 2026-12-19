@@ -177,10 +177,14 @@ function endedRun(
 interface BackendRemovalState {
 	/** Each backend's latest removal, by profile ID. */
 	readonly runs: Readonly<Record<string, BackendRemovalRun>>;
+	/** What the CLI said when this computer couldn't forget a profile, by its
+	 * ID, until the next try. */
+	readonly notForgotten: Readonly<Record<string, string>>;
 }
 
 export const useBackendRemovalStore = create<BackendRemovalState>(() => ({
 	runs: {},
+	notForgotten: {},
 }));
 
 function setRun(key: string, run: BackendRemovalRun | null) {
@@ -251,9 +255,37 @@ async function remove(
 	recheckBackends();
 }
 
+function noteNotForgotten(profileId: string, why: string | null) {
+	useBackendRemovalStore.setState(({ notForgotten }) => {
+		const { [profileId]: _dropped, ...rest } = notForgotten;
+		return {
+			notForgotten: why === null ? rest : { ...rest, [profileId]: why },
+		};
+	});
+}
+
 async function forget(profileId: string): Promise<void> {
-	await removeDureBackendProfile(profileId);
-	setRun(profileId, null);
+	noteNotForgotten(profileId, null);
+	const outcome = await removeDureBackendProfile(profileId);
+	if (
+		outcome.kind === "refused" &&
+		// Gone here already: that is what was asked for.
+		outcome.code !== "backend_profiles_selection_not_found"
+	) {
+		noteNotForgotten(profileId, outcome.message || outcome.code);
+		return;
+	}
+	const run = useBackendRemovalStore.getState().runs[profileId];
+	// What its removal left on the server is still worth saying.
+	setRun(
+		profileId,
+		run?.phase === "done"
+			? {
+					...run,
+					profilesLeft: run.profilesLeft.filter((left) => left !== profileId),
+				}
+			: null,
+	);
 	recheckBackends();
 }
 
