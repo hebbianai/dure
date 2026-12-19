@@ -16,16 +16,27 @@ import {
   enrollAntigravityLaunch,
   enrollAntigravitySession,
   normalizeAntigravityReport,
+  reportResumedTurn,
+  resumedTurnReport,
 } from "../../crates/dure-app/resources/managed-antigravity-hook.mjs";
 import { handleMcpRequest } from "../../cli/lib/orchestration-mcp-server.mjs";
 
 const fence = Object.fromEntries(["WORKSPACE_ID", "SESSION_ID", "RUNNER_PRINCIPAL", "RUNNER_INSTANCE",
   "CHANNEL_EPOCH", "HOST_INSTANCE_ID", "TERMINAL_EPOCH"].map((key) => [`HMUX_${key}`, `fixture-${key}`]));
 const conversationId = "549a466f-1b1a-4923-93fb-2d0ab52d9a51";
+const transcripts = fs.mkdtempSync(path.join(os.tmpdir(), "dure-agy-transcripts-"));
+process.on("exit", () => fs.rmSync(transcripts, { recursive: true, force: true }));
+/** A transcript as agy keeps it: one step on each line. */
+function transcript(name, ...steps) {
+  const file = path.join(transcripts, `${name}.jsonl`);
+  fs.writeFileSync(file, steps.map((step) => `${typeof step === "string" ? step : JSON.stringify(step)}\n`).join(""));
+  return file;
+}
+const emptyTranscript = transcript("empty");
 // The fields agy (1.5.30) gives every hook event, then the event's own.
 const event = (hookEventName, fields = {}) => ({ conversationId, rootConversationId: conversationId,
   workspacePaths: ["/fixture/project"], cwd: "/fixture/project", modelName: "gemini-4-neon",
-  transcriptPath: `/fixture/brain/${conversationId}/.system_generated/logs/transcript.jsonl`,
+  transcriptPath: emptyTranscript, artifactDirectoryPath: `/fixture/brain/${conversationId}`,
   lastUserInput: "fixture prompt", hookEventName, ...fields });
 const resources = fileURLToPath(new URL("../../crates/dure-app/resources/", import.meta.url));
 const cliScriptPath = fileURLToPath(new URL("../../cli/dure.mjs", import.meta.url));
@@ -303,7 +314,7 @@ if (attempts <= Number(process.env.FIXTURE_FAILURES ?? 0)) { process.stderr.writ
     DURE_ANTIGRAVITY_HOOK_V2_PATH: hook, DURE_ANTIGRAVITY_ORCHESTRATION: JSON.stringify(selected) };
   // Its input stays open, as a terminal's does: the launch must not wait on it.
   const enroll = (env) => new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [hook, "--enroll-launch"], { env, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(process.execPath, [hook, "--launched", "", ""], { env, stdio: ["pipe", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (chunk) => { stdout += chunk; });
@@ -770,6 +781,156 @@ test("a turn works from its first model call and ends at a fully idle stop", () 
   ]);
   // Background work it started still runs: the turn has not ended.
   assert.equal(normalizeAntigravityReport(event("Stop", { terminationReason: "NO_TOOL_CALL", fullyIdle: false }), fence), undefined);
+});
+
+/** The steps of agy 1.6.1's transcript that tell a plan from a note, as
+ * recorded from it signed in (#2652). */
+const asked = (text) => ({ source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE",
+  content: `<USER_REQUEST>\n${text}\n</USER_REQUEST>` });
+const wrote = (RequestFeedback, name = "write_file") => ({ source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE",
+  tool_calls: [{ name, args: { ArtifactMetadata: { RequestFeedback, Summary: "A fixture", UserFacing: true }, Content: "# Fixture" } }] });
+const called = (name, args) => ({ source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [{ name, args }] });
+const edited = called("write_file", { Content: "fixture", Overwrite: true, Path: "/fixture/project/hello.txt" });
+const planFile = `/fixture/brain/${conversationId}/implementation_plan.md`;
+const created = { source: "MODEL", type: "GENERIC", status: "DONE", content: "Created file." };
+const answered = { source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", content: "Done." };
+const ended = (transcriptPath, note, fields = {}) => normalizeAntigravityReport(event("Stop",
+  { terminationReason: "NO_TOOL_CALL", fullyIdle: true, transcriptPath, ...fields }), fence, note).report;
+
+/** What a report says of the turn that ended: its attention, and whether it
+ * names the turn, which has the Host free agy's "Approve plan". */
+const left = (report) => {
+  assert.deepEqual([report.activity, report.turn_completed], ["waiting", true]);
+  return [report.attention, report.turn_completion_id !== undefined];
+};
+
+test("a turn that asks for an artifact's approval ends waiting for it, and only one that asks for nothing is named", () => {
+  const plan = [asked("Plan it"), wrote(true), created, answered];
+  const note = [asked("Write a note"), wrote(false), created, answered];
+  for (const [name, attention, named, ...steps] of [
+    ["a note", "none", true, ...note],
+    ["a plan", "approval_required", false, ...plan],
+    ["a revised plan", "approval_required", false, asked("/plan it"), wrote(true), created, wrote(true, "edit_file"), created, answered],
+    ["a plan before a note", "approval_required", false, asked("Both"), wrote(true), created, wrote(false), created, answered],
+    ["a plan after a note", "approval_required", false, asked("Both"), wrote(false), created, wrote(true), created, answered],
+    // The review the person sends is a turn of its own, and so is a reply.
+    ["an approved plan", "none", false, ...plan, asked("[Approved] implementation_plan.md"), edited, created, answered],
+    ["a note after a plan's turn", "none", true, ...plan, ...note],
+    ["a note beside other work", "none", true, asked("Both"), edited, created, called("read_file", { Path: planFile }), created,
+      wrote(false), created, answered],
+    ["no artifact", "none", false, asked("Hello"), answered],
+    // What the turn wrote is not known whole, so it may have been a plan.
+    ["an artifact without its word", "none", false, asked("Write a note"), wrote(false), wrote(undefined), answered],
+    ["a step that can't be read", "none", false, asked("Write a note"), '{"type":"PLANNER_RESP', wrote(false), answered],
+    ["a note, beside a call whose arguments are text", "none", false,
+      asked("Both"), wrote(false), called("write_file", "{\"ArtifactMetadata\":{\"RequestFeedback\":true}}"), answered],
+    ["a turn without its last word", "none", false, asked("Write a note"), wrote(false), created],
+    ["a turn without its start", "none", false, wrote(false), created, answered],
+    // agy takes a file in its artifact folder for an artifact, whatever the call says of it.
+    ["a plan edited without its word, and a note", "none", false, ...plan, asked("Change it, and write a note"),
+      called("edit_file", { Path: planFile, Target: "a", Replacement: "b" }), created, wrote(false), created, answered],
+    ["a plan written without its word, and a note", "none", false, asked("Both"),
+      called("write_file", { Path: planFile, Content: "# Plan" }), created, wrote(false), created, answered],
+    ["a plan a command wrote, and a note", "none", false, asked("Both"),
+      called("run_command", { CommandLine: `cp draft.md ~/brain/${conversationId}/plan.md` }), created, wrote(false), created, answered],
+    // A message sent while the agent works does not start a turn.
+    ["a plan, a message in its turn, and a note", "none", false, asked("Plan it"), wrote(true), created,
+      asked("And a note"), wrote(false), created, answered],
+    ["a note, a message in its turn, and a note", "none", true, asked("Write a note"), wrote(false), created,
+      asked("And another"), wrote(false), created, answered],
+  ]) {
+    assert.deepEqual(left(ended(transcript(name, ...steps), assert.fail)), [attention, named], name);
+  }
+  // Each end has a name of its own: the Host drops one it has seen.
+  const file = transcript("the same note", ...note);
+  assert.notEqual(ended(file, assert.fail).turn_completion_id, ended(file, assert.fail).turn_completion_id);
+  assert.deepEqual(left(ended(file, assert.fail, { artifactDirectoryPath: undefined })), ["none", false]);
+  // The Host takes a name only with a completed turn.
+  assert.equal(ended(file, assert.fail, { terminationReason: "USER_CANCELED" }).turn_completion_id, undefined);
+  // However the turn that asked was cut short, and an error stays one.
+  for (const [terminationReason, attention] of [["USER_CANCELED", "approval_required"], ["ERROR", "error"]]) {
+    assert.equal(ended(transcript("cut short", ...plan), assert.fail, { terminationReason }).attention, attention);
+  }
+});
+
+test("a long transcript is read from its end", () => {
+  const long = asked("x".repeat(17 * 1024 * 1024));
+  assert.deepEqual(left(ended(transcript("long", long, answered, asked("Plan it"), wrote(true), created, answered), assert.fail)),
+    ["approval_required", false]);
+  // The plan is out of reach: the end names no turn, so the Host frees nothing.
+  assert.deepEqual(left(ended(transcript("longer", asked("Both"), wrote(true), created, { ...created, content: long.content },
+    wrote(false), answered), assert.fail)), ["none", false]);
+});
+
+test("a transcript that can't be read still ends the turn, and says so by the failure's name", () => {
+  const notes = [];
+  for (const transcriptPath of [path.join(transcripts, "absent.jsonl"), transcripts, "relative.jsonl", undefined]) {
+    assert.deepEqual(left(ended(transcriptPath, (line) => notes.push(line))), ["none", false]);
+  }
+  assert.equal(notes.length, 4);
+  for (const line of notes) {
+    assert.match(line, /^Dure Antigravity lifecycle: the turn's transcript could not be read \([A-Z]\w+\)$/u);
+  }
+  // A step that is not one, such as a line still being written, says nothing.
+  assert.equal(ended(transcript("torn", asked("Plan it"), wrote(true), "null", '{"type":"PLANNER_RESP'), assert.fail)
+    .attention, "approval_required");
+});
+
+test("a launch that resumes a conversation names its last turn only when that asked for nothing", async (t) => {
+  const { root, home } = scratch(t, "dure-agy-resume-");
+  const account = path.join(root, "account", ".gemini");
+  const keep = (folder, ...steps) => {
+    const logs = path.join(folder, "antigravity-cli", "brain", conversationId, ".system_generated", "logs");
+    fs.mkdirSync(logs, { recursive: true });
+    fs.writeFileSync(path.join(logs, "transcript_full.jsonl"), steps.map((step) => `${JSON.stringify(step)}\n`).join(""));
+  };
+  const environment = { HOME: home, ...fence };
+  const note = [asked("Write a note"), wrote(false), created, answered];
+  const plan = [asked("Plan it"), wrote(true), created, answered];
+  const named = (id = conversationId, folder = "", env = environment) => resumedTurnReport(id, folder, env);
+  keep(path.join(home, ".gemini"), ...note);
+  const { request_id, turn_completion_id, ...report } = named().report;
+  assert.ok(request_id && turn_completion_id);
+  // Nobody who waits for a finished turn may wake, and it is no news of the agent.
+  assert.deepEqual(report, { identity_only: false, activity: "waiting", attention: "none", turn_completed: false });
+  // The folder agy runs on decides: a Dure account's, else the person's own.
+  assert.throws(() => named(conversationId, account), { code: "ENOENT" });
+  keep(account, ...note);
+  assert.ok(named(conversationId, account));
+  for (const [name, ...steps] of [
+    ["an open plan", ...plan],
+    ["a plan, then a question about it", ...plan, asked("How long?"), answered],
+    ["a turn cut off before its end", asked("Both"), wrote(false), created],
+    ["a message without its turn", ...note, asked("And now?")],
+    ["nothing"],
+  ]) {
+    keep(account, ...steps);
+    assert.equal(named(conversationId, account), undefined, name);
+  }
+  assert.equal(named(""), undefined, "a launch that resumes none");
+  assert.equal(named("../elsewhere"), undefined);
+  assert.equal(named(conversationId, "", { HOME: home }), undefined, "outside a Host's terminal");
+
+  // It reports as agy starts and once more, while the conversation still ends so.
+  const run = async (send, steps = [], folder = "") => {
+    const slept = [];
+    await reportResumedTurn(conversationId, folder, environment, send, undefined, async (ms) => { slept.push(ms); steps.shift()?.(); });
+    return slept;
+  };
+  const sent = [];
+  const deliver = async (request) => { sent.push(request.report.turn_completed); };
+  assert.deepEqual(await run(deliver), [0, 5_000]);
+  assert.deepEqual(sent, [false, false]);
+  await run(deliver, [() => {}, () => keep(path.join(home, ".gemini"), ...note, asked("Go on"))]);
+  assert.equal(sent.length, 3, "a new turn began in between");
+  await run(deliver, [], path.join(root, "gone"));
+  assert.equal(sent.length, 3, "a conversation that can't be read");
+  // An older Host refuses such a report each time, and the launch goes on:
+  // the agent stays as agy shows it.
+  keep(path.join(home, ".gemini"), ...note);
+  let tries = 0;
+  assert.deepEqual(await run(async () => { tries += 1; throw new Error("Provider Host report was refused"); }), [0, 5_000]);
+  assert.equal(tries, 2);
 });
 
 test("a subagent, an unknown event or an unfenced terminal reports nothing", () => {
