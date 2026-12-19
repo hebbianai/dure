@@ -29,6 +29,7 @@ pub(crate) fn apply_input(
     record_id: u64,
     record: &TerminalStateRecord,
     admission: InputAdmission,
+    sender_left: &mut dyn FnMut() -> bool,
 ) -> Result<TerminalStateRecord> {
     // The connection-local record sequence fences resize order. Terminal output
     // revisions are independent and must never invalidate a surface proposal.
@@ -111,6 +112,7 @@ pub(crate) fn apply_input(
             client_id,
             record_id,
         }),
+        Some(sender_left),
     )?;
     if application.hold_started {
         let admission = held_admission.ok_or("a held prompt lost its admission")?;
@@ -171,6 +173,7 @@ pub(crate) fn apply_viewport(
                 PtyInput::Bytes(&application.pty_bytes),
                 ControllerInputEffect::ControlOnly,
                 InputAdmission::Ordinary,
+                None,
                 None,
                 None,
             )?;
@@ -406,6 +409,7 @@ mod tests {
                 accepts_input_while_working: true,
                 limit_hold_until_unix_ms: 0,
                 held_messages: None,
+                own_enter_wait_ms: 0,
             },
         ));
         let mut legacy = permissions(false);

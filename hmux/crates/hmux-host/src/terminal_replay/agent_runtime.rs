@@ -768,6 +768,23 @@ impl TerminalReplay {
         self.has_pending_controller_input() || self.person_enter_holds_keys()
     }
 
+    /// Whether all of the person's input that holds an agent prompt back is
+    /// their last Enter, in a wait that ends by itself: nothing they typed
+    /// since stands unsent, and the Enter waits for its report or to settle
+    /// as one that began no turn (`submit_wait_ends_by_itself`), or for the
+    /// prompt to show again where the Enter may have opened something
+    /// (`person_enter`). What it opened can stand until the person closes
+    /// it, which only the end of a sender's wait tells.
+    pub(super) fn only_their_enter_holds_prompt(&self, takes_input_while_working: bool) -> bool {
+        match self.pending_controller_input {
+            PendingControllerInput::Draft { .. } => false,
+            PendingControllerInput::Submitted(_) => {
+                self.submit_wait_ends_by_itself(takes_input_while_working)
+            }
+            PendingControllerInput::None => true,
+        }
+    }
+
     /// Whether draft-capable input reached the PTY after its last submit
     /// without every counted character being erased again. Line editors may
     /// erase text without echoing it, so input the Host cannot count

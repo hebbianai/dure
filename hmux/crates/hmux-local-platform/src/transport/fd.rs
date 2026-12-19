@@ -610,6 +610,34 @@ impl<S: AsRawFd + Read + Send> FrameReader for FdFrameReader<S> {
         self.read_payload(codec)
     }
 
+    fn peer_closed(&mut self) -> bool {
+        let mut probe = [0_u8; 1];
+        // SAFETY: the descriptor is borrowed from the live source and probe is
+        // a writable one-byte buffer. MSG_PEEK leaves the stream untouched
+        // and MSG_DONTWAIT never blocks, whatever the descriptor's mode.
+        let peeked = unsafe {
+            libc::recv(
+                self.source.as_raw_fd(),
+                probe.as_mut_ptr().cast(),
+                probe.len(),
+                libc::MSG_PEEK | libc::MSG_DONTWAIT,
+            )
+        };
+        if peeked == 0 {
+            return true;
+        }
+        if peeked > 0 {
+            return false;
+        }
+        // Nothing to read yet is a peer that is still there; a source that is
+        // no socket cannot tell. A reset connection is gone.
+        let error = io::Error::last_os_error();
+        !(matches!(
+            error.kind(),
+            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+        ) || matches!(error.raw_os_error(), Some(libc::ENOTSOCK)))
+    }
+
     fn read_payload(&mut self, codec: &FrameCodec) -> Result<PayloadOutcome, TransportError> {
         self.interrupted = false;
         self.frame_started = None;

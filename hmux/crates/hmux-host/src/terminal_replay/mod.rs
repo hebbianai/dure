@@ -1646,18 +1646,32 @@ impl TerminalReplay {
             // gate answer the gate, keys at a first-run question answer it,
             // and keys before the provider's start report what it shows
             // before its prompt, which that report settles. A fresh brief
-            // waits through each instead of giving up its one attempt.
-            return if target.is_fresh()
-                && (self.terminal_dialog_open()
+            // waits through each instead of giving up its one attempt. A
+            // prompt to the conversation waits through the person's own
+            // Enter, whose wait ends by itself, when nothing else would
+            // refuse it: its sender says how long it may (`own_enter_wait_ms`),
+            // and one that may not is refused, as anything else refuses it.
+            let waits = if target.is_fresh() {
+                self.terminal_dialog_open()
                     || self.first_run_prompt_may_show()
                     || self.agent_startup_gate().is_some()
-                    || (!self.provider_reported && target.started_by_report()))
-            {
+                    || (!self.provider_reported && target.started_by_report())
+            } else {
+                self.only_their_enter_holds_prompt(target.accepts_input_while_working())
+                    && self.admission_past_the_person(target) == AgentPromptAdmission::Eligible
+            };
+            return if waits {
                 AgentPromptAdmission::Pending
             } else {
                 AgentPromptAdmission::Refused
             };
         }
+        self.admission_past_the_person(target)
+    }
+
+    /// The admission of a prompt that no input of the person's holds back:
+    /// it goes to the conversation and the provider state the Host knows.
+    fn admission_past_the_person(&self, target: &AgentPromptTarget) -> AgentPromptAdmission {
         if self.provider_conversation_identity.is_none() {
             if let AgentPromptTarget::ProcessObservedFreshAgent {
                 expected_provider_id,

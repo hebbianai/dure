@@ -40,6 +40,23 @@ struct PreviousAgentPromptInputIntent {
     process_observed_fresh_agent: Option<ProcessObservedFreshAgentPromptTarget>,
 }
 
+/// `ExistingConversationPromptTarget` as every Host before
+/// `own_enter_wait_ms` decodes it: fields 1-5.
+#[derive(Clone, PartialEq, Message)]
+#[prost(skip_debug)]
+struct PreviousExistingConversationPromptTarget {
+    #[prost(string, tag = "1")]
+    expected_provider_id: String,
+    #[prost(string, tag = "2")]
+    expected_conversation_id: String,
+    #[prost(bool, tag = "3")]
+    accepts_input_while_working: bool,
+    #[prost(uint64, tag = "4")]
+    limit_hold_until_unix_ms: u64,
+    #[prost(message, optional, tag = "5")]
+    held_messages: Option<terminal_state_protocol::HeldMessages>,
+}
+
 #[derive(Clone, PartialEq, Message)]
 struct FutureInputWrittenToPty {
     #[prost(uint64, optional, tag = "1")]
@@ -459,6 +476,7 @@ fn existing_conversation_prompt_requires_an_exact_non_waiting_target() {
                     accepts_input_while_working: false,
                     limit_hold_until_unix_ms: 0,
                     held_messages: None,
+                    own_enter_wait_ms: 0,
                 },
             )),
         })),
@@ -470,6 +488,69 @@ fn existing_conversation_prompt_requires_an_exact_non_waiting_target() {
     assert!(validate_input_intent(&prompt(1, "codex", "conversation-1")).is_err());
     assert!(validate_input_intent(&prompt(0, "", "conversation-1")).is_err());
     assert!(validate_input_intent(&prompt(0, "codex", "")).is_err());
+}
+
+#[test]
+fn a_wait_for_the_persons_enter_is_bounded_like_any_admission_wait() {
+    let prompt = |own_enter_wait_ms| InputIntent {
+        intent: Some(input_intent::Intent::AgentPrompt(AgentPromptInputIntent {
+            utf8: b"continue".to_vec(),
+            admission_wait_ms: 0,
+            hold_until_admitted: false,
+            target: Some(agent_prompt_input_intent::Target::ExistingConversation(
+                ExistingConversationPromptTarget {
+                    expected_provider_id: "claude".into(),
+                    expected_conversation_id: "conversation-1".into(),
+                    own_enter_wait_ms,
+                    ..ExistingConversationPromptTarget::default()
+                },
+            )),
+        })),
+    };
+
+    validate_input_intent(&prompt(0)).unwrap();
+    validate_input_intent(&prompt(10_000)).unwrap();
+    assert!(validate_input_intent(&prompt(10_001)).is_err());
+}
+
+#[test]
+fn a_host_before_the_wait_for_the_persons_enter_reads_the_prompt_as_one_that_waits_for_nothing() {
+    let target = ExistingConversationPromptTarget {
+        expected_provider_id: "claude".into(),
+        expected_conversation_id: "conversation-1".into(),
+        accepts_input_while_working: true,
+        own_enter_wait_ms: 6_000,
+        ..ExistingConversationPromptTarget::default()
+    };
+    let previous =
+        PreviousExistingConversationPromptTarget::decode(target.encode_to_vec().as_slice())
+            .expect("an older Host ignores the additive wait field");
+    assert_eq!(previous.expected_provider_id, target.expected_provider_id);
+    assert_eq!(
+        previous.expected_conversation_id,
+        target.expected_conversation_id
+    );
+    assert!(previous.accepts_input_while_working);
+    // Re-encoded by that Host, nothing of the wait is left: it admits or
+    // refuses the prompt at once, as before.
+    let waits_for_nothing = ExistingConversationPromptTarget {
+        own_enter_wait_ms: 0,
+        ..target.clone()
+    };
+    assert_eq!(previous.encode_to_vec(), waits_for_nothing.encode_to_vec());
+    // The wait goes in the target, so the prompt itself still waits for
+    // nothing before admission, which an older Host requires of it.
+    let intent = InputIntent {
+        intent: Some(input_intent::Intent::AgentPrompt(AgentPromptInputIntent {
+            utf8: b"continue".to_vec(),
+            admission_wait_ms: 0,
+            hold_until_admitted: false,
+            target: Some(agent_prompt_input_intent::Target::ExistingConversation(
+                target,
+            )),
+        })),
+    };
+    validate_input_intent(&intent).unwrap();
 }
 
 #[test]

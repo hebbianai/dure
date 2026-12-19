@@ -2,7 +2,9 @@
 //!
 //! The Host waits for a provider report after an Enter that may have
 //! submitted a prompt (`SubmittedInput::Prompt`) and refuses agent prompts
-//! meanwhile, so that a message cannot overtake the person's. Some Enters
+//! meanwhile, so that a message cannot overtake the person's. A sender that
+//! says how long it may wait keeps its prompt waiting instead, while that
+//! wait ends by itself (`submit_wait_ends_by_itself`, #2705). Some Enters
 //! start no turn, and no report follows them: Enter on an empty prompt, or a
 //! local command such as `/model` or `/status` that opens a picker or a
 //! panel and is closed again. Only the next turn would end that wait, and
@@ -306,6 +308,38 @@ impl TerminalReplay {
         if back_at_empty_prompt {
             self.acknowledge_controller_submit(InputAcknowledgement::NoTurnStarted);
         }
+    }
+
+    /// Whether the wait of the Enter nothing acknowledged yet ends by itself:
+    /// the Host settles it as one that began no turn (`settle_turnless_submit`),
+    /// or the provider reports the turn it began. Once the program worked
+    /// since the Enter, that wait ends at an agent still at work, so only
+    /// where the provider takes input while it works
+    /// (`takes_input_while_working`) does a sender wait for it. A fresh
+    /// brief's Enter and an Enter into a dialog the program still reports
+    /// open wait on what only the program or the person ends.
+    pub(super) fn submit_wait_ends_by_itself(&self, takes_input_while_working: bool) -> bool {
+        let Some(SubmitNote {
+            busy_reports,
+            standing,
+        }) = &self.submit_note
+        else {
+            return false;
+        };
+        let ends = match standing {
+            Standing::Rested { brief_at: None, .. }
+            | Standing::BesideWork { .. }
+            | Standing::InDialog {
+                left_at: Some(_), ..
+            } => true,
+            Standing::Rested {
+                brief_at: Some(_), ..
+            }
+            | Standing::BeforeItsPrompt(_)
+            | Standing::InDialog { left_at: None, .. } => false,
+        };
+        let worked_since = *busy_reports != self.program_status.busy_reports();
+        ends && (!worked_since || takes_input_while_working)
     }
 
     /// Whether the agent rests beside the background work its provider's

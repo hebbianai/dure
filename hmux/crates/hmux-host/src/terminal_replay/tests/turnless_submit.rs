@@ -97,9 +97,12 @@ fn admission(replay: &TerminalReplay) -> AgentPromptAdmission {
     replay.agent_prompt_admission(&existing_conversation_prompt_target())
 }
 
+/// The Enter still holds prompts back: none goes in. A sender that may wait
+/// for it waits where nothing else holds its prompt, and is refused
+/// otherwise; `a_prompt_waits_*` and `*_refuses_it_at_once_*` pin which.
 fn assert_waits(replay: &TerminalReplay, case: &str) {
     assert!(replay.has_pending_controller_input(), "{case}");
-    assert_eq!(admission(replay), AgentPromptAdmission::Refused, "{case}");
+    assert_ne!(admission(replay), AgentPromptAdmission::Eligible, "{case}");
 }
 
 fn assert_released(replay: &TerminalReplay, case: &str) {
@@ -616,4 +619,161 @@ fn a_key_after_the_enter_starts_the_look_again() {
     assert_waits(&replay, "settled since the Enter, not since the key");
     ticks_from(&mut replay, after_key, TURNLESS_SUBMIT_SETTLE);
     assert_released(&replay, "settled since the key");
+}
+
+/// A prompt to the conversation whose provider takes input while it works,
+/// as Claude Code's does.
+fn takes_input_while_working() -> AgentPromptTarget {
+    AgentPromptTarget::ExistingConversation {
+        expected_provider_id: "codex".into(),
+        expected_conversation_id: "conversation-1".into(),
+        accepts_input_while_working: true,
+        limit_hold_until_unix_ms: None,
+    }
+}
+
+/// A prompt the person sends from Chat or the phone while their own Enter
+/// in the terminal settles waits for it, however its provider takes input,
+/// and goes in once it settled (#2705).
+#[test]
+fn a_prompt_waits_through_an_enter_that_began_no_turn() {
+    for (case, scene) in [
+        ("before a turn", resting_at_prompt as fn() -> TerminalReplay),
+        ("after a turn", resting_after_a_turn),
+        ("beside background work", resting_beside_background_work),
+    ] {
+        let mut replay = scene();
+        presses_enter(&mut replay);
+        let start = Instant::now();
+        for target in [
+            existing_conversation_prompt_target(),
+            takes_input_while_working(),
+        ] {
+            assert_eq!(
+                replay.agent_prompt_admission(&target),
+                AgentPromptAdmission::Pending,
+                "{case}"
+            );
+        }
+        ticks_from(&mut replay, start, TURNLESS_SUBMIT_SETTLE);
+        assert_released(&replay, case);
+    }
+}
+
+/// Nothing tells a picker the person leaves open from one about to close:
+/// the prompt waits until it closes or its sender's wait ends.
+#[test]
+fn a_prompt_waits_while_a_picker_the_enter_opened_stands() {
+    let mut replay = resting_after_a_turn();
+    types(&mut replay, "/model");
+    draws(&mut replay, &input_box(30, 100, &["/model"]));
+    presses_enter(&mut replay);
+    draws(&mut replay, MODEL_PICKER);
+    ticks_for(&mut replay, LONG);
+    assert_eq!(admission(&replay), AgentPromptAdmission::Pending);
+}
+
+/// The person's own prompt began a turn. Where the provider takes input while
+/// it works, a prompt waits for that turn's report and then goes in beside
+/// it; elsewhere it is refused once the program says it works, as before.
+#[test]
+fn a_prompt_waits_for_the_persons_turn_only_where_its_provider_takes_input_meanwhile() {
+    let mut replay = resting_after_a_turn();
+    types(&mut replay, "Say hi.");
+    draws(&mut replay, &input_box(30, 100, &["Say hi."]));
+    presses_enter(&mut replay);
+    assert_eq!(
+        admission(&replay),
+        AgentPromptAdmission::Pending,
+        "the program has not read the Enter yet"
+    );
+    draws(&mut replay, WORKING);
+    assert_eq!(
+        admission(&replay),
+        AgentPromptAdmission::Refused,
+        "the provider takes no input while it works"
+    );
+    assert_eq!(
+        replay.agent_prompt_admission(&takes_input_while_working()),
+        AgentPromptAdmission::Pending,
+        "the turn's report ends the wait"
+    );
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::working(
+            AgentRuntimeStateSource::ProviderEvent,
+        ))
+        .unwrap();
+    assert!(!replay.has_pending_controller_input());
+    assert_eq!(
+        replay.agent_prompt_admission(&takes_input_while_working()),
+        AgentPromptAdmission::Eligible
+    );
+}
+
+/// Whatever else holds a prompt back during the person's Enter refuses it at
+/// once, as it did before senders could wait: text typed since, a dialog,
+/// another conversation.
+#[test]
+fn whatever_else_holds_a_prompt_refuses_it_at_once_during_the_persons_enter() {
+    let mut replay = resting_after_a_turn();
+    presses_enter(&mut replay);
+    types(&mut replay, "and then");
+    assert_eq!(
+        replay.agent_prompt_admission(&takes_input_while_working()),
+        AgentPromptAdmission::Refused,
+        "text typed since"
+    );
+
+    let mut replay = resting_after_a_turn();
+    presses_enter(&mut replay);
+    draws(&mut replay, PERMISSION);
+    assert_eq!(
+        replay.agent_prompt_admission(&takes_input_while_working()),
+        AgentPromptAdmission::Refused,
+        "a dialog the program reports open"
+    );
+
+    let mut replay = resting_after_a_turn();
+    presses_enter(&mut replay);
+    let another = AgentPromptTarget::ExistingConversation {
+        expected_provider_id: "codex".into(),
+        expected_conversation_id: "conversation-2".into(),
+        accepts_input_while_working: true,
+        limit_hold_until_unix_ms: None,
+    };
+    assert_eq!(
+        replay.agent_prompt_admission(&another),
+        AgentPromptAdmission::Refused,
+        "another conversation"
+    );
+}
+
+/// A sender's prompt the Host wrote holds the next one as the person's Enter
+/// does: where the provider takes input while it works, the next waits for
+/// the first one's report, even once the program rests again.
+#[test]
+fn a_prompt_waits_for_the_report_of_one_a_sender_wrote_before_it() {
+    for rest in [IDLE, DONE] {
+        let mut replay = resting_after_a_turn();
+        replay.record_controller_input();
+        replay
+            .record_controller_submit(SubmitWrite::Admitted, ProgramStatusRead::Settled)
+            .unwrap();
+        draws(&mut replay, WORKING);
+        draws(&mut replay, rest);
+        assert_eq!(
+            replay.agent_prompt_admission(&takes_input_while_working()),
+            AgentPromptAdmission::Pending
+        );
+        assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
+        replay
+            .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+                AgentRuntimeStateSource::ProviderEvent,
+            ))
+            .unwrap();
+        assert_eq!(
+            replay.agent_prompt_admission(&takes_input_while_working()),
+            AgentPromptAdmission::Eligible
+        );
+    }
 }
