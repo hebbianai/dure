@@ -21,8 +21,8 @@ use dure_team::home::{
     for_person, outgoing,
 };
 use dure_team::host::{
-    Acting, Answer, Caller, Command, Host, HostFacts, IdSource, PERSONAL_FEATURES, Query, Refusal,
-    Reply, Route, Served, found_personal, serve_query,
+    Acting, Answer, Caller, Command, Deliver, Host, HostFacts, IdSource, PERSONAL_FEATURES, Query,
+    Refusal, Reply, Route, Served, found_personal, serve_query,
 };
 use dure_team::id::{AgentRef, HomeId, OrgId, PrincipalId};
 use dure_team::policy::{Attested, Context};
@@ -535,6 +535,17 @@ impl HomeFacts for Home<'_> {
 
     fn dropped(&self, _item: &InboxRef) -> bool {
         false
+    }
+
+    /// The host is this same backend: its own record says whether the
+    /// message is still there.
+    fn withdrawn(&self, deliver: &Deliver) -> bool {
+        let delivery = &deliver.delivery;
+        &deliver.organization == self.organization
+            && self
+                .facts
+                .message(&delivery.conversation, delivery.seq)
+                .is_none_or(|message| message.deleted_at_ms.is_some())
     }
 }
 

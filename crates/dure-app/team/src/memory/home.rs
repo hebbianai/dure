@@ -3,7 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::home::{AgentSettings, Held, HomeAgent, HomeChange, HomeFacts, InboxRef, Origin, Turn};
-use crate::id::{AgentRef, HomeId, OrgId, PrincipalId};
+use crate::host::Deliver;
+use crate::id::{AgentRef, DeliveryId, HomeId, OrgId, PrincipalId};
 
 #[derive(Clone, Debug)]
 pub struct MemoryHome {
@@ -18,6 +19,8 @@ pub struct MemoryHome {
     held: BTreeMap<AgentRef, Vec<Held>>,
     seen: BTreeSet<InboxRef>,
     dropped: BTreeSet<InboxRef>,
+    /// Deliveries whose messages the host took back while they waited.
+    withdrawn: BTreeSet<DeliveryId>,
 }
 
 impl MemoryHome {
@@ -32,6 +35,7 @@ impl MemoryHome {
             held: BTreeMap::new(),
             seen: BTreeSet::new(),
             dropped: BTreeSet::new(),
+            withdrawn: BTreeSet::new(),
         }
     }
 
@@ -67,6 +71,13 @@ impl MemoryHome {
     /// Records the principal an agent was given in its organization.
     pub fn set_principal(&mut self, agent: AgentRef, principal: PrincipalId) -> &mut Self {
         self.principals.insert(agent, principal);
+        self
+    }
+
+    /// Records that the host took a delivery back: its message went. A home
+    /// on the host's own backend reads this from the host's record.
+    pub fn withdraw(&mut self, delivery: DeliveryId) -> &mut Self {
+        self.withdrawn.insert(delivery);
         self
     }
 
@@ -150,5 +161,9 @@ impl HomeFacts for MemoryHome {
 
     fn dropped(&self, item: &InboxRef) -> bool {
         self.dropped.contains(item)
+    }
+
+    fn withdrawn(&self, deliver: &Deliver) -> bool {
+        self.withdrawn.contains(&deliver.delivery.id)
     }
 }
