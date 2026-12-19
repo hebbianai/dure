@@ -1,14 +1,14 @@
 //! Reviewed provider-profile overlay topology.
 
 use super::{
-    FaultInjection, OverlayPolicy, OverlayTransaction, PublishedPath,
+    FaultInjection, FileGeneration, OverlayPolicy, OverlayTransaction, PublishedPath,
     ensure_overlay_parent_directories, inspect_canonical_entry, require_canonical_entry,
     require_owned_real_directory, reviewed_overlay_policy, sync_parent_directory, typed_error,
 };
 use std::fs::{DirBuilder, OpenOptions};
 use std::io::ErrorKind;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub(super) fn reserve_reviewed_sources(
     canonical: &Path,
@@ -35,6 +35,10 @@ pub fn check_provider_profile_links(
         return Ok(());
     };
     let account = require_owned_real_directory(account, "profile directory")?;
+    SharedEntries::inspect(home, &account, policy).map(|_| ())
+}
+
+fn canonical_home(home: &Path, policy: &OverlayPolicy) -> Result<PathBuf, String> {
     let home = std::fs::canonicalize(home).map_err(|_| {
         typed_error(
             "credential_directory_untrusted",
@@ -43,7 +47,7 @@ pub fn check_provider_profile_links(
     })?;
     let canonical = home.join(policy.canonical_directory_name);
     inspect_canonical_entry(&canonical, true)?;
-    SharedEntries::inspect(&canonical, &account, policy).map(|_| ())
+    Ok(canonical)
 }
 
 fn existing_canonical_directory(canonical: &Path, relative_path: &Path) -> Result<bool, String> {
@@ -93,6 +97,16 @@ impl Link {
             }
         };
         let matches = match self {
+            // This read is for the whole-profile refusal, including hidden
+            // files. Only remove_dir can decide if the space is still empty.
+            Self::Directory
+                if entry.is_dir()
+                    && entry.uid() == unsafe { libc::geteuid() }
+                    && std::fs::read_dir(destination)
+                        .is_ok_and(|mut items| items.next().is_none()) =>
+            {
+                return Ok(SharedEntry::EmptyDirectory(FileGeneration::from(&entry)));
+            }
             Self::Directory if entry.is_symlink() => {
                 std::fs::read_link(destination).map_err(|error| {
                     typed_error(
@@ -117,12 +131,77 @@ impl Link {
 /// What the overlay found at one reviewed shared entry of a profile.
 enum SharedEntry {
     Missing,
+    /// An owned directory the provider left empty at a reviewed link.
+    EmptyDirectory(FileGeneration),
     /// The shared link is in place, published now or before.
     Shared,
-    /// The profile's own entry, or a link elsewhere, holds the place, as after
-    /// the provider ran with the profile as its home. The overlay never
-    /// merges, replaces or removes it. Carries the refusal code.
+    /// A populated or untrusted directory, separate history or foreign link
+    /// blocks the entire overlay. Only an empty owned directory can give way
+    /// to a shared directory link. Carries the refusal code.
     Blocked(&'static str),
+}
+
+struct PendingLink {
+    name: &'static str,
+    link: Link,
+    empty_directory: Option<FileGeneration>,
+}
+
+impl PendingLink {
+    fn publish(
+        &self,
+        destination: &Path,
+        transaction: &mut OverlayTransaction,
+        create: impl FnOnce() -> std::io::Result<()>,
+    ) -> Result<(), String> {
+        if let Some(original) = self.empty_directory {
+            let unchanged = std::fs::symlink_metadata(destination).is_ok_and(|current| {
+                current.is_dir()
+                    && current.uid() == unsafe { libc::geteuid() }
+                    && current.mode() == original.mode
+                    && FileGeneration::from(&current).identity() == original.identity()
+            });
+            if !unchanged || std::fs::remove_dir(destination).is_err() {
+                return Err(blocked_error(
+                    "credential_overlay_wrong_type",
+                    &[folder(self.name)],
+                ));
+            }
+            transaction.removed_directories.push(RemovedDirectory {
+                path: destination.to_path_buf(),
+                mode: original.mode & 0o7777,
+            });
+        }
+        create().map_err(|error| {
+            typed_error(
+                "credential_overlay_io",
+                format!("create shared link: {error}"),
+            )
+        })?;
+        transaction.record_created(PublishedPath::observe(destination.to_path_buf())?);
+        sync_parent_directory(destination)?;
+        Ok(())
+    }
+}
+
+pub(super) struct RemovedDirectory {
+    path: PathBuf,
+    mode: u32,
+}
+
+impl RemovedDirectory {
+    pub(super) fn restore(&self) -> std::io::Result<()> {
+        // Exclusive creation leaves any later occupant alone. Set the old
+        // mode on the directory handle so the umask cannot narrow it.
+        DirBuilder::new().mode(0o700).create(&self.path)?;
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(&self.path)?
+            .set_permissions(std::fs::Permissions::from_mode(self.mode))?;
+        let _ = sync_parent_directory(&self.path);
+        Ok(())
+    }
 }
 
 /// The longest run of names one refusal lists before counting the rest, so
@@ -134,17 +213,18 @@ const LISTED_NAME_BYTES: usize = 80;
 #[derive(Default)]
 pub(super) struct SharedEntries {
     tooling: Vec<&'static str>,
-    missing: Vec<(&'static str, Link)>,
+    pending: Vec<PendingLink>,
     blocked: Vec<&'static str>,
     blocked_code: Option<&'static str>,
 }
 
 impl SharedEntries {
     pub(super) fn inspect(
-        canonical: &Path,
+        home: &Path,
         account: &Path,
         policy: &OverlayPolicy,
     ) -> Result<Self, String> {
+        let canonical = &canonical_home(home, policy)?;
         let mut entries = Self::default();
         for &name in policy.shared_directories {
             entries.record(name, Link::Directory, canonical, account)?;
@@ -168,7 +248,9 @@ impl SharedEntries {
         for &name in policy.append_files {
             entries.record(name, Link::AppendFile, canonical, account)?;
         }
-        entries.refuse_blocked()?;
+        if let Some(code) = entries.blocked_code {
+            return Err(blocked_error(code, &entries.blocked));
+        }
         Ok(entries)
     }
 
@@ -179,18 +261,26 @@ impl SharedEntries {
         canonical: &Path,
         account: &Path,
     ) -> Result<(), String> {
-        match link.inspect(&canonical.join(name), &account.join(name))? {
-            SharedEntry::Missing => self.missing.push((name, link)),
-            SharedEntry::Shared => {}
-            SharedEntry::Blocked(code) => self.block(name, code),
-        }
+        let empty_directory = match link.inspect(&canonical.join(name), &account.join(name))? {
+            SharedEntry::Missing => None,
+            SharedEntry::EmptyDirectory(original) => Some(original),
+            SharedEntry::Shared => return Ok(()),
+            SharedEntry::Blocked(code) => {
+                self.block(name, code);
+                return Ok(());
+            }
+        };
+        self.pending.push(PendingLink {
+            name,
+            link,
+            empty_directory,
+        });
         Ok(())
     }
 
     fn block(&mut self, name: &'static str, code: &'static str) {
         self.blocked_code.get_or_insert(code);
-        // Only name the top folder. It keeps paths out of the refusal.
-        let folder = name.split('/').next().unwrap_or(name);
+        let folder = folder(name);
         if !self.blocked.contains(&folder) {
             self.blocked.push(folder);
         }
@@ -207,42 +297,34 @@ impl SharedEntries {
         for name in self.tooling {
             ensure_overlay_parent_directories(account, Path::new(name), transaction, fault)?;
         }
-        for (name, link) in self.missing {
-            let source = canonical.join(name);
-            let destination = account.join(name);
-            require_canonical_entry(&source, matches!(link, Link::Directory))?;
-            match link {
+        for entry in self.pending {
+            let source = canonical.join(entry.name);
+            let destination = account.join(entry.name);
+            require_canonical_entry(&source, matches!(entry.link, Link::Directory))?;
+            entry.publish(&destination, transaction, || match entry.link {
                 Link::Directory => std::os::unix::fs::symlink(&source, &destination),
                 Link::AppendFile => std::fs::hard_link(&source, &destination),
-            }
-            .map_err(|error| {
-                typed_error(
-                    "credential_overlay_io",
-                    format!("create shared link: {error}"),
-                )
             })?;
-            transaction.record_created(PublishedPath::observe(destination.clone())?);
-            sync_parent_directory(&destination)?;
             fault.after_mutation()?;
         }
         Ok(())
     }
+}
 
-    /// One refusal naming every blocked entry under the first one's code,
-    /// which the app's account recovery reads, when there is any.
-    fn refuse_blocked(&self) -> Result<(), String> {
-        let Some(code) = self.blocked_code else {
-            return Ok(());
-        };
-        Err(typed_error(
-            code,
-            format!(
-                "the account folder has its own {} where Dure links the shared ones from \
-                 the provider's home; move them out of the folder and try again",
-                listed_names(&self.blocked)
-            ),
-        ))
-    }
+/// Only name the top folder to keep paths out of the refusal.
+fn folder(name: &str) -> &str {
+    name.split('/').next().unwrap_or(name)
+}
+
+fn blocked_error(code: &str, names: &[&str]) -> String {
+    typed_error(
+        code,
+        format!(
+            "the account folder has its own {} where Dure links the shared ones from \
+             the provider's home; move them out of the folder and try again",
+            listed_names(names)
+        ),
+    )
 }
 
 /// "a, b and c", or "a, b and 3 more" once the names pass the byte budget.
@@ -357,6 +439,9 @@ fn reserve_append_file(path: &Path) -> Result<(), String> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod empty_directory_tests;
 
 #[cfg(test)]
 mod tests {
@@ -580,7 +665,7 @@ mod tests {
             std::fs::read(account.join("sessions/private")).unwrap(),
             b"preserve"
         );
-        assert!(canonical.join("sessions").is_dir());
+        assert!(has_no_entry(&canonical.join("sessions")));
     }
 
     /// The provider started with the profile as its own home leaves real
@@ -596,7 +681,7 @@ mod tests {
         std::fs::create_dir_all(account.join("projects/-work")).unwrap();
         std::fs::write(account.join("projects/-work/turn.jsonl"), b"own turn").unwrap();
         std::fs::create_dir_all(account.join("plugins/store")).unwrap();
-        std::fs::create_dir(account.join("sessions")).unwrap();
+        std::fs::create_dir_all(account.join("sessions/own")).unwrap();
         std::fs::write(account.join("history.jsonl"), b"own history").unwrap();
 
         let error = prepare_claude_overlay(&home, &account, None).unwrap_err();
@@ -640,8 +725,8 @@ mod tests {
         let canonical = home.join(".codex");
         let account = home.join(".dure/accounts/codex-work");
         std::fs::create_dir_all(canonical.join("packages/standalone")).unwrap();
-        std::fs::create_dir_all(account.join("packages/standalone")).unwrap();
-        std::fs::create_dir_all(account.join("sessions")).unwrap();
+        std::fs::create_dir_all(account.join("packages/standalone/own")).unwrap();
+        std::fs::create_dir_all(account.join("sessions/own")).unwrap();
         let elsewhere = tmp.path().join("elsewhere");
         std::fs::create_dir(&elsewhere).unwrap();
         std::os::unix::fs::symlink(&elsewhere, account.join("plugins")).unwrap();
@@ -668,7 +753,7 @@ mod tests {
         let account = home.join(".dure/accounts/codex-work");
         std::fs::create_dir_all(home.join(".codex")).unwrap();
         for name in CODEX_SHARED_DIRECTORIES {
-            std::fs::create_dir_all(account.join(name)).unwrap();
+            std::fs::create_dir_all(account.join(name).join("own")).unwrap();
         }
         for name in CODEX_APPEND_FILES {
             std::fs::write(account.join(name), b"own").unwrap();
