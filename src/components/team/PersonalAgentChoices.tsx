@@ -4,39 +4,35 @@ import { TeamChoiceRow } from "@/components/team/TeamChoiceRow";
 import { t } from "@/lib/i18n";
 import type { LocalAgent } from "@/lib/team/personalAgents";
 import { agentDisplayState } from "@/lib/team/teamNotices";
-import { cn } from "@/lib/utils";
 
 /** This computer's agents to choose from for a channel of the personal
  * workspace (#2651), in the order given, each with its live state; then
  * the line that says agents on other computers aren't offered, as they stay
- * out of version 1. Nothing can be chosen while `disabled`. `legend` names
- * the choice; `inset` lines its words up with the rows' icons, as in a list
- * whose headings and rows start there. */
+ * out of version 1. Nothing can be chosen while `disabled`; `legend` names
+ * the choice. The rows' icons stand where the words above and below them
+ * start, and past about eight rows the list scrolls on its own, a part of
+ * the next row showing there is more, so a long one never pushes the rest
+ * out of reach. */
 export function PersonalAgentChoices({
 	agents,
 	chosen,
 	disabled = false,
 	legend = t("team.personal.agents"),
-	inset = false,
 	onToggle,
 }: {
 	agents: readonly LocalAgent[];
 	chosen: ReadonlySet<string>;
 	disabled?: boolean;
 	legend?: string;
-	inset?: boolean;
 	onToggle(agent: string): void;
 }) {
-	const words = cn("m-0 text-meta text-muted-foreground", inset && "px-2");
 	return (
 		<fieldset disabled={disabled} className="m-0 flex min-w-0 flex-col gap-1 border-0 p-0">
-			<legend className={cn("mb-1 p-0 text-meta font-medium text-muted-foreground", inset && "px-2")}>
-				{legend}
-			</legend>
+			<legend className="mb-1 p-0 text-meta font-medium text-muted-foreground">{legend}</legend>
 			{agents.length === 0 ? (
-				<p className={words}>{t("team.personal.noAgents")}</p>
+				<p className="m-0 text-meta text-muted-foreground">{t("team.personal.noAgents")}</p>
 			) : (
-				<ul className="m-0 flex list-none flex-col p-0">
+				<ul className="-mx-2 my-0 flex max-h-60 list-none flex-col overflow-y-auto p-0">
 					{agents.map((agent) => {
 						const activity = agentDisplayState(agent.state);
 						return (
@@ -57,7 +53,7 @@ export function PersonalAgentChoices({
 					})}
 				</ul>
 			)}
-			<p className={words}>{t("team.personal.otherBackends")}</p>
+			<p className="m-0 text-meta text-muted-foreground">{t("team.personal.otherBackends")}</p>
 		</fieldset>
 	);
 }

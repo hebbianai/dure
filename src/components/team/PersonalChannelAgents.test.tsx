@@ -40,9 +40,11 @@ describe("the personal workspace's first page", () => {
 		render(<TeamChannelsQaRoot scenario="personal" />);
 		expect(screen.getByRole("heading", { name: t("team.personal.start.title") })).toBeTruthy();
 		// The one on a server isn't offered; the line says why.
+		// The lead that runs (another agent has it as its manager) is chosen;
+		// the other agents that run come next, then the rest.
 		expect(choices(start())).toEqual([
-			[`Docs${WAITING}`, "true"],
 			[`Release lead${WORKING}`, "true"],
+			[`Docs${WAITING}`, "false"],
 			[`Fix the login redirect${WORKING}`, "false"],
 			[`Triage${OFFLINE}`, "false"],
 		]);
@@ -53,14 +55,18 @@ describe("the personal workspace's first page", () => {
 		fireEvent.change(start().getByRole("textbox", { name: t("team.sidebar.channelName") }), {
 			target: { value: "launch" },
 		});
-		fireEvent.click(start().getByRole("checkbox", { name: /^Docs/ }));
 		fireEvent.click(start().getByRole("checkbox", { name: /^Triage/ }));
 		await act(async () => {
 			fireEvent.click(create);
 		});
 
-		// The channel is open, with the person and the two chosen.
+		// The channel is open, with the person and the two chosen. Empty, it
+		// says how agents post there and that what the person writes reaches
+		// none of them yet; the sidebar has no empty Direct messages.
 		expect(screen.getByRole("region", { name: "#launch" })).toBeTruthy();
+		expect(screen.getByText("dure channel post").tagName).toBe("CODE");
+		expect(screen.queryByText(t("team.conversation.emptyHint"))).toBeNull();
+		expect(screen.queryByText(t("team.sidebar.directMessages"))).toBeNull();
 		fireEvent.click(screen.getByRole("button", { name: t("team.members.show", { count: "3" }) }));
 		const panel = within(screen.getByRole("complementary"));
 		expect(panel.getByText("Release lead")).toBeTruthy();
@@ -76,10 +82,11 @@ describe("the personal workspace's first page", () => {
 		await act(async () => {
 			fireEvent.click(start().getByRole("button", { name: t("team.sidebar.createChannel") }));
 		});
-		fireEvent.click(screen.getByRole("button", { name: t("team.members.show", { count: "3" }) }));
+		fireEvent.click(screen.getByRole("button", { name: t("team.members.show", { count: "2" }) }));
 		const panel = within(screen.getByRole("complementary"));
 		fireEvent.click(panel.getByRole("button", { name: t("team.personal.addAgents") }));
 		expect(choices(panel)).toEqual([
+			[`Docs${WAITING}`, "false"],
 			[`Fix the login redirect${WORKING}`, "false"],
 			[`Triage${OFFLINE}`, "false"],
 		]);
@@ -90,6 +97,6 @@ describe("the personal workspace's first page", () => {
 			fireEvent.click(add);
 		});
 		expect(panel.getByText("Triage")).toBeTruthy();
-		expect(screen.getByRole("button", { name: t("team.members.show", { count: "4" }) })).toBeTruthy();
+		expect(screen.getByRole("button", { name: t("team.members.show", { count: "3" }) })).toBeTruthy();
 	});
 });

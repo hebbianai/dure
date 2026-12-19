@@ -65,10 +65,12 @@ export function PersonalChannelStart({ organization }: { organization: string })
 		if (!added.taken) openPanel({ kind: "members", conversation: made.conversation });
 	};
 	return (
-		<div className="flex min-h-0 min-w-0 flex-1 items-center justify-center overflow-y-auto p-6">
+		// Centred by its own margins, so a form taller than the window scrolls
+		// from its top.
+		<div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto p-6">
 			<form
 				aria-labelledby={title}
-				className="flex w-full max-w-80 flex-col gap-4"
+				className="mx-auto my-auto flex w-full max-w-80 flex-col gap-4"
 				onSubmit={(event) => {
 					event.preventDefault();
 					void create();
@@ -140,7 +142,7 @@ export function PersonalAddAgents({
 	};
 	return (
 		<form
-			className="flex flex-col gap-2 px-2 pt-1 pb-3"
+			className="flex flex-col gap-2 px-4 pt-1 pb-3"
 			onSubmit={(event) => {
 				event.preventDefault();
 				void add();
@@ -151,15 +153,10 @@ export function PersonalAddAgents({
 				chosen={chosen}
 				disabled={busy}
 				legend={t("team.personal.addAgents")}
-				inset
 				onToggle={toggle}
 			/>
-			{notice && (
-				<div className="px-2">
-					<TeamInlineNotice notice={notice} />
-				</div>
-			)}
-			<div className="flex justify-end gap-2 px-2">
+			{notice && <TeamInlineNotice notice={notice} />}
+			<div className="flex justify-end gap-2">
 				<Button type="button" size="xs" variant="glass" disabled={busy} onClick={() => setOpen(false)}>
 					{t("common.cancel")}
 				</Button>
