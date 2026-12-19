@@ -562,6 +562,7 @@ where
             return Err(conflict());
         }
         let files = runtime_files(&self.configuration, &binding)?;
+        let mut started = true;
         let (created, prepared_credential) = match mode {
             ManagedLaunchMode::Ensure | ManagedLaunchMode::TransitionEnsure => {
                 let prepared = match prepared_credential {
@@ -598,6 +599,7 @@ where
                         {
                             return Err(source_busy());
                         }
+                        started = false;
                         let prepared = match prepared_credential {
                             Some(prepared) => prepared.clone(),
                             None => {
@@ -738,6 +740,9 @@ where
             bridge: Arc::clone(&bridge),
         });
         drop(active);
+        if started {
+            Arc::clone(&bridge).provider_started();
+        }
         self.watch_connection(Arc::clone(&slot), binding.clone(), bridge, handler);
         Ok(ManagedLaunchOutcome::Ready(Box::new(binding)))
     }

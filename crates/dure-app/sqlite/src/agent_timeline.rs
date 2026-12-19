@@ -983,6 +983,9 @@ async fn apply_provider_event_on(
             AgentTimelineMutationV1::StartSession { item } => {
                 timeline_changed |= start_session_on(connection, &binding, item).await?;
             }
+            AgentTimelineMutationV1::RecordChange { item, unsaid } => {
+                timeline_changed |= record_change_on(connection, &binding, item, unsaid).await?;
+            }
             AgentTimelineMutationV1::AppendText { fragment } => {
                 live_text_changed |=
                     append_text_on(connection, &event.interaction_session_id, fragment).await?;
@@ -1946,6 +1949,50 @@ async fn start_session_on(
     if newest.as_deref() == Some("session_ready")
         || has_timeline_item(connection, binding, &item.item_id).await?
     {
+        return Ok(false);
+    }
+    append_item_on(connection, binding, item).await
+}
+
+/// Appends provider evidence unless the newest of its namespace and kind on
+/// the current timeline, or `unsaid` where there is none, says the same.
+async fn record_change_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    item: &AgentTimelineItemDraftV1,
+    unsaid: &serde_json::Value,
+) -> Result<bool, DomainStoreErrorV1> {
+    let AgentTimelineItemBodyV1::ProviderEvidence {
+        namespace,
+        kind,
+        value,
+    } = &item.body
+    else {
+        return append_item_on(connection, binding, item).await;
+    };
+    let newest: Option<String> = sqlx::query_scalar(
+        r#"
+        SELECT json_extract(body_json, '$.value')
+        FROM agent_timeline_rows
+        WHERE interaction_session_id = ?1
+          AND timeline_epoch = ?2
+          AND json_valid(body_json) = 1
+          AND json_extract(body_json, '$.type') = 'provider_evidence'
+          AND json_extract(body_json, '$.namespace') = ?3
+          AND json_extract(body_json, '$.kind') = ?4
+        ORDER BY sequence DESC
+        LIMIT 1
+        "#,
+    )
+    .bind(binding.interaction_session_id.as_str())
+    .bind(binding.timeline_epoch.as_str())
+    .bind(namespace)
+    .bind(kind)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("read_agent_timeline_evidence", error))?;
+    let said = newest.and_then(|newest| serde_json::from_str(&newest).ok());
+    if said.as_ref().unwrap_or(unsaid) == value {
         return Ok(false);
     }
     append_item_on(connection, binding, item).await
