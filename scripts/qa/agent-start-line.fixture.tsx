@@ -79,7 +79,9 @@ const SCENES: Record<string, () => Promise<unknown>> = {
 	},
 	late: async () => {
 		const code = "agent_run_outcome_unknown";
-		await fail(onServer, Object.assign(new Error(code), { code }), code);
+		// As src/lib/ipc/dureAgentRun.ts throws it when the server goes away.
+		const details = { applyCode: "backend_transport_eof", statusCode: "backend_transport_unavailable" };
+		await fail(onServer, Object.assign(new Error(code), { code, details }), code);
 		await beginQuickDispatchIntent(request());
 	},
 };
