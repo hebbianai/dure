@@ -50,6 +50,10 @@ dure projects list             # project ids; dure spaces list gives desk ids
 ```
 
 `FAILURE`, not `LIVE`, is the column that explains a broken session.
+`HOST` is the Dure release a session's Host runs, marked `(older)` when the
+Host started before the installed update: it keeps the bugs fixed since until
+it moves to a new Host. `dure hmux rehost --name PROJECT/AGENT` previews that
+move.
 
 Plain `dure ls` lists every live session first, then fills its page of 128
 rows with sessions that are not alive. Do not conclude that an unlisted
