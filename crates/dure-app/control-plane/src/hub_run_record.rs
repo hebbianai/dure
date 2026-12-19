@@ -832,7 +832,7 @@ mod tests {
             &|| nothing().expect("a text of our own"),
             &|| nothing().ok_or(&secret).unwrap(),
             &|| assert_eq!(secret, ""),
-            // Rust puts the whole text into this one's message.
+            // A Rust version can put the text into this one's message.
             &|| drop(secret[..secret.len() - 1].to_owned()),
             &|| std::panic::panic_any(secret.clone()),
         ];

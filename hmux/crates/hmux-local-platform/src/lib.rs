@@ -1,6 +1,7 @@
 //! Local OS capabilities shared by the session Host and its clients.
 //!
-//! Kernel credentials, carrier IO, and private files live here. Session
+//! Kernel credentials, carrier IO, private files, and what a program keeps of
+//! its own panic live here. Session
 //! lifecycle, discovery publication, and recovery transactions remain with
 //! their callers; this crate has no Host, Client, or runtime dependency.
 

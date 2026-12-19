@@ -705,6 +705,7 @@ mod tests {
         let diagnostics =
             RuntimeDiagnostics::open_with_limits(root.path(), context(), MAX_FILE_BYTES, 1)
                 .unwrap();
+        let hook_before = std::panic::take_hook();
         diagnostics.install_panic_hook();
         let panic_in = |thread: &str, crash: fn(String)| {
             let text = String::from("a-marker-in-a-text\u{20ac}");
@@ -714,9 +715,10 @@ mod tests {
         panic_in("cuts-a-text", |text| {
             std::hint::black_box(&text[..text.len() - 1]);
         });
+        // Rust leaves the text out of that message today. Not out of this one.
+        panic_in("says-the-text", |text| panic!("could not use {text}"));
         panic_in("says-a-fixed-text", |_| panic!("a text of our own"));
-        // Other tests' panics are no business of this file.
-        drop(std::panic::take_hook());
+        std::panic::set_hook(hook_before);
 
         let file = fs::read_to_string(runtime_file(root.path())).unwrap();
         assert!(!file.contains("a-marker-in-a-text"), "{file}");
@@ -726,11 +728,13 @@ mod tests {
                 .find(|record: &serde_json::Value| record["panicThread"] == thread)
                 .unwrap()
         };
-        let cut = of("cuts-a-text");
-        assert_eq!(cut["event"], "host_panic");
-        assert!(cut.get("panicMessage").is_none(), "{cut}");
-        let place = cut["panicLocation"].as_str().unwrap();
-        assert!(!place.is_empty() && !place.starts_with('/'), "{place}");
+        for thread in ["cuts-a-text", "says-the-text"] {
+            let built = of(thread);
+            assert_eq!(built["event"], "host_panic");
+            assert!(built.get("panicMessage").is_none(), "{built}");
+            let place = built["panicLocation"].as_str().unwrap();
+            assert!(!place.is_empty() && !place.starts_with('/'), "{place}");
+        }
         let fixed = of("says-a-fixed-text");
         assert_eq!(fixed["panicMessage"], "a text of our own");
         let place = fixed["panicLocation"].as_str().unwrap();
