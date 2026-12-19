@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { useStore } from "@/store";
+import * as runtime from "@/lib/agents/agentRuntimeProjectionInspection";
+import * as exact from "@/lib/hmux/identity/exactHmuxSessionInspection";
+import * as backend from "@/lib/ipc/dureBackend";
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
+import { durableAppStorage, useStore } from "@/store";
 import { managedAgentFixture } from "@/test/agentFixtures";
 import { startCliServer } from "./cliServer";
 
@@ -86,6 +90,7 @@ beforeEach(() => {
 	});
 });
 afterEach(() => {
+	vi.restoreAllMocks();
 	for (const stop of stops.splice(0)) stop();
 	expect(mocks.listeners.has("cli:request")).toBe(false);
 	expect(mocks.listeners.has("dure://pane-owner/request")).toBe(false);
@@ -125,4 +130,102 @@ it("preserves no-enter through the actual cli:request listener and completes a d
 	expect(
 		Object.values(useStore.getState().chatDrafts["entry-chat"])[0].text,
 	).toBe("한글 초안");
+});
+
+async function backgroundRun() {
+	const project = { id: "app-project", kind: "local", path: "/repo", name: "repo", isRepo: true } as const;
+	useStore.setState({ projects: [project], agents: [] });
+	const routeAuthority = testDureBackendRouteAuthority("local", "1");
+	const generation = {
+		runnerPrincipal: "runner", runnerInstance: "instance", channelEpoch: "1",
+		hostInstanceId: "host", terminalEpoch: "terminal",
+	};
+	const operationId = "spawn-late";
+	const agentId = "agent-late";
+	const sessionId = "session-late";
+	const workspaceId = "workspace-late";
+	const projectId = "backend-project";
+	const providerId = "codex";
+	const executionProfile = { kind: "provider_default" } as const;
+	const worktree = { kind: "project_root" };
+	const params = {
+		schemaVersion: 1, runtime: "hmux_managed_v1", source: "local", hostId: "local",
+		backendProfileId: "local", operationId, agentId, sessionId, workspaceId, generation,
+		projectId, projectPath: "/stale", providerId, executionProfile, permissionMode: "default",
+		agentName: "stale", worktree,
+	};
+	const inspect = vi.spyOn(runtime, "inspectAgentRuntimeProjection").mockResolvedValue({
+		state: "stable", backend: routeAuthority.backend, routeAuthority, backendProfileId: "local",
+		interactionProfile: "native_cli", providerId, agentId, sessionId, workspaceId,
+		stopFence: generation, executionProfile, providerConversationRef: null,
+		launchSelection: { model: null, effort: null, permissionMode: "default" },
+		selectionRevision: 1, launchIdempotencyKey: null,
+		projectionContext: {
+			schemaVersion: 1, identity: { kind: "registered" }, agent: { agentId, workspaceId, providerId },
+			project: { projectId, rootPath: project.path },
+			workspace: { workspaceId, projectId, rootPath: project.path },
+		},
+	});
+	const request = vi.fn().mockResolvedValue({
+		routeAuthority, backend: routeAuthority.backend,
+		result: { schemaVersion: 1, receipt: {
+			schemaVersion: 1, operationId, state: "succeeded",
+			plan: { operationId, agentId, workspaceId, authority: { projectId, backendId: "local" },
+				launch: { interactionProfile: "native_cli", sessionId },
+				request: { agentName: "worker", providerId, worktree, parentAgent: { agentId: "lead" } } },
+			completed: [
+				{ stage: "worktree", attempt: 1, evidence: { stage: "worktree", workspace_id: workspaceId, disposition: "adopted_existing" } },
+				{ stage: "runtime_launch", attempt: 1, evidence: { stage: "runtime_launch", session: { sessionId, workspaceId, providerId, ...generation } } },
+			],
+		} },
+	});
+	vi.spyOn(backend, "createDureBackendRequester").mockReturnValue(request);
+	vi.spyOn(exact, "inspectHmuxSessionExact").mockResolvedValue({
+		sessionId, workspaceId, sessionClass: "managed", lifecycle: "ready", stopFence: generation,
+		terminalEpoch: generation.terminalEpoch, outputSeq: "1", capabilities: [],
+	});
+	const flush = vi.spyOn(durableAppStorage, "flush").mockResolvedValue(undefined);
+	mocks.claim.mockResolvedValue(false);
+	stops.push(await startCliServer());
+	const deliver = (patch = {}) => mocks.listeners.get("cli:request")?.({
+		event: "cli:request", id: 1, payload: { reqId: "expired", action: "agent.run-background", params: { ...params, ...patch } },
+	});
+	return { deliver, inspect, request, flush, agentId, sessionId, project, operationId, generation, routeAuthority };
+}
+
+it("lists a headless Run from the backend when the window takes its registration after the CLI exited", async () => {
+	const { deliver, inspect, request, flush, agentId, sessionId, project, operationId, routeAuthority } = await backgroundRun();
+	const { layouts, stats } = useStore.getState();
+	await deliver();
+	await deliver();
+	expect(useStore.getState().agents).toMatchObject([{
+		id: agentId, name: "worker", sessionId, worktreePath: project.path,
+		canonicalSpawn: { operationId }, runParent: { agentId: "lead" },
+	}]);
+	expect(useStore.getState().stats.agentsStarted).toBe(stats.agentsStarted + 1);
+	expect(useStore.getState().layouts).toBe(layouts);
+	expect(inspect).toHaveBeenCalledOnce();
+	expect(request).toHaveBeenCalledOnce();
+	expect(request).toHaveBeenCalledWith("agent_spawn.status", { schemaVersion: 1, operationId }, { kind: "exact", authority: routeAuthority });
+	expect(flush).toHaveBeenCalledOnce();
+	expect(mocks.complete).not.toHaveBeenCalled();
+});
+
+it("ignores a late event for another generation of the same session", async () => {
+	const { deliver, request, flush, generation } = await backgroundRun();
+	await deliver({ generation: { ...generation, terminalEpoch: "earlier" } });
+	expect(request).not.toHaveBeenCalled();
+	expect(useStore.getState().agents).toEqual([]);
+	expect(flush).not.toHaveBeenCalled();
+	expect(mocks.complete).not.toHaveBeenCalled();
+});
+
+it("still registers and acknowledges a claimed request without another backend lookup", async () => {
+	const { deliver, inspect, request, flush, agentId, sessionId, project } = await backgroundRun();
+	mocks.claim.mockResolvedValue(true);
+	await deliver({ projectPath: project.path });
+	expect(inspect).not.toHaveBeenCalled();
+	expect(request).not.toHaveBeenCalled();
+	expect(flush).toHaveBeenCalledOnce();
+	expect(mocks.complete).toHaveBeenCalledWith("expired", { ok: true, agent: { agentId, sessionId } }, "agent.run-background");
 });
