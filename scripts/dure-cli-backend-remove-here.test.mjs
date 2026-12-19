@@ -293,7 +293,7 @@ describe.skipIf(process.platform === "win32")("the removal that runs on the serv
     expect(tree(there.home)).toEqual(before);
   });
 
-  it("names the one process to end when the backend hangs", async () => {
+  it("says where to see the process to end when the backend hangs", async () => {
     const there = server();
     there.file("held");
     const error = await there.remove({ onStep: (step) => {
