@@ -1,4 +1,9 @@
 import { useEffect, useState } from "react";
+import { AgentUpdateDialog } from "@/components/agents/AgentUpdateDialog";
+import {
+  AgentUpdateNotice,
+  useAgentUpdateCard,
+} from "@/components/agents/AgentUpdateNotice";
 import { UpdateNoticeQueue } from "@/components/common/UpdateNoticeQueue";
 import { RestartPreparationNotice } from "@/components/common/RestartPreparationNotice";
 import {
@@ -148,6 +153,10 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
   // Agents to restore outrank the telemetry question; an update outranks both.
   const restoreAllPhase = useRestoreAllState().phase;
   const restoreAll = mainWindow && restoreAllPhase !== "idle";
+  // Agents that still run an older Dure come after an update and agents to
+  // restore, before the rest (#2694).
+  const agentUpdateCard = useAgentUpdateCard();
+  const agentUpdate = mainWindow && agentUpdateCard !== null;
   // Finished worktrees to remove on a filling disk outrank the telemetry
   // question; an update and agents to restore outrank both.
   const lowDiskOffer = useLowDiskOffer();
@@ -174,16 +183,28 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
         />
       ) : null}
       {mainWindow ? (
+        <AgentUpdateNotice
+          hidden={modalOpen || visibleNotice !== undefined || restoreAll}
+        />
+      ) : null}
+      {mainWindow ? <AgentUpdateDialog /> : null}
+      {mainWindow ? (
         <SshKeyAskCorner
           waiting={keyAsks}
-          hidden={modalOpen || visibleNotice !== undefined || restoreAll}
+          hidden={
+            modalOpen || visibleNotice !== undefined || restoreAll || agentUpdate
+          }
         />
       ) : null}
       {mainWindow ? <SshKeyAskPhones waiting={keyAsks} /> : null}
       {mainWindow ? (
         <LowDiskSpaceNotice
           hidden={
-            modalOpen || visibleNotice !== undefined || restoreAll || keyAsk
+            modalOpen ||
+            visibleNotice !== undefined ||
+            restoreAll ||
+            agentUpdate ||
+            keyAsk
           }
         />
       ) : null}
@@ -197,6 +218,7 @@ export function Toaster({ brief = true }: { brief?: boolean } = {}) {
             visibleNotice !== undefined ||
             onboarding ||
             restoreAll ||
+            agentUpdate ||
             keyAsk ||
             lowDisk
           }

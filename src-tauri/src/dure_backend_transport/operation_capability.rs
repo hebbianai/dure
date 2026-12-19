@@ -40,6 +40,13 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         applies: |body| body.get("observeLogins").is_some(),
         capability: "account_recovery.login_observation.v1",
     },
+    // A restart once the stop is recorded, the one request "Update agents"
+    // sends per agent (#2694); an older backend would only stop the agent.
+    BodyCapability {
+        operations: &["agent_runtime.hibernate"],
+        applies: |body| body.get("wakeAfterStop").is_some(),
+        capability: "agent_runtime.hibernate.wake_after_stop.v1",
+    },
     // A backend that reads a gap's history also reads older history.
     BodyCapability {
         operations: &["agent_conversation.read_provider_history"],
@@ -532,6 +539,25 @@ mod tests {
                 &serde_json::json!({"runTemplate": {"worktree": {"kind": "dedicated"}}})
             ),
             Some("schedule.put")
+        );
+    }
+
+    #[test]
+    fn a_restart_after_the_stop_needs_the_backend_that_restarts() {
+        use super::operation_body_capability;
+        assert_eq!(
+            operation_body_capability(
+                "agent_runtime.hibernate",
+                &serde_json::json!({"agentId": "a", "wakeAfterStop": true})
+            ),
+            Some("agent_runtime.hibernate.wake_after_stop.v1")
+        );
+        assert_eq!(
+            operation_body_capability(
+                "agent_runtime.hibernate",
+                &serde_json::json!({"agentId": "a"})
+            ),
+            Some("agent_runtime.hibernate")
         );
     }
 
