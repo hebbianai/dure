@@ -14,6 +14,7 @@ import { readRegisteredAccountProfiles, registeredAccountUnavailableMessage, sel
 import { recoveryPinUnsupported, requestRecoveryPin } from "./recovery-pin.mjs";
 import { childResultPolicyUnsupported, requestChildResultPolicy } from "./run-child-results.mjs";
 import { sendDeliveryUnsupported } from "./send-delivery.mjs";
+import { runLoginGuidance } from "./spawn-credential-refusal.mjs";
 import { appAdoptsBackgroundRuns } from "./run-presentation.mjs";
 import { validSpawnParentClient } from "./contracts/spawn-parent.mjs";
 import { introduceCaller, recordRunParent } from "./client-introduction.mjs";
@@ -386,4 +387,9 @@ export async function collectAgentRun({
 }
 
 export const agentRunExitCode = agentSpawnQueryExitCode;
-export const formatAgentRun = formatAgentSpawnQuery;
+
+/** A Run's report as `dure run` prints it: its receipt, then what to do about
+ * a login that stopped it. */
+export function formatAgentRun(report) {
+  return [formatAgentSpawnQuery(report), runLoginGuidance(report)].filter(Boolean).join("\n");
+}

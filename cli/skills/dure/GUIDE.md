@@ -364,6 +364,9 @@ it ("Hooks need review"), with `agent_spawn_prompt_behind_hook_review` and the
 gate `hook_review`: the person answers it in the session, and Codex then submits
 the prompt.
 With `--json` the receipt's `summary.startupGate` names the gate.
+A Codex Chat Run has no sign-in screen: when its login is missing or expired the
+receipt ends `retry_required` with `codex_app_server_credential_unavailable`, and
+the output says how to start on another account or keep the Run.
 
 Generated worktrees inside a checkout are excluded through Git's local
 `info/exclude`, shared by interactive and scheduled Runs. This preserves tracked
@@ -479,13 +482,18 @@ the app. While the app is closed it uses the account the app last selected, or t
 provider's default login when the app selected none or never ran on this computer.
 A last-selected account that is signed out or no longer on the backend is refused
 by name before anything starts; the Run never moves to another login.
+A child Run does not take its parent's account. On a server without the app, an
+agent on a registered account that starts a Run of the same provider passes its own
+account (the ACCOUNT column of `dure ls`) with `--account`; otherwise the child
+uses the provider's default login there.
 Use `dure run --account ACCOUNT_ID ...` to pin an exact app account or one
 registered on the backend (`dure recovery get PROVIDER` lists them), also while the
 app is closed, or `--account default` for the provider's default login. An explicit
 unavailable account fails before launch.
 The Run receipt's `plan.request.executionProfile` records the non-secret account
 reference and credential generation. Human output includes `account`; `dure ls`
-shows the account from a current client projection, or `unknown` when unavailable.
+shows the account an agent runs on (`provider_default` for the provider's default
+login), or `unknown`.
 Automatic account recovery moves an agent only within its account's organization,
 between personal plans, or within a recovery group (`dure recovery --help`). Add
 `--no-recovery` to keep the Run on its account even then; at its limit it waits
