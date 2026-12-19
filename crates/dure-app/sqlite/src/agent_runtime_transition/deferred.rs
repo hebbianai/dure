@@ -37,30 +37,40 @@ pub(super) async fn authorize_wake(
                 entity: "agent runtime transition",
                 id: request.operation_id.as_str().into(),
             })?;
-        let outcome = authorize_agent_runtime_transition_wake_v1(&current, request)?;
-        if let AgentRuntimeTransitionEffectAuthorizationV1::Authorized(next) = &outcome {
-            ensure_transition_source_on(&mut connection, &current).await?;
-            if selection_on(&mut connection, &current.intent.source.agent_id)
-                .await?
-                .as_ref()
-                != Some(&current.intent.source)
-            {
-                return Err(identity_conflict(
-                    "agent runtime selection",
-                    current.intent.source.agent_id.as_str(),
-                    "the deferred source selection changed before wake",
-                ));
-            }
-            require_current_runtime_authority_on(
-                &mut connection,
-                &current.intent.source.agent_id,
-                &current.intent.source_authority,
-            )
-            .await?;
-            update_transition(&mut connection, &current, next).await?;
-        }
-        Ok(outcome)
+        authorize_wake_on(&mut connection, &current, request).await
     }
     .await;
     finish_transaction(&mut connection, "wake_agent_runtime_transition", result).await
+}
+
+/// Grants `request` on `current`, the journal as this transaction read or
+/// wrote it. Every wake, asked for or granted by its own stop, passes here.
+pub(super) async fn authorize_wake_on(
+    connection: &mut SqliteConnection,
+    current: &AgentRuntimeTransitionRecordV1,
+    request: &AgentRuntimeTransitionWakeRequestV1,
+) -> Result<AgentRuntimeTransitionEffectAuthorizationV1, DomainStoreErrorV1> {
+    let outcome = authorize_agent_runtime_transition_wake_v1(current, request)?;
+    if let AgentRuntimeTransitionEffectAuthorizationV1::Authorized(next) = &outcome {
+        ensure_transition_source_on(connection, current).await?;
+        if selection_on(connection, &current.intent.source.agent_id)
+            .await?
+            .as_ref()
+            != Some(&current.intent.source)
+        {
+            return Err(identity_conflict(
+                "agent runtime selection",
+                current.intent.source.agent_id.as_str(),
+                "the deferred source selection changed before wake",
+            ));
+        }
+        require_current_runtime_authority_on(
+            connection,
+            &current.intent.source.agent_id,
+            &current.intent.source_authority,
+        )
+        .await?;
+        update_transition(connection, current, next).await?;
+    }
+    Ok(outcome)
 }

@@ -204,6 +204,9 @@ export function agentConversationResumeArgs(
 export interface RuntimeHibernateIntent {
   readonly agentId: string;
   readonly expectedSourceRevision: number;
+  /** Start the same conversation again once the stop is recorded
+   * (`agent_runtime.hibernate.wake_after_stop.v1`). */
+  readonly wakeAfterStop?: boolean;
 }
 
 export interface RuntimeWakeIntent {
