@@ -40,9 +40,10 @@ pub(super) struct CommandInputArgs {
     pub(super) submit: bool,
 
     /// Write text and submit as one Host transaction admitted only while the
-    /// terminal is not the person's (no unsubmitted draft, open prompt or
-    /// program-reported dialog), waiting up to MS (0-60000) for that to
-    /// clear, and refusing with nothing written when it does not. With
+    /// terminal is not the person's (no unsubmitted draft, open prompt,
+    /// program-reported dialog or anything their last Enter opened), waiting
+    /// up to MS (0-60000) for that to clear, and refusing with nothing
+    /// written when it does not. With
     /// `--key`, each submitting key (Enter, Ctrl+M, Ctrl+J) and the keys
     /// before it are one such transaction, and so are the keys after the
     /// last one through the last digit, which picks an option on its own;
@@ -58,8 +59,8 @@ pub(super) struct CommandInputArgs {
 
     /// With `--draft-guard-wait-ms`, write over the person's unsubmitted
     /// draft: the text joins it and the submit sends both. An open question
-    /// or approval prompt, a program-reported dialog, a first-run question or
-    /// a brief on its way still holds the write, which waits and refuses as
+    /// or approval prompt, a program-reported dialog, a first-run question, the
+    /// person's Enter or a brief on its way still holds the write, which waits and refuses as
     /// above. A Host without it gets ordinary input, and the receipt reports
     /// `draftGuarded: false`.
     #[arg(long, requires = "draft_guard_wait_ms", conflicts_with = "keys")]
