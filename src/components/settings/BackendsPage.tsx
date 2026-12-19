@@ -4,6 +4,7 @@ import { LINGERING_FIX_COMMAND } from "../../../cli/lib/host-lingering.mjs";
 import { BackendLaunchFeatures } from "@/components/settings/BackendLaunchFeatures";
 import {
 	BackendMessages,
+	type ClientLinkConsentsRead,
 	useClientLinkConsents,
 } from "@/components/settings/BackendMessages";
 import { CopyableCommand } from "@/components/common/CopyableCommand";
@@ -15,6 +16,7 @@ import {
 	SettingRow,
 	SettingsSection,
 } from "@/components/settings/SettingsSection";
+import { ThisComputerRow } from "@/components/settings/ThisComputerRow";
 import { useBackendsPageState } from "@/components/settings/useBackendsPageState";
 import { Button } from "@/components/ui/button";
 import { DureLoader } from "@/components/ui/dure-loader";
@@ -46,11 +48,11 @@ import {
 	MINIMUM_BACKEND_RELEASE,
 } from "@/lib/platform/backendStatus";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
+import { usePreviousBackendStore } from "@/lib/platform/previousBackend";
 import {
 	type PublicDocsSection,
 	publicDocsSectionUrl,
 } from "@/lib/platform/publicDocs";
-import { messagesOnThroughOther } from "@/lib/settings/backendRelays";
 import { momentLabel } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
 import type { SshHostConfig } from "@/types";
@@ -68,7 +70,8 @@ import type { SshHostConfig } from "@/types";
  * whether its agents may message this computer's agents, and turns that on
  * or off, and which other backend's agents they may message through this
  * computer (#1799). Each also has its own launch features, such as Code
- * Mode (#2263). */
+ * Mode (#2263). This computer comes first while an older backend keeps this
+ * app's own from taking over (#1995). */
 export function BackendsPage({
 	onClose,
 	shown,
@@ -90,7 +93,17 @@ export function BackendsPage({
 		// So the keyboard goes on from there.
 		row?.focus({ preventScroll: true });
 	}, [sentTo, shown]);
-	const { read, reload } = useClientLinkConsents();
+	const consents = useClientLinkConsents();
+	const { reload } = consents;
+	// While an older backend is in this computer's way, nothing here can read
+	// what its own backend holds. Its row says why; the others don't repeat it.
+	const inTheWay = usePreviousBackendStore(
+		(state) => state.shown.backend !== null,
+	);
+	const read: ClientLinkConsentsRead =
+		inTheWay && consents.read.kind === "unreadable"
+			? { kind: "reading" }
+			: consents.read;
 	const [settingUp, setSettingUp] = useState<{
 		readonly host: SshHostConfig;
 		readonly profileId: string;
@@ -107,18 +120,11 @@ export function BackendsPage({
 			setSettingUp({ host: row.host, profileId: row.setup.profileId });
 		useBackendSetupRequestStore.setState({ hostId: null });
 	}, [asked, rows, settled]);
-	/** The name of the other Host whose row has this backend's messages on. */
-	const messagesOnFor = ({ profileId }: BackendStatus) => {
-		const other =
-			read.kind === "read"
-				? messagesOnThroughOther(profileId, read.consents, backends)
-				: undefined;
-		const row = rows.find(
-			(candidate) =>
-				candidate.kind === "backend" && candidate.backend.profileId === other,
-		);
-		return row?.host?.name ?? other;
-	};
+	/** The title of a backend's row. */
+	const nameOf = (profileId: string) =>
+		rows.find(
+			(row) => row.kind === "backend" && row.backend.profileId === profileId,
+		)?.host?.name ?? profileId;
 	return (
 		<>
 			<PageTitle
@@ -126,6 +132,7 @@ export function BackendsPage({
 				desc={t("settings.backends.description")}
 			/>
 			<SettingsSection first>
+				<ThisComputerRow />
 				{rows.length === 0 ? (
 					<p className="font-mono text-xs text-muted-foreground">
 						{t("settings.backends.empty")}
@@ -135,7 +142,7 @@ export function BackendsPage({
 						row.kind === "backend" ? (
 							<BackendRow
 								key={row.backend.profileId}
-								title={row.host?.name ?? row.backend.profileId}
+								title={nameOf(row.backend.profileId)}
 								backend={row.backend}
 								host={row.host}
 								appVersion={appVersion}
@@ -149,7 +156,7 @@ export function BackendsPage({
 										<BackendMessages
 											backend={row.backend}
 											read={read}
-											onFor={messagesOnFor(row.backend)}
+											nameOf={nameOf}
 											onChanged={reload}
 										/>
 										<BackendRelays
@@ -162,7 +169,7 @@ export function BackendsPage({
 								)}
 								<BackendLaunchFeatures
 									backend={row.backend}
-									name={row.host?.name ?? row.backend.profileId}
+									name={nameOf(row.backend.profileId)}
 								/>
 							</BackendRow>
 						) : (

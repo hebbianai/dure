@@ -74,6 +74,9 @@ approval waits for an answer. That backend may deliver 20 messages at once,
 then one every 5 seconds and 500 a day; each of your agents gets at most 6 a
 minute and 30 an hour from it. Withdrawing consent takes back the messages that
 still wait to start a Chat agent's turn.
+Messages are on or off for the backend, not for one of its profiles: where two
+profiles reach it and pin the same host keys, consent on either is enough, and
+off on either turns them off.
 On a Mac, this computer's backend asks you itself, at the system's prompt
 (Touch ID or your password), naming the server's host, port and user, which of
 your agents it opens up, and a code this command shows you once the prompt is
@@ -89,6 +92,7 @@ A relay lets agents on backend A message agents on backend B through this
 computer, one way: B to A is a relay of its own. It is given as consent is
 given, at this Mac's prompt or by typing B's host, only while messages from
 both A and B are on, and only between two backends, never two profiles of one.
+It covers every profile of the two: an agent may name any, and off turns it off.
 An agent on A sends with dure send --to-client --via <B> <agent-id>; this
 computer passes it to that agent through B's own delivery, as untrusted text
 that names the agent on A, which answers and approves nothing. A relay from A

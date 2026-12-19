@@ -7,7 +7,7 @@
 //! width ([`super::terminal_width`]). A box this hub does not know gets
 //! nothing.
 
-use super::host::RemoteGateway;
+use super::host::{RemoteGateway, StillAsked};
 use super::listener::TlsConnection;
 use super::server::{GatewayProcess, ServedHub};
 use super::terminal_width::{self, ConnectionObserver, Direction};
@@ -18,19 +18,27 @@ use std::process::Stdio;
 use std::sync::Arc;
 
 /// Serve the terminal stream of `box_id` until either side closes.
+///
+/// A phone that is removed meanwhile loses it at once, and nothing it typed is
+/// passed on after that.
 pub(super) fn serve(tls: TlsConnection, hub: &ServedHub<'_>, writable: bool, box_id: &str) {
+    let asked = hub.still_asked();
     if let Some(gateway) = hub.gateway.filter(|gateway| gateway.box_id == box_id) {
         let observer = hub
             .terminal_widths
             .map(|widths| widths.connect(terminal_width::Route::local()));
-        serve_gateway(tls, gateway, writable, observer);
+        serve_gateway(tls, gateway, writable, observer, asked);
     } else if let Some(host) = hub.source.remote_host(box_id) {
-        match hub.source.remote_gateway(&host, writable) {
+        match hub.source.remote_gateway(&host, writable, &asked) {
             Ok(gateway) => {
                 let observer = hub
                     .terminal_widths
                     .map(|widths| widths.connect(terminal_width::Route::remote(host.id.clone())));
-                serve_remote_gateway(tls, gateway, observer);
+                if let Some(connection) = hub.connection {
+                    let ends = Arc::clone(&gateway.interrupt);
+                    connection.ends_with(move || ends.interrupt());
+                }
+                serve_remote_gateway(tls, gateway, observer, asked);
             }
             Err(error) => eprintln!("[hub] Could not open the remote Hmux gateway: {error}"),
         }
@@ -41,11 +49,27 @@ fn serve_remote_gateway(
     tls: TlsConnection,
     gateway: RemoteGateway,
     observer: Option<Arc<ConnectionObserver>>,
+    asked: StillAsked,
 ) {
     let Ok((reader, writer, interrupt)) = dure_hub_protocol::tls::split(tls) else {
         return;
     };
+    let reader = WhileAsked { reader, asked };
     copy_gateway(reader, writer, || interrupt.interrupt(), gateway, observer);
+}
+
+/// What a phone says, as long as it may say anything: after its removal it has
+/// ended, also where more had already arrived.
+struct WhileAsked<R> {
+    reader: R,
+    asked: StillAsked,
+}
+
+impl<R: Read> Read for WhileAsked<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.reader.read(buffer)?;
+        Ok(if self.asked.says_so() { read } else { 0 })
+    }
 }
 
 /// Copy frames between whoever attached and a remote box's gateway until
@@ -116,14 +140,16 @@ fn serve_gateway(
     gateway: &GatewayProcess,
     writable: bool,
     observer: Option<Arc<ConnectionObserver>>,
+    asked: StillAsked,
 ) {
     if let Some(Err(detail)) = gateway.verify.as_ref().map(|check| check()) {
         eprintln!("[hub] Did not start hmux mobile-gateway: {detail}");
         return;
     }
-    let Ok((mut reader, mut writer, interrupt)) = dure_hub_protocol::tls::split(tls) else {
+    let Ok((reader, mut writer, interrupt)) = dure_hub_protocol::tls::split(tls) else {
         return;
     };
+    let mut reader = WhileAsked { reader, asked };
     // The discovery root is the explicit flag. No inherited override names
     // another root or binary: the gateway serves the box the host chose.
     let mut command = std::process::Command::new(&gateway.binary);
@@ -181,6 +207,28 @@ fn serve_gateway(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Frames that had already arrived when the phone was removed are not passed on.
+    #[test]
+    fn what_a_removed_phone_typed_is_not_passed_on() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let framed = |payload: &[u8]| {
+            let mut frame = (payload.len() as u32).to_be_bytes().to_vec();
+            frame.extend_from_slice(payload);
+            frame
+        };
+        let (before, after) = (framed(b"before"), framed(b"after"));
+        let there = Arc::new(AtomicBool::new(true));
+        let paired = Arc::clone(&there);
+        let mut phone = WhileAsked {
+            reader: std::io::Cursor::new([before.clone(), after].concat()),
+            asked: StillAsked::new(move || paired.load(Ordering::SeqCst)),
+        };
+        let mut read = || read_hmux_frame(&mut phone, DEFAULT_MAX_FRAME_BYTES);
+        assert_eq!(read().unwrap().unwrap(), before);
+        there.store(false, Ordering::SeqCst);
+        assert!(read().unwrap().is_none());
+    }
 
     #[test]
     fn remote_gateway_frame_boundary_is_preserved_and_bounded() {

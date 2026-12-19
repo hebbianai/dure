@@ -89,11 +89,11 @@ fn seat_all(layout: &mut SidebarLayout, agents: Vec<UnplacedAgent>) {
         if layout.placements.contains_key(&agent.key) {
             continue;
         }
-        if let Some(previous) = seat_naming(layout, &agent.agent_id) {
-            if let Some(kept) = layout.placements.remove(&previous) {
-                layout.placements.insert(agent.key, kept);
-                continue;
-            }
+        if let Some(previous) = seat_naming(layout, &agent.agent_id)
+            && let Some(kept) = layout.placements.remove(&previous)
+        {
+            layout.placements.insert(agent.key, kept);
+            continue;
         }
         let order = layout
             .placements

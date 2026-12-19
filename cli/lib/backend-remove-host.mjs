@@ -9,6 +9,7 @@ import { SERVICE, SERVICE_FOLDER } from "./backend-boot-service.mjs";
 import { COMMAND_FOLDER, GLOBAL_COMMANDS, hostText, INSTALL_CACHE, INSTALL_ROOT } from "./backend-install-host.mjs";
 import { CHECKPOINT_HOOK_COMMAND, HOOK_PROVIDERS } from "./checkpoint-hook.mjs";
 import { LINGERING_STATE } from "./host-lingering.mjs";
+import { staysWithoutBackend } from "./installed-releases.mjs";
 import { SETTINGS_COPY } from "./kept-settings-copy.mjs";
 import { globalIntegrationPaths } from "./orchestration-integration-target.mjs";
 import { LIFECYCLE_EXTENSION_LOCATIONS } from "./provider-lifecycle-extensions.mjs";
@@ -144,6 +145,72 @@ for account in "$HOME"/.dure/accounts/*; do
 done
 echo read=all
 `;
+
+/** Before the list, as a server can print a greeting first. */
+const LISTING = "releases=";
+/** The releases there, as the release in use there lists them: the module that
+ * removes them says what it would keep. One from before it says "absent". */
+export const HOST_RELEASES_SCRIPT = `# dure-backend-remove releases
+release="${INSTALL_ROOT}/current/bin"
+[ -f "$release/lib/installed-releases.mjs" ] || { echo "${LISTING}absent"; exit 0; }
+printf %s "${LISTING}"
+"$release/dure" backend releases --json </dev/null 2>/dev/null
+exit 0
+`;
+
+const sized = ({ id, bytes }) => ({ name: hostText(id), bytes: Number.isSafeInteger(bytes) ? bytes : null });
+
+/** One entry of the list as the module writes it: `id`, `uses` and, for a
+ * release, `changed`. Throws for any other shape, since what is missing could
+ * be what keeps it. */
+function listedRelease({ id, bytes, uses, changed }) {
+  if (typeof id !== "string" || !Array.isArray(uses)) throw new Error("not a release");
+  const kept = uses.map(({ use, by }) => {
+    const names = (value) => typeof value === "string" || typeof value === "number";
+    if (typeof use !== "string" || !Array.isArray(by) || !by.every(names)) throw new Error("not a use");
+    return { use: hostText(use), by: by.map((name) => hostText(String(name))) };
+  });
+  return { ...sized({ id, bytes }), uses: kept, stays: staysWithoutBackend({ uses: kept, changed }) };
+}
+
+/**
+ * What goes and what stays of the releases there when the backend is removed:
+ * `{ releases, leftovers, keptReleases, unknownReleases }`. Null for a server
+ * whose release can't tell, from before it could, and `{ unread }`, what it
+ * said, when it couldn't say what uses them.
+ */
+export function parseInstalledReleases(stdout) {
+  const text = stdout.toString("utf8").split("\n").findLast((line) => line.startsWith(LISTING))?.slice(LISTING.length);
+  if (text === "absent") return null;
+  let listed;
+  try {
+    listed = JSON.parse(text);
+    if (listed.kind !== "dure.releases") return { unread: hostText(listed.error?.message) ?? NOT_LISTED };
+    if (!Array.isArray(listed.unrecognized)) throw new Error("not the list");
+    const releases = listed.releases.map(listedRelease);
+    // The first releases with a list didn't say these yet.
+    if (!listed.leftovers || listed.releases.some(({ changed }) => typeof changed !== "boolean")) return null;
+    const leftovers = listed.leftovers.map(listedRelease);
+    const goes = ({ stays }) => stays === null;
+    return {
+      releases: releases.filter(goes).map(({ name, bytes, uses }) => ({
+        name,
+        bytes,
+        /** How many programs run from it now; one that still does then keeps it. */
+        processes: uses.find(({ use }) => use === "process")?.by.length ?? 0,
+      })),
+      leftovers: leftovers.filter(goes).map(({ name, bytes }) => ({ name, bytes })),
+      keptReleases: [...releases, ...leftovers]
+        .filter((release) => !goes(release))
+        .map(({ name, bytes, stays }) => ({ name, bytes, ...stays })),
+      unknownReleases: listed.unrecognized.map((name) => hostText(String(name))),
+    };
+  } catch {
+    return { unread: NOT_LISTED };
+  }
+}
+
+const NOT_LISTED = "the installed releases";
 
 const KIB = /^\d{1,12}$/;
 const bytesOf = (kib) => (KIB.test(kib ?? "") ? Number(kib) * 1024 : null);

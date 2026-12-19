@@ -737,6 +737,7 @@ fn claude_error(error: ClaudeStructuredRuntimeErrorV1) -> StructuredProviderRunt
         Claude::StopFailed => Kind::StopFailed,
         Claude::RuntimeLaunchRequired
         | Claude::HostAttachFailed
+        | Claude::RuntimeNoRoom
         | Claude::RelayReadinessFailed
         | Claude::HostAttachRecoveryRequired
         | Claude::RelayReadinessRecoveryRequired
@@ -916,6 +917,10 @@ mod tests {
             (
                 ClaudeStructuredRuntimeErrorV1::HostAttachRecoveryRequired,
                 "claude_conversation_host_attach_failed",
+            ),
+            (
+                ClaudeStructuredRuntimeErrorV1::RuntimeNoRoom,
+                "claude_conversation_runtime_no_room",
             ),
             (
                 ClaudeStructuredRuntimeErrorV1::RelayReadinessRecoveryRequired,

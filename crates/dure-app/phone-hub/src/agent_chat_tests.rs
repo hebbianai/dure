@@ -702,6 +702,9 @@ fn tool_inputs_and_reasoning_never_cross() {
                     summary: Some(SECRET.to_string()),
                     whole: true,
                     allow_scope: None,
+                    files: Vec::new(),
+                    more_files: 0,
+                    whole_with_files: false,
                 },
             },
             AgentChatPending {
@@ -1673,6 +1676,7 @@ fn a_permission_is_allowed_only_as_the_phone_showed_it() {
             scope: "turn".to_string(),
             partial: false,
             rule: None,
+            files: false,
         }),
     ] {
         let refused = allow(shown);
@@ -1700,6 +1704,7 @@ fn a_permission_is_allowed_only_as_the_phone_showed_it() {
         scope: "once".to_string(),
         partial: false,
         rule: None,
+        files: false,
     }));
     assert_eq!(allowed.state, AgentChatActionState::Done, "{allowed:?}");
     assert_eq!(

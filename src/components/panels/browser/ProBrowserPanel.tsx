@@ -44,23 +44,25 @@ export function ProBrowserPanel(
 	);
 	const [optionsOpen, setOptionsOpen] = useState(false);
 	const [navigation, setNavigation] = useState<{ url: string }>();
+	// What the pane opens as soon as it can: the last address asked of it that
+	// could not be opened yet. Choosing another browser drops it.
+	const [pendingAddress, setPendingAddress] = useState(
+		!props.params.browserBinding && !props.params.browserCreation
+			? props.params.url
+			: undefined,
+	);
 	const navigate = useCallback(
-		async (url: string) => {
+		async (url: string, open = pane.navigate) => {
 			const intent = { url };
 			setNavigation(intent);
 			setAddress(url);
 			try {
-				await pane.navigate(url);
+				if ((await open(url)) === "hidden") setPendingAddress(url);
 			} finally {
 				setNavigation((pending) => (pending === intent ? undefined : pending));
 			}
 		},
 		[pane.navigate],
-	);
-	const initialAddress = useRef(
-		!props.params.browserBinding && !props.params.browserCreation
-			? props.params.url
-			: undefined,
 	);
 	const [returnTo, setReturnTo] = useState<string>();
 	const [closeTarget, setCloseTarget] = useState<typeof pane.session>();
@@ -97,11 +99,15 @@ export function ProBrowserPanel(
 		pane.connected &&
 		(pane.session ? enabled : true);
 	useEffect(() => {
-		const url = initialAddress.current;
-		if (!url || url === "about:blank" || !canNavigate) return;
-		initialAddress.current = undefined;
-		void navigate(normalizeBrowserAddress(url));
-	}, [canNavigate, navigate]);
+		if (
+			!pendingAddress ||
+			pendingAddress === "about:blank" ||
+			!canNavigate
+		)
+			return;
+		setPendingAddress(undefined);
+		void navigate(normalizeBrowserAddress(pendingAddress));
+	}, [canNavigate, navigate, pendingAddress]);
 	useEffect(() => {
 		const requested = (event: Event) => {
 			const url = normalizeBrowserAddress(
@@ -109,6 +115,7 @@ export function ProBrowserPanel(
 			);
 			setAddress(url);
 			if (canNavigate) void navigate(url);
+			else setPendingAddress(url);
 		};
 		window.addEventListener(`browser-navigate:${props.api.id}`, requested);
 		return () =>
@@ -193,7 +200,7 @@ export function ProBrowserPanel(
 							event.currentTarget.blur();
 						}
 						if (event.key === "Enter" && canNavigate) {
-							initialAddress.current = undefined;
+							setPendingAddress(undefined);
 							editing.current = false;
 							void navigate(normalizeBrowserAddress(address));
 						}
@@ -232,7 +239,10 @@ export function ProBrowserPanel(
 							aria-label={t("panels.browser.resource")}
 							value={pane.session?.resource.resource_id ?? ""}
 							disabled={pane.busy || !pane.connected}
-							onValueChange={(nextValue) => pane.attach(nextValue)}
+							onValueChange={(nextValue) => {
+								setPendingAddress(undefined);
+								pane.attach(nextValue);
+							}}
 						>
 							<SelectOption value="">
 								{t("panels.browser.chooseBrowser")}
@@ -250,7 +260,10 @@ export function ProBrowserPanel(
 					<IconButton
 						title={t("panels.browser.newBrowser")}
 						disabled={pane.busy || !pane.connected}
-						onClick={() => void pane.create()}
+						onClick={() => {
+							setPendingAddress(undefined);
+							void pane.create();
+						}}
 					>
 						<Plus className="size-3.5" />
 					</IconButton>
@@ -352,12 +365,14 @@ export function ProBrowserPanel(
 					{canInstallBrowserRuntime(failure) && (
 						<Button
 							disabled={pane.busy || !pane.connected}
-							onClick={() => {
-								initialAddress.current = address
-									? normalizeBrowserAddress(address)
-									: undefined;
-								void pane.installRuntime();
-							}}
+							onClick={() =>
+								void (address
+									? navigate(
+											normalizeBrowserAddress(address),
+											pane.installRuntime,
+										)
+									: pane.installRuntime())
+							}
 						>
 							{t("panels.browser.installRuntime")}
 						</Button>

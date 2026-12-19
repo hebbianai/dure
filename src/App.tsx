@@ -27,7 +27,8 @@ import { refreshInstalledProviders } from "@/lib/agents/agentInstalls";
 import { installAutomaticManagedRehostService } from "@/lib/sessions/managed/automaticManagedRehostService";
 import { installAutomaticManagedShellService } from "@/lib/sessions/managed/automaticManagedShellService";
 import { startBackendCompatibilityWatch } from "@/lib/platform/backendCompatibilityStore";
-import { resumeInterruptedQuickDispatchIntents } from "@/lib/agents/quickDispatch/quickDispatchRun";
+import { startPreviousBackendWatch } from "@/lib/platform/previousBackend";
+import { followQuickDispatchIntents } from "@/lib/agents/quickDispatch/quickDispatchRun";
 import { resumeInterruptedSpawnSagas } from "@/lib/sessions/launch/spawnResume";
 import { resumeInterruptedDelegateOnceIntents } from "@/lib/workflows/delegateOnceRuntime";
 import { installDeferredCredentialSwitchWatch } from "@/lib/sessions/credentials/deferredCredentialSwitchRuntime";
@@ -108,6 +109,11 @@ function useBackendCompatibility() {
   useEffect(() => (isMainWindow() ? startBackendCompatibilityWatch() : undefined), []);
 }
 
+function usePreviousBackend() {
+  // Every full window shows its chip and its row in Settings → Backends.
+  useEffect(() => startPreviousBackendWatch(), []);
+}
+
 function useHmuxControlPlaneCensus() {
   useEffect(() => installHmuxControlPlaneCensusRuntime(), []);
 }
@@ -177,6 +183,7 @@ export default function App() {
 
   useAgentTracker();
   useBackendCompatibility();
+  usePreviousBackend();
   useProviderLaunchDefaultsProjection();
   useSelectedAccountPublication();
   // 사이드바 묶음을 허브에게 알린다. 사이드바 컴포넌트가 아니라 여기 거는 이유는
@@ -316,7 +323,7 @@ export default function App() {
     if (!isMainWindow()) return;
     void resumeInterruptedSpawnSagas();
     void resumeInterruptedDelegateOnceIntents();
-    void resumeInterruptedQuickDispatchIntents();
+    return followQuickDispatchIntents();
   }, []);
   // The main window projects app and agent-tooling updates without duplicating
   // installation authority in auxiliary windows.
@@ -503,6 +510,9 @@ export default function App() {
               {mainView === "channels" && <TeamChannelsMainArea />}
               {/* Brief toasts centre on the workspace, not the window. */}
               <BriefToasts className="absolute inset-x-0 bottom-4" />
+              {/* Here for its line about starting agents, which stands over
+                  the content and never over the sidebar. */}
+              <LazyQuickDispatchOverlay />
             </main>
           </div>
         </div>
@@ -511,7 +521,6 @@ export default function App() {
       <TeamFlowsDialogsHost />
       <SshRegistrationDialog />
       <LazyNativeSearchDialog />
-      <LazyQuickDispatchOverlay />
       <LazyFeedbackDialog />
       <Toaster brief={false} />
       {/* dev 게이트를 두지 않는다 — 내 앱을 열어 짚는 경로(B단계)는 프로덕션

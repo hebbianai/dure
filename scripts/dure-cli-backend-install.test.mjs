@@ -419,9 +419,12 @@ function installOutput({ running = `${INSTALL_ROOT}/versions/${BUILD_ID}/bin/dur
 }
 
 function readinessOutput({
+  releases = [],
   boot = ["system=running", "Linger=yes", "UnitFileState=enabled", "ActiveState=active"],
 } = {}) {
   return [
+    `${STEP} releases`,
+    ...releases,
     `${STEP} boot`,
     ...boot,
     `${STEP} prepare`,
@@ -474,6 +477,8 @@ function linuxHost({
   install = () => success(installOutput()),
   readiness = () => success(readinessOutput()),
   lingering = () => success("Linger=yes\n"),
+  rollback = () => success("restored\n"),
+  previous = () => success(json({ state: "none" })),
   backendId = "dure-local",
   instanceId = INSTANCE,
   release = VERSION,
@@ -509,8 +514,9 @@ function linuxHost({
       const named = [
         [HOST_FACTS_SCRIPT, "facts", () => success(facts)],
         [HOST_LINGERING_SCRIPT, "lingering", lingering],
-        [hostRollbackScript(tokens.at(-1) ?? "0".repeat(32)), "rollback", () => success("restored\n")],
+        [hostRollbackScript(tokens.at(-1) ?? "0".repeat(32)), "rollback", rollback],
         [hostReadinessScript(tokens.at(-1) ?? "0".repeat(32)), "readiness", readiness],
+        [`'${INSTALL_ROOT}/versions/${BUILD_ID}/bin/dure' backend previous --json </dev/null 2>/dev/null\n`, "previous", previous],
       ].find(([known]) => known === script);
       if (named) {
         calls.push(named[1]);
@@ -653,6 +659,59 @@ describe("dure backend install", () => {
     // With the instance and release it pinned, for an automatic re-pin.
     expect(hostLinks()).toEqual([{ profileId: "vm-1", hostId: HOST.id, generation: GENERATION, instanceId: INSTANCE, release: VERSION }]);
     expect(readdirSync(temporaryRoot)).toEqual([]);
+  });
+
+  it("says which older releases the host removed, and why another stays", async () => {
+    const cleanup = {
+      kind: "dure.releases.cleanup",
+      integrations: [{ provider: "claude", state: "needs_approval", command: "dure integration update\u001b[2J --global" }],
+      removed: [{ id: "0.2.1+a", version: "0.2.1", bytes: 262 * 1024 * 1024 }],
+      kept: [
+        { id: "0.2.2+b", version: "0.2.2", uses: [{ use: "process", by: [7] }] },
+        { id: BUILD_ID, version: VERSION, uses: [{ use: "current", by: ["/x"] }] },
+      ],
+      changed: [],
+      unrecognized: [],
+      unfinished: [],
+      unknown: null,
+    };
+    const { run } = machine(
+      linuxHost({ readiness: () => success(readinessOutput({ releases: [JSON.stringify(cleanup)] })) }),
+    );
+
+    const report = await run();
+
+    expect(report.cleanup).toMatchObject({ removed: [{ version: "0.2.1" }], unknown: null });
+    expect(report.readiness.checked).toBe(true);
+    expect(formatBackendInstallReport(report).split("\n")).toEqual(
+      expect.arrayContaining([
+        "Claude's Dure integration there stays on its older release: it was changed, or this release asks for more. To approve this one: dure integration update [2J --global",
+        "Removed 1 older Dure release there, 262 MiB: 0.2.1",
+        "Dure 0.2.2 stays there, used by 1 running process",
+      ]),
+    );
+  });
+
+  it("goes on when the host's cleanup fails, and says it did not finish", async () => {
+    for (const [releases, said] of [
+      [['{"kind":"dure.releases.error","error":{"code":"releases_not_current","message":"another release is installed"}}'], "another release is installed"],
+      [["/bin/sh: killed"], "/bin/sh: killed"],
+      [['{"kind":"dure.releases.cleanup","integrations":[null],"removed":[7],"kept":[{"uses":[null]}],"unknown":"nothing readable"}'], null],
+    ]) {
+      const { run, profiles } = machine(
+        linuxHost({ readiness: () => success(readinessOutput({ releases })) }),
+      );
+
+      const report = await run();
+
+      expect(profiles()).toEqual(["other", "vm-1"]);
+      expect(report.readiness.checked).toBe(true);
+      expect(formatBackendInstallReport(report)).toContain(
+        said === null
+          ? "No older Dure release was removed there: nothing readable"
+          : `The cleanup of older Dure releases there did not finish: ${said}`,
+      );
+    }
   });
 
   it("says whether the host starts its backend again, and what to run when it does not", async () => {
@@ -1410,6 +1469,50 @@ describe("dure backend update", () => {
     expect(error.message).toMatch(/then try again\. Nothing was installed$/);
     expect(host.calls).toEqual(["facts", "lingering"]);
     expect(profile().expected.generation).toBe(OLD_GENERATION);
+  });
+
+  it("says which older backend kept the update from finishing, and the command that shows it there", async () => {
+    const failed = (code, options) => linuxHost({
+      install: () => ({
+        kind: "nonzero",
+        code: 1,
+        stdout: Buffer.from(
+          `${STEP} install\n${json({ buildId: BUILD_ID, installRoot: INSTALL_ROOT })}\n${STEP} activate\n${json({ error: { code } })}\n`,
+        ),
+      }),
+      ...options,
+    });
+    const message = async (host) => {
+      const error = await refusal(updater(host).run());
+      expect(error.code).toBe("backend_install_host_failed");
+      return error.message;
+    };
+    const previous = (state) => () => success(json({ state }));
+    const command = `'${INSTALL_ROOT}/versions/${BUILD_ID}/bin/dure' backend previous`;
+    const hung = "An older Dure backend on vm.example.test is still running and doesn't answer, so the update didn't finish. " +
+      `To see it and end it, run this on vm.example.test:\n  ${command}`;
+
+    const host = failed("recovering", { previous: previous("hung") });
+    expect(await message(host)).toBe(hung);
+    // The server has its commands back before anything else is asked.
+    expect(host.calls.slice(0, 4)).toEqual(["facts", "install", "rollback", "previous"]);
+    expect(await message(failed("recovering", { previous: previous("unverified") }))).toBe(
+      "An older Dure backend on vm.example.test is still running, so the update didn't finish. " +
+        `To see it, run this on vm.example.test:\n  ${command}`,
+    );
+    expect(await message(failed("recovering", { previous: previous("hung"), rollback: () => success("superseded\n") }))).toBe(
+      `${hung}\nAnother install there has replaced them since, so they were left as it put them.`,
+    );
+
+    // One that answers, or none, explains nothing, and neither does a failure
+    // of another kind beside one that hangs.
+    for (const state of ["answers", "none"]) {
+      expect(await message(failed("recovering", { previous: previous(state) })))
+        .toContain('activate step: {"error":{"code":"recovering"}} The host\'s previous Dure commands were restored.');
+    }
+    const other = failed("local_backend_login_environment_unavailable", { previous: previous("hung") });
+    expect(await message(other)).toContain("local_backend_login_environment_unavailable");
+    expect(other.calls).not.toContain("previous");
   });
 
   it("refuses while another computer installs there, and changes nothing", async () => {

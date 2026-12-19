@@ -13,11 +13,33 @@
 
 use super::kept_file::{Kept, KeptFile};
 use dure_phone_hub::box_access::BoxAccess;
+use dure_phone_hub::devices::DeviceRegistry;
+use dure_phone_hub::own_boxes::KnownBoxes;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 pub(super) type KeptBoxes = KeptFile<Vec<BoxAccess>>;
 
 const VERSION: u16 = 1;
+
+/// How the hub reaches a box itself: by what is kept of it at that moment, and only
+/// while a phone is paired. What is kept for one that may still pair is for nobody
+/// yet. A phone list that can't be read counts as one with a phone, as everywhere.
+pub(super) struct BoxesOfPhones {
+    pub(super) boxes: Arc<KeptBoxes>,
+    pub(super) phones: Option<Arc<DeviceRegistry>>,
+}
+
+impl KnownBoxes for BoxesOfPhones {
+    fn access(&self, box_id: &str) -> Option<BoxAccess> {
+        let phones = self.phones.as_ref()?.recorded();
+        if matches!(phones, Ok(Some(list)) if list.devices.is_empty()) {
+            return None;
+        }
+        let mut boxes = self.boxes.value().into_iter();
+        boxes.find(|access| access.id == box_id)
+    }
+}
 
 #[derive(Serialize)]
 struct WrittenFile<'a> {

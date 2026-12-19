@@ -170,34 +170,52 @@ async fn startup_gate_before_launch(
 /// its first prompt unless the turn finishes sooner.
 const CLAUDE_SIGN_IN_REFUSAL_WINDOW: Duration = Duration::from_secs(8);
 
+/// Where a provider stopped once it had its first prompt.
+enum FirstPromptStop {
+    Gate(AgentSpawnStartupGateV1),
+    /// Codex's question about hooks that are new or changed. The launch stage
+    /// records no gate for it, since a released CLI refuses a whole receipt
+    /// over a gate it does not know: the prompt delivery it stopped names it.
+    HookReview,
+}
+
 /// The first-run prompt the provider stopped at once it had its first prompt,
 /// when the Host shows it. A missing or expired login is the one neither
 /// provider shows before launch: an expired login is still on disk, and
 /// probing would start a second provider that refreshes the same login beside
-/// the session's own. Codex starts no session without a usable login and shows
-/// its sign-in screen instead of reading a prompt its launch command carried,
-/// which its native driver reports to the Host as `input_required` ahead of any
-/// turn; a prompt typed to Codex is confirmed by its reply alone. Claude takes
-/// its prompt however it arrived and ends that turn at sign-in, which its hook
-/// reports the same way. The Hub waits for that or for a turn that got past
-/// sign-in before it claims the prompt was read. Without either it claims
-/// nothing.
-async fn startup_gate_after_prompt(
+/// the session's own. Codex starts no session without a usable login, nor
+/// while a hook needs the person's review, and shows that screen instead of
+/// reading a prompt its launch command carried, which its native driver
+/// reports to the Host as `input_required` ahead of any turn; a prompt typed
+/// to Codex is confirmed by its reply alone. Claude takes its prompt however it
+/// arrived and ends that turn at sign-in, which its hook reports the same way.
+/// The Hub waits for that or for a turn that got past sign-in before it claims
+/// the prompt was read. Without either it claims nothing.
+async fn stop_ahead_of_prompt(
     launcher: &dyn CredentialAwareWorkflowSessionLauncher,
     receipt: &AgentSpawnJournalReceiptV1,
     session: &WorkflowSessionGenerationV1,
     launch_prompt_carried: bool,
-) -> Option<AgentSpawnStartupGateV1> {
+) -> Option<FirstPromptStop> {
     let watch = match receipt.plan.request.provider_id.as_str() {
         "codex" if launch_prompt_carried => LaunchPromptWatch::TurnStart,
         "claude" => LaunchPromptWatch::TurnStartUnrefusedFor(CLAUDE_SIGN_IN_REFUSAL_WINDOW),
         _ => return None,
     };
     match launcher.observe_launch_prompt(session.clone(), watch).await {
-        Some(LaunchPromptObservation::InputRequired) => Some(AgentSpawnStartupGateV1 {
-            kind: AgentSpawnStartupGateKindV1::Login,
-            launch_prompt_carried,
-        }),
+        // Codex's driver names its sign-in screen; its other question ahead of
+        // a turn is the one about its hooks.
+        Some(LaunchPromptObservation::InputRequired(None))
+            if receipt.plan.request.provider_id.as_str() == "codex" =>
+        {
+            Some(FirstPromptStop::HookReview)
+        }
+        Some(LaunchPromptObservation::InputRequired(_)) => {
+            Some(FirstPromptStop::Gate(AgentSpawnStartupGateV1 {
+                kind: AgentSpawnStartupGateKindV1::Login,
+                launch_prompt_carried,
+            }))
+        }
         // The Host's first-run wait stands only before the provider's own
         // report, which a typed prompt needs, and no provider whose launch
         // carries its prompt names a first-run question.
@@ -660,10 +678,7 @@ async fn execute_prepared_stage(
             let initial_prompt = body
                 .prompt
                 .as_ref()
-                .filter(|prompt| {
-                    *prompt_target == AgentProviderPromptTargetV1::LaunchArgument
-                        && agent_provider_launch_prompt_is_valid(prompt)
-                })
+                .filter(|prompt| launch_carries_prompt(*prompt_target, prompt))
                 .cloned();
             let launch_prompt_carried = initial_prompt.is_some();
             let launch = WorkflowSessionLaunchRequestV1 {
@@ -705,6 +720,7 @@ async fn execute_prepared_stage(
             // Behind a gate the provider reads nothing until the person
             // answers, so a prompt the launch command carries is queued, not
             // accepted; the receipt says so instead of claiming delivery.
+            let mut hook_review = false;
             let mut startup_gate =
                 startup_gate_before_launch(*provider_state_preparer, &receipt, workspace_root)
                     .await
@@ -760,12 +776,15 @@ async fn execute_prepared_stage(
                                 .report_startup_gate(session.clone(), gate.kind)
                                 .await;
                         } else {
-                            startup_gate =
-                                startup_gate_after_prompt(*launcher, &receipt, &session, true)
-                                    .await;
+                            match stop_ahead_of_prompt(*launcher, &receipt, &session, true).await {
+                                Some(FirstPromptStop::Gate(gate)) => startup_gate = Some(gate),
+                                Some(FirstPromptStop::HookReview) => hook_review = true,
+                                None => {}
+                            }
                         }
                     }
-                    let initial_prompt_accepted = launch_prompt_carried && startup_gate.is_none();
+                    let initial_prompt_accepted =
+                        launch_prompt_carried && startup_gate.is_none() && !hook_review;
                     append(
                         store,
                         &receipt,
@@ -866,6 +885,28 @@ async fn execute_prepared_stage(
                 )
                 .await;
             }
+            // The launch command carried the prompt, and the launch stage
+            // neither saw it accepted nor named a gate: Codex holds it behind
+            // its question about hooks, and typing it would answer that.
+            if startup_gate.is_none() && launch_carries_prompt(*prompt_target, &prompt) {
+                let (situation, next) = (
+                    "Codex is asking about hooks that are new or changed before it reads anything",
+                    "the prompt rode the launch command and Codex submits it once the question \
+                     is answered in the session, so it must not be sent again",
+                );
+                return append(
+                    store,
+                    &receipt,
+                    AgentSpawnJournalEventBodyV1::StageFailed {
+                        stage: AgentSpawnStageV1::PromptDelivery,
+                        attempt,
+                        error_code: "agent_spawn_prompt_behind_hook_review".into(),
+                        error_detail: Some(format!("{situation}; {next}")),
+                        may_have_written: Some(true),
+                    },
+                )
+                .await;
+            }
             let delivery_session = session.clone();
             let (_, runtime) = native_launch(&receipt.plan)?;
             let delivery = WorkflowPromptDeliveryRequestV1 {
@@ -907,9 +948,8 @@ async fn execute_prepared_stage(
                     }
                     // Claude takes up a typed prompt too before it reads its
                     // login, so its first turn can still end at sign-in.
-                    if let Some(gate) =
-                        startup_gate_after_prompt(*launcher, &receipt, &delivery_session, false)
-                            .await
+                    if let Some(FirstPromptStop::Gate(gate)) =
+                        stop_ahead_of_prompt(*launcher, &receipt, &delivery_session, false).await
                     {
                         return prompt_behind_startup_gate(
                             store,
@@ -1474,6 +1514,16 @@ fn startup_gate_prompt_failure(
             "typing the prompt now would answer that question instead, so answer it in the \
              session and send the prompt there",
         ),
+        AgentSpawnStartupGateKindV1::Unknown => (
+            "agent_spawn_prompt_uncertain",
+            "the provider is asking something this version of Dure does not know before it \
+             reads anything"
+                .to_string(),
+            "the provider",
+            "the question is answered in the session",
+            "typing the prompt now would answer that question instead, so answer it in the \
+             session and send the prompt there",
+        ),
         AgentSpawnStartupGateKindV1::Login => (
             "agent_spawn_prompt_behind_login",
             "Codex is showing its sign-in screen because the selected account's login is \
@@ -1508,6 +1558,12 @@ fn held_prompt_detail() -> String {
      its terminal; Dure holds the prompt and types it once the agent is ready, so it must not \
      be sent again"
         .into()
+}
+
+/// Whether the launch command carries the prompt itself.
+fn launch_carries_prompt(target: AgentProviderPromptTargetV1, prompt: &str) -> bool {
+    target == AgentProviderPromptTargetV1::LaunchArgument
+        && agent_provider_launch_prompt_is_valid(prompt)
 }
 
 fn runtime_launch_accepted_initial_prompt(receipt: &AgentSpawnJournalReceiptV1) -> bool {

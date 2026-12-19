@@ -36,6 +36,7 @@ const mocks = vi.hoisted(() => {
 		newId: vi.fn(() => "qd_1"),
 		read: vi.fn(() => journal.intents),
 		run: vi.fn().mockResolvedValue(undefined),
+		retry: vi.fn().mockResolvedValue(undefined),
 		saveRemote: vi.fn().mockResolvedValue(["/tmp/remote/image.png"]),
 		saveAttachments: vi.fn().mockResolvedValue([]),
 		homeDir: vi.fn(),
@@ -62,10 +63,13 @@ vi.mock("@/lib/agents/quickDispatch/quickDispatchIntent", async (orig) => ({
 	beginQuickDispatchIntent: (input: never) => mocks.begin(input),
 	completeQuickDispatchIntent: (intentId: string) => mocks.complete(intentId),
 	newQuickDispatchIntentId: () => mocks.newId(),
-	readQuickDispatchIntents: () => mocks.read(),
+}));
+vi.mock("@/lib/agents/quickDispatch/useQuickDispatchIntents", () => ({
+	useQuickDispatchIntents: () => ({ intents: mocks.read(), nowMs: Date.now() }),
 }));
 vi.mock("@/lib/agents/quickDispatch/quickDispatchRun", () => ({
 	runQuickDispatch: (intent: never) => mocks.run(intent),
+	retryQuickDispatch: (intentId: string) => mocks.retry(intentId),
 }));
 vi.mock("@/lib/ipc/system", async (orig) => ({
 	...(await orig<object>()),
@@ -440,8 +444,7 @@ describe("QuickDispatchOverlay", () => {
 			saved = () => resolve({ schemaVersion: 1, intentId: "qd_1", createdAtMs: 0, state: "pending" });
 		}) as never);
 		const onClose = vi.fn();
-		const onDispatched = vi.fn();
-		const view = render(<QuickDispatchOverlay open onClose={onClose} onDispatched={onDispatched} prefill={{ projectId: repo.id, promptText: "Review this", typedName: "" }} />);
+		const view = render(<QuickDispatchOverlay open onClose={onClose} prefill={{ projectId: repo.id, promptText: "Review this", typedName: "" }} />);
 		fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
 		await waitFor(() => expect(mocks.begin).toHaveBeenCalledOnce());
 		expect(mocks.run).not.toHaveBeenCalled();
@@ -449,7 +452,6 @@ describe("QuickDispatchOverlay", () => {
 		await act(async () => saved());
 
 		expect(mocks.run).toHaveBeenCalledOnce();
-		expect(onDispatched).toHaveBeenCalledOnce();
 		expect(onClose).not.toHaveBeenCalled();
 	});
 
@@ -812,14 +814,7 @@ describe("QuickDispatchOverlay", () => {
 
 	it("Enter records the intent, closes, and starts the run", async () => {
 		const onClose = vi.fn();
-		const onDispatched = vi.fn();
-		render(
-			<QuickDispatchOverlay
-				open
-				onClose={onClose}
-				onDispatched={onDispatched}
-			/>,
-		);
+		render(<QuickDispatchOverlay open onClose={onClose} />);
 		fireEvent.change(screen.getByRole("textbox"), {
 			target: { value: "fix the flicker" },
 		});
@@ -829,10 +824,6 @@ describe("QuickDispatchOverlay", () => {
 			promptText: "fix the flicker",
 			accountId: null,
 		});
-		// The dispatched acknowledgment fires only once the intent is durable,
-		// so the launcher's confirmation pill can never announce a submit that
-		// was rejected before journaling.
-		expect(onDispatched).toHaveBeenCalled();
 		expect(onClose).toHaveBeenCalled();
 		expect(mocks.run).toHaveBeenCalled();
 	});
@@ -987,14 +978,14 @@ describe("QuickDispatchOverlay", () => {
 			state,
 		};
 		mocks.journal.intents = [pending];
-		mocks.run.mockImplementationOnce(async () => {
+		mocks.retry.mockImplementationOnce(async () => {
 			mocks.journal.intents = [];
 		});
 
 		render(<QuickDispatchOverlay open onClose={vi.fn()} />);
 		fireEvent.click(screen.getByRole("button", { name: t("common.retry") }));
 
-		await waitFor(() => expect(mocks.run).toHaveBeenCalledWith(pending));
+		await waitFor(() => expect(mocks.retry).toHaveBeenCalledWith(pending.intentId));
 		expect(mocks.begin).not.toHaveBeenCalled();
 		expect(mocks.newId).not.toHaveBeenCalled();
 		await waitFor(() =>
@@ -1009,7 +1000,7 @@ describe("QuickDispatchOverlay", () => {
 			uiPrefs: { ...state.uiPrefs, defaultProvider: "codex" as const },
 		}));
 		const { unmount } = render(
-			<QuickDispatchOverlay open onClose={vi.fn()} onDispatched={vi.fn()} />,
+			<QuickDispatchOverlay open onClose={vi.fn()} />,
 		);
 		// The picker trigger shows the selected provider's label; the dropdown
 		// items are not in the DOM until opened, so this text is the trigger.
@@ -1020,7 +1011,7 @@ describe("QuickDispatchOverlay", () => {
 			uiPrefs: { ...state.uiPrefs, defaultProvider: undefined },
 		}));
 		render(
-			<QuickDispatchOverlay open onClose={vi.fn()} onDispatched={vi.fn()} />,
+			<QuickDispatchOverlay open onClose={vi.fn()} />,
 		);
 		expect(screen.getByText("Claude Code")).toBeTruthy();
 	});
@@ -1213,7 +1204,7 @@ it("omits Try again for a failed dispatch whose agent already started with an un
 			doNotReplay: true,
 		},
 	};
-	mocks.read.mockReturnValueOnce([baseFailed]);
+	mocks.journal.intents = [baseFailed];
 	const { unmount } = render(<QuickDispatchOverlay open onClose={vi.fn()} />);
 	expect(screen.getByRole("alert").textContent).toContain(
 		"agent_spawn_prompt_behind_workspace_trust",
@@ -1224,7 +1215,7 @@ it("omits Try again for a failed dispatch whose agent already started with an un
 	).toBeTruthy();
 	unmount();
 
-	mocks.read.mockReturnValueOnce([
+	mocks.journal.intents = [
 		{
 			...baseFailed,
 			intentId: "qd_22222222222222222222222222222222",
@@ -1234,7 +1225,7 @@ it("omits Try again for a failed dispatch whose agent already started with an un
 				atMs: 3,
 			},
 		},
-	]);
+	];
 	render(<QuickDispatchOverlay open onClose={vi.fn()} />);
 	expect(screen.getByRole("button", { name: t("common.retry") })).toBeTruthy();
 });

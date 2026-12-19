@@ -4,6 +4,8 @@
 
 use super::host_hub::{link_runs, paced, refused, status_of, turn_on_host, turned_on_long_ago};
 use super::*;
+use dure_phone_hub::own_boxes::UnderWay;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 async fn revoke(hub: &PhoneHubService, phone: &Phone) {
     let body = json!({ "schemaVersion": 1, "deviceId": phone.field("deviceId") });
@@ -433,6 +435,67 @@ async fn a_record_that_is_lost_cuts_nobody_off() {
     service.shutdown().await;
 }
 
+/// What the hub has under way with a server, and whether it was ended.
+async fn under_way(hub: &PhoneHubService) -> (UnderWay, Arc<AtomicBool>) {
+    let ended = Arc::new(AtomicBool::new(false));
+    let end = Arc::clone(&ended);
+    let hosting = hub.hosting.lock().await;
+    let reach = &hosting.as_ref().expect("hosting").reach;
+    let held = reach.begins(move || end.store(true, Ordering::SeqCst));
+    (held.expect("reaching"), ended)
+}
+
+/// What is under way with a server ends when the last phone goes, not before, and
+/// when the connection is turned off or the backend stops.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_under_way_with_a_server_ends_with_the_last_phone() {
+    let is = |ended: &Arc<AtomicBool>| ended.load(Ordering::SeqCst);
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting_on_relay(dure_home.path(), PushService::new(None)).await;
+    let (first, last) = (Phone::pair(&service).await, Phone::pair(&service).await);
+    let (_held, ended) = under_way(&service).await;
+    revoke(&service, &first).await;
+    paced(&service).await;
+    assert!(!is(&ended), "a phone is left");
+    revoke(&service, &last).await;
+    assert!(is(&ended), "nobody is left");
+
+    // One that came and went before the hub looked again.
+    let short = Phone::pair(&service).await;
+    let (_held, ended) = under_way(&service).await;
+    service.hosting.lock().await.as_mut().unwrap().no_phone = true;
+    revoke(&service, &short).await;
+    assert!(is(&ended), "nobody is left");
+
+    // One that left the list by another way, which the hub sees as it looks.
+    let other = Phone::pair(&service).await;
+    paced(&service).await;
+    let (_held, ended) = under_way(&service).await;
+    let registry = {
+        let hosting = service.hosting.lock().await;
+        let identity = hosted(hosting.as_ref().expect("hosting")).ok().unwrap();
+        Arc::clone(&identity.registry)
+    };
+    let device = other.field("deviceId");
+    assert!(registry.revoke(device).unwrap().is_some());
+    assert!(!is(&ended));
+    paced(&service).await;
+    assert!(is(&ended), "nobody is left");
+
+    Phone::pair(&service).await;
+    let (_held, ended) = under_way(&service).await;
+    operation(&service, DISABLE, json!({ "schemaVersion": 1 })).await;
+    assert!(is(&ended), "turned off");
+    service.shutdown().await;
+
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting_on_relay(dure_home.path(), PushService::new(None)).await;
+    Phone::pair(&service).await;
+    let (_held, ended) = under_way(&service).await;
+    service.shutdown().await;
+    assert!(is(&ended), "the backend stops");
+}
+
 /// The person removes a server's backend (#2245): its own hub gives up every
 /// phone, whichever computer paired it, and every code that may still bring one,
 /// in one step. Who has not heard of it yet is named until they have, so the
@@ -495,6 +558,53 @@ async fn turning_a_hosts_own_hub_off_removes_every_phone() {
     let back = Phone::redeeming(&code, "Pixel").await.unwrap();
     back.catalog().await;
     service.shutdown().await;
+}
+
+/// A hub that can't write to its disk cuts its phones off all the same. The next
+/// backend would let them in again, so the answer is an error until that is
+/// saved, for one phone and for all of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removal_that_is_not_saved_holds_and_is_an_error() {
+    for everyone in [false, true] {
+        let dure_home = tempfile::tempdir().unwrap();
+        let service = hosting(dure_home.path()).await;
+        turn_on_host(&service, &relay()).await;
+        let body = json!({ "schemaVersion": 1, "label": "Pixel" });
+        let code = operation(&service, DRAW_CODE, body).await;
+        let phone = Phone::redeeming(&code, "Pixel").await.unwrap();
+        wait_registered(&service).await;
+        phone.catalog().await;
+
+        // No write of the list begins while this is no file.
+        let lock = dure_home.path().join("phone-hub/hub-devices.lock");
+        std::fs::remove_file(&lock).unwrap();
+        std::fs::create_dir(&lock).unwrap();
+        let (remove, body) = if everyone {
+            (DISABLE, json!({ "schemaVersion": 1, "host": true }))
+        } else {
+            let device_id = phone.field("deviceId");
+            (REVOKE, json!({ "schemaVersion": 1, "deviceId": device_id }))
+        };
+        for _ in 0..2 {
+            assert_eq!(
+                refused(&service, remove, body.clone()).await,
+                REMOVAL_UNSAVED
+            );
+        }
+        phone.refused().await;
+        let devices = async |hub: &PhoneHubService| {
+            let listed = operation(hub, DEVICES, json!({ "schemaVersion": 1 })).await;
+            listed["devices"].as_array().unwrap().len()
+        };
+        assert_eq!(devices(&service).await, 0);
+
+        std::fs::remove_dir(&lock).unwrap();
+        operation(&service, remove, body).await;
+        service.shutdown().await;
+        let next = hosting(dure_home.path()).await;
+        assert_eq!(devices(&next).await, 0);
+        next.shutdown().await;
+    }
 }
 
 /// Off is off: a server's own hub that was turned on for a code nobody drew

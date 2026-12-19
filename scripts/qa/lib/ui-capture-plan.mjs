@@ -20,6 +20,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 1440, height: 900 },
     about: "The whole app, with no projects or agents yet",
   },
+  "agent-start-line": {
+    page: "scripts/qa/agent-start-line.fixture.html",
+    viewport: { width: 900, height: 360 },
+    scenes: ["starting", "worktree", "first-chat", "server", "several", "list", "room", "late"],
+    about: "The line about an agent that New agent is starting, and the agent list beside it",
+  },
   "backend-host-setup": {
     page: "scripts/qa/backend-host-setup.fixture.html",
     viewport: { width: 900, height: 1000 },

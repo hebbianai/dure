@@ -1885,6 +1885,94 @@ mod tests {
         }
     }
 
+    /// Codex 0.128.0 reports a running turn without the clientId of its user
+    /// message (#2583). A backend that attaches in the middle of a Chat's
+    /// turn resumes that turn, which its rows name by the provider turn, and
+    /// the answer streams on under the Chat's ids. Before, it took the turn
+    /// for one of Codex's own: the next delta conflicted with the text the
+    /// Chat had streamed, and the backend stopped Codex.
+    #[tokio::test]
+    async fn a_reattach_resumes_the_chat_turn_codex_reports_without_its_client_id() {
+        let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
+        let attach = |name: &str| {
+            let socket_path = temporary.path().join(name);
+            let (server, _requests) = paged_thread_server(&socket_path, THREAD_PAGES);
+            (socket_path, server)
+        };
+        let delta = |text: &str| {
+            answer_event(
+                "item/agentMessage/delta",
+                json!({ "itemId": "history-answer-1", "delta": text }),
+            )
+        };
+        // The leaving backend runs the Chat's turn and streams part of it.
+        let (socket_path, earlier_server) = attach("earlier.sock");
+        let (earlier, incoming) = paged_bridge(&socket_path, &binding, &service, None).await;
+        *earlier.active_turn.lock().await = Some(ActiveTurn {
+            turn_id: AgentTurnIdV1::new("chat-turn-1").unwrap(),
+            client_message_id: AgentClientMessageIdV1::new("chat-message-1").unwrap(),
+            provider_turn_id: Some("provider-turn-1".into()),
+            limit_resets_at_ms: None,
+        });
+        earlier
+            .handle_incoming(JsonRpcSocketIncomingV1 {
+                sequence: 1,
+                method: "turn/started".into(),
+                id: None,
+                params: json!({ "threadId": "thread-history", "turn": {
+                    "id": "provider-turn-1", "status": "inProgress", "items": [] } }),
+            })
+            .await
+            .unwrap();
+        earlier.handle_incoming(delta("Answer ")).await.unwrap();
+        drop((earlier, incoming));
+
+        // The next backend attaches while it runs, as 0.128.0 reports it.
+        let (socket_path, running_server) = attach("running.sock");
+        let (running, incoming) = paged_bridge(&socket_path, &binding, &service, None).await;
+        let turn = answering_turn("inProgress", None);
+        running
+            .reconcile_history(
+                json!({ "thread": { "id": "thread-history", "turns": [turn.clone()] } }),
+                0,
+            )
+            .await
+            .unwrap();
+        running.hydrate_active_turn(Some(&turn)).await.unwrap();
+        running.handle_incoming(delta("1")).await.unwrap();
+
+        let page = newest_page(&service, &binding).await;
+        let turns = page
+            .rows
+            .iter()
+            .filter(|row| matches!(row.item.body, AgentTimelineItemBodyV1::Lifecycle { .. }))
+            .filter_map(|row| {
+                row.item
+                    .turn_id
+                    .as_ref()
+                    .map(|turn| turn.as_str().to_owned())
+            })
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            turns,
+            std::collections::BTreeSet::from(["chat-turn-1".to_owned()])
+        );
+        assert_eq!(
+            page.live_text
+                .iter()
+                .map(|live| (
+                    live.turn_id.as_ref().map(|turn| turn.as_str()),
+                    live.text.as_str()
+                ))
+                .collect::<Vec<_>>(),
+            [(Some("chat-turn-1"), "Answer 1")]
+        );
+        drop((running, incoming));
+        for server in [earlier_server, running_server] {
+            server.abort();
+        }
+    }
+
     /// A timeline whose newest turn was stored before a turn's rows kept its
     /// provider turn cannot say where its held turns end, so its gap stays
     /// at no place rather than paging over held turns.
@@ -2104,6 +2192,58 @@ mod tests {
         });
         assert!(!resumed.adopt_conversation_title("Ship steer support"));
         assert!(resumed.adopt_conversation_title("A different title"));
+    }
+
+    /// A timeline can hold two rows for one provider turn: the Chat's own,
+    /// and the extra row under Codex's ids that a reattach of an earlier
+    /// version wrote (#2583). A running turn Codex reports without a clientId
+    /// resolves to the Chat's turn in either order, and one no row names
+    /// keeps Codex's own ids, as before.
+    #[test]
+    fn a_turn_without_a_client_id_resolves_to_the_chat_turn_its_rows_name() {
+        let row = |sequence, turn: &str, client: &str, provider: &str| AgentTimelineRowV1 {
+            cursor: AgentTimelineCursorV1 {
+                epoch: AgentTimelineEpochV1::new("epoch-1").unwrap(),
+                sequence,
+            },
+            item: AgentTimelineItemDraftV1 {
+                item_id: dure_app::AgentTimelineItemIdV1::new(format!("started-{sequence}"))
+                    .unwrap(),
+                turn_id: Some(AgentTurnIdV1::new(turn).unwrap()),
+                client_message_id: Some(AgentClientMessageIdV1::new(client).unwrap()),
+                provider_message_id: Some(AgentProviderMessageIdV1::new(provider).unwrap()),
+                body: AgentTimelineItemBodyV1::Lifecycle {
+                    state: AgentTimelineLifecycleStateV1::TurnStarted,
+                    detail: None,
+                },
+                created_at_ms: 1,
+            },
+        };
+        let chat = row(5, "chat-turn-1", "chat-message-1", "provider-turn-1");
+        let extra = row(
+            6,
+            "codex-turn-0123456789abcdef01234567",
+            "codex-message-01",
+            "provider-turn-1",
+        );
+        let running = json!({ "id": "provider-turn-1", "status": "inProgress",
+            "items": [{ "type": "userMessage", "id": "user-1", "content": [{ "text": "Prompt 1" }] }] });
+        for order in [[&chat, &extra], [&extra, &chat]] {
+            let mut projection = CodexTimelineProjection::default();
+            for row in order {
+                projection.absorb_row(row);
+            }
+            let (client, turn) = projection.history_turn_identity(&running).unwrap();
+            assert_eq!(
+                (client.as_str(), turn.as_str()),
+                ("chat-message-1", "chat-turn-1")
+            );
+        }
+        let unnamed = json!({ "id": "provider-turn-2", "status": "inProgress", "items": [] });
+        let (_, turn) = CodexTimelineProjection::default()
+            .history_turn_identity(&unnamed)
+            .unwrap();
+        assert!(turn.as_str().starts_with("codex-turn-"));
     }
 
     #[test]

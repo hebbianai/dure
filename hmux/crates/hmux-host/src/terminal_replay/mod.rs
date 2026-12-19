@@ -21,6 +21,8 @@ mod dropped_prompt;
 mod execution_location;
 mod first_run_prompt;
 #[cfg(feature = "ghostty-core")]
+mod frame_tables;
+#[cfg(feature = "ghostty-core")]
 mod ghostty_core;
 #[cfg(feature = "ghostty-core")]
 mod ghostty_state_projection;

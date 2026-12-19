@@ -466,7 +466,7 @@ it.each(["explicit create", "personal navigation"])(
 		});
 		const pane = f.mount();
 		await waitFor(() => expect(pane.result.current.busy).toBe(false));
-		let creating!: Promise<void>;
+		let creating!: Promise<unknown>;
 		act(() => {
 			creating =
 				mode === "explicit create"

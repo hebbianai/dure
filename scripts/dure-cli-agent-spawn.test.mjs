@@ -33,6 +33,7 @@ import {
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { collectAgentRun } from "../cli/lib/agent-run.mjs";
 import { leadRunPrompt } from "../cli/lib/lead-run-prompt.mjs";
+import { recordedStartupGate, stoppedAtStartupGate } from "../cli/lib/run-startup-gate.mjs";
 import {
   agentSpawnLaunchProjection,
   agentSpawnQueryExitCode,
@@ -404,9 +405,22 @@ describe("agent spawn query contract", () => {
     contradictory.completed[1].evidence.initial_prompt_accepted = true;
     expect((await status(contradictory)).kind).toBe("dure.agent_spawn.error");
 
+    // A gate a newer backend knows doesn't cost the whole receipt (#2613).
     const unknownGate = trustGatedNativeReceipt();
     unknownGate.completed[1].evidence.startup_gate.kind = "something_else";
+    const unknown = await status(unknownGate);
+    expect(unknown.kind).toBe("dure.agent_spawn.status");
+    expect(recordedStartupGate(unknownGate)).toBeNull();
+    expect(formatAgentSpawnQuery(unknown)).toContain("startup_gate\tsomething_else");
+    unknownGate.completed[1].evidence.startup_gate.kind = "not a gate";
     expect((await status(unknownGate)).kind).toBe("dure.agent_spawn.error");
+
+    // Codex's question about its hooks is named by the delivery it stopped.
+    const hookReview = trustGatedNativeReceipt();
+    delete hookReview.completed[1].evidence.startup_gate;
+    hookReview.recovery.error_code = "agent_spawn_prompt_behind_hook_review";
+    expect(formatAgentSpawnQuery(await status(hookReview))).toContain("error\tagent_spawn_prompt_behind_hook_review");
+    expect(stoppedAtStartupGate(hookReview)).toBe("hook_review");
 
     // Claude's one-time Code Mode question is a gate of its own (#2158).
     const codeMode = trustGatedNativeReceipt();

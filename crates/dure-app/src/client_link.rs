@@ -116,18 +116,40 @@ impl ClientLinkDestinationV1 {
         (&self.host, self.port, &self.user, &self.endpoint)
     }
 
+    /// [`place`](Self::place), with what of the endpoint outlives an update of
+    /// the backend there.
+    #[must_use]
+    pub fn lasting_place(&self) -> (&str, u16, &str, &str) {
+        let endpoint = match EndpointPlace::of(&self.endpoint) {
+            EndpointPlace::GenerationSocketIn(endpoint) | EndpointPlace::Exactly(endpoint) => {
+                endpoint
+            }
+        };
+        (&self.host, self.port, &self.user, endpoint)
+    }
+
+    /// Whether `other` names the same endpoint, or one that another generation
+    /// of the same Dure home serves at, wherever each is.
+    #[must_use]
+    pub fn is_the_endpoint_of(&self, other: &Self) -> bool {
+        EndpointPlace::of(&self.endpoint) == EndpointPlace::of(&other.endpoint)
+    }
+
+    /// Whether `other` has the same address and user, and
+    /// [that endpoint](Self::is_the_endpoint_of). Who answers there is for the
+    /// host key to say.
+    #[must_use]
+    pub fn is_the_place_of(&self, other: &Self) -> bool {
+        (&self.host, self.port, &self.user) == (&other.host, other.port, &other.user)
+            && self.is_the_endpoint_of(other)
+    }
+
     /// Whether what the person consented to here, with `host_key_pin`
     /// pinned, is what a profile reaches that now points at `now` and pins
     /// `pin_now`. A backend that was updated since is; anything else that
     /// differs is another place.
     fn still_reached_at(&self, host_key_pin: &str, now: &Self, pin_now: &str) -> bool {
-        let updated = Self {
-            endpoint: now.endpoint.clone(),
-            ..self.clone()
-        };
-        &updated == now
-            && EndpointPlace::of(&self.endpoint) == EndpointPlace::of(&now.endpoint)
-            && host_key_pin == pin_now
+        self.is_the_place_of(now) && self.backend_id == now.backend_id && host_key_pin == pin_now
     }
 }
 
@@ -303,8 +325,8 @@ impl ClientLinkRelayEndV1 {
     /// port, user and endpoint. Two profiles of one backend are no pair to
     /// relay between. The backend each expects says nothing here: every
     /// backend names itself the same. One backend under two host names is
-    /// caught when the consent is given, by the generation each profile
-    /// expects.
+    /// caught by the generation each profile expects, when the consent is given
+    /// and each time it is honoured.
     #[must_use]
     pub fn reaches_the_backend_of(&self, other: &Self) -> bool {
         self.destination.place() == other.destination.place()
