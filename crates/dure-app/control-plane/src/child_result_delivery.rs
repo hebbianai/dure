@@ -1361,10 +1361,10 @@ pub(crate) fn result_message(
             // Guarded input waits while the prompt is open; only an explicit
             // `--ignore-draft` answers it from outside the terminal.
             AgentInterface::Terminal => format!(
-                "Read its {record} with `{command} {target}`. `dure send {name}` and `dure send-keys {name}` with Enter or a digit are refused until it closes; `dure send-keys {name} <key...> --ignore-draft` answers it, so use that only when the user asks."
+                "Read its {record} with `{command} {target}`. `dure send` doesn't answer it, and `dure send-keys {name}` with Enter or a digit is refused until it closes; `dure send-keys {name} <key...> --ignore-draft` answers it, so use that only when the user asks."
             ),
-            // A message joins its turn, which goes on waiting, and no command
-            // answers the request.
+            // A message joins its turn or waits for the next one, and no
+            // command answers the request.
             AgentInterface::Chat => {
                 let mut next = format!(
                     "Read what it asks with `{command} {target}`. `dure send` doesn't answer it: ask the user to answer it in the Dure app, in this agent's chat."
@@ -1965,16 +1965,15 @@ mod tests {
             );
             assert!(
                 body.contains(
-                    "\nRead its terminal with `dure read fix-12`. `dure send fix-12` and `dure send-keys fix-12` with Enter or a digit are refused until it closes; `dure send-keys fix-12 <key...> --ignore-draft` answers it, so use that only when the user asks.\n"
+                    "\nRead its terminal with `dure read fix-12`. `dure send` doesn't answer it, and `dure send-keys fix-12` with Enter or a digit is refused until it closes; `dure send-keys fix-12 <key...> --ignore-draft` answers it, so use that only when the user asks.\n"
                 ),
                 "{body}"
             );
         }
     }
 
-    /// A chat child's turn takes `dure send` as more input and goes on
-    /// waiting, and no command answers it, so the parent is sent to the
-    /// person (#2722).
+    /// A chat child's request stays open whatever `dure send` brings it, and
+    /// no command answers it, so the parent is sent to the person (#2722).
     #[test]
     fn what_a_chat_child_asks_is_answered_by_a_person_in_the_app() {
         let agent = AgentIdV1::new("agent-1").unwrap();

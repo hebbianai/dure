@@ -11,11 +11,11 @@ agent asks is answered in the Dure app, on a computer or phone connected to the 
 command answers it, dure send included, and dure transcript AGENT_ID shows it. What a terminal agent
 asks is answered in its terminal, or with dure send-keys --ignore-draft when the user asks you to.
 When nobody can answer, the user chooses at launch what the Run does without asking, with
---permission-override: require_approvals leaves that to the provider's own settings, auto_edit also
-approves edits, and bypass_approvals skips approval prompts, which may turn the provider's sandbox off
-too (Codex's, it does). A Run without the option uses the backend's default for the provider (dure
-provider-defaults get). No dure command changes the mode of a Run that exists; a person does in the
-app, which restarts the agent on the same conversation.
+--permission-override: require_approvals skips none of the provider's usual approvals, auto_edit
+approves edits in its work folder, and bypass_approvals skips approval prompts, which may turn the
+provider's sandbox off too (Codex's, it does). A provider without the mode refuses the Run. A Run
+without the option uses the backend's default for the provider (dure provider-defaults get). A person
+can change the mode later in the app, which restarts the agent on the same conversation.
 A Codex agent that asks even before ls runs where Codex can't start its sandbox, as on Ubuntu 24.04
 until its AppArmor allows it: codex sandbox -- true then fails on that host too. Set the host up as
 https://learn.chatgpt.com/docs/sandboxing says; auto_edit alone doesn't help there.`;

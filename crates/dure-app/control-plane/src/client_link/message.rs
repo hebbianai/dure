@@ -155,7 +155,7 @@ pub(crate) fn frame_child_result(
         | ClientOutboxChildOutcomeV1::ApprovalRequired => format!(
             "It waits for a person, and `dure send` doesn't answer it: ask the user to, in the Dure app. \
              Read a chat child with `dure transcript {child} --backend {profile_id}`; \
-             for a terminal child, `dure runs show {child} --backend {profile_id}` names the Session that `dure read` takes."
+             for a terminal child, `dure runs show {child} --backend {profile_id}` names the Session and workspace for `dure read <session> --workspace <workspace> --backend {profile_id}`."
         ),
     };
     body.push_str(&format!(
@@ -717,7 +717,7 @@ mod tests {
                 body.contains(
                     "\nIt waits for a person, and `dure send` doesn't answer it: ask the user to, in the Dure app. \
                      Read a chat child with `dure transcript agent-child-1 --backend build-box`; \
-                     for a terminal child, `dure runs show agent-child-1 --backend build-box` names the Session that `dure read` takes.\n\n"
+                     for a terminal child, `dure runs show agent-child-1 --backend build-box` names the Session and workspace for `dure read <session> --workspace <workspace> --backend build-box`.\n\n"
                 ),
                 "{body}"
             );

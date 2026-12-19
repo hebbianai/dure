@@ -396,23 +396,24 @@ correcting client state.
 A headless Run asks for approvals as any other does, and waits until a person
 answers. `dure transcript <agent-id>` ends with what a chat agent waits for. A
 person answers it in the Dure app, on a computer or phone connected to that
-backend; no `dure` command does. `dure send` only adds a message to the running
-turn, and the request stays open. So tell the user what is asked, and go on with
-other work. A terminal agent is answered in its terminal, or with
+backend; no `dure` command does. A `dure send` joins the running turn or waits for
+the next one, and the request stays open. So tell the user what is asked, and go
+on with other work. A terminal agent is answered in its terminal, or with
 `dure send-keys … --ignore-draft` when the user asks you to.
 
 When nobody can answer, the user chooses at launch what the Run does without
 asking. Ask them; don't widen it yourself:
 
-- `--permission-override require_approvals`: the provider's own settings decide.
-- `--permission-override auto_edit`: edits are approved too; other actions follow
-  the provider's own settings.
+- `--permission-override require_approvals`: none of the provider's usual
+  approvals is skipped.
+- `--permission-override auto_edit`: edits in its work folder are approved; the
+  provider still asks for what its own rules hold back.
 - `--permission-override bypass_approvals`: approval prompts are skipped. This may
   also turn the provider's sandbox off; for Codex it does.
 
-Without the option the Run uses the backend's default for that provider
-(`dure provider-defaults get`). No `dure` command changes the mode of a Run that
-exists. A person can in the app, which restarts the agent on the same
+A provider that doesn't have the mode refuses the Run. Without the option the Run
+uses the backend's default for that provider (`dure provider-defaults get`). A
+person can change the mode later in the app, which restarts the agent on the same
 conversation; without the app, stop it and start the work in a new Run.
 
 A Codex agent that asks even before `ls` or `git rev-parse` runs on a host where
