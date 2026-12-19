@@ -1,29 +1,16 @@
-import { useId, useMemo, useState } from "react";
+import { useId, useState } from "react";
 import { PersonalAgentChoices } from "@/components/team/PersonalAgentChoices";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamInlineNotice } from "@/components/team/TeamNotice";
 import { useChannelsSelection } from "@/components/team/useChannelsSelection";
+import { useOfferedAgents } from "@/components/team/usePersonalAgents";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { t } from "@/lib/i18n";
 import { unmoved } from "@/lib/team/channelsViewStore";
-import { chosenAtFirst, type LocalAgent, localAgents, offeredInOrder } from "@/lib/team/personalAgents";
+import { chosenAtFirst, type LocalAgent } from "@/lib/team/personalAgents";
 import type { ConversationKey, TeamNotice } from "@/lib/team/teamModel";
 import { settle } from "@/lib/team/teamNotices";
-import { useStore } from "@/store";
-
-/** This computer's agents as offered, but those in `except`, by their ids
- * there. */
-function useOfferedAgents(except?: ReadonlySet<string>): LocalAgent[] {
-	const agents = useStore((state) => state.agents);
-	const projects = useStore((state) => state.projects);
-	const agentActivity = useStore((state) => state.agentActivity);
-	return useMemo(
-		() =>
-			offeredInOrder(localAgents({ agents, projects, agentActivity }).filter((agent) => !except?.has(agent.id))),
-		[agents, projects, agentActivity, except],
-	);
-}
 
 /** Which of `offered` are chosen: as offered at first until the person
  * chose, then as they chose. */

@@ -9,6 +9,7 @@ import {
 import { useOptionalTeamChannels } from "@/components/team/TeamChannelsContext";
 import { useOptionalTeamFlows } from "@/components/team/flows/TeamFlowsContext";
 import { TeamClientSource } from "@/components/team/TeamClientSource";
+import { currentLocalAgents } from "@/components/team/usePersonalAgents";
 import { t } from "@/lib/i18n";
 import { type PersonalSpaceStatus, personalCalls } from "@/lib/ipc/personalWorkspace";
 import { createTauriTeamClient } from "@/lib/ipc/teamClient";
@@ -18,11 +19,9 @@ import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { createPausedTeamClient } from "@/lib/team/client/pausedTeamClient";
 import { createPersonalTeamClient } from "@/lib/team/client/personalTeamClient";
 import { withPersonalTeamClient } from "@/lib/team/client/withPersonalTeamClient";
-import { localAgents } from "@/lib/team/personalAgents";
 import { personalSpace } from "@/lib/team/personalSpace";
 import { channelsTabShown, teamSpace } from "@/lib/team/teamSpace";
 import type { TeamSpaceStatus } from "@/lib/team/teamSpaceSource";
-import { useStore } from "@/store";
 
 const TeamSpaceShown = createContext(false);
 const TeamSpaceSaid = createContext<TeamSpaceStatus | undefined>(undefined);
@@ -38,9 +37,6 @@ function onSeen(again: () => void): () => void {
 	document.addEventListener("visibilitychange", told);
 	return () => document.removeEventListener("visibilitychange", told);
 }
-
-/** This computer's agents as the app holds them when it is asked. */
-const knownAgents = () => localAgents(useStore.getState());
 
 /** A window whose stored tab is Channels while the team space does not show
  * goes back to the deck, in the store too, so everything that follows the
@@ -120,7 +116,7 @@ export function TeamSpaceRoot({ children }: { children: ReactNode }) {
 	const client = useMemo(() => {
 		if (organization === undefined || person === undefined) return team;
 		const mine = createPersonalTeamClient({ organization, person }, personalCalls, {
-			known: knownAgents,
+			known: currentLocalAgents,
 			personName: t("team.personal.you"),
 			visible: seen,
 			onVisible: onSeen,

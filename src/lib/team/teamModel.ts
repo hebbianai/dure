@@ -420,6 +420,14 @@ export type TeamOutcome<Taken extends object = object> =
 	| ({ taken: true; notice?: TeamNotice } & Taken)
 	| { taken: false; notice: TeamNotice };
 
+/** What a change tells beside that it was taken: the conversation it
+ * opened, whom a post did not reach, or an agent's principal. */
+export interface TeamChangeTaken {
+	conversation?: ConversationId;
+	notDelivered?: readonly TeamNotDelivered[];
+	principal?: PrincipalId;
+}
+
 /** A new channel as the core's `CreateChannel` command takes it. The
  * client id makes a retry name the same channel. */
 interface TeamChannelDraft {

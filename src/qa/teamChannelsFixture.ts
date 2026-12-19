@@ -4,8 +4,7 @@
 // team contract can stand in for this file without touching the view.
 import type { FakeOrganization } from "@/lib/team/client/fakeTeamClient";
 import { withRestore } from "@/qa/teamRestoreFixture";
-import { agentFixture } from "@/test/agentFixtures";
-import type { Agent, AgentActivity, Project } from "@/types";
+import { personalChannelFixture, personalFixture, type TeamChannelsApp } from "@/qa/teamPersonalFixture";
 import {
 	type ConversationKey,
 	conversationKey,
@@ -51,14 +50,6 @@ export type TeamChannelsScenario =
 	| "personal"
 	| "personal-channel";
 
-/** This computer's agents and projects as the app holds them, which the
- * personal workspace offers (#2651). */
-export interface TeamChannelsApp {
-	agents: Agent[];
-	projects: Project[];
-	agentActivity: Record<string, AgentActivity>;
-}
-
 export interface TeamChannelsFixture {
 	snapshot: TeamChannelsSnapshot;
 	/** What the view opens on. */
@@ -68,7 +59,7 @@ export interface TeamChannelsFixture {
 
 type WrittenListed = Omit<TeamListedConversation, "key">;
 /** A fixture as it is written here: by each conversation's id. */
-interface Written {
+export interface Written {
 	snapshot: Omit<
 		TeamChannelsSnapshot,
 		"conversations" | "members" | "moreMembers" | "messages" | "milestones" | "missing" | "unsent" | "refused"
@@ -840,6 +831,9 @@ export function teamChannelsFixture(scenario: TeamChannelsScenario): TeamChannel
 	return byKey(written(scenario));
 }
 
+/** The person in their own workspace (#2651), and what the core grants them. */
+const PERSONAL = { person: PEOPLE[0], organizationActions: ORGANIZATION_ACTIONS, conversationActions: EVERY_ACTION };
+
 function written(scenario: TeamChannelsScenario): Written {
 	switch (scenario) {
 		case "empty":
@@ -890,79 +884,8 @@ function written(scenario: TeamChannelsScenario): Written {
 		case "owner":
 			return ownerFixture();
 		case "personal":
-			return personalFixture();
+			return personalFixture(PERSONAL);
 		case "personal-channel":
-			return personalChannelFixture();
+			return personalChannelFixture(PERSONAL);
 	}
-}
-
-/** The personal workspace with a channel its person made with two of this
- * computer's agents, who have posted there. */
-function personalChannelFixture(): Written {
-	const first = personalFixture();
-	const release = agent("a-local-release", "Release lead", VIEWER, { state: "working", agentId: "ag-release" });
-	const docs = agent("a-local-docs", "Docs", VIEWER, { provider: "codex", agentId: "ag-docs" });
-	return {
-		...first,
-		snapshot: {
-			...first.snapshot,
-			organizationMembers: keyed({ "o-personal": [VIEWER, release.id, docs.id] }),
-			directory: directoryOf([PEOPLE[0], release, docs]),
-			conversations: keyed({ "o-personal": [listed("c-launch", { name: "launch", lastSeq: 3 })] }),
-			members: keyed({ "c-launch": [VIEWER, release.id, docs.id] }),
-			messages: keyed({
-				"c-launch": [
-					message("c-launch", 1, VIEWER, at(9, 2), "@release-lead @docs we ship 0.2.150 today. Post here as you go.", {
-						mentions: [release.id, docs.id],
-						shownAs: "local",
-					}),
-					message("c-launch", 2, release.id, at(9, 6), "The build is green. Notarization is waiting on Apple; I'll post when it clears.", {
-						shownAs: "agent",
-					}),
-					message("c-launch", 3, docs.id, at(9, 11), "The release notes are drafted. Two lines need your call before they go out.", {
-						shownAs: "agent",
-					}),
-				],
-			}),
-		},
-		start: { organization: "o-personal", conversation: "c-launch" },
-	};
-}
-
-/** The person's own workspace before its first channel (#2651), on a
- * computer that runs a few agents, one of them in a server's project. */
-function personalFixture(): Written {
-	const here: Project = { id: "pr-dure", name: "dure", path: "/Users/mina/dure", kind: "local", isRepo: true };
-	const server: Project = { id: "pr-lab", name: "lab", path: "/srv/lab", kind: "ssh", sshHostId: "lab", isRepo: true };
-	const agent = (id: string, displayName: string, extra: Partial<Agent> = {}) =>
-		agentFixture({ id, name: id, displayName, projectId: here.id, provider: "claude", ...extra });
-	return {
-		snapshot: {
-			viewer: VIEWER,
-			organizations: [{ id: "o-personal", name: "Mina Park", personal: true, granted: ORGANIZATION_ACTIONS }],
-			organizationMembers: keyed({ "o-personal": [VIEWER] }),
-			directory: directoryOf([PEOPLE[0]]),
-			conversations: keyed({ "o-personal": [] }),
-			members: keyed({}),
-			messages: keyed({}),
-			milestones: keyed({}),
-		},
-		app: {
-			projects: [here, server],
-			agents: [
-				agent("ag-release", "Release lead"),
-				agent("ag-docs", "Docs", { provider: "codex" }),
-				agent("ag-login", "Fix the login redirect", { runParent: { agentId: "ag-release" } }),
-				agent("ag-triage", "Triage"),
-				agent("ag-lab", "Lab runner", { projectId: server.id }),
-			],
-			agentActivity: {
-				"ag-release": "working",
-				"ag-docs": "waiting",
-				"ag-login": "working",
-				"ag-triage": "exited",
-				"ag-lab": "working",
-			},
-		},
-	};
 }
