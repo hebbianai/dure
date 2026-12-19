@@ -351,3 +351,90 @@ async fn a_delete_takes_the_text_of_what_is_held_too() {
     );
     assert_eq!(kept, &other);
 }
+
+/// The home's records as this version writes them, never to be edited.
+/// `home_turn.turn` and `home_held.held` are a file format, and their types
+/// reach the wire's (`Deliver`, `Delivery`, `Sender`): a field added there
+/// without a default would leave every stored hold unreadable, and each
+/// pass over its agent would fail for good. A round trip writes and reads
+/// with one build and can't see that. A change of shape needs a migration,
+/// never a new string here.
+const STORED_TURNS: &str = r#"
+INSERT INTO home_turn (agent, turn, busy) VALUES
+  ('idle', '{"state":"idle","last":{"from":"direct"}}', 0),
+  ('claimed', '{"state":"claimed","origin":{"from":"team","organization":"org-harbor","requester":"prn-a91b69f50a9fd153e8521183a4d75777","through":[],"byOwner":true,"conversation":"cnv-af5570f5a1810b7af78caf4bc70a660f","thread":1,"delivery":"dlv-5924513516a5993435ec4a240610304a"},"gone":true}', 1),
+  ('running', '{"state":"running","origin":{"from":"direct"},"turn":"turn-1"}', 1);
+INSERT INTO home_held (agent, kind, item, held) VALUES
+  ('claimed', 'delivery', 'dlv-5924513516a5993435ec4a240610304a', '{"held":"team","organization":"org-harbor","delivery":{"id":"dlv-5924513516a5993435ec4a240610304a","home":"home-mina","agent":"lead","principal":"prn-5dee4dd60ff8d0ba9900fe91e90e0dcf","conversation":"cnv-af5570f5a1810b7af78caf4bc70a660f","seq":1,"thread":1,"sender":{"author":"prn-a91b69f50a9fd153e8521183a4d75777","kind":"person","requester":"prn-a91b69f50a9fd153e8521183a4d75777","through":[]},"body":"look at the build","state":"pending","createdAtMs":1700000000000}}'),
+  ('claimed', 'input', 'input-1', '{"held":"produced","input":"input-1","origin":{"from":"team","organization":"org-harbor","requester":"prn-a91b69f50a9fd153e8521183a4d75777","through":[],"byOwner":true,"conversation":"cnv-af5570f5a1810b7af78caf4bc70a660f","thread":1,"delivery":"dlv-5924513516a5993435ec4a240610304a"}}');
+"#;
+
+/// What this version stored reads back through the home's records: each
+/// of `Turn`'s three states and `Held`'s two kinds.
+#[tokio::test]
+async fn what_this_version_stored_reads_back() {
+    let (mut both, _) = Both::personal().await;
+    both.reopen_altered(STORED_TURNS).await;
+    let read = both.store.serve_home(|_, records, _| {
+        let turns = ["idle", "claimed", "running"].map(|name| records.turn(&agent(name)));
+        let answer = Ok((turns, records.held(&agent("claimed")), records.busy(10)));
+        let nothing = Served {
+            answer,
+            changes: Vec::new(),
+            effects: Vec::new(),
+        };
+        (nothing, Vec::new())
+    });
+    let ([idle, claimed, running], held, busy) = read.await.expect("served").expect("read");
+
+    let mina = PrincipalId::new("prn-a91b69f50a9fd153e8521183a4d75777").expect("an id");
+    let delivery = DeliveryId::new("dlv-5924513516a5993435ec4a240610304a").expect("an id");
+    let origin = Origin::Team(TeamOrigin {
+        organization: org(HARBOR),
+        requester: mina.clone(),
+        through: Vec::new(),
+        by_owner: true,
+        conversation: ResourceId::new("cnv-af5570f5a1810b7af78caf4bc70a660f").expect("an id"),
+        thread: 1,
+        delivery: delivery.clone(),
+    });
+    assert_eq!(
+        idle,
+        Turn::Idle {
+            last: Origin::Direct
+        }
+    );
+    assert_eq!(
+        claimed,
+        Turn::Claimed {
+            origin: origin.clone(),
+            gone: true
+        }
+    );
+    assert_eq!(
+        running,
+        Turn::Running {
+            origin: Origin::Direct,
+            turn: TurnId::new("turn-1").expect("an id"),
+        }
+    );
+    let [Held::Team(deliver), produced] = <[Held; 2]>::try_from(held).expect("two held") else {
+        panic!("a delivery held first");
+    };
+    assert_eq!(deliver.organization, org(HARBOR));
+    let kept = &deliver.delivery;
+    assert_eq!(kept.id, delivery);
+    assert_eq!(kept.agent, agent("lead"));
+    assert_eq!((kept.seq, kept.thread), (1, 1));
+    assert_eq!(kept.sender.author, mina);
+    assert_eq!(kept.body, "look at the build");
+    assert_eq!(kept.state, DeliveryState::Pending);
+    assert_eq!(
+        produced,
+        Held::Produced {
+            input: InputId::new("input-1").expect("an id"),
+            origin,
+        }
+    );
+    assert_eq!(busy, [agent("claimed"), agent("running")]);
+}
