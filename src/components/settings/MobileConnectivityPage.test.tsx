@@ -11,16 +11,13 @@ const {
 	hubPairingOffer,
 	hubConnectionOn,
 	hubPushService,
+	hubRemovals,
 	mobilePairingNetworks,
 	mobilePairingQr,
 	onHubHostState,
 } = vi.hoisted(() => ({
-		hubDeviceRevoke: vi.fn(
-			async (): Promise<{
-				revoked: boolean;
-				failures: { name: string; failure: string }[];
-			}> => ({ revoked: true, failures: [] }),
-		),
+		hubDeviceRevoke: vi.fn(async (_id: string, _label?: string) => true),
+		hubRemovals: vi.fn(async () => []),
 		hubDevices: vi.fn(async () => [] as PairedDevice[]),
 		hubHostAct: vi.fn(async (_action: string) => {}),
 		hubHostState: vi.fn(async (): Promise<HubHostState> => ({ route: "in_app", notice: null })),
@@ -54,9 +51,11 @@ vi.mock("@/lib/ipc", () => ({
 	hubPairingOffer,
 	hubConnectionOn,
 	hubPushService,
+	hubRemovals,
 	mobilePairingNetworks,
 	mobilePairingQr,
 	onHubHostState,
+	onHubRemovals: async () => () => {},
 }));
 
 vi.mock("@/lib/scheduling/maintenanceLaneInterval", () => ({
@@ -130,31 +129,24 @@ describe("설정 → 모바일", () => {
 		await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
 	});
 
-	it.each(["reported", "thrown"])(
-		"retries the same offer after a %s regeneration revocation failure",
-		async (failure) => {
-			if (failure === "reported") {
-				hubDeviceRevoke.mockResolvedValueOnce({
-					revoked: false,
-					failures: [{ name: "build box", failure: "Offline" }],
-				});
-			} else {
-				hubDeviceRevoke.mockRejectedValueOnce(new Error("build box Offline"));
-			}
-			hubDeviceRevoke.mockResolvedValueOnce({ revoked: true, failures: [] });
-			render(<MobileConnectivityPage />);
-			fireEvent.click(await screen.findByRole("button", { name: /이 컴퓨터와 페어링/ }));
-			await screen.findByRole("img", { name: "페어링 QR" });
+	it("takes back the same code again after that failed", async () => {
+		hubDeviceRevoke.mockRejectedValueOnce(new Error("The hub did not answer"));
+		hubDeviceRevoke.mockResolvedValueOnce(true);
+		render(<MobileConnectivityPage />);
+		fireEvent.click(await screen.findByRole("button", { name: /이 컴퓨터와 페어링/ }));
+		await screen.findByRole("img", { name: "페어링 QR" });
 
-			fireEvent.click(screen.getByRole("button", { name: /코드 재생성/ }));
-			await screen.findByText(/build box/);
-			expect(hubPairingOffer).toHaveBeenCalledTimes(1);
+		fireEvent.click(screen.getByRole("button", { name: /코드 재생성/ }));
+		await screen.findByText(/The hub did not answer/);
+		expect(hubPairingOffer).toHaveBeenCalledTimes(1);
 
-			fireEvent.click(screen.getByRole("button", { name: /코드 재생성/ }));
-			await waitFor(() => expect(hubPairingOffer).toHaveBeenCalledTimes(2));
-			expect(hubDeviceRevoke.mock.calls).toEqual([["phone-1"], ["phone-1"]]);
-		},
-	);
+		fireEvent.click(screen.getByRole("button", { name: /코드 재생성/ }));
+		await waitFor(() => expect(hubPairingOffer).toHaveBeenCalledTimes(2));
+		expect(hubDeviceRevoke.mock.calls).toEqual([
+			["phone-1", undefined, []],
+			["phone-1", undefined, []],
+		]);
+	});
 
 	it("keeps the issued QR visible until the user finishes pairing on the phone", async () => {
 		const registered: { device_id: string; label: string }[] = [];
@@ -221,14 +213,13 @@ describe("설정 → 모바일", () => {
 
 		fireEvent.click(screen.getByRole("button", { name: "등록 해제" }));
 		await waitFor(() =>
-			expect(hubDeviceRevoke).toHaveBeenCalledWith("phone-1", false),
+			expect(hubDeviceRevoke).toHaveBeenCalledWith("phone-1", "내 폰", []),
 		);
 	});
 
 	/**
-	 * 해지는 서버들을 ssh 로 돈다 — 허브 토큰 하나를 지우는 일이 아니다.
-	 * 도는 동안 버튼이 그대로면 사용자는 아무 일도 안 일어난 줄 알고 다시
-	 * 누르고, 실패를 삼키면 서버에 키가 남은 채 목록에서만 사라진다.
+	 * The phone still gets in while the hub has not answered, and after it said
+	 * no: the row stays, and the reason is on the page.
 	 */
 	it("해지가 도는 동안 잠기고, 실패하면 그 사유를 말한다", async () => {
 		hubDevices.mockResolvedValue([{ device_id: "phone-1", label: "내 폰" }]);
@@ -255,51 +246,6 @@ describe("설정 → 모바일", () => {
 		expect(screen.getByRole("button", { name: "등록 해제" })).toBeTruthy();
 	});
 
-	it("도달하지 못한 서버와 원인을 보여주고 기록 포기는 다시 확인한다", async () => {
-		hubDevices.mockResolvedValue([{ device_id: "phone-1", label: "내 폰" }]);
-		hubDeviceRevoke
-			.mockResolvedValueOnce({
-				revoked: false,
-				failures: [
-					{
-						name: "build box",
-						failure: "Load key /old-key.pem: Operation not permitted",
-					},
-				],
-			})
-			.mockResolvedValueOnce({
-				revoked: false,
-				failures: [
-					{
-						name: "build box",
-						failure: "Load key /old-key.pem: Operation not permitted",
-					},
-				],
-			});
-		render(<MobileConnectivityPage />);
-
-		fireEvent.click(await screen.findByRole("button", { name: "등록 해제" }));
-
-		expect(await screen.findByText(/build box/)).toBeTruthy();
-		expect(hubDeviceRevoke).toHaveBeenCalledWith("phone-1", false);
-		expect(screen.getByText(/Operation not permitted/)).toBeTruthy();
-		fireEvent.click(screen.getByRole("button", { name: "기록만 지우기" }));
-		expect(
-			await screen.findByText("서버에 키가 남아 있어도 이 기기 기록을 지울까요?"),
-		).toBeTruthy();
-
-		fireEvent.click(screen.getByRole("button", { name: "그래도 등록 해제" }));
-
-		await waitFor(() =>
-			expect(hubDeviceRevoke).toHaveBeenLastCalledWith("phone-1", true),
-		);
-		await waitFor(() =>
-			expect(
-				screen.queryByText("서버에 키가 남아 있어도 이 기기 기록을 지울까요?"),
-			).toBeNull(),
-		);
-	});
-
 	/** Its device is on the list from the start. Removing it there asks for no
 	 *  other code. */
 	it("registers nothing when the last code's device is removed from the list", async () => {
@@ -314,7 +260,7 @@ describe("설정 → 모바일", () => {
 		});
 		hubDeviceRevoke.mockImplementation(async (id?: string) => {
 			listed.splice(0, listed.length, ...listed.filter((device) => device.device_id !== id));
-			return { revoked: true, failures: [] };
+			return true;
 		});
 		const remove = async (label: string) => {
 			const row = (await screen.findByText(label)).closest("li") as HTMLElement;
@@ -361,7 +307,7 @@ describe("설정 → 모바일", () => {
 		fireEvent.click(screen.getByRole("button", { name: /코드 재생성/ }));
 
 		await waitFor(() => expect(hubPairingOffer).toHaveBeenCalledTimes(2));
-		expect(hubDeviceRevoke).toHaveBeenCalledWith("phone-1");
+		expect(hubDeviceRevoke).toHaveBeenCalledWith("phone-1", undefined, []);
 	});
 
 	/** 목록에서 '다른 장치와 페어링'은 설치 단계를 건너뛰고 코드로 간다. */
@@ -414,21 +360,21 @@ describe("Settings → Mobile once the backend hosts the hub", () => {
 	it.each([
 		{
 			notice: { cause: "copied" },
-			sentence: "이 Dure 폴더가 복사되었거나 복원되어 폰 연결이 꺼져 있습니다.",
+			sentence: "이 Dure 폴더가 복사되었거나 복원되어 이 컴퓨터의 폰 연결이 꺼져 있습니다.",
 			action: "여기서 켜기",
 			confirm: "폰은 한 번에 한 컴퓨터에만 연결됩니다.",
 			sent: "turn_on_here",
 		},
 		{
 			notice: { cause: "broken", reason: "hub-autostart.json is not a record this host reads" },
-			sentence: "폰 연결이 꺼져 있습니다: 저장된 설정을 읽을 수 없습니다.",
+			sentence: "이 컴퓨터의 폰 연결이 꺼져 있습니다: 저장된 설정을 읽을 수 없습니다.",
 			action: "처음부터 다시",
 			confirm: "모든 폰을 다시 페어링해야 합니다.",
 			sent: "start_over",
 		},
 		{
 			notice: { cause: "backend_unsupported" },
-			sentence: "실행 중인 Dure 백엔드가 지원하지 않아 폰 연결이 꺼져 있습니다.",
+			sentence: "실행 중인 Dure 백엔드가 지원하지 않아 이 컴퓨터의 폰 연결이 꺼져 있습니다.",
 			action: "이 앱의 백엔드 사용",
 			confirm: undefined,
 			sent: "use_this_apps_backend",

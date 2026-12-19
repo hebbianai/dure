@@ -546,7 +546,11 @@ mod tests {
         // waits there for the provider.
         let launch = |path: &Path| {
             use std::io::Write;
-            let mut child = std::process::Command::new("/bin/sh")
+            // The line is in the pipe before the script starts: a launch
+            // that never reads it can end before a later write.
+            let (typed, mut input) = std::io::pipe().unwrap();
+            input.write_all(b"typed for agy\n").unwrap();
+            let child = std::process::Command::new("/bin/sh")
                 .arg(&script)
                 .arg(&provider)
                 .env_clear()
@@ -555,13 +559,11 @@ mod tests {
                 .env("DURE_ANTIGRAVITY_HOOK_PATH", "/outer/v1.mjs")
                 .env("DURE_ANTIGRAVITY_HOOK_V2_PATH", "/outer/v2.mjs")
                 .env("DURE_ANTIGRAVITY_ORCHESTRATION", "outer")
-                .stdin(std::process::Stdio::piped())
+                .stdin(typed)
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())
                 .spawn()
                 .unwrap();
-            let mut input = child.stdin.take().unwrap();
-            input.write_all(b"typed for agy\n").unwrap();
             let output = child.wait_with_output().unwrap();
             drop(input);
             output

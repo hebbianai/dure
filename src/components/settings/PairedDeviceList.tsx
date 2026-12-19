@@ -106,7 +106,7 @@ export function DeviceList({
 }: {
 	devices: readonly PairedDevice[];
 	onAdd: () => void;
-	onRevoke: (deviceId: string) => void;
+	onRevoke: (device: PairedDevice) => void;
 	revoking: string | undefined;
 }) {
 	return (
@@ -128,7 +128,7 @@ export function DeviceList({
 					>
 						<DeviceRow
 							device={device}
-							remove={{ run: () => onRevoke(device.device_id) }}
+							remove={{ run: () => onRevoke(device) }}
 							removing={revoking}
 						/>
 					</li>

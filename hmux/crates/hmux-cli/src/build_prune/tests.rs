@@ -75,8 +75,8 @@ fn kept(plan: &Plan, build_id: &str) -> Vec<Keep> {
         .collect()
 }
 
-fn no_sessions() -> Result<SessionKeeps, Box<dyn Error>> {
-    Ok(SessionKeeps::default())
+fn no_sessions() -> Result<SessionBuilds, Box<dyn Error>> {
+    Ok(SessionBuilds::default())
 }
 
 #[test]
@@ -87,6 +87,7 @@ fn keeps_the_linked_builds_and_the_builds_sessions_need_and_removes_the_rest() {
         "previous-build",
         "ready-build",
         "live-build",
+        "unchecked-build",
         "exited-build",
         "stale-build",
     ]
@@ -97,21 +98,15 @@ fn keeps_the_linked_builds_and_the_builds_sessions_need_and_removes_the_rest() {
     }
     link(&store, "current", "current-build");
     link(&store, "previous", "previous-build");
-    let mut sessions = SessionKeeps::default();
-    // A Ready receipt whose Host is gone: its rehost runs this build's hooks.
-    sessions
-        .observe("ready-build", true, HostProcess::Absent)
-        .unwrap();
-    // A Starting or Exited session counts only while its Host runs.
-    sessions
-        .observe("live-build", false, HostProcess::Live)
-        .unwrap();
-    sessions
-        .observe("exited-build", false, HostProcess::Absent)
-        .unwrap();
-    sessions
-        .observe("never-installed", true, HostProcess::Live)
-        .unwrap();
+    let sessions = SessionBuilds::from_iter([
+        ("ready-build", SessionBuildUse::DurableReadyReceipt),
+        ("live-build", SessionBuildUse::LiveHost),
+        (
+            "unchecked-build",
+            SessionBuildUse::ProcessLivenessIndeterminate,
+        ),
+        ("never-installed", SessionBuildUse::LiveHost),
+    ]);
 
     let plan = plan_prune(&store, &sessions, &policy(0), later()).unwrap();
 
@@ -120,46 +115,13 @@ fn keeps_the_linked_builds_and_the_builds_sessions_need_and_removes_the_rest() {
     assert_eq!(kept(&plan, "previous-build"), [Keep::Previous]);
     assert_eq!(kept(&plan, "ready-build"), [Keep::DurableReadyReceipt]);
     assert_eq!(kept(&plan, "live-build"), [Keep::LiveHost]);
+    assert_eq!(
+        kept(&plan, "unchecked-build"),
+        [Keep::ProcessLivenessIndeterminate]
+    );
     assert_eq!(plan.current.as_deref(), Some("current-build"));
     assert_eq!(plan.previous.as_deref(), Some("previous-build"));
     assert!(!plan.budget_unmet);
-}
-
-#[test]
-fn a_host_that_cannot_be_checked_keeps_its_build_without_counting_as_live() {
-    let mut sessions = SessionKeeps::default();
-    sessions
-        .observe("ready-build", true, HostProcess::Unknown)
-        .unwrap();
-    sessions
-        .observe("starting-build", false, HostProcess::Unknown)
-        .unwrap();
-
-    assert_eq!(
-        sessions.0["ready-build"],
-        BTreeSet::from([
-            Keep::DurableReadyReceipt,
-            Keep::ProcessLivenessIndeterminate
-        ])
-    );
-    assert_eq!(
-        sessions.0["starting-build"],
-        BTreeSet::from([Keep::ProcessLivenessIndeterminate])
-    );
-}
-
-#[test]
-fn an_unsafe_build_id_stops_the_prune_only_when_its_session_keeps_it() {
-    let mut sessions = SessionKeeps::default();
-    sessions
-        .observe("../unsafe", false, HostProcess::Absent)
-        .unwrap();
-    assert!(sessions.0.is_empty());
-
-    let error = sessions
-        .observe("../unsafe", true, HostProcess::Absent)
-        .unwrap_err();
-    assert!(error.to_string().contains("not safe"), "{error}");
 }
 
 #[test]
@@ -175,7 +137,7 @@ fn retention_keeps_the_most_recently_installed_unused_builds() {
     link(&store, "current", "build-79");
     link(&store, "previous", "build-78");
 
-    let plan = plan_prune(&store, &SessionKeeps::default(), &policy(2), later()).unwrap();
+    let plan = plan_prune(&store, &SessionBuilds::default(), &policy(2), later()).unwrap();
 
     assert_eq!(plan.builds.len(), 80);
     assert_eq!(removals(&plan).len(), 76);
@@ -198,7 +160,7 @@ fn retention_never_takes_the_kept_builds_past_a_budget() {
         ..policy(2)
     };
 
-    let plan = plan_prune(&store, &SessionKeeps::default(), &one_version, later()).unwrap();
+    let plan = plan_prune(&store, &SessionBuilds::default(), &one_version, later()).unwrap();
 
     assert_eq!(removals(&plan), ["stale-build"]);
     assert!(
@@ -218,7 +180,7 @@ fn retention_never_takes_the_kept_builds_past_a_budget() {
 
     let plan = plan_prune(
         &store,
-        &SessionKeeps::default(),
+        &SessionBuilds::default(),
         &two_builds_of_bytes,
         later(),
     )
@@ -240,7 +202,7 @@ fn a_build_an_install_placed_or_verified_within_the_hour_stays() {
 
     let plan = plan_prune(
         &store,
-        &SessionKeeps::default(),
+        &SessionBuilds::default(),
         &policy(0),
         base() + 30 * seconds(60),
     )
@@ -259,7 +221,7 @@ fn a_link_that_names_no_installed_build_stops_the_prune() {
     fs::create_dir(&elsewhere).unwrap();
     symlink(&elsewhere, store.root.join("current")).unwrap();
 
-    let error = plan_prune(&store, &SessionKeeps::default(), &policy(0), later())
+    let error = plan_prune(&store, &SessionBuilds::default(), &policy(0), later())
         .err()
         .unwrap();
     assert!(
@@ -271,7 +233,7 @@ fn a_link_that_names_no_installed_build_stops_the_prune() {
     install(&store, "current-build", base());
     fs::create_dir(store.root.join("previous")).unwrap();
 
-    let error = plan_prune(&store, &SessionKeeps::default(), &policy(0), later())
+    let error = plan_prune(&store, &SessionBuilds::default(), &policy(0), later())
         .err()
         .unwrap();
     assert!(error.to_string().contains("not a symlink"), "{error}");
@@ -286,7 +248,7 @@ fn a_folder_the_installer_did_not_write_stops_the_prune() {
         "{\"schemaVersion\": 1, \"buildId\": \"other-build\"}",
     )
     .unwrap();
-    let error = plan_prune(&store, &SessionKeeps::default(), &policy(0), later())
+    let error = plan_prune(&store, &SessionBuilds::default(), &policy(0), later())
         .err()
         .unwrap();
     assert!(error.to_string().contains("does not describe"), "{error}");
@@ -294,14 +256,14 @@ fn a_folder_the_installer_did_not_write_stops_the_prune() {
     let (temp, store) = new_store();
     let folder = install(&store, "linked-build", base());
     symlink(temp.path(), folder.join("bin/escape")).unwrap();
-    let error = plan_prune(&store, &SessionKeeps::default(), &policy(0), later())
+    let error = plan_prune(&store, &SessionBuilds::default(), &policy(0), later())
         .err()
         .unwrap();
     assert!(error.to_string().contains("symlink"), "{error}");
 
     let (_temp, store) = new_store();
     fs::create_dir(store.versions.join("not a build")).unwrap();
-    let error = plan_prune(&store, &SessionKeeps::default(), &policy(0), later())
+    let error = plan_prune(&store, &SessionBuilds::default(), &policy(0), later())
         .err()
         .unwrap();
     assert!(error.to_string().contains("not a build"), "{error}");
@@ -314,7 +276,7 @@ fn applying_takes_each_unused_build_out_of_the_store_before_deleting_it() {
     let first = install(&store, "first-unused", base() - seconds(1));
     let second = install(&store, "second-unused", base() - seconds(2));
     link(&store, "current", "current-build");
-    let plan = plan_prune(&store, &SessionKeeps::default(), &policy(0), later()).unwrap();
+    let plan = plan_prune(&store, &SessionBuilds::default(), &policy(0), later()).unwrap();
 
     let removed = remove_unused(&store, &plan, no_sessions).unwrap();
 
@@ -337,7 +299,7 @@ fn a_build_that_came_into_use_while_pruning_stays_and_the_others_go() {
     let relinked = install(&store, "relinked-build", base() - seconds(2));
     let unused = install(&store, "unused-build", base() - seconds(3));
     link(&store, "current", "current-build");
-    let plan = plan_prune(&store, &SessionKeeps::default(), &policy(0), later()).unwrap();
+    let plan = plan_prune(&store, &SessionBuilds::default(), &policy(0), later()).unwrap();
     assert_eq!(
         removals(&plan),
         ["relinked-build", "resumed-build", "unused-build"]
@@ -345,9 +307,10 @@ fn a_build_that_came_into_use_while_pruning_stays_and_the_others_go() {
     link(&store, "previous", "relinked-build");
 
     let removed = remove_unused(&store, &plan, || {
-        let mut sessions = SessionKeeps::default();
-        sessions.observe("resumed-build", true, HostProcess::Absent)?;
-        Ok(sessions)
+        Ok(SessionBuilds::from_iter([(
+            "resumed-build",
+            SessionBuildUse::DurableReadyReceipt,
+        )]))
     })
     .unwrap();
 
@@ -362,7 +325,7 @@ fn applying_stops_when_the_census_before_a_removal_fails() {
     install(&store, "current-build", base());
     let candidate = install(&store, "candidate-build", base() - seconds(1));
     link(&store, "current", "current-build");
-    let plan = plan_prune(&store, &SessionKeeps::default(), &policy(0), later()).unwrap();
+    let plan = plan_prune(&store, &SessionBuilds::default(), &policy(0), later()).unwrap();
 
     let error = remove_unused(&store, &plan, || {
         Err(PruneError::new("a session record cannot be read").into())
@@ -379,7 +342,7 @@ fn a_store_without_builds_plans_nothing_and_a_missing_one_is_no_store() {
     assert!(Store::open(&temp.path().join("missing")).unwrap().is_none());
     let store = Store::open(temp.path()).unwrap().unwrap();
 
-    let plan = plan_prune(&store, &SessionKeeps::default(), &policy(0), later()).unwrap();
+    let plan = plan_prune(&store, &SessionBuilds::default(), &policy(0), later()).unwrap();
 
     assert!(plan.builds.is_empty());
     assert!(

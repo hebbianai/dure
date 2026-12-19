@@ -15,6 +15,18 @@ export interface AgentChatQuestion {
   is_secret: boolean;
 }
 
+/** Rust `AgentChatFile`: a file a request changes, where the computer says it is. */
+export interface AgentChatFile {
+  path: string;
+  /** `add`, `update` or `delete`, or what a later computer adds. */
+  change: string;
+  moved_to?: string | null;
+  /** Where a link in the path leads. */
+  target?: string | null;
+  /** It is, or ends up, outside the working folder, or nobody can tell. */
+  outside_workspace?: boolean;
+}
+
 /** Rust `AgentChatPending`: a request waiting for the person. */
 export type AgentChatPending =
   | {
@@ -28,6 +40,12 @@ export type AgentChatPending =
       whole?: boolean;
       /** How long Allow holds, such as `turn`. Without it, for this once. */
       allow_scope?: string | null;
+      /** The files it changes, those outside the working folder first. */
+      files?: AgentChatFile[];
+      /** How many more there are. */
+      more_files?: number;
+      /** `whole`, once the card shows the files outside the working folder. */
+      whole_with_files?: boolean;
     }
   | { request_id: string; kind: "question"; questions: AgentChatQuestion[] }
   | { request_id: string; kind: "unknown" };

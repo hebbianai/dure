@@ -89,7 +89,7 @@ pub(super) async fn introduce(
     // A profile of this computer's that reaches a remote backend over SSH.
     // Every backend names itself alike, so the one it expects doesn't tell
     // servers apart: an introduction goes when its profile is removed.
-    let (destination, _) = profile_now(state, &body.profile_id)?;
+    let destination = profile_now(state, &body.profile_id)?.destination;
     let agent_id = agent(state, &body.agent).await?;
     let client = this_client(state)
         .await
@@ -119,7 +119,7 @@ pub(super) async fn record_run(
     body: RecordRunBodyV1,
 ) -> Result<Value, BackendDispatchError> {
     WIRE.schema(body.schema_version)?;
-    let (destination, _) = profile_now(state, &body.profile_id)?;
+    let destination = profile_now(state, &body.profile_id)?.destination;
     let agent_id = agent(state, &body.agent).await?;
     let client = this_client(state)
         .await
@@ -173,7 +173,7 @@ pub(super) async fn runs(
         let backend = expected.entry(run.profile_id.clone()).or_insert_with(|| {
             profile_now(state, &run.profile_id)
                 .ok()
-                .map(|(destination, _)| destination.backend_id)
+                .map(|now| now.destination.backend_id)
         });
         if backend.as_deref() != Some(run.backend_id.as_str()) {
             continue;

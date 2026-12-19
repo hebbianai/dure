@@ -5,8 +5,9 @@
 //! and the hub its Dure backend hosts are two [`PhoneHost`]s, and the route the
 //! host task publishes picks one ([`serving`]). So the order that keeps a
 //! phone's grants in step stays in one place: the SSH invite is started after
-//! the hub names the phone's device and rolled back with it, and a phone's
-//! server keys are removed before its hub token.
+//! the hub names the phone's device and rolled back with it. A phone that is
+//! removed loses its hub token first, and then what servers hold of it
+//! ([`super::removed_phones`]).
 //!
 //! # Two kinds of code
 //!
@@ -21,14 +22,16 @@ use super::host_hub::{HostHub, OnHost};
 use super::open_codes::OpenCodes;
 use crate::mobile_pairing::PairingRevokeFailure;
 use dure_hub_protocol::push::{PushId, PushKind};
+use dure_hub_protocol::redemption::KnownAs;
 use dure_phone_hub::app_host::Route;
-use dure_phone_hub::devices::PairedDevice;
+use dure_phone_hub::devices::{PairedDevice, REMOVAL_UNSAVED};
 use dure_phone_hub::pairing::{self, OfferGrant};
 use dure_phone_hub::pairing_codes::{CODE_LIFETIME, Withdrawal};
 use dure_phone_hub::push::{PushEvent, ServiceInUse};
 use dure_phone_hub::relay_dial::RelayStatus;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::future::Future;
+use std::task::Poll;
 use std::time::Duration;
 
 pub(super) const DEFAULT_RELAY_ENDPOINT: &str = "dure-relay.fly.dev:8787";
@@ -37,6 +40,10 @@ const RELAY_STATUS_POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// How long a Host has to say whether a phone has an alert from it. Past it
 /// this computer sends its own: a duplicate is better than a missed approval.
 const HOST_TOLD_WITHIN: Duration = Duration::from_secs(2);
+/// How long a removal waits for the servers it asks, all at once. One that is off
+/// fails sooner and says why. A request to a server's backend may take minutes,
+/// so one that is reached and hangs would hold the removal up that long.
+pub(super) const SERVERS_LEFT_WITHIN: Duration = Duration::from_secs(20);
 
 pub(super) const NO_ADDRESS: &str =
     "Could not find a network address the phone can use to reach this computer";
@@ -69,8 +76,8 @@ pub(super) trait PhoneHost: Send + Sync {
         device_id: &str,
     ) -> impl Future<Output = Result<Withdrawal, String>> + Send;
     /// Remove a phone and close its connections, or take back the code drawn
-    /// for it; `false` when there was neither.
-    fn revoke(&self, device_id: &str) -> impl Future<Output = Result<bool, String>> + Send;
+    /// for it. The same when there was neither.
+    fn revoke(&self, device_id: &str) -> impl Future<Output = Result<Cut, String>> + Send;
     fn devices(&self) -> impl Future<Output = Result<Vec<PairedDevice>, String>> + Send;
     /// The certificate its phones pin, by fingerprint. None while it has none.
     fn certificate(&self) -> impl Future<Output = Result<Option<String>, String>> + Send;
@@ -89,6 +96,16 @@ pub(super) trait PhoneHost: Send + Sync {
     /// Whether phones can reach it now: it ends a moment after its last phone,
     /// and pairing one turns it on (#2485).
     fn is_on(&self) -> impl Future<Output = Result<bool, String>> + Send;
+}
+
+/// A phone gets in at a hub no more.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum Cut {
+    Saved,
+    /// While that hub runs. It could not write it down yet, and the next one
+    /// would let the phone in again.
+    Unsaved,
 }
 
 /// What a hub lets one phone in with.
@@ -112,12 +129,18 @@ pub(super) trait SshInvites: Sync {
         address: &str,
         device_id: &str,
     ) -> impl Future<Output = Result<String, String>> + Send;
-    /// Remove the keys of the device's phone from every server. The servers it
-    /// could not reach are returned, and with `forget_unreachable` their
-    /// records go too.
-    fn revoke(
+    /// The pairings the device's phone had at `removed_at_ms`, each by its device
+    /// id.
+    fn pairings(
         &self,
         device_id: &str,
+        removed_at_ms: u64,
+    ) -> impl Future<Output = Result<Vec<String>, String>> + Send;
+    /// Remove the keys of `pairings` from every server. The servers it could not
+    /// reach are returned, and with `forget_unreachable` their records go too.
+    fn revoke(
+        &self,
+        pairings: &[String],
         forget_unreachable: bool,
     ) -> impl Future<Output = Result<Vec<PairingRevokeFailure>, String>> + Send;
     /// Take back the device's invite: end it if it still waits, and remove the
@@ -131,8 +154,14 @@ pub(super) trait SshInvites: Sync {
     /// Write down that a one-time code was drawn for the device, before its
     /// invite starts ([`OpenCodes`]).
     fn open_code(&self, device_id: &str) -> Result<(), String>;
-    /// The code is settled: a phone redeemed it, or its invite is taken back.
+    /// The code is settled: a phone redeemed it, or what is left of it is on
+    /// record as a removal ([`super::removed_phones`]).
     fn close_code(&self, device_id: &str) -> Result<(), String>;
+    /// The hub is about to remove a device nobody came back for. Its removal is
+    /// written down before that.
+    fn giving_up(&self, device_id: &str);
+    /// It did, and the keys follow by themselves; or the device stays.
+    fn gave_up(&self, device_id: &str, removed: Option<Cut>);
 }
 
 /// The two hubs a route can pick, the Hosts' own hubs, and the SSH side every
@@ -142,6 +171,8 @@ pub(super) trait Hubs: Sync {
     fn backend(&self) -> Result<impl PhoneHost + '_, String>;
     /// The hub of the Host the backend profile `profile_id` reaches.
     fn host(&self, profile_id: &str) -> HostHub<impl PhoneHubRequests + '_>;
+    /// Whether Dure still has that profile. Also while its list can't be read.
+    fn knows_host(&self, profile_id: &str) -> bool;
     fn invites(&self) -> impl SshInvites + '_;
 }
 
@@ -205,23 +236,6 @@ pub(super) struct PairingRequest {
     pub one_time: bool,
 }
 
-/// What became of a code the screen took back.
-#[derive(Debug, PartialEq, Eq, Serialize)]
-pub struct CodeWithdrawal {
-    pub outcome: Withdrawal,
-    /// Servers that may still hold a key from the code's SSH invite.
-    pub failures: Vec<PairingRevokeFailure>,
-}
-
-/// The outcome of removing a device. While a server still holds its keys,
-/// the hub token and the retry record stay.
-#[derive(Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct HubDeviceRevokeOutcome {
-    pub revoked: bool,
-    pub failures: Vec<PairingRevokeFailure>,
-}
-
 pub(super) async fn pairing_offer(
     hubs: &impl Hubs,
     route: Route,
@@ -233,7 +247,7 @@ pub(super) async fn pairing_offer(
 
 /// Take back the one-time code drawn for `device_id`, unless a phone has
 /// redeemed it: drawing another code must never remove a phone. Its SSH invite
-/// is [`settle_code`]'s.
+/// is [`super::removed_phones::settle_code`]'s.
 pub(super) async fn withdraw_code(
     hubs: &impl Hubs,
     route: Route,
@@ -245,63 +259,6 @@ pub(super) async fn withdraw_code(
     .await)
 }
 
-/// Settle the SSH side of a code [`withdraw_code`] answered for.
-///
-/// The SSH invite in the same QR works without the code. Whoever used only the
-/// invite has keys on the person's servers and is on no list, so a code nobody
-/// redeemed, also one the hub has dropped since, takes those keys back. The
-/// answer is final, so this needs no route, and a server that is off holds up
-/// nothing else.
-pub(super) async fn settle_code(
-    invites: &impl SshInvites,
-    device_id: &str,
-    outcome: Withdrawal,
-    forget_unreachable: bool,
-) -> Result<CodeWithdrawal, String> {
-    let failures = match outcome {
-        Withdrawal::Redeemed => Vec::new(),
-        Withdrawal::Withdrawn | Withdrawal::Gone => {
-            invites.take_back(device_id, forget_unreachable).await?
-        }
-    };
-    if failures.is_empty() || forget_unreachable {
-        invites.close_code(device_id)?;
-    } else {
-        eprintln!(
-            "[hub] An unused pairing code's SSH keys stay on {} server(s)",
-            failures.len()
-        );
-    }
-    Ok(CodeWithdrawal { outcome, failures })
-}
-
-/// The longest wait between two tries to take a code back. Each one asks every
-/// server the invite reached, and one of them may be gone for good.
-const LONGEST_TAKE_BACK_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
-
-/// Take a code back with `attempt` after `wait`, and then `again` and again,
-/// more and more rarely, until nothing of it is left. The screen does it sooner
-/// when it can; a window that went away, a hub that did not answer and a server
-/// that is off are all made good here.
-pub(super) async fn take_back_until_done<F>(
-    wait: Duration,
-    mut again: Duration,
-    attempt: impl Fn() -> F,
-) where
-    F: Future<Output = Result<CodeWithdrawal, String>>,
-{
-    tokio::time::sleep(wait).await;
-    loop {
-        match attempt().await {
-            Ok(taken) if taken.failures.is_empty() => return,
-            Ok(_) => {}
-            Err(error) => eprintln!("[hub] Could not take back a pairing code: {error}"),
-        }
-        tokio::time::sleep(again).await;
-        again = (again * 2).min(LONGEST_TAKE_BACK_WAIT);
-    }
-}
-
 pub(super) async fn devices(
     hubs: &impl Hubs,
     route: Route,
@@ -309,15 +266,83 @@ pub(super) async fn devices(
     on_route!(hubs, route, |host| PhoneHost::devices(host).await)
 }
 
+/// Remove a device from this computer's hub: it gets in no more, and what it has
+/// open closes.
 pub(super) async fn revoke_device(
     hubs: &impl Hubs,
     route: Route,
     device_id: &str,
-    forget_unreachable: bool,
-) -> Result<HubDeviceRevokeOutcome, String> {
-    on_route!(hubs, route, |host| {
-        revoke(host, &hubs.invites(), device_id, forget_unreachable).await
+) -> Result<Cut, String> {
+    on_route!(hubs, route, |host| host.revoke(device_id).await)
+}
+
+/// A server whose own hub may hold a phone of this computer too (#2247).
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AskedServer {
+    /// The backend profile that reaches it.
+    pub(super) profile_id: String,
+    /// The person's name for it.
+    pub(super) name: String,
+    /// Something says that it holds the phone: its list when that was last read,
+    /// or the phone. One that nothing is known of is asked too, but not named
+    /// while it can't answer.
+    pub(super) holds: bool,
+    /// The phone's id there, as the phone says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    held_as: Option<String>,
+}
+
+/// Remove the phone `device_id` of this computer, `computer` by its
+/// certificate, from each of `servers`, and return those that did not confirm
+/// it, each with why. A server removes only what it has on record as this phone
+/// of this computer: the phone's own word never costs another one its pairing.
+///
+/// They are asked together, each has `within` to answer, and they need no route:
+/// one that is off holds up no other phone.
+pub(super) async fn leave_servers(
+    hubs: &impl Hubs,
+    computer: &str,
+    device_id: &str,
+    servers: &[AskedServer],
+    within: Duration,
+) -> Vec<(AskedServer, String)> {
+    let phone = KnownAs {
+        computer: computer.to_owned(),
+        device_id: device_id.to_owned(),
+    };
+    let phone = &phone;
+    let asks = servers.iter().map(|server| async move {
+        let host = hubs.host(&server.profile_id);
+        let asked = host.forget(phone, server.held_as.as_deref());
+        let failure = match tokio::time::timeout(within, asked).await {
+            Ok(answer) => answer.err()?.to_string(),
+            Err(_) => format!("No answer within {} seconds", within.as_secs()),
+        };
+        Some((server.clone(), failure))
+    });
+    together(asks).await.into_iter().flatten().collect()
+}
+
+/// Run `asks` at the same time and answer them in their order.
+async fn together<F: Future>(asks: impl Iterator<Item = F>) -> Vec<F::Output> {
+    let mut asks: Vec<_> = asks.map(|ask| (Box::pin(ask), None)).collect();
+    std::future::poll_fn(|context| {
+        let mut waits = false;
+        for (ask, answer) in asks.iter_mut().filter(|(_, answer)| answer.is_none()) {
+            match ask.as_mut().poll(context) {
+                Poll::Ready(value) => *answer = Some(value),
+                Poll::Pending => waits = true,
+            }
+        }
+        if waits {
+            Poll::Pending
+        } else {
+            Poll::Ready(())
+        }
     })
+    .await;
+    asks.into_iter().filter_map(|(_, answer)| answer).collect()
 }
 
 /// The certificate of the hub that serves this app's phones: who a phone says
@@ -529,13 +554,17 @@ async fn remove_abandoned(host: &impl PhoneHost, invites: &impl SshInvites) {
         if !still {
             continue;
         }
-        // Only this pairing's keys: the phone may have paired again since,
-        // under another device.
-        let removed = match invites.take_back(&device.device_id, false).await {
-            Ok(failures) if failures.is_empty() => host.revoke(&device.device_id).await.map(drop),
-            Ok(failures) => Err(format!("{} server(s) keep its key", failures.len())),
-            Err(error) => Err(error),
-        };
+        // Its keys go after that, outside this task: they may take a while.
+        invites.giving_up(&device.device_id);
+        let mut removed = host.revoke(&device.device_id).await;
+        if removed.is_err() {
+            // The answer may be lost. The next try hears whether it is saved.
+            let listed = host.devices().await;
+            if listed.is_ok_and(|now| now.iter().all(|one| one.device_id != device.device_id)) {
+                removed = Ok(Cut::Unsaved);
+            }
+        }
+        invites.gave_up(&device.device_id, removed.as_ref().ok().copied());
         if let Err(error) = removed {
             eprintln!("[hub] Could not remove an abandoned device: {error}");
         }
@@ -608,34 +637,6 @@ where
     }
 }
 
-/// Remove a device: its keys on the person's servers first. In the other
-/// order a failure would leave only the name gone and the servers' forced
-/// command keys live, with nothing on this computer left to name them. On a
-/// failure nothing is removed, and the same button works once the server is
-/// back.
-async fn revoke(
-    host: &impl PhoneHost,
-    invites: &impl SshInvites,
-    device_id: &str,
-    forget_unreachable: bool,
-) -> Result<HubDeviceRevokeOutcome, String> {
-    let failures = invites.revoke(device_id, forget_unreachable).await?;
-    if !failures.is_empty() && !forget_unreachable {
-        return Ok(HubDeviceRevokeOutcome {
-            revoked: false,
-            failures,
-        });
-    }
-    let revoked = host.revoke(device_id).await?;
-    // Its invite may still wait, and nothing could name a key it gave now.
-    match invites.take_back(device_id, false).await {
-        Ok(left) if left.is_empty() => {}
-        Ok(left) => eprintln!("[hub] {} server(s) keep a removed device's key", left.len()),
-        Err(error) => eprintln!("[hub] Could not end a removed device's invite: {error}"),
-    }
-    Ok(HubDeviceRevokeOutcome { revoked, failures })
-}
-
 impl From<BackendPairing> for Granted {
     fn from(pairing: BackendPairing) -> Self {
         Self {
@@ -697,10 +698,12 @@ impl<R: PhoneHubRequests> PhoneHost for BackendHub<R> {
             .map_err(|error| error.to_string())
     }
 
-    async fn revoke(&self, device_id: &str) -> Result<bool, String> {
-        BackendHub::revoke(self, device_id)
-            .await
-            .map_err(|error| error.to_string())
+    async fn revoke(&self, device_id: &str) -> Result<Cut, String> {
+        match BackendHub::revoke(self, device_id).await {
+            Ok(_) => Ok(Cut::Saved),
+            Err(error) if error.wire_code() == REMOVAL_UNSAVED => Ok(Cut::Unsaved),
+            Err(error) => Err(error.to_string()),
+        }
     }
 
     async fn devices(&self) -> Result<Vec<PairedDevice>, String> {
@@ -754,6 +757,10 @@ impl Hubs for AppHubs<'_> {
         HostHub::on(self.0, profile_id)
     }
 
+    fn knows_host(&self, profile_id: &str) -> bool {
+        crate::dure_backend_transport::knows_profile(profile_id)
+    }
+
     fn invites(&self) -> impl SshInvites + '_ {
         AppInvites(self.0.clone())
     }
@@ -778,15 +785,24 @@ impl SshInvites for AppInvites {
         .map(|started| started.payload)
     }
 
+    async fn pairings(&self, device_id: &str, removed_at_ms: u64) -> Result<Vec<String>, String> {
+        let (app, device_id) = (self.0.clone(), device_id.to_string());
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::mobile_pairing::ssh_pairings_of_phone(&app, &device_id, removed_at_ms)
+        })
+        .await
+        .map_err(|error| error.to_string())?
+    }
+
     async fn revoke(
         &self,
-        device_id: &str,
+        pairings: &[String],
         forget_unreachable: bool,
     ) -> Result<Vec<PairingRevokeFailure>, String> {
-        let (app, device_id) = (self.0.clone(), device_id.to_string());
+        let (app, pairings) = (self.0.clone(), pairings.to_vec());
         // It reaches each server over SSH in turn.
         tauri::async_runtime::spawn_blocking(move || {
-            crate::mobile_pairing::revoke_ssh_pairing(&app, &device_id, forget_unreachable)
+            crate::mobile_pairing::revoke_ssh_pairings(&app, &pairings, forget_unreachable)
         })
         .await
         .map_err(|error| error.to_string())?
@@ -812,6 +828,14 @@ impl SshInvites for AppInvites {
 
     fn close_code(&self, device_id: &str) -> Result<(), String> {
         open_codes(&self.0)?.remove(device_id)
+    }
+
+    fn giving_up(&self, device_id: &str) {
+        super::commands::giving_up(&self.0, device_id);
+    }
+
+    fn gave_up(&self, device_id: &str, removed: Option<Cut>) {
+        super::commands::gave_up(&self.0, device_id, removed);
     }
 }
 
