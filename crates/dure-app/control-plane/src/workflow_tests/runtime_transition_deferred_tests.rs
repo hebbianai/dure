@@ -347,6 +347,97 @@ async fn a_hibernation_that_wakes_after_its_stop_restarts_the_same_conversation_
     );
 }
 
+/// A restart whose wake the store refuses after the stop leaves the agent
+/// asleep, and the request is told so (#2694): the first time, and on a
+/// replay after that answer was lost, which reads it back from the journal
+/// and stops nothing again.
+#[tokio::test]
+async fn a_restart_whose_wake_is_refused_says_so_again_on_a_replay() {
+    use agent_runtime_transition_apply::deferred::{HibernateBodyV1, hibernate};
+    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+    let agent_id = AgentIdV1::new("refused-update-agent").unwrap();
+    let provider_id = ProviderIdV1::new("codex").unwrap();
+    state
+        .store
+        .upsert_agent(&AgentRecordV1 {
+            agent_id: agent_id.clone(),
+            provider_id: provider_id.clone(),
+            workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+            display_name: "Refused update fixture".into(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    let (source, _) =
+        initialize_structured_source_for_provider(&state, agent_id, provider_id).await;
+    state.agent_providers =
+        Arc::new(provider_extension::test_codex_structured_agent_provider_registry());
+    make_fixture_mutation_authority(&mut state);
+    let stop_count = Arc::new(AtomicUsize::new(0));
+    let open_count = Arc::new(AtomicUsize::new(0));
+    let mut runtimes = structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
+    runtimes.register(source.provider_id.clone(), Arc::new(RepairableReplacementRuntime {
+        store: Arc::clone(&state.store),
+        stop_count: Arc::clone(&stop_count),
+        open_count: Arc::clone(&open_count),
+        first_failure_kind: structured_provider_runtime::StructuredProviderRuntimeErrorKindV1::RuntimeUnavailable,
+        second_failure_kind: None,
+        succeed_on_retry: true,
+    })).unwrap();
+    state.structured_runtimes = Arc::new(runtimes);
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
+    )
+    .await
+    .unwrap();
+    // The selection changes as the stop is recorded, which nothing in a
+    // backend does, so the store refuses the wake that the stop grants.
+    sqlx::query(
+        "CREATE TRIGGER fixture_selection_moves_at_stop AFTER UPDATE ON agent_runtime_transitions \
+         WHEN OLD.state = 'admitted' AND NEW.state = 'source_stopped' BEGIN \
+         UPDATE agent_runtime_selections SET updated_at_ms = updated_at_ms + 1, \
+         selection_json = json_set(selection_json, '$.updatedAtMs', \
+         json_extract(selection_json, '$.updatedAtMs') + 1) WHERE agent_id = NEW.agent_id; END",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let body = HibernateBodyV1 {
+        schema_version: 1,
+        agent_id: source.agent_id.clone(),
+        expected_source_revision: 1,
+        expected_idle: None,
+        wake_after_stop: true,
+    };
+    for attempt in ["first answer", "replay"] {
+        assert_eq!(
+            hibernate(&state, "update-refused", body.clone())
+                .await
+                .unwrap_err()
+                .code,
+            "agent_runtime_target_deferred",
+            "{attempt}"
+        );
+    }
+    let asleep = state
+        .store
+        .active_agent_runtime_transition(&source.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(asleep.journal_revision, 2, "stopped, never woken");
+    assert!(asleep.is_dormant(), "{:?}", asleep.deferred_target);
+    assert_eq!(
+        (
+            stop_count.load(Ordering::SeqCst),
+            open_count.load(Ordering::SeqCst)
+        ),
+        (1, 0),
+        "the replay stops nothing again"
+    );
+}
+
 /// A Run whose first turn never started has no provider conversation to wake.
 /// Hibernate names that reason as terminal instead of an invalid journal
 /// record that asks the caller to retry, and leaves the source running.

@@ -255,15 +255,17 @@ export async function collectAgentRuntimeCommand({
         "so it sleeps until it is woken." + (wakeTarget
         ? ` Wake it with: ${dureCommandLine(runtimeWakeArgs(agentId, wakeTarget))}${backendOption}` : "") });
     }
-    if (action === "hibernate") {
-      return failure(withHibernateGuidance(refusal, { agentId, backendProfileId: base.backendProfileId }));
-    }
-    // A switch whose target did not start parks it; the runtime says why.
-    if (action === "switch" && refusal.remoteCode === "agent_runtime_repair_required") {
+    // A switch or a restart whose target did not start parks it; the runtime
+    // says why.
+    if ((action === "switch" || action === "hibernate") &&
+      refusal.remoteCode === "agent_runtime_repair_required") {
       const parked = await collectAgentRuntimeCommand({ args: ["get", agentId],
         resolveBackend: async () => backend, requestBackend });
       const targetFailure = parked.ok ? agentRuntimeTargetFailure(parked.result) : undefined;
       return failure(targetFailure ? { ...refusal, targetFailure } : refusal);
+    }
+    if (action === "hibernate") {
+      return failure(withHibernateGuidance(refusal, { agentId, backendProfileId: base.backendProfileId }));
     }
     return failure(refusal);
   }

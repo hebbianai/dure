@@ -314,7 +314,34 @@ describe("headless runtime command", () => {
       "Wake it with: dure runtime wake agent-1 --operation-id update-op --expected-revision 2 --backend selected");
   });
 
-  it("tells a restart refused at a usage limit to run again once the limit resets", async () => {
+  it("names the restart's target failure when the restart parks the agent", async () => {
+    const parked = {
+      schemaVersion: 1, state: "transitioning", agentId: "agent-1",
+      projectionContext: agentRuntimeProjectionContext(),
+      operationId: "update-op", journalRevision: 4, stage: "repair_required",
+      targetInteractionProfile: "native_cli",
+      targetExecutionProfile: { kind: "provider_default" },
+      targetFailure: { kind: "launch_failed", providerCode: "provider_exited" },
+    };
+    const operations = [];
+    const report = await collectAgentRuntimeCommand({
+      args: ["hibernate", "agent-1"], expectedRevision: 2, wakeAfterStop: true, requestId: "update-4",
+      resolveBackend: async () => ({ profile: { id: "selected", transport: { kind: "local" } } }),
+      requestBackend: async (_profile, request) => {
+        operations.push(request.operation);
+        if (request.operation === "agent_runtime.projection.inspect") return { result: parked };
+        throw new BackendTransportError("backend_transport_remote_error", {
+          details: { code: "agent_runtime_repair_required" },
+        });
+      },
+    });
+    expect(report).toMatchObject({ ok: false, error: { remoteCode: "agent_runtime_repair_required" } });
+    expect(operations).toEqual(["agent_runtime.hibernate", "agent_runtime.projection.inspect"]);
+    expect(formatAgentRuntimeCommand(report)).toContain("Target failed: launch_failed (provider_exited)");
+    expect(formatAgentRuntimeCommand(report)).toContain("Inspect: dure runtime get agent-1 --backend selected");
+  });
+
+  it("tells a restart refused at a usage limit to run again after its next turn", async () => {
     const report = await collectAgentRuntimeCommand({
       args: ["hibernate", "agent-1"], expectedRevision: 2, wakeAfterStop: true, requestId: "update-3",
       resolveBackend: async () => ({ profile: { id: "selected", transport: { kind: "local" } } }),
@@ -327,7 +354,11 @@ describe("headless runtime command", () => {
     expect(report).toMatchObject({ ok: false, error: { reasonCode: "agent_provider_limit" } });
     expect(report.error.message).toContain("stopped at its account's usage limit");
     expect(report.error.message).toContain("Nothing was stopped or switched.");
-    expect(report.error.message).toContain("Run the same command again once the limit has reset.");
+    expect(report.error.message).toContain("so it restarts only after its next turn");
+    expect(report.error.message).toContain(
+      "Run the same command again after its next turn, which it takes when it continues after the limit resets " +
+      "or when you message it.");
+    expect(report.error.message).not.toContain("once the limit has reset");
     expect(report.error.message).not.toContain("answer or stop it inside the session");
   });
 

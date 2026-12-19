@@ -121,6 +121,11 @@ pub(crate) async fn hibernate(
             return Err("agent_runtime_transition_idempotency_conflict".into());
         }
         // Response loss never authorizes another stop, including after wake.
+        // The replay answers as the request's own drive did, read back from
+        // its journal; one in flight or committed answers with the projection.
+        if let Some(outcome) = replayed_outcome(&existing, body.wake_after_stop) {
+            hibernate_answer(body.wake_after_stop, outcome)?;
+        }
         return inspect_projection_locked(state, body.agent_id)
             .await
             .map_err(Into::into);
@@ -191,18 +196,52 @@ pub(crate) async fn hibernate(
         return Err("agent_runtime_transition_conflict".into());
     };
     state.agent_runtime_recovery_wake.notify_one();
-    // A retained source is a refusal, not a successful hibernation. Only the
-    // deferred stop boundary is projected as sleeping. A stop that woke its
-    // runtime goes on to start it here, as recovery would after a restart;
-    // if its wake was refused, it sleeps as any hibernation does, and the
-    // request that asked for the restart is told so, also on a replay.
+    // A stop that woke its runtime goes on to start it here, as recovery
+    // would after a restart.
     let outcome = drive_locked(state, *transition).await?;
-    if body.wake_after_stop || !matches!(outcome, TransitionDriveOutcome::Deferred) {
-        drive_outcome(outcome)?;
-    }
+    hibernate_answer(body.wake_after_stop, outcome)?;
     inspect_projection_locked(state, body.agent_id)
         .await
         .map_err(Into::into)
+}
+
+/// What a hibernation answers for the outcome of its drive, the first time
+/// and on a replay. A retained source is a refusal, not a successful
+/// hibernation; only the deferred stop boundary is projected as sleeping. A
+/// restart whose wake the store refused sleeps as any hibernation does, and
+/// the request that asked for the restart is told so.
+fn hibernate_answer(
+    wake_after_stop: bool,
+    outcome: TransitionDriveOutcome,
+) -> Result<(), crate::BackendDispatchError> {
+    if wake_after_stop || !matches!(outcome, TransitionDriveOutcome::Deferred) {
+        drive_outcome(outcome)?;
+    }
+    Ok(())
+}
+
+/// The outcome a hibernation's own drive ended at, read back from its journal
+/// as the driver reads it, without effects. A plain hibernation's drive ends
+/// at the stop, so what a later wake did is not its outcome.
+fn replayed_outcome(
+    journal: &AgentRuntimeTransitionRecordV1,
+    wake_after_stop: bool,
+) -> Option<TransitionDriveOutcome> {
+    match journal.state {
+        AgentRuntimeTransitionStateV1::SourceRetained => {
+            Some(TransitionDriveOutcome::SourceRetained)
+        }
+        AgentRuntimeTransitionStateV1::SourceStopped if journal.is_dormant() => {
+            Some(TransitionDriveOutcome::Deferred)
+        }
+        AgentRuntimeTransitionStateV1::RepairRequired if wake_after_stop => {
+            Some(TransitionDriveOutcome::RepairRequired)
+        }
+        AgentRuntimeTransitionStateV1::Superseded if wake_after_stop => {
+            Some(TransitionDriveOutcome::Superseded)
+        }
+        _ => None,
+    }
 }
 
 pub(crate) async fn wake(
