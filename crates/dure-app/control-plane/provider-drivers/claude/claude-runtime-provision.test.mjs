@@ -4,6 +4,7 @@ import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { Writable } from "node:stream";
 import test from "node:test";
 
 import {
@@ -142,6 +143,40 @@ test("a home without room for the program is said so before anything is requeste
 		);
 		assert.deepEqual(fs.readdirSync(configuration.runtimeRoot), []);
 	}));
+
+for (const [what, freeMB, words] of [
+	["a home that fills up meanwhile", 120, "120 MB is free"],
+	["a full quota on a file system with room", 9000, "it is full"],
+]) {
+	test(`${what} is said so, by what is free without this attempt`, (t) =>
+		withFixture(async ({ archive, configuration }) => {
+			const written = [];
+			t.mock.method(fs, "createWriteStream", (target) => {
+				written.push(target);
+				fs.writeFileSync(target, "half of it");
+				return new Writable({
+					write: (_chunk, _encoding, done) =>
+						done(Object.assign(new Error("no space left on device"), { code: "ENOSPC" })),
+				});
+			});
+			const rooms = [];
+			await assert.rejects(
+				ensureClaudeRuntimeArtifact(configuration, {
+					fetchRequest: async () => new Response(archive, { status: 200 }),
+					readRoom() {
+						rooms.push(fs.readdirSync(configuration.runtimeRoot).length);
+						const freeBytes = (rooms.length === 1 ? 9000 : freeMB) * MB;
+						return { freeBytes, neededBytes: 308 * MB };
+					},
+				}),
+				(error) =>
+					error.reason === "no_room" &&
+					error.detail === `Claude's chat runtime needs 308 MB in this host's home, and ${words}.`,
+			);
+			assert.equal(written.length, 1);
+			assert.deepEqual(rooms, [0, 0]);
+		}));
+}
 
 test("a file system that doesn't say how much is free is tried", () =>
 	withFixture(async ({ archive, configuration }) => {

@@ -151,6 +151,9 @@ export async function ensureClaudeRuntimeArtifact(configuration, dependencies = 
 	const before = room();
 	if (lacksRoom(before)) throw noRoom(before);
 	let staging;
+	const discard = () => {
+		if (staging !== undefined) fs.rmSync(staging, { force: true, recursive: true });
+	};
 	try {
 		staging = fs.mkdtempSync(path.join(runtimeRoot, ".provision-"));
 		fs.chmodSync(staging, 0o700);
@@ -172,9 +175,11 @@ export async function ensureClaudeRuntimeArtifact(configuration, dependencies = 
 			sourceSha256: runtimeSource.executableSha256,
 		});
 	} catch (error) {
-		if (FULL.has(error?.code)) throw noRoom(room(), error);
-		throw error;
+		if (!FULL.has(error?.code)) throw error;
+		// What this attempt wrote isn't what keeps the home full.
+		discard();
+		throw noRoom(room(), error);
 	} finally {
-		if (staging !== undefined) fs.rmSync(staging, { force: true, recursive: true });
+		discard();
 	}
 }
