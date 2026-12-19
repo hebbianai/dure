@@ -324,16 +324,16 @@ kept_copies=5
 as_it_is=0
 holds_lock=0
 
-# The SHA-256 digest of each file given, a line each.
+# The SHA-256 digest of the input.
 if command -v sha256sum >/dev/null 2>&1; then
-  digests() { sha256sum "$@" | cut -c1-64; }
+  digest() { sha256sum | cut -c1-64; }
 elif command -v shasum >/dev/null 2>&1; then
-  digests() { shasum -a 256 "$@" | cut -c1-64; }
+  digest() { shasum -a 256 | cut -c1-64; }
 elif command -v openssl >/dev/null 2>&1; then
-  digests() { openssl dgst -sha256 "$@" | sed 's/^.*= *//'; }
+  digest() { openssl dgst -sha256 | sed 's/^.*= *//'; }
 else
   # Nothing is known of the last launch then, so more is kept.
-  digests() { :; }
+  digest() { cat >/dev/null; }
 fi
 
 is_settings_file() {
@@ -345,15 +345,17 @@ is_settings_file() {
 # its layout may count as another setting: that costs a copy, and no setting.
 # What Codex saves by itself is left out, unless "$3" is "all".
 list_settings() {
+  if [ ! -r "$2" ]; then return 1; fi
   case "$1" in
     *.toml)
       LC_ALL=C awk -v all="${3:-}" '
-        function out(line) { print line " " ++seen[line] }
+        function out(line) { print line, ++seen[line] }
         function quotes(line) { return gsub(/"""/, "", line) + gsub(/\047\047\047/, "", line) }
         function is_codexs(line) {
           if (all != "") return 0
           if (line ~ /^\[(tui|notice|tui\.model_availability_nux)\]$/) return 1
           if (line ~ /^\[(notice\.external_config_migration_prompts|projects\.)[^]]*\]$/) return 1
+          if (line == table) return 0
           if (table == "[tui]") return line ~ /^screen_reader_detection_done *= *(true|false)$/
           if (table == "[tui.model_availability_nux]") return line ~ /= *[0-9]+$/
           if (table ~ /^\[notice\.external/) return line ~ /= *([0-9]+|true|false)$/
@@ -367,15 +369,17 @@ list_settings() {
           gsub(/^[ \t]+|[ \t]+$/, "")
           if ($0 == "") next
           in_text = closes
-          is_table = /^\[/
-          if (is_table) {
-            if (/^\[\[/) element = $0 " " ++elements " "
-            place = element $0 " "; key = ""; at = 0
-            if (!is_codexs($0)) out(place)
-            table = $0
-          } else if (is_codexs($0)) {
-            next
-          } else if (match($0, /^("[^"]*"|\047[^\047]*\047|[A-Za-z0-9_.-]+)([ \t.]+("[^"]*"|\047[^\047]*\047|[A-Za-z0-9_.-]+))*[ \t]*=/)) {
+          if (/^#/) { out($0); next }
+          if (/^\[/) {
+            if (/^\[\[/) { elements++; element = $0 " " elements " " }
+            table = $0; entered = 0
+            if (is_codexs($0)) next
+          } else if (is_codexs($0)) next
+          # A table of Codex counts only once something else is in it, so that
+          # one more of them moves no other setting.
+          if (!entered) { entered = 1; place = element table " "; key = ""; at = 0 }
+          if ($0 == table) out(place)
+          else if (match($0, /^("[^"]*"|\047[^\047]*\047|[A-Za-z0-9_.-]+)([ \t.]+("[^"]*"|\047[^\047]*\047|[A-Za-z0-9_.-]+))*[ \t]*=/)) {
             key = substr($0, 1, RLENGTH) " "; at = 0
             out(place $0)
           } else {
@@ -386,7 +390,7 @@ list_settings() {
       ;;
     *.json)
       LC_ALL=C awk '
-        function out(line) { print line " " ++seen[line] }
+        function out(line) { print line, ++seen[line] }
         function place(  level, names) {
           for (level = 1; level <= depth; level++)
             names = names (kind[level] == "{" ? key[level] : at[level]) " "
@@ -416,34 +420,19 @@ list_settings() {
   esac
 }
 
-sorted_settings() {
-  [ -r "$2" ] && list_settings "$1" "$2" > "$3.unsorted" && LC_ALL=C sort "$3.unsorted" > "$3"
+# The lines of "$1" that are not in "$2".
+missing_from() {
+  { printf '%s\n' "$2"; printf '\002\n'; printf '%s\n' "$1"; } | LC_ALL=C awk '
+    $0 == "\002" { rest = 1; next }
+    !rest { has[$0] = 1; next }
+    $0 != "" && !($0 in has)'
 }
 
-# Writes "S <file> <digest>" for each line of "$2", in their order.
-digest_settings() {
-  printf '' > "$3" || return 1
-  if [ ! -s "$2" ]; then return 0; fi
-  clear_singles
-  mkdir "$stage/singles" 2>/dev/null || return 1
-  (
-    cd "$stage/singles" &&
-      awk '{ single = sprintf("%06d", NR); printf "%s", $0 > single; close(single) }' "$2" &&
-      digests ./* | sed "s/^/S $1 /" > "$3"
-  ) 2>/dev/null || return 1
-  clear_singles
-}
-
-clear_singles() {
-  if [ ! -d "$stage/singles" ]; then return 0; fi
-  find "$stage/singles" -mindepth 1 -maxdepth 1 -type f -exec rm -f -- {} + 2>/dev/null || true
-  rmdir "$stage/singles" 2>/dev/null || true
-}
-
-# Whether the settings in "$stage/lost" are in a file, all of them.
-has_every_lost_one() {
-  sorted_settings "$1" "$2" "$stage/held" || return 1
-  [ -z "$(LC_ALL=C comm -23 "$stage/lost" "$stage/held" | sed -n 1p)" ]
+# Whether an account's file is as the last launch wrote it, which the record
+# tells by a digest. It holds no setting.
+is_as_written() {
+  if ! exists "$profile/$record_name"; then return 1; fi
+  grep -qxF "$1 $(printf '%s' "$2" | digest)" "$profile/$record_name"
 }
 
 # The time for a copy's name: now, or a second after the newest copy, so that a
@@ -465,28 +454,22 @@ copy_time() {
     }'
 }
 
-# Keeps the account's file when something in it is neither in the next one nor
-# from the provider's own at the last launch. Returns 1 when it can't. A launch
+# Keeps the account's file when somebody has changed it since the last launch
+# and something in it is not in the next one. Returns 1 when it can't. A launch
 # that fails later leaves the copy: it has cost nothing then, and lost nothing.
 keep_before_replacing() {
-  sorted_settings "$1" "$2" "$stage/own" && sorted_settings "$1" "$3" "$stage/next" || return 1
-  LC_ALL=C comm -23 "$stage/own" "$stage/next" > "$stage/differing" || return 1
-  digest_settings "$1" "$stage/differing" "$stage/digests" || return 1
-  last=/dev/null
-  if exists "$profile/$record_name"; then last="$profile/$record_name"; fi
-  LC_ALL=C awk '
-    FILENAME == ARGV[1] { was_homes[$0] = 1; next }
-    FILENAME == ARGV[2] { digest[FNR] = $0; next }
-    digest[FNR] == "" || !(digest[FNR] in was_homes)
-  ' "$last" "$stage/digests" "$stage/differing" > "$stage/lost" || return 1
-  if [ ! -s "$stage/lost" ]; then return 0; fi
+  own=$(list_settings "$1" "$2") && next=$(list_settings "$1" "$3") || return 1
+  if is_as_written "$1" "$own"; then return 0; fi
+  lost=$(missing_from "$own" "$next") || return 1
+  if [ -z "$lost" ]; then return 0; fi
 
   newest=
   holder=
   for copy in "$2".kept-????-??-??T??????Z; do
     if ! exists "$copy"; then continue; fi
     newest=$copy
-    if has_every_lost_one "$1" "$copy"; then holder=$copy; fi
+    held=$(list_settings "$1" "$copy") || continue
+    if [ -z "$(missing_from "$lost" "$held")" ]; then holder=$copy; fi
   done
   if [ -n "$holder" ] && [ "$holder" = "$newest" ]; then return 0; fi
   kept_at=$(copy_time "${newest##*.kept-}") && [ -n "$kept_at" ] || return 1
@@ -511,24 +494,20 @@ prune_copies() {
   done
 }
 
-# What the provider's own files have now, as digests, for the next launch.
+# The digest of what this launch writes, for the next one.
 stage_record() {
   staged="$stage/sync-$record_name"
   last="$profile/$record_name"
   printf '' > "$staged" && chmod 600 "$staged" || return 1
   for name in $settings_names; do
     if [ -f "$stage/sync-$name" ]; then
-      whole="F $name $(cd "$stage" && digests "sync-$name")"
-      printf '%s\n' "$whole" >> "$staged" || return 1
-      if ! exists "$last" || ! grep -qxF "$whole" "$last"; then
-        sorted_settings "$name" "$stage/sync-$name" "$stage/next" &&
-          digest_settings "$name" "$stage/next" "$stage/digests" &&
-          cat "$stage/digests" >> "$staged" || return 1
-        continue
-      fi
+      written=$(list_settings "$name" "$stage/sync-$name") || return 1
+      written=$(printf '%s' "$written" | digest)
+      if [ -n "$written" ]; then printf '%s %s\n' "$name" "$written" >> "$staged" || return 1; fi
+    elif exists "$last"; then
+      # The provider's own is gone, and the account's stays as it was written.
+      grep -F "$name " "$last" >> "$staged" || true
     fi
-    # The same file, or none: the account has what it had from there.
-    if exists "$last"; then grep -F "S $name " "$last" >> "$staged" || true; fi
   done
   if ! exists "$last"; then return 0; fi
   ln "$last" "$stage/backup-$record_name" 2>/dev/null
@@ -538,6 +517,9 @@ stage_record() {
 says_the_same() {
   if [ ! -f "$2" ] || [ ! -r "$2" ] || [ ! -f "$3" ] || [ -L "$3" ] || [ ! -r "$3" ]; then return 1; fi
   if [ "$(owner_of "$3")" != "$uid" ]; then return 1; fi
+  # Codex adds to its file by itself. Any other has to be the same to the byte:
+  # with a mistake in it, Claude would leave out every rule.
+  case "$1" in *.toml) ;; *) cmp -s "$2" "$3"; return ;; esac
   homes=$(list_settings "$1" "$2") || return 1
   which=
   # Then a folder the account trusts may be one the provider's own does not.
@@ -563,7 +545,6 @@ start_as_it_is() {
 cleanup_stage() {
   [ -n "${stage:-}" ] || return 0
   [ -d "$stage" ] || return 0
-  clear_singles
   find "$stage" -mindepth 1 -maxdepth 1 -exec rm -f -- {} \; 2>/dev/null || true
   rmdir "$stage" 2>/dev/null || true
 }
@@ -1386,6 +1367,13 @@ mod tests {
             std::fs::write(&path, saved).unwrap();
             launched(&home, "codex");
         }
+        let shared =
+            "model = \"a\"\n[tui]\ntheme = \"x\"\n# servers\n[mcp_servers.a]\ncommand = \"x\"\n";
+        std::fs::write(home.join(".codex/config.toml"), shared).unwrap();
+        launched(&home, "codex");
+        let table = "[tui.model_availability_nux]\n\"gpt\" = 1\n# servers";
+        std::fs::write(&path, shared.replace("# servers", table)).unwrap();
+        launched(&home, "codex");
         assert!(kept(&home, "codex", "config.toml").is_empty());
         let refused = "[projects.\"/fixture\"]\ntrust_level = \"untrusted\"\n";
         std::fs::write(&path, format!("model = \"a\"\n\n{refused}")).unwrap();
@@ -1541,6 +1529,7 @@ mod tests {
         for command in ["mkdir", "cp", "ln"] {
             for (what, home_has, own, starts) in [
                 ("the same", limited, format!("{limited}{trusted}"), true),
+                ("a broken line", limited, format!("{limited}]\n"), false),
                 ("looser", limited, open.to_string(), false),
                 ("without the limit", limited, String::new(), false),
                 ("a server", limited, format!("{limited}{SERVER}"), false),
@@ -1595,6 +1584,28 @@ mod tests {
                 launched(&home, "codex");
                 assert_eq!(std::fs::read_to_string(&path).unwrap(), home_has);
             }
+        }
+    }
+
+    /// Claude leaves out every rule of a file with a mistake in it.
+    #[test]
+    fn a_host_without_room_starts_no_claude_on_a_broken_file() {
+        let rules = "{\"permissions\": {\"deny\": [\"Bash\"]}}";
+        for (own, starts) in [
+            (rules.to_string(), true),
+            (rules.replacen('}', "", 1), false),
+            (rules.replacen(':', "", 1), false),
+        ] {
+            let (temp, home) = fixture("claude");
+            std::fs::write(home.join(".claude/settings.json"), rules).unwrap();
+            launched(&home, "claude");
+            let path = home.join(".dure/accounts/claude-work/settings.json");
+            std::fs::write(&path, &own).unwrap();
+            let commands = temp.path().join("commands");
+            std::fs::create_dir(&commands).unwrap();
+            put_command(&commands, "cp", "exit 1");
+            let output = launch(&home, "claude", Some(&commands));
+            assert_eq!(output.status.success(), starts, "{own}");
         }
     }
 
@@ -1680,13 +1691,13 @@ mod tests {
         std::fs::create_dir(&commands).unwrap();
         // A session saves as Codex does, by a new file in place of the old one.
         let script = format!(
-            "if [ -f '{saved}' ]; then '{mv}' '{saved}' '{path}'; fi; exec '{comm}' \"$@\"",
+            "'{ln}' \"$@\" && if [ -f '{saved}' ]; then '{mv}' '{saved}' '{path}'; fi",
             saved = saved.display(),
             path = path.display(),
             mv = program("mv"),
-            comm = program("comm"),
+            ln = program("ln"),
         );
-        put_command(&commands, "comm", &script);
+        put_command(&commands, "ln", &script);
         let output = launch(&home, "codex", Some(&commands));
         assert!(
             output.status.success(),
@@ -1733,8 +1744,8 @@ mod tests {
         let commands = temp.path().join("commands");
         std::fs::create_dir(&commands).unwrap();
         for name in [
-            "awk", "cat", "chmod", "comm", "cp", "cut", "date", "find", "grep", "id", "ln",
-            "mkdir", "mv", "readlink", "rm", "rmdir", "sed", "sleep", "sort", "stat",
+            "awk", "cat", "chmod", "cmp", "cp", "cut", "date", "find", "grep", "id", "ln", "mkdir",
+            "mv", "readlink", "rm", "rmdir", "sed", "sleep", "sort", "stat",
         ] {
             std::os::unix::fs::symlink(program(name), commands.join(name)).unwrap();
         }
@@ -1813,7 +1824,8 @@ mod tests {
         for secret in ["qa-token", "TOKEN", "demo", "mcp_servers"] {
             assert!(!content.contains(secret), "{content}");
         }
-        assert!(content.contains("S config.toml "));
+        let digest = content.strip_prefix("config.toml ").unwrap().trim_end();
+        assert!(digest.len() == 64 && digest.chars().all(|c| c.is_ascii_hexdigit()));
         assert_eq!(std::fs::metadata(&record).unwrap().mode() & 0o777, 0o600);
     }
 
