@@ -3,16 +3,9 @@
 // project, and a channel its person made with two of them. The agents and
 // projects are the app's own (`useStore`), which the workspace offers.
 import type { TeamAgent, TeamListedConversation, TeamMessage, TeamPrincipal } from "@/lib/team/teamModel";
-import type { Written } from "@/qa/teamChannelsFixture";
+import type { TeamChannelsApp, Written } from "@/qa/teamChannelsWritten";
 import { agentFixture } from "@/test/agentFixtures";
-import type { Agent, AgentActivity, Project } from "@/types";
-
-/** This computer's agents and projects as the app holds them. */
-export interface TeamChannelsApp {
-	agents: Agent[];
-	projects: Project[];
-	agentActivity: Record<string, AgentActivity>;
-}
+import type { Agent, Project } from "@/types";
 
 /** The person, and what the core grants them in their own workspace. */
 export interface PersonalPerson {

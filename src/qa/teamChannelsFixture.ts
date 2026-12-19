@@ -4,7 +4,8 @@
 // team contract can stand in for this file without touching the view.
 import type { FakeOrganization } from "@/lib/team/client/fakeTeamClient";
 import { withRestore } from "@/qa/teamRestoreFixture";
-import { personalChannelFixture, personalFixture, type TeamChannelsApp } from "@/qa/teamPersonalFixture";
+import type { TeamChannelsApp, Written, WrittenListed } from "@/qa/teamChannelsWritten";
+import { personalChannelFixture, personalFixture } from "@/qa/teamPersonalFixture";
 import {
 	type ConversationKey,
 	conversationKey,
@@ -15,10 +16,7 @@ import {
 	type TeamListedConversation,
 	type TeamMessage,
 	type TeamMilestone,
-	type TeamMissingMessages,
 	type TeamPrincipal,
-	type TeamRefusedChange,
-	type TeamUnsent,
 } from "@/lib/team/teamModel";
 
 /** `client` is `few` read through the client state over the fake host. */
@@ -54,25 +52,6 @@ export interface TeamChannelsFixture {
 	snapshot: TeamChannelsSnapshot;
 	/** What the view opens on. */
 	start?: { organization: string; conversation?: ConversationKey };
-	app?: TeamChannelsApp;
-}
-
-type WrittenListed = Omit<TeamListedConversation, "key">;
-/** A fixture as it is written here: by each conversation's id. */
-export interface Written {
-	snapshot: Omit<
-		TeamChannelsSnapshot,
-		"conversations" | "members" | "moreMembers" | "messages" | "milestones" | "missing" | "unsent" | "refused"
-	> & {
-		conversations: ReadonlyMap<string, readonly WrittenListed[]>;
-		members: ReadonlyMap<string, readonly PrincipalId[]>;
-		messages: ReadonlyMap<string, readonly TeamMessage[]>;
-		milestones: ReadonlyMap<string, readonly TeamMilestone[]>;
-		missing?: ReadonlyMap<string, readonly TeamMissingMessages[]>;
-		unsent?: ReadonlyMap<string, readonly TeamUnsent[]>;
-		refused?: ReadonlyMap<string, readonly TeamRefusedChange[]>;
-	};
-	start?: { organization: string; conversation?: string };
 	app?: TeamChannelsApp;
 }
 
