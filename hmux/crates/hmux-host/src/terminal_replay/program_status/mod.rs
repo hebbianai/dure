@@ -112,9 +112,9 @@ struct OpenDialog {
     named: NamedDialog,
 }
 
-/// The same of the name the program gives its dialog (`msg`), and whether a
-/// key that may have answered or dismissed it reached the terminal since the
-/// program reported it under that name, so the program may have closed it
+/// The same of the name the program gives its dialog (`msg`), and how many
+/// keys that may answer or dismiss it reached the terminal since the program
+/// reported it under that name: after one, the program may have closed it
 /// before the Host read so. A program can go from one dialog to the next
 /// without closing any, and only the name then says so: two background
 /// agents that ask at once, say (#2705).
@@ -122,7 +122,7 @@ struct OpenDialog {
 struct NamedDialog {
     name: Option<String>,
     since: Instant,
-    answered: bool,
+    keys: u32,
 }
 
 impl Default for ProgramStatus {
@@ -298,7 +298,7 @@ impl ProgramStatus {
     /// reports again.
     pub(super) fn dialog_may_be_answered(&mut self) {
         if let Some(dialog) = &mut self.open_dialog {
-            dialog.named.answered = true;
+            dialog.named.keys = dialog.named.keys.saturating_add(1);
         }
     }
 
@@ -308,7 +308,7 @@ impl ProgramStatus {
     pub(super) fn dialog_unanswered(&self) -> bool {
         self.open_dialog
             .as_ref()
-            .is_some_and(|dialog| !dialog.named.answered)
+            .is_some_and(|dialog| dialog.named.keys == 0)
     }
 
     /// The agent exited and took its status along. Returns whether any
@@ -322,7 +322,9 @@ impl ProgramStatus {
 
 /// Follows the root record after one change: the dialog it reports open,
 /// dated from its first report and from any change of kind, and its name from
-/// any change of that too. Returns whether the change closed it.
+/// any change of that too. The program read at most one of the keys that may
+/// have answered a dialog before it showed the next, so the rest may reach
+/// that one. Returns whether the change closed it.
 fn follow_blocked(
     records: &ProgramStatusRecords,
     open_dialog: &mut Option<OpenDialog>,
@@ -333,12 +335,15 @@ fn follow_blocked(
         .filter(|root| root.state == ProgramStatusState::Blocked);
     let before = open_dialog.take();
     let closed = before.is_some() && root.is_none();
+    let keys_in_flight = before
+        .as_ref()
+        .map_or(0, |open| open.named.keys.saturating_sub(1));
     *open_dialog = root.map(|root| {
         let kind = root.blocked_kind;
         let named = NamedDialog {
             name: root.message,
             since: now,
-            answered: false,
+            keys: keys_in_flight,
         };
         match before.filter(|open| open.kind == kind) {
             Some(open) if open.named.name == named.name => open,
@@ -622,7 +627,9 @@ mod tests {
 
     /// A key that may answer or dismiss the dialog leaves it answered until
     /// the program reports a dialog anew: the same one reported again stays
-    /// answered, another name, another kind or one after rest is new.
+    /// answered, another name, another kind or one after rest is new. Of two
+    /// such keys the program read at most one before it showed the next
+    /// dialog, which the other may reach.
     #[test]
     fn a_dialog_stays_answered_until_the_program_reports_a_new_one() {
         let mut status = ProgramStatus::default();
@@ -633,12 +640,20 @@ mod tests {
 
         status.restart_dialog(at());
         assert!(!status.dialog_unanswered(), "a submit or Escape");
-        status.ingest(b"\x1b]7501;state=blocked:msg=b25l\x07", at());
+        status.ingest(b"\x1b]7501;state=working:id=task\x07", at());
         assert!(!status.dialog_unanswered(), "the same dialog again");
         status.ingest(b"\x1b]7501;state=blocked:msg=YWdhaW4=\x07", at());
         assert!(status.dialog_unanswered(), "under another name");
         status.dialog_may_be_answered();
         assert!(!status.dialog_unanswered(), "a key under that name");
+        status.dialog_may_be_answered();
+        status.ingest(b"\x1b]7501;state=blocked:msg=dGhpcmQ=\x07", at());
+        assert!(
+            !status.dialog_unanswered(),
+            "a second key may reach the next"
+        );
+        status.ingest(b"\x1b]7501;state=blocked:msg=Zm91cnRo\x07", at());
+        assert!(status.dialog_unanswered(), "the one after that");
         status.ingest(b"\x1b]7501;state=blocked:kind=permission\x07", at());
         assert!(status.dialog_unanswered(), "a dialog of another kind");
 
