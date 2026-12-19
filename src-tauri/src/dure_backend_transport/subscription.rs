@@ -1772,7 +1772,8 @@ mod tests {
         let ticket = tokio::time::timeout(Duration::from_secs(1), incidents.recv())
             .await
             .unwrap()
-            .unwrap();
+            .unwrap()
+            .ticket;
         assert_eq!(recovery.begin_recovery(&selected.profile).unwrap(), ticket);
         recovery.complete_for_test(&ticket, selected.profile.clone());
         let reset = tokio::time::timeout(Duration::from_secs(1), events.recv())
@@ -2035,7 +2036,8 @@ mod tests {
         let ticket = tokio::time::timeout(Duration::from_secs(1), incidents.recv())
             .await
             .unwrap()
-            .unwrap();
+            .unwrap()
+            .ticket;
         let second_listener = tokio::net::UnixListener::bind(&second_socket).unwrap();
         let second_server = tokio::spawn(async move {
             let (stream, _) = second_listener.accept().await.unwrap();
@@ -2149,7 +2151,8 @@ mod tests {
         let ticket = tokio::time::timeout(Duration::from_secs(1), incidents.recv())
             .await
             .unwrap()
-            .unwrap();
+            .unwrap()
+            .ticket;
         let next_catalog = root.join("backend-profiles.next.json");
         write_owner_file(
             &next_catalog,
