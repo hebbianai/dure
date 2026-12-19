@@ -53,7 +53,8 @@ it("says nothing after a switch by hand, and no longer than for that one", () =>
 	on("work");
 	expect(left()).toMatchObject({ from: "personal", to: "work" });
 	useAccountServersLeft.getState().set("a", undefined);
-	noteSwitchByHand("a", "personal")();
+	noteSwitchByHand("a", "personal");
+	noteSwitchByHand("a");
 	on("personal");
 	expect(left()).toMatchObject({ from: "work", to: "personal" });
 });

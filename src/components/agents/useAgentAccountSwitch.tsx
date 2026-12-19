@@ -5,6 +5,7 @@ import { useAccountServersOffer } from "@/components/agents/useAccountServersOff
 import { useAgentAccountChoices } from "@/components/agents/useAgentAccountChoices";
 import { useRuntimeOwnedValue } from "@/components/agents/useRuntimeOwnedValue";
 import { useNativeAgentToolbarState } from "@/components/panels/useAgentPanelState";
+import { noteSwitchByHand } from "@/lib/agents/accountServersLeft";
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
 import { evaluateAgentProviderMutation } from "@/lib/agents/agentProviderMutationPolicy";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
@@ -102,7 +103,7 @@ export function useAgentAccountSwitch({
 		enabled:
 			supportsAccounts(agent.provider) &&
 			!accountChoices.backend &&
-			!port.remote?.hostName,
+			project?.kind === "local",
 		open: accountMenuOpen,
 	});
 
@@ -200,6 +201,7 @@ export function useAgentAccountSwitch({
 	};
 	const cancelPendingAccountSwitch = () => {
 		setAccountFailure(undefined);
+		noteSwitchByHand(agent.id);
 		void port.cancelPending().catch(reportAccountFailure);
 	};
 	const { backend } = accountChoices;

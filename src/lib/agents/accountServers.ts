@@ -1,11 +1,13 @@
 // What the app says about the MCP servers of an account's own (#2557).
 import { drawnName } from "../../../cli/lib/contracts/drawn-name.mjs";
+import { providerAccountDirectoryName } from "@/lib/agents/providers";
 import { t } from "@/lib/i18n";
 import {
 	type AccountServer,
 	type AccountServerOutcome,
 	copyAccountServers,
 } from "@/lib/ipc/dureAccountServers";
+import { registerDureProviderCredentialProfile } from "@/lib/ipc/dureProviderCredentialProfile";
 import { PROVIDERS, type Provider } from "@/types";
 
 /** Names in one line. They are somebody's text. */
@@ -53,6 +55,7 @@ export interface ServersNotCopied {
 }
 
 const WHY = {
+	already_there: "agents.servers.why.alreadyThere",
 	changed: "agents.servers.why.changed",
 	not_written: "agents.servers.why.notWritten",
 } as const satisfies Partial<Record<AccountServerOutcome, string>>;
@@ -67,15 +70,28 @@ const notCopied = (
 });
 
 /** Copies servers a person chose. A copy never throws: what it goes before,
- * such as a switch, happens all the same. A server the account has already
- * needs nothing. */
+ * such as a switch, happens all the same. */
 export async function copyChosenServers(
-	between: { provider: Provider; from: string; to: string },
+	{ provider, from }: { provider: Provider; from: string },
+	to: { id: string; name: string; dir?: string },
 	chosen: readonly AccountServer[],
 ): Promise<ServersNotCopied[]> {
 	if (chosen.length === 0) return [];
+	const { id, name, dir } = to;
 	try {
-		const copied = await copyAccountServers(between, chosen);
+		// An account nothing ran on yet is new to the backend, as before a switch.
+		if (dir)
+			await registerDureProviderCredentialProfile({
+				providerId: provider,
+				referenceId: id,
+				profileDirectoryName: providerAccountDirectoryName({
+					id,
+					provider,
+					name,
+					dir,
+				}),
+			});
+		const copied = await copyAccountServers({ provider, from, to: id }, chosen);
 		return Object.entries(WHY).flatMap(([outcome, why]) => {
 			const servers = copied.filter((it) => it.outcome === outcome);
 			return servers.length === 0
@@ -83,6 +99,6 @@ export async function copyChosenServers(
 				: [notCopied(servers, t(why))];
 		});
 	} catch {
-		return [notCopied(chosen, t("agents.servers.why.noAnswer"))];
+		return [notCopied(chosen, t("agents.servers.why.failed"))];
 	}
 }

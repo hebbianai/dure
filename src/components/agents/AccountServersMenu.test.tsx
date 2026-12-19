@@ -21,6 +21,13 @@ vi.mock("@/lib/ipc/dureAccountServers", () => ({
 	listAccountServers: list,
 	copyAccountServers: copy,
 }));
+const register = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock("@/lib/ipc/dureProviderCredentialProfile", async (importOriginal) => ({
+	...(await importOriginal<object>()),
+	registerDureProviderCredentialProfile: register,
+}));
+const toast = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/toast", () => ({ showErrorToast: toast, showToast: toast }));
 vi.mock("@/lib/platform/externalOpen", () => ({ openExternalPath: openPath }));
 vi.mock("@/components/agents/RecoveryPinMenuItem", () => ({
 	RecoveryPinMenuItem: () => null,
@@ -46,14 +53,14 @@ const accounts = ["work", "personal"].map((id) => ({
 }));
 const switched = vi.fn(async (_id: string | null) => {});
 
-function Menu({ current = "work", enabled = true }) {
+function Menu({ current = "work", enabled = true, open = true }) {
 	const { offer, switchTo } = useAccountServersOffer({
 		agentId: "a",
 		provider: "codex",
 		accounts,
 		currentId: current,
 		enabled,
-		open: true,
+		open,
 	});
 	return (
 		<AgentCredentialSwitcher
@@ -65,7 +72,7 @@ function Menu({ current = "work", enabled = true }) {
 			accountBusy={false}
 			disabled={false}
 			disabledTitle=""
-			open
+			open={open}
 			onOpenChange={() => {}}
 			onSwitch={(id) =>
 				void switchTo(id, () => switched(id)).catch(() => {})
@@ -136,6 +143,8 @@ it("ticks nothing by itself, and says what a server runs and where it holds valu
 
 it("copies what is ticked before it asks for the switch", async () => {
 	const order: string[] = [];
+	// An account nothing ran on yet is new to the backend.
+	register.mockImplementationOnce(async () => void order.push("register"));
 	copy.mockImplementation(async () => {
 		order.push("copy");
 		return [{ name: "linear", outcome: "copied" }];
@@ -151,7 +160,7 @@ it("copies what is ticked before it asks for the switch", async () => {
 		t("agents.servers.along", { names: "linear" }),
 	);
 	await click(item(/^Personal/));
-	await waitFor(() => expect(order).toEqual(["copy", "switch"]));
+	await waitFor(() => expect(order).toEqual(["register", "copy", "switch"]));
 	expect(copy).toHaveBeenCalledWith(
 		{ provider: "codex", from: "work", to: "personal" },
 		[linear],
@@ -172,6 +181,8 @@ it("switches all the same when a copy fails, and says afterwards what is missing
 		why: t("agents.servers.why.notWritten"),
 	});
 	await screen.findByText(said);
+	// The menu is closed by then, so it is also said at once.
+	expect(toast).toHaveBeenCalledWith(said);
 	expect(list).toHaveBeenLastCalledWith({
 		provider: "codex",
 		from: "work",
@@ -183,8 +194,53 @@ it("switches all the same when a copy fails, and says afterwards what is missing
 	);
 	await click(tick(/linear/));
 	await click(item(t("agents.servers.copyOne", { account: "Personal" })));
-	await screen.findByText(new RegExp(t("agents.servers.why.noAnswer")));
+	await screen.findByText(new RegExp(t("agents.servers.why.failed")));
 	expect(switched).toHaveBeenCalledTimes(1);
+});
+
+it("copies nothing that was ticked in another menu, or changed since", async () => {
+	const view = render(<Menu />);
+	await click(await stays());
+	await click(tick(/linear/));
+	view.rerender(<Menu open={false} />);
+	list.mockResolvedValue([{ ...linear, revision: "changed" }, docs]);
+	view.rerender(<Menu />);
+	await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+	await click(await stays());
+	expect(tick(/linear/).getAttribute("aria-checked")).toBe("false");
+	await click(item(/^Personal/));
+	await waitFor(() => expect(switched).toHaveBeenCalled());
+	expect(copy).not.toHaveBeenCalled();
+});
+
+it("says when the other account has one of that name, and keeps the line when a switch fails", async () => {
+	copy.mockResolvedValue([{ name: "linear", outcome: "already_there" }]);
+	useAccountServersLeft
+		.getState()
+		.set("a", { from: "work", to: "personal", notCopied: [] });
+	switched.mockRejectedValueOnce(new Error("busy"));
+	render(<Menu current="personal" />);
+	await click(
+		await screen.findByRole("menuitem", {
+			name: new RegExp(
+				t("agents.servers.stayedMany", { account: "Work", count: 2 }),
+			),
+		}),
+	);
+	await click(tick(/linear/));
+	await click(item("Work"));
+	await waitFor(() => expect(switched).toHaveBeenCalledWith("work"));
+	expect(toast).toHaveBeenCalledWith(
+		t("agents.servers.notCopied", {
+			names: "linear",
+			account: "Work",
+			why: t("agents.servers.why.alreadyThere"),
+		}),
+	);
+	expect(useAccountServersLeft.getState().byAgent.a).toMatchObject({
+		from: "work",
+		to: "personal",
+	});
 });
 
 it("offers them after a switch Dure made by itself, until somebody leaves them there", async () => {

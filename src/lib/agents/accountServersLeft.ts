@@ -34,10 +34,11 @@ export const useAccountServersLeft = create<AccountServersLeftState>()(
 /** Switches a person made in the menu, by agent: they were shown what stays. */
 const byHand = new Map<string, string | null>();
 
-/** Call before such a switch is asked for; the answer forgets it again. */
-export function noteSwitchByHand(agentId: string, to: string | null) {
-	byHand.set(agentId, to);
-	return () => void byHand.delete(agentId);
+/** Call before such a switch is asked for, and without one when it failed or
+ * was cancelled. */
+export function noteSwitchByHand(agentId: string, to?: string | null): void {
+	if (to === undefined) byHand.delete(agentId);
+	else byHand.set(agentId, to);
 }
 
 /** Records each switch nobody made in this window's menu. */

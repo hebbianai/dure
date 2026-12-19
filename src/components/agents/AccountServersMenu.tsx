@@ -54,7 +54,7 @@ export function AccountServersMenu({ offer }: { offer: AccountServersOffer }) {
 			{left?.notCopied.map(({ names, why }) => (
 				<DropdownMenuLabel
 					key={why}
-					className="pl-7 text-xs font-normal whitespace-normal text-destructive"
+					className="pl-7 text-xs font-normal break-words whitespace-normal text-destructive"
 				>
 					{t("agents.servers.notCopied", { names, account: left.to, why })}
 				</DropdownMenuLabel>
@@ -73,7 +73,15 @@ export function AccountServersMenu({ offer }: { offer: AccountServersOffer }) {
 							{title}
 						</span>
 						{!open && (
-							<span className="truncate text-meta text-muted-foreground">
+							<span
+								className={cn(
+									"text-meta text-muted-foreground",
+									// What goes along is always said whole.
+									along.length > 0
+										? "break-words whitespace-normal"
+										: "truncate",
+								)}
+							>
 								{along.length > 0
 									? t("agents.servers.along", { names: serverNames(along) })
 									: serverNames(servers)}
@@ -97,7 +105,7 @@ export function AccountServersMenu({ offer }: { offer: AccountServersOffer }) {
 							className="items-start pr-2 *:data-[slot=dropdown-menu-checkbox-item-indicator]:hidden"
 							checked={chosen.has(server.name)}
 							disabled={left?.copying}
-							onSelect={keepOpen(() => toggle(server.name))}
+							onSelect={keepOpen(() => toggle(server))}
 						>
 							<TickBox ticked={chosen.has(server.name)} />
 							<AccountServerText
@@ -119,10 +127,10 @@ export function AccountServersMenu({ offer }: { offer: AccountServersOffer }) {
 			{left && open && count > 0 && (
 				<DropdownMenuItem
 					disabled={along.length === 0 || left.copying}
-					onSelect={keepOpen(left.copy)}
+					onSelect={left.copy}
 				>
 					<CopyPlus />
-					<span className="text-xs whitespace-normal">
+					<span className="min-w-0 text-xs break-words whitespace-normal">
 						{along.length === 1
 							? t("agents.servers.copyOne", { account: left.to })
 							: t("agents.servers.copyMany", {
@@ -133,9 +141,9 @@ export function AccountServersMenu({ offer }: { offer: AccountServersOffer }) {
 				</DropdownMenuItem>
 			)}
 			{left && (
-				<DropdownMenuItem onSelect={keepOpen(left.close)}>
+				<DropdownMenuItem onSelect={left.close}>
 					<span className="w-3 shrink-0" />
-					<span className="text-xs whitespace-normal">
+					<span className="min-w-0 text-xs break-words whitespace-normal">
 						{t("agents.servers.leave", { account: from })}
 					</span>
 				</DropdownMenuItem>

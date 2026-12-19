@@ -17,6 +17,10 @@ vi.mock("@/lib/ipc/dureAccountServers", () => ({
 	listAccountServers: list,
 	copyAccountServers: copy,
 }));
+vi.mock("@/lib/ipc/dureProviderCredentialProfile", async (importOriginal) => ({
+	...(await importOriginal<object>()),
+	registerDureProviderCredentialProfile: vi.fn(async () => {}),
+}));
 const account = (id: string, name: string) => ({
 	id,
 	name,

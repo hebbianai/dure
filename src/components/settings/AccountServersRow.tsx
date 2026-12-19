@@ -59,13 +59,12 @@ export function AccountServersRow({
 	const chosen = servers.filter((server) => names.includes(server.name));
 	const copyTo = async (to: AccountProfile) => {
 		setCopying(true);
-		const between = { provider, from: id, to: to.id };
-		const notCopied = await copyChosenServers(between, chosen);
+		const notCopied = await copyChosenServers({ provider, from: id }, to, chosen);
 		setCopying(false);
 		const failed = new Set(notCopied.flatMap((it) => it.servers));
 		const done = chosen.filter((server) => !failed.has(server.name));
 		setCopied({ to: to.name, names: serverNames(done), notCopied });
-		setNames([...failed]);
+		setNames([]);
 		setCopies((count) => count + 1);
 	};
 	const file = serversFile(provider);
