@@ -330,10 +330,7 @@ fn rollback_preserves_an_in_place_external_write_to_the_published_generation() {
     let path = fixture.path("default");
     let external = serde_json::to_vec(&json!({ "externalWriter": true })).unwrap();
     let mut transaction = OverlayTransaction::default();
-    let mut fault = FaultInjection {
-        fail_after: Some(1),
-        mutations: 0,
-    };
+    let mut fault = FaultInjection::after(Some(1));
 
     let result = atomic_replace_regular_file(
         &path,

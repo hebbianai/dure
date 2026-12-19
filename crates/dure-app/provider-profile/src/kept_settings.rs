@@ -1,0 +1,387 @@
+//! Keeps an account's settings file when a launch replaces something in it
+//! that Dure didn't write.
+//!
+//! A provider saves what a person changes in an account's session, such as an
+//! MCP server, in that account's own files, and every launch writes those files
+//! again from the provider's home. The [`SettingsKeeper`] of a launch links a
+//! file under a second name right before it is replaced, when a setting would
+//! be lost with it. When that fails, the file is not replaced.
+//!
+//! A kept copy can hold tokens. Nothing here logs or returns a setting, a value
+//! or a copy's name, and the record of what Dure wrote holds only digests.
+
+use super::{
+    DiskFault, FaultInjection, OverlayTransaction, WriteFailure, WriteStep,
+    atomic_replace_regular_file, is_managed_notify, read_settings_file,
+};
+use chrono::{DateTime, NaiveDateTime, TimeDelta, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+
+/// The most copies kept of one settings file; the oldest go first.
+const KEPT_COPIES: usize = 5;
+/// The UTC time in a kept copy's name, as in `config.toml.kept-2026-12-19T035512Z`.
+const KEPT_AT: &str = "%Y-%m-%dT%H%M%SZ";
+/// What the last launch wrote from the home, as digests ([`Record`]).
+pub(super) const RECORD_FILE: &str = ".dure-written-settings-v1";
+
+/// A file Dure writes into an account before each launch, and in which the
+/// provider saves what a person changes there.
+pub(super) struct SettingsFile {
+    pub(super) name: &'static str,
+    /// Takes out what is in the file without a person having set it. Losing
+    /// that at the next launch loses nothing of theirs.
+    strip: fn(&mut Value),
+}
+
+pub(super) const CODEX_FILES: &[SettingsFile] = &[
+    SettingsFile {
+        name: "config.toml",
+        strip: strip_codex_config,
+    },
+    SettingsFile {
+        name: "hooks.json",
+        strip: |_| {},
+    },
+];
+pub(super) const CLAUDE_FILES: &[SettingsFile] = &[
+    SettingsFile {
+        name: "CLAUDE.md",
+        strip: |_| {},
+    },
+    SettingsFile {
+        name: "settings.json",
+        strip: |_| {},
+    },
+    SettingsFile {
+        name: "settings.local.json",
+        strip: |_| {},
+    },
+];
+
+fn strip_codex_config(document: &mut Value) {
+    // Codex saves these by itself, the first at every start.
+    for (table, setting) in [
+        ("tui", "screen_reader_detection_done"),
+        ("tui", "model_availability_nux"),
+        ("notice", "external_config_migration_prompts"),
+    ] {
+        if let Some(table) = document.get_mut(table).and_then(Value::as_object_mut) {
+            table.remove(setting);
+        }
+    }
+    // A Chat that skips permissions has Codex trust its repository by itself.
+    // Any other answer is a person's.
+    let projects = document.get_mut("projects").and_then(Value::as_object_mut);
+    for project in projects.into_iter().flat_map(|all| all.values_mut()) {
+        if let Some(project) = project.as_object_mut()
+            && project.get("trust_level").and_then(Value::as_str) == Some("trusted")
+        {
+            project.remove("trust_level");
+        }
+    }
+    // Dure puts its own program in front of the person's.
+    if let Some(Value::Array(programs)) = document.get_mut("notify") {
+        programs.retain(|program| !program.as_str().is_some_and(is_managed_notify));
+        if programs.is_empty()
+            && let Some(document) = document.as_object_mut()
+        {
+            document.remove("notify");
+        }
+    }
+}
+
+/// One digest per setting: its place in the file together with its value.
+type Settings = BTreeSet<String>;
+/// Stands for a file that can't be read. No digest equals it.
+const UNREADABLE: &str = "unreadable";
+
+impl SettingsFile {
+    /// The settings in `content`. A file without a structure Dure can read is
+    /// one setting as a whole.
+    fn settings(&self, content: &[u8]) -> Settings {
+        let mut settings = Settings::new();
+        match self.parse(content) {
+            Some(mut document) => {
+                (self.strip)(&mut document);
+                collect(&mut Vec::new(), &document, &mut settings);
+            }
+            None if content.is_empty() => {}
+            None => {
+                settings.insert(digest(content));
+            }
+        }
+        settings
+    }
+
+    fn parse(&self, content: &[u8]) -> Option<Value> {
+        let content = std::str::from_utf8(content).ok()?;
+        match Path::new(self.name).extension()?.to_str()? {
+            "toml" => toml::from_str(content).ok(),
+            "json" => serde_json::from_str(content).ok(),
+            _ => None,
+        }
+    }
+
+    /// The settings of the file at `path`, none when there is no such file.
+    fn read(&self, path: &Path) -> Result<Settings, String> {
+        Ok(read_settings_file(path)?
+            .map(|(content, _)| self.settings(&content))
+            .unwrap_or_default())
+    }
+
+    /// The copies of this file Dure kept in `directory`, oldest first. A file
+    /// whose name carries no such time is the person's and is not among them.
+    fn kept_copies(&self, directory: &Path) -> Vec<(DateTime<Utc>, PathBuf)> {
+        let mut copies: Vec<_> = std::fs::read_dir(directory)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name();
+                let kept_at = name
+                    .to_str()?
+                    .strip_prefix(self.name)?
+                    .strip_prefix(".kept-")?;
+                let kept_at = NaiveDateTime::parse_from_str(kept_at, KEPT_AT).ok()?;
+                Some((kept_at.and_utc(), entry.path()))
+            })
+            .collect();
+        copies.sort();
+        copies
+    }
+
+    /// The name of a copy kept now. It is later than every earlier copy's, so
+    /// two in one second or a clock set back never make the newest the oldest.
+    fn kept_path(&self, directory: &Path, newest: Option<DateTime<Utc>>) -> PathBuf {
+        let now = DateTime::<Utc>::from(std::time::SystemTime::now());
+        let kept_at = newest.map_or(now, |newest| now.max(newest + TimeDelta::seconds(1)));
+        directory.join(format!("{}.kept-{}", self.name, kept_at.format(KEPT_AT)))
+    }
+}
+
+fn collect(place: &mut Vec<String>, value: &Value, settings: &mut Settings) {
+    let Value::Object(entries) = value else {
+        settings.insert(digest(
+            serde_json::json!([place, value]).to_string().as_bytes(),
+        ));
+        return;
+    };
+    for (name, value) in entries {
+        place.push(name.clone());
+        collect(place, value, settings);
+        place.pop();
+    }
+}
+
+fn digest(content: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(content))
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+struct Record {
+    /// The settings in the account's files that came from the home, by file.
+    settings: BTreeMap<String, Settings>,
+    /// Each of the home's files as a whole, so that any change shows, one that
+    /// [`SettingsFile::strip`] takes out too.
+    home: BTreeMap<String, String>,
+}
+
+/// Keeps one account's settings files through one launch. The caller holds the
+/// account's lock, and ends with [`Self::finish`] or [`Self::undo`].
+pub(super) struct SettingsKeeper<'a> {
+    files: &'a [SettingsFile],
+    directory: &'a Path,
+    canonical: &'a Path,
+    /// Without a readable record nothing is known to come from the home, so
+    /// more is kept.
+    recorded: Record,
+    /// The home's files when this launch began, none when one can't be read.
+    home: Option<BTreeMap<String, String>>,
+    /// The files this launch kept, with the name each copy got.
+    kept: Vec<(PathBuf, PathBuf)>,
+    disk: DiskFault,
+}
+
+impl<'a> SettingsKeeper<'a> {
+    pub(super) fn open(
+        files: &'a [SettingsFile],
+        directory: &'a Path,
+        canonical: &'a Path,
+        disk: DiskFault,
+    ) -> Self {
+        Self {
+            files,
+            directory,
+            canonical,
+            recorded: read_record(&directory.join(RECORD_FILE)),
+            home: whole_files(files, canonical),
+            kept: Vec::new(),
+            disk,
+        }
+    }
+
+    /// Whether the home's files are the ones the last launch wrote from. One
+    /// the home doesn't have is none a launch writes. In doubt they are not.
+    pub(super) fn is_home_unchanged(&self) -> bool {
+        self.home.as_ref().is_some_and(|home| {
+            home.iter()
+                .all(|(name, content)| self.recorded.home.get(name) == Some(content))
+        })
+    }
+
+    /// Keeps the account's `name` when it holds a setting that isn't in `next`
+    /// and didn't come from the home. `replaced` is the file about to be
+    /// replaced and `next` the one that takes its place, so a copy that can't
+    /// be made leaves the file where it is.
+    pub(super) fn before_replacing(
+        &mut self,
+        name: &str,
+        replaced: &Path,
+        next: &Path,
+    ) -> Result<(), WriteFailure> {
+        let Some(file) = self.files.iter().find(|file| file.name == name) else {
+            return Ok(());
+        };
+        let next = file.read(next)?;
+        // What can't be read can't be compared, so it counts as a loss.
+        let current = file
+            .read(replaced)
+            .unwrap_or_else(|_| Settings::from([UNREADABLE.to_string()]));
+        let mut lost = &current - &next;
+        let from_home = self.recorded.settings.get(name);
+        // A launch that ends before [`Self::finish`] must not leave a record of
+        // what the home had before this.
+        if !self.is_home_unchanged() || from_home.is_some_and(|it| !it.is_subset(&next)) {
+            let _ = std::fs::remove_file(self.directory.join(RECORD_FILE));
+        }
+        if let Some(from_home) = from_home {
+            lost = &lost - from_home;
+        }
+        if lost.is_empty() {
+            return Ok(());
+        }
+
+        let copies = file.kept_copies(self.directory);
+        let kept = file.kept_path(self.directory, copies.last().map(|(kept_at, _)| *kept_at));
+        let holds_it = |copy: &Path| file.read(copy).is_ok_and(|copy| lost.is_subset(&copy));
+        match copies.iter().rposition(|(_, copy)| holds_it(copy)) {
+            Some(newest) if newest + 1 == copies.len() => return Ok(()),
+            // Lost again: the copy that has it becomes the newest, so the
+            // last few copies always have the last few losses.
+            Some(older) => std::fs::rename(&copies[older].1, kept),
+            None => self
+                .disk
+                .check(WriteStep::Keep)
+                .and_then(|()| std::fs::hard_link(replaced, &kept))
+                .map(|()| self.kept.push((self.directory.join(name), kept))),
+        }
+        .map_err(WriteFailure::at(WriteStep::Keep))
+    }
+
+    /// The launch's files are in place: records what came from the home and
+    /// removes the oldest copies beyond the last few.
+    pub(super) fn finish(self) {
+        let mut record = Record::default();
+        // One that changed meanwhile may not be what was written.
+        if let Some(home) = &self.home
+            && whole_files(self.files, self.canonical).as_ref() == Some(home)
+        {
+            record.home = home.clone();
+        }
+        for file in self.files {
+            let published = file
+                .read(&self.directory.join(file.name))
+                .unwrap_or_default();
+            // While the home has no such file, the account keeps the values it
+            // had from there, and they are still not the person's.
+            let home = read_settings_file(&self.canonical.join(file.name))
+                .ok()
+                .flatten()
+                .map(|(content, _)| file.settings(&content))
+                .or_else(|| self.recorded.settings.get(file.name).cloned())
+                .unwrap_or_default();
+            let from_home = &published & &home;
+            record.settings.insert(file.name.to_string(), from_home);
+
+            let copies = file.kept_copies(self.directory);
+            for (_, copy) in copies.iter().rev().skip(KEPT_COPIES) {
+                // One that stays is tried again at the next launch.
+                let _ = std::fs::remove_file(copy);
+            }
+        }
+        self.record(&record);
+    }
+
+    /// The launch's files were put back: a copy of one that is in its place
+    /// again goes. Where another session has saved since, the copy stays.
+    pub(super) fn undo(self) {
+        for (path, kept) in &self.kept {
+            let identity = |path: &Path| {
+                std::fs::symlink_metadata(path)
+                    .map(|metadata| (metadata.dev(), metadata.ino()))
+                    .ok()
+            };
+            if identity(path) == identity(kept) {
+                let _ = std::fs::remove_file(kept);
+            }
+        }
+        self.record(&self.recorded);
+    }
+
+    /// Saves `record`, unless the account has it already. An old one could
+    /// pass a person's setting off as the home's, so one that can't be saved
+    /// is removed. Without a record the next launch only keeps more.
+    fn record(&self, record: &Record) {
+        let path = self.directory.join(RECORD_FILE);
+        if *record == read_record(&path) {
+            return;
+        }
+        if save(&path, record).is_err() {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+/// The digest of each of `files` in `folder` as a whole, without those that
+/// are not there. None when one can't be read.
+fn whole_files(files: &[SettingsFile], folder: &Path) -> Option<BTreeMap<String, String>> {
+    let mut whole = BTreeMap::new();
+    for file in files {
+        if let Some((content, _)) = read_settings_file(&folder.join(file.name)).ok()? {
+            whole.insert(file.name.to_string(), digest(&content));
+        }
+    }
+    Some(whole)
+}
+
+/// The record at `path`, empty when there is none that can be read.
+fn read_record(path: &Path) -> Record {
+    read_settings_file(path)
+        .ok()
+        .flatten()
+        .and_then(|(content, _)| serde_json::from_slice(&content).ok())
+        .unwrap_or_default()
+}
+
+fn save(path: &Path, record: &Record) -> Result<(), String> {
+    let record = serde_json::json!(record).to_string();
+    let mut transaction = OverlayTransaction::default();
+    atomic_replace_regular_file(
+        path,
+        &mut transaction,
+        &mut FaultInjection::default(),
+        |file| {
+            file.write_all(record.as_bytes())
+                .map_err(|error| WriteFailure::at(WriteStep::Stage)(error).into())
+        },
+        || Ok(()),
+    )?;
+    transaction.commit()
+}

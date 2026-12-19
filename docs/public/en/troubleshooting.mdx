@@ -53,6 +53,7 @@ Dure's backend keeps a small log of what it could otherwise tell nobody:
 - an internal error (a crash in its code), with the place in Dure's code and sometimes a fixed message from the program itself
 - an earlier backend that ended without a word, for example because it was killed or the power went, with how long it had run
 - the program that runs Claude Chats being gone or not getting ready, with its exit code or signal if a backend saw it end
+- an account whose settings files could not be written, with the step and the system's error number
 
 `dure backend status` names the file, `~/.dure/backend/logs/backend.log`; for a server, run the command there.
 
