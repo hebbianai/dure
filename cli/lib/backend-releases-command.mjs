@@ -20,8 +20,9 @@ import { formatBytes } from "./storage-command.mjs";
 
 const API_VERSION = "dure.releases/v1";
 const PROVIDERS = Object.freeze({ claude: "Claude", codex: "Codex" });
-/** Where each removal is noted, in `<DURE_HOME>/backend/logs` beside the
- * backend's own log: nobody sees what the app's cleanup prints. */
+/** Where each removal is noted, and each release that went back, in
+ * `<DURE_HOME>/backend/logs` beside the backend's own log: nobody sees what the
+ * app's cleanup prints. */
 const REMOVED_LOG = "removed-releases.log";
 const MAX_REMOVED_LOG_LINES = 500;
 const MAX_REMOVED_LOG_BYTES = 1024 * 1024;
@@ -118,15 +119,25 @@ const listReport = (store) => ({
   ...listInstalledReleases(store),
 });
 
-/** Note one release that is gone, and the room that made. A note that cannot
- * be written is left out, as where no backend has made the folder. */
-function noteRemoved(dureHome, { version, bytes, leftover }) {
+const spanText = (ms) => (ms < 60_000 ? `${Math.round(ms / 1000)} s` : `${Math.round(ms / 60_000)} min`);
+
+/** What the log says of one release: that it is gone, and the room that made,
+ * or that it went back, how long after the move and for what. */
+function noteText({ version, bytes, leftover, backAfterMs, uses }) {
+  if (backAfterMs !== undefined) {
+    return `Put back Dure ${version} after ${spanText(backAfterMs)}, used by ${usesText(uses)}`;
+  }
+  return `Removed ${leftover ? `what was left of Dure ${version}` : `Dure ${version}`}, ${sizeText(bytes)}`;
+}
+
+/** Note what happened to one release. A note that cannot be written is left
+ * out, as where no backend has made the folder. */
+function noteRelease(dureHome, release) {
   const path = join(dureHome, "backend", "logs", REMOVED_LOG);
   try {
     const source = readOwnerFile(path, MAX_REMOVED_LOG_BYTES);
     const lines = (source ?? "").split("\n").filter(Boolean).slice(1 - MAX_REMOVED_LOG_LINES);
-    const what = leftover ? `what was left of Dure ${version}` : `Dure ${version}`;
-    const note = `${new Date().toISOString()} Removed ${what}, ${sizeText(bytes)}`;
+    const note = `${new Date().toISOString()} ${noteText(release)}`;
     replaceOwnerStateFile(path, `${[...lines, note].join("\n")}\n`, source);
   } catch {
     // The command's own answer still says it.
@@ -148,7 +159,7 @@ function cleanupReport(store, { cliScriptPath, channel }) {
     apiVersion: API_VERSION,
     kind: "dure.releases.cleanup",
     integrations,
-    ...removeUnusedReleases(store, { note: (release) => noteRemoved(store.dureHomes[0], release) }),
+    ...removeUnusedReleases(store, { note: (release) => noteRelease(store.dureHomes[0], release) }),
   };
 }
 

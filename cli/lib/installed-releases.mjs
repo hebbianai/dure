@@ -422,7 +422,7 @@ const report = (store, details) => ({
 /** Set the releases nothing uses aside, of the ones `checked` found intact, with
  * the installer's lock held. Returns the report so far and the releases that
  * are `due` for deletion, ones that earlier cleanups set aside among them. */
-function setUnusedAside(store, checked, { letStartsFinish, clock }, options) {
+function setUnusedAside(store, checked, { letStartsFinish, clock, note }, options) {
   const nothing = (details) => ({ report: report(store, details), due: [] });
   const earlier = outside(store);
   const nothingKnown = (unknown) =>
@@ -450,7 +450,13 @@ function setUnusedAside(store, checked, { letStartsFinish, clock }, options) {
   const holdings = [...earlier, ...aside.map((release) => ({ ...release, bytes: checked.intact.get(release.id) }))];
   if (holdings.length > 0) letStartsFinish();
   const judged = judge(store, holdings, (release, unknown) => recover(store, release, unknown), options);
-  const sorted = dueForDeletion(store, judged.unused, clock());
+  const judgedAt = clock();
+  // One that went back because a use could not be read says nothing.
+  for (const { id, version, uses } of judged.unknown === null ? judged.kept : []) {
+    const { since } = holdings.find((holding) => holding.id === id);
+    note({ id, version, uses, backAfterMs: Math.max(0, judgedAt - since) });
+  }
+  const sorted = dueForDeletion(store, judged.unused, judgedAt);
   return {
     report: report(store, {
       kept: [...now.releases.filter((release) => !unused(release)), ...judged.kept],
@@ -474,7 +480,9 @@ function setUnusedAside(store, checked, { letStartsFinish, clock }, options) {
  * cannot be read, `unknown` says what and nothing is removed.
  *
  * `note` is told of each release as it is gone, with `leftover` when an earlier
- * cleanup took it out. The rest replace a step in tests.
+ * deletion was cut, and of each one that went back because something uses it,
+ * `backAfterMs` after it was set aside: more than a moment says that the read
+ * right after the move missed that use. The rest replace a step in tests.
  */
 export function removeUnusedReleases(
   store,
@@ -491,7 +499,7 @@ export function removeUnusedReleases(
   const lock = lockStore(store);
   let outcome;
   try {
-    outcome = setUnusedAside(store, checked, { letStartsFinish, clock }, options);
+    outcome = setUnusedAside(store, checked, { letStartsFinish, clock, note }, options);
   } finally {
     releaseDureCliMutationLock(lock);
   }

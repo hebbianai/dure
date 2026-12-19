@@ -507,6 +507,33 @@ describe("on a Mac, where a program that is starting can stay unseen", () => {
     }
   });
 
+  it("tells of each one that went back, how long after the move and for what", () => {
+    const fixture = account({ platform: "darwin" });
+    const noted = [];
+    const note = ({ version, backAfterMs, uses: found }) => noted.push([version, backAfterMs, found.map(({ use }) => use)]);
+    let now = NOON;
+    const clock = () => now;
+    const letStartsFinish = () => {
+      now += 1000;
+    };
+    const run = (...answers) =>
+      removeUnusedReleases(fixture.store, { machineUse: inTurn(...answers), clock, letStartsFinish, note });
+
+    run(NOTHING, NOTHING, uses(fixture.old));
+    expect(noted).toEqual([["0.2.2", 1000, ["process"]]]);
+    noted.length = 0;
+
+    // The read after the move missed this one; a later cleanup finds it.
+    now = NOON + 14 * 60_000;
+    run(uses(fixture.old, fixture.older));
+    expect(noted).toEqual([["0.2.1", 14 * 60_000 + 1000, ["process"]]]);
+    noted.length = 0;
+
+    // A use that can't be read is no use that was missed.
+    run(NOTHING, NOTHING, new ReleaseUseUnknownError("no answer"));
+    expect(noted).toEqual([]);
+  });
+
   it("it goes back for a session and for settings that name it, too", () => {
     const fixture = setAside();
     fixture.write(".claude.json", JSON.stringify({ command: fixture.path(fixture.older) }));
@@ -871,6 +898,27 @@ describe("the note of what was removed", () => {
     // Nothing more to remove, nothing more to say.
     prune(fixture);
     expect(readFileSync(log, "utf8").trimEnd().split("\n")).toEqual(lines);
+  });
+
+  it("says which release went back, after how long and for what", () => {
+    const fixture = account();
+    const logs = join(fixture.home, ".dure", "backend", "logs");
+    mkdirSync(logs, { mode: 0o700 });
+    // The control plane finds the release in use from its third answer on.
+    const inUse = JSON.stringify({ processes: { [fixture.old]: [7] }, sessions: {} });
+    writeFileSync(
+      fixture.path(fixture.current, "bin/dure-control-plane"),
+      `#!/bin/sh\ncat > /dev/null\necho x >> "$HOME/reads"\nif [ "$(wc -l < "$HOME/reads")" -ge 3 ]; then echo '${inUse}'; else echo '${JSON.stringify(NOTHING)}'; fi\n`,
+      { mode: 0o755 },
+    );
+
+    prune(fixture);
+
+    const lines = readFileSync(join(logs, "removed-releases.log"), "utf8").trimEnd().split("\n");
+    expect(lines).toEqual([
+      expect.stringMatching(/Z Put back Dure 0\.2\.2 after \d s, used by 1 running process$/),
+      expect.stringMatching(/Z Removed Dure 0\.2\.1, /),
+    ]);
   });
 
   it("never fails the removal", () => {
