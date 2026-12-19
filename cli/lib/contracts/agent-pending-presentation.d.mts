@@ -60,6 +60,20 @@ export function permissionFilesText(files: PendingPermissionFiles): string;
 export function isPendingPlanApproval(payload: unknown): boolean;
 export function parsePendingQuestions(payload: unknown): PendingQuestionPresentation[] | undefined;
 export function parsePendingReconnect(payload: unknown): PendingReconnectPresentation | undefined;
+
+/** A waiting request as a reader of plain text shows it. */
+export type PendingRequestPresentation =
+  | { kind: "question"; questions: PendingQuestionPresentation[] | undefined; reconnect?: PendingReconnectPresentation }
+  | {
+      kind: "permission";
+      permission: PendingPermissionPresentation;
+      input?: unknown;
+      toolName?: string;
+      /** It asks to leave plan mode and start working. */
+      plan?: true;
+    };
+export function pendingPresentation(request: { kind: "permission" | "question"; payload: unknown }): PendingRequestPresentation;
+export function pendingRequestText(presentation: PendingRequestPresentation): string;
 export function buildPendingQuestionAnswers(
   questions: readonly PendingQuestionPresentation[],
   selections: PendingQuestionSelections,
