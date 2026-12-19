@@ -484,7 +484,7 @@ impl TerminalReplay {
     /// again when it comes (`attention_response_admitted`).
     pub(super) fn answerable(&self) -> Option<Answerable<'_>> {
         let state = self.reported_prompt()?;
-        if self.keys_since_raised.any() || !self.program_status.named_dialog_unanswered() {
+        if self.keys_since_raised.any() || !self.program_status.dialog_unanswered() {
             return None;
         }
         let status = self

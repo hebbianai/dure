@@ -18,13 +18,17 @@ enum Answer {
     Key(&'static str),
     /// Escape, which denies.
     Escape,
+    /// Down to the next option, then Enter. The Host cannot count what an
+    /// arrow does to a line: at a prompt it may recall one.
+    NextOption,
 }
 
-const ANSWERS: [Answer; 4] = [
+const ANSWERS: [Answer; 5] = [
     Answer::Enter,
     Answer::Key("1"),
     Answer::Key("2"),
     Answer::Escape,
+    Answer::NextOption,
 ];
 
 impl Answer {
@@ -49,6 +53,16 @@ impl Answer {
                     .unwrap();
             }
             Self::Escape => escape(replay),
+            Self::NextOption => {
+                replay.record_controller_key_input();
+                replay
+                    .record_controller_draft_edit(
+                        ControllerDraftEdit::InsertedUncounted,
+                        ProgramStatusRead::Settled,
+                    )
+                    .unwrap();
+                Self::Enter.press(replay);
+            }
         }
     }
 }
@@ -175,6 +189,31 @@ fn an_agent_that_asks_twice_after_the_turn_ended() {
     let left = Instant::now();
     replay.ingest_output_at(WORKING, left).unwrap();
     assert_rests_beside_its_work(&mut replay, left, true, "the second");
+}
+
+/// Two background agents ask at once, both before the turn ends. As the
+/// person answers the first, the program shows the second's dialog under its
+/// own name, with no report in between, and the person answers that too.
+#[test]
+fn a_second_agents_dialog_that_follows_the_first_at_once() {
+    for answer in ANSWERS {
+        let case = format!("{answer:?}");
+        let mut replay = in_a_turn();
+        agents_tool_call(&mut replay, 2);
+        ask(&mut replay, 3);
+        agents_tool_call(&mut replay, 4);
+        ask(&mut replay, 5);
+        replay.ingest_output(&dialog_of(3)).unwrap();
+        replay
+            .apply_agent_state_report(event(6, turn_end()))
+            .unwrap();
+        Answer::Enter.press(&mut replay);
+        replay.ingest_output(&dialog_of(5)).unwrap();
+        answer.press(&mut replay);
+        let left = Instant::now();
+        replay.ingest_output_at(WORKING, left).unwrap();
+        assert_rests_beside_its_work(&mut replay, left, true, &case);
+    }
 }
 
 /// A question a background agent asks goes the same way as its approval.
