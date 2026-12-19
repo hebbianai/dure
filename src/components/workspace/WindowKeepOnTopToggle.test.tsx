@@ -121,7 +121,7 @@ describe("WindowKeepOnTopToggle", () => {
 	});
 
 	it("puts a remembered window back on top when it opens at the normal level", async () => {
-		rememberKeepOnTop(localStorage, "win-session-agent-1", true);
+		await rememberKeepOnTop(localStorage, "win-session-agent-1", true);
 		render(<WindowKeepOnTopToggle />);
 		await settle();
 

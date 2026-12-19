@@ -51,7 +51,7 @@ const mocks = vi.hoisted(() => ({
 			}),
 		),
 	),
-	reconcileCleanup: vi.fn(() => []),
+	reconcileCleanup: vi.fn(async () => []),
 	recoverRemoteCleanup: vi.fn(() => Promise.resolve([])),
 }));
 
