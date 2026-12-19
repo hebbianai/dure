@@ -482,7 +482,7 @@ export type TeamMark = (message: TeamMessage) => "local" | "agent";
 
 /** A host's own answer (`{ answer, with }`), as a personal workspace's host
  * gives it: nothing in it is signed, so each message is shown as `mark`
- * says. A message the host says was removed keeps nothing of what it said. */
+ * says. */
 export function readHostAnswer(value: unknown, mark: TeamMark): TeamAnswer | TeamRefused {
 	return readAnswer(value, (item) => readMarked(item, mark));
 }
