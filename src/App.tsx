@@ -27,7 +27,7 @@ import { refreshInstalledProviders } from "@/lib/agents/agentInstalls";
 import { installAutomaticManagedRehostService } from "@/lib/sessions/managed/automaticManagedRehostService";
 import { installAutomaticManagedShellService } from "@/lib/sessions/managed/automaticManagedShellService";
 import { startBackendCompatibilityWatch } from "@/lib/platform/backendCompatibilityStore";
-import { resumeInterruptedQuickDispatchIntents } from "@/lib/agents/quickDispatch/quickDispatchRun";
+import { followQuickDispatchIntents } from "@/lib/agents/quickDispatch/quickDispatchRun";
 import { resumeInterruptedSpawnSagas } from "@/lib/sessions/launch/spawnResume";
 import { resumeInterruptedDelegateOnceIntents } from "@/lib/workflows/delegateOnceRuntime";
 import { installDeferredCredentialSwitchWatch } from "@/lib/sessions/credentials/deferredCredentialSwitchRuntime";
@@ -316,7 +316,7 @@ export default function App() {
     if (!isMainWindow()) return;
     void resumeInterruptedSpawnSagas();
     void resumeInterruptedDelegateOnceIntents();
-    void resumeInterruptedQuickDispatchIntents();
+    return followQuickDispatchIntents();
   }, []);
   // The main window projects app and agent-tooling updates without duplicating
   // installation authority in auxiliary windows.

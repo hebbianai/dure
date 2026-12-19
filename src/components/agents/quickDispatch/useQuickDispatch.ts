@@ -41,11 +41,8 @@ export function useQuickDispatchNoticeContext() {
 	const sshHosts = useStore((s) => s.sshHosts);
 	return {
 		claudeChat,
-		hostName: (hostId: string | null): string | null => {
-			if (hostId === null) return null;
-			const host = sshHosts.find(({ id }) => id === hostId);
-			return host?.name || host?.host || hostId;
-		},
+		hostName: (host: { id: string; address: string } | null): string | null =>
+			host && (sshHosts.find(({ id }) => id === host.id)?.name || host.address),
 	};
 }
 

@@ -30,7 +30,7 @@ const starts = (intents: QuickDispatchIntentV1[], over = {}) =>
 describe("the starts under way", () => {
 	it("are there while the journal has them, however long that is", () => {
 		expect(starts([start("1"), failed("2", NOW), start("3")], { nowMs: NOW + 25 * MINUTE })).toMatchObject([
-			{ intentId: start("1").intentId, hostId: null, worktree: true },
+			{ intentId: start("1").intentId, host: null, worktree: true },
 			{ intentId: start("3").intentId },
 		]);
 		expect(starts([])).toEqual([]);
@@ -38,7 +38,7 @@ describe("the starts under way", () => {
 
 	it("say where they start, and speak of a worktree only when there is one", () => {
 		expect(starts([start("1", { remoteTarget: remote, useWorktree: false })])).toEqual([
-			{ intentId: start("1").intentId, hostId: "h1", worktree: false, mayDownloadClaude: false },
+			{ intentId: start("1").intentId, host: { id: "h1", address: "10.0.0.1" }, worktree: false, mayDownloadClaude: false },
 		]);
 	});
 
@@ -50,6 +50,9 @@ describe("the starts under way", () => {
 		expect(says(start("1"), { nowMs: NOW + SLOW - 1 })).toBe(false);
 		expect(says(start("1", { providerId: "codex" }))).toBe(false);
 		expect(says(start("1"), { claudeChat: false })).toBe(false);
+		// Without a backend there, the app starts a Terminal agent.
+		expect(says(start("1", { remoteTarget: remote, startedBy: "app" }))).toBe(false);
+		expect(says(start("1", { remoteTarget: remote, startedBy: "backend" }))).toBe(true);
 	});
 
 	it("name the moment the next of them becomes a slow one", () => {
@@ -64,8 +67,8 @@ describe("the starts under way", () => {
 describe("the starts that failed", () => {
 	it("each say why, also when they failed late", () => {
 		expect(quickDispatchFailures([failed("1", NOW), start("2"), failed("3", NOW + 90 * MINUTE)], NOW)).toEqual([
-			{ intentId: start("1").intentId, message: "why 1", retry: true },
-			{ intentId: start("3").intentId, message: "why 3", retry: true },
+			{ key: `${start("1").intentId}:${NOW}`, message: "why 1", retry: true },
+			{ key: `${start("3").intentId}:${NOW + 90 * MINUTE}`, message: "why 3", retry: true },
 		]);
 	});
 

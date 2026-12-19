@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { HostBackendUnavailableError } from "@/lib/agents/hostBackendFailure";
 import { t } from "@/lib/i18n";
 import { quickDispatchFailureCode, quickDispatchFailureMessage } from "./quickDispatchFailure";
 
@@ -27,14 +28,26 @@ describe("what a person reads about a start that failed", () => {
 		expect(quickDispatchFailureMessage(refused(undefined), null)).toMatch(/^The agent could not start/);
 	});
 
-	it("names the computer that gave no answer", () => {
-		for (const code of ["agent_run_outcome_unknown", "backend_transport_timeout"]) {
-			const lost = Object.assign(new Error("The Dure backend Run request failed."), { code });
-			expect(quickDispatchFailureMessage(lost, "build-box")).toBe(
-				t("agents.quickDispatch.unreachable", { host: "build-box" }),
+	it("names the computer that gave no answer, to the start or to what became of it", () => {
+		const lost = (code: string, details = {}) => Object.assign(new Error("Request failed."), { code, details });
+		for (const cause of [
+			lost("backend_transport_unavailable"),
+			lost("agent_run_outcome_unknown", { applyCode: "backend_transport_eof", statusCode: "backend_transport_unavailable" }),
+		]) {
+			expect(quickDispatchFailureMessage(cause, "build-box")).toBe(
+				t("agents.hostBackend.unreachable", { host: "build-box" }),
 			);
-			expect(quickDispatchFailureMessage(lost, null)).toBe(t("agents.quickDispatch.unreachableHere"));
+			expect(quickDispatchFailureMessage(cause, null)).toBe(t("agents.quickDispatch.unreachableHere"));
 		}
+		for (const code of ["agent_run_transport_failed", "backend_transport_queue_timeout", "agent_run_outcome_unknown"]) {
+			expect(quickDispatchFailureMessage(lost(code), "build-box")).toBe("Request failed.");
+		}
+	});
+
+	it("keeps what a server's own failure says, with the way out", () => {
+		const gone = new HostBackendUnavailableError({ name: "build-box" }, "gone", { code: "backend_transport_ssh_failed" });
+
+		expect(quickDispatchFailureMessage(gone, "build-box")).toBe(t("agents.hostBackend.gone", { host: "build-box" }));
 	});
 
 	it("is the failure's own message otherwise", () => {

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 import { Alert } from "@/components/ui/alert";
 import { DureLoader } from "@/components/ui/dure-loader";
@@ -49,31 +49,31 @@ export function QuickDispatchNotices({ dialogOpen }: { dialogOpen: boolean }) {
 	const starts = quickDispatchStarts(intents, { nowMs, claudeChat }).filter(
 		({ intentId }) => !closedStarts.has(intentId),
 	);
-	const failures = quickDispatchFailures(intents, openedAtMs).filter(
-		({ intentId }) => !closedFailures.has(intentId),
-	);
+	const failures = quickDispatchFailures(intents, openedAtMs).filter(({ key }) => !closedFailures.has(key));
 
-	const failedIds = failures.map(({ intentId }) => intentId).join(" ");
-	useEffect(() => {
-		if (dialogOpen && failedIds) {
-			setClosedFailures((ids) => new Set([...ids, ...failedIds.split(" ")]));
-		}
-	}, [dialogOpen, failedIds]);
+	// New agent shows the failures that are there when it opens. One that comes
+	// while it is open may be missed behind it, so its line stays.
+	const [dialogWasOpen, setDialogWasOpen] = useState(dialogOpen);
+	if (dialogOpen !== dialogWasOpen) {
+		setDialogWasOpen(dialogOpen);
+		if (dialogOpen) setClosedFailures((keys) => new Set([...keys, ...failures.map(({ key }) => key)]));
+	}
 
 	if (starts.length + failures.length === 0) return null;
 	const only = starts.length === 1 ? starts[0] : null;
 	return (
-		<div className="pointer-events-none absolute inset-x-4 top-4 z-[110] flex flex-col items-center gap-2">
-			{failures.map(({ intentId, message, retry }) => (
+		// Below every dialog (z-50): a click on it must not count as one outside.
+		<div className="pointer-events-none absolute inset-x-4 top-4 z-40 flex flex-col items-center gap-2">
+			{failures.map(({ key, message, retry }) => (
 				<Alert
-					key={intentId}
+					key={key}
 					surface="toast"
 					tone="destructive"
 					role="status"
 					className={`${CARD} pointer-events-auto`}
 					dismiss={{
 						label: t("agents.quickDispatch.dismissFailure"),
-						onClick: () => setClosedFailures((ids) => new Set(ids).add(intentId)),
+						onClick: () => setClosedFailures((keys) => new Set(keys).add(key)),
 					}}
 				>
 					<span>
@@ -109,7 +109,7 @@ export function QuickDispatchNotices({ dialogOpen }: { dialogOpen: boolean }) {
 							<WholeWords
 								text={
 									only
-										? startingText(only, hostName(only.hostId))
+										? startingText(only, hostName(only.host))
 										: t("agents.quickDispatch.progress.startingMany", { count: starts.length })
 								}
 							/>
@@ -117,7 +117,7 @@ export function QuickDispatchNotices({ dialogOpen }: { dialogOpen: boolean }) {
 								<span className="block text-muted-foreground">
 									<WholeWords
 										text={t(
-											only.hostId === null
+											only.host === null
 												? "agents.quickDispatch.progress.firstClaudeChat"
 												: "agents.quickDispatch.progress.firstClaudeChatThere",
 										)}

@@ -36,6 +36,7 @@ const mocks = vi.hoisted(() => {
 		newId: vi.fn(() => "qd_1"),
 		read: vi.fn(() => journal.intents),
 		run: vi.fn().mockResolvedValue(undefined),
+		retry: vi.fn().mockResolvedValue(undefined),
 		saveRemote: vi.fn().mockResolvedValue(["/tmp/remote/image.png"]),
 		saveAttachments: vi.fn().mockResolvedValue([]),
 		homeDir: vi.fn(),
@@ -62,10 +63,13 @@ vi.mock("@/lib/agents/quickDispatch/quickDispatchIntent", async (orig) => ({
 	beginQuickDispatchIntent: (input: never) => mocks.begin(input),
 	completeQuickDispatchIntent: (intentId: string) => mocks.complete(intentId),
 	newQuickDispatchIntentId: () => mocks.newId(),
-	readQuickDispatchIntents: () => mocks.read(),
+}));
+vi.mock("@/lib/agents/quickDispatch/useQuickDispatchIntents", () => ({
+	useQuickDispatchIntents: () => ({ intents: mocks.read(), nowMs: Date.now() }),
 }));
 vi.mock("@/lib/agents/quickDispatch/quickDispatchRun", () => ({
 	runQuickDispatch: (intent: never) => mocks.run(intent),
+	retryQuickDispatch: (intentId: string) => mocks.retry(intentId),
 }));
 vi.mock("@/lib/ipc/system", async (orig) => ({
 	...(await orig<object>()),
@@ -974,14 +978,14 @@ describe("QuickDispatchOverlay", () => {
 			state,
 		};
 		mocks.journal.intents = [pending];
-		mocks.run.mockImplementationOnce(async () => {
+		mocks.retry.mockImplementationOnce(async () => {
 			mocks.journal.intents = [];
 		});
 
 		render(<QuickDispatchOverlay open onClose={vi.fn()} />);
 		fireEvent.click(screen.getByRole("button", { name: t("common.retry") }));
 
-		await waitFor(() => expect(mocks.run).toHaveBeenCalledWith(pending));
+		await waitFor(() => expect(mocks.retry).toHaveBeenCalledWith(pending.intentId));
 		expect(mocks.begin).not.toHaveBeenCalled();
 		expect(mocks.newId).not.toHaveBeenCalled();
 		await waitFor(() =>
@@ -1200,7 +1204,7 @@ it("omits Try again for a failed dispatch whose agent already started with an un
 			doNotReplay: true,
 		},
 	};
-	mocks.read.mockReturnValueOnce([baseFailed]);
+	mocks.journal.intents = [baseFailed];
 	const { unmount } = render(<QuickDispatchOverlay open onClose={vi.fn()} />);
 	expect(screen.getByRole("alert").textContent).toContain(
 		"agent_spawn_prompt_behind_workspace_trust",
@@ -1211,7 +1215,7 @@ it("omits Try again for a failed dispatch whose agent already started with an un
 	).toBeTruthy();
 	unmount();
 
-	mocks.read.mockReturnValueOnce([
+	mocks.journal.intents = [
 		{
 			...baseFailed,
 			intentId: "qd_22222222222222222222222222222222",
@@ -1221,7 +1225,7 @@ it("omits Try again for a failed dispatch whose agent already started with an un
 				atMs: 3,
 			},
 		},
-	]);
+	];
 	render(<QuickDispatchOverlay open onClose={vi.fn()} />);
 	expect(screen.getByRole("button", { name: t("common.retry") })).toBeTruthy();
 });

@@ -13,8 +13,9 @@ const RECENT_FAILURE_MS = 10 * 60_000;
 /** One start that is under way. */
 export interface QuickDispatchStart {
 	intentId: string;
-	/** The SSH host it starts on; null for this computer. */
-	hostId: string | null;
+	/** The SSH host it starts on, with its address for one that is no longer
+	 *  registered; null for this computer. */
+	host: { id: string; address: string } | null;
 	worktree: boolean;
 	/** It starts a Claude Chat and has been at it for a while: the first one on
 	 *  a computer downloads Claude's chat runtime there. */
@@ -22,9 +23,10 @@ export interface QuickDispatchStart {
 }
 
 export interface QuickDispatchFailedStart {
-	intentId: string;
+	/** This failure. A start that is tried again and fails again has another. */
+	key: string;
 	message: string;
-	/** Whether a new start can help, so that New agent is worth opening. */
+	/** Whether starting it again can help. New agent still has the request. */
 	retry: boolean;
 }
 
@@ -37,12 +39,16 @@ export const quickDispatchStarts = (
 ): QuickDispatchStart[] =>
 	intents
 		.filter(({ state }) => state === "pending")
-		.map(({ intentId, remoteTarget, useWorktree, providerId, createdAtMs }) => ({
+		.map(({ intentId, remoteTarget, useWorktree, providerId, createdAtMs, startedBy }) => ({
 			intentId,
-			hostId: remoteTarget?.hostId ?? null,
+			host: remoteTarget ? { id: remoteTarget.hostId, address: remoteTarget.host } : null,
 			worktree: useWorktree !== false,
 			mayDownloadClaude:
-				claudeChat && providerId === "claude" && nowMs - createdAtMs >= SLOW_START_MS,
+				claudeChat &&
+				providerId === "claude" &&
+				// The app itself starts Terminal agents only.
+				startedBy !== "app" &&
+				nowMs - createdAtMs >= SLOW_START_MS,
 		}));
 
 /** The starts that failed and are news in a window that opened at `openedAtMs`. */
@@ -54,7 +60,7 @@ export const quickDispatchFailures = (
 		state === "failed" && failure && failure.atMs >= openedAtMs - RECENT_FAILURE_MS
 			? [
 					{
-						intentId,
+						key: `${intentId}:${failure.atMs}`,
 						message: failure.message,
 						retry: canRetryQuickDispatchFailure(failure) && !isRuntimeRoomRefusal(failure.code),
 					},

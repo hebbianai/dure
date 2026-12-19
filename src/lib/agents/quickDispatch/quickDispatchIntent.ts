@@ -161,6 +161,13 @@ function boundedText(value: unknown, maximumBytes: number): value is string {
 	});
 }
 
+/** `value` without what the journal refuses, cut to `maximum` characters. */
+const journalText = (value: string, maximum: number): string =>
+	[...value.replace(/\r\n?/g, "\n")]
+		.filter((character) => boundedText(character, 4))
+		.slice(0, maximum)
+		.join("");
+
 function boundedPath(value: unknown, maximumBytes: number): value is string {
 	return (
 		boundedText(value, maximumBytes) &&
@@ -464,10 +471,12 @@ export const beginQuickDispatchIntent = inDurableTurn(STORAGE_KEY, (
 	if (!validIntent(intent)) {
 		throw new Error("quick_dispatch_intent_invalid_input");
 	}
-	const kept =
-		intents.length >= MAX_INTENTS
-			? intents.slice(intents.length - MAX_INTENTS + 1)
-			: intents;
+	// A full journal forgets the oldest failure first, and a start under way
+	// only when there is none.
+	const kept = [...intents];
+	while (kept.length >= MAX_INTENTS) {
+		kept.splice(Math.max(0, kept.findIndex(({ state }) => state === "failed")), 1);
+	}
 	saveIntents([...kept, intent], storage);
 	return intent;
 });
@@ -491,9 +500,12 @@ export const failQuickDispatchIntent = inDurableTurn(STORAGE_KEY, (
 	const intents = loadIntents(storage);
 	const current = intents.find((intent) => intent.intentId === intentId);
 	if (!current) throw new Error("quick_dispatch_intent_not_found");
+	const code = journalText(failure.code, 256) || "quick_dispatch_failed";
 	const normalizedFailure: QuickDispatchIntentFailureV1 = {
-		code: failure.code,
-		message: failure.message,
+		code,
+		// A failure is never refused for its words, or its start would look as
+		// if it went on for good.
+		message: journalText(failure.message, 1000) || code,
 		atMs: failure.atMs,
 		...(failure.doNotReplay === undefined ? {} : { doNotReplay: failure.doNotReplay }),
 	};
@@ -509,6 +521,25 @@ export const failQuickDispatchIntent = inDurableTurn(STORAGE_KEY, (
 		intents.map((intent) => (intent.intentId === intentId ? updated : intent)),
 		storage,
 	);
+});
+
+/** Takes a failed start up again: it is under way from now on, for every
+ *  window. One that is under way stays as it is. */
+export const reopenQuickDispatchIntent = inDurableTurn(STORAGE_KEY, (
+	intentId: string,
+	storage: QuickDispatchIntentStorage | undefined = browserStorage(),
+): QuickDispatchIntentV1 => {
+	const intents = loadIntents(storage);
+	const current = intents.find((intent) => intent.intentId === intentId);
+	if (!current) throw new Error("quick_dispatch_intent_not_found");
+	if (current.state === "pending") return current;
+	const { failure: _failure, ...request } = current;
+	const reopened: QuickDispatchIntentV1 = { ...request, createdAtMs: Date.now(), state: "pending" };
+	saveIntents(
+		intents.map((intent) => (intent.intentId === intentId ? reopened : intent)),
+		storage,
+	);
+	return reopened;
 });
 
 export interface QuickDispatchIntentResolutionV1 {

@@ -1,4 +1,6 @@
+import { HostBackendUnavailableError } from "@/lib/agents/hostBackendFailure";
 import { t } from "@/lib/i18n";
+import { dureBackendReachFailure } from "@/lib/ipc/dureBackend";
 
 /** A backend's code for a home without room for Claude's chat runtime. Its
  *  detail is one English line with the numbers, written by
@@ -25,29 +27,30 @@ export function quickDispatchFailureCode(cause: unknown): string {
 	return "quick_dispatch_failed";
 }
 
-/** The codes of a backend that gave no answer, after every try. A start that is
- *  tried again goes on with the one the backend may have begun. */
-const NO_ANSWER = new Set([
-	"agent_run_outcome_unknown",
-	"agent_run_transport_failed",
-	"backend_transport_eof",
-	"backend_transport_queue_timeout",
-	"backend_transport_ssh_failed",
-	"backend_transport_ssh_route_failed",
-	"backend_transport_ssh_unavailable",
-	"backend_transport_timeout",
-	"backend_transport_unavailable",
-]);
+/** Whether the backend gave no answer: to this request, or to the start and
+ *  then to the question what became of it. Trying again goes on with a start
+ *  that the backend may have begun. */
+const gaveNoAnswer = (cause: unknown): boolean => {
+	const { code, details } = cause as {
+		code?: unknown;
+		details?: { applyCode?: unknown; statusCode?: unknown };
+	};
+	return [code, details?.applyCode, details?.statusCode].some(
+		(one) => dureBackendReachFailure({ code: one }) === "unreachable",
+	);
+};
 
 /** What a person reads about a start that failed on `hostName` (null for this
  *  computer). A home without room is said so in numbers and nothing else. */
 export function quickDispatchFailureMessage(cause: unknown, hostName: string | null): string {
 	const message = cause instanceof Error ? cause.message : String(cause);
+	// It names the Host and the way out already (hostBackendFailure.ts).
+	if (cause instanceof HostBackendUnavailableError) return message;
 	const code = quickDispatchFailureCode(cause);
-	if (NO_ANSWER.has(code)) {
+	if (typeof cause === "object" && cause !== null && gaveNoAnswer(cause)) {
 		return hostName === null
 			? t("agents.quickDispatch.unreachableHere")
-			: t("agents.quickDispatch.unreachable", { host: hostName });
+			: t("agents.hostBackend.unreachable", { host: hostName });
 	}
 	if (!isRuntimeRoomRefusal(code)) return message;
 	const detail = (cause as { details?: { detail?: unknown } }).details?.detail;

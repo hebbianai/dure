@@ -8,8 +8,8 @@ import { t } from "@/lib/i18n";
  *  takes them. */
 export function WorkStarts({ starts }: { starts: readonly QuickDispatchStart[] }) {
 	const { hostName } = useQuickDispatchNoticeContext();
-	return starts.map(({ intentId, hostId, mayDownloadClaude }) => {
-		const host = hostName(hostId);
+	return starts.map(({ intentId, host: target, mayDownloadClaude }) => {
+		const host = hostName(target);
 		const says = [
 			host === null ? t("work.list.starting") : t("work.list.startingOn", { host }),
 			...(mayDownloadClaude

@@ -7,6 +7,7 @@ import {
 	completeQuickDispatchIntent,
 	failQuickDispatchIntent,
 	type NewQuickDispatchIntent,
+	reopenQuickDispatchIntent,
 } from "@/lib/agents/quickDispatch/quickDispatchIntent";
 import { t } from "@/lib/i18n";
 import { useStore } from "@/store";
@@ -102,12 +103,29 @@ describe("QuickDispatchNotices", () => {
 		expect(line()[0]).toContain("It is gone.");
 	});
 
+	const fail = async (message: string, intentId?: string) => {
+		const id = intentId ?? (await beginQuickDispatchIntent(request())).intentId;
+		await failQuickDispatchIntent(id, { code: "agent_spawn_failed", message, atMs: Date.now() });
+		return id;
+	};
+
+	it("shows a start that another window wrote, and takes no notice of other keys", async () => {
+		const KEY = "dure:quick-dispatch-intents:v1";
+		await beginQuickDispatchIntent(request());
+		const written = localStorage.getItem(KEY) as string;
+		localStorage.removeItem(KEY);
+		render(<QuickDispatchNotices dialogOpen={false} />);
+		const storage = (key: string) => act(() => void window.dispatchEvent(new StorageEvent("storage", { key })));
+
+		localStorage.setItem(KEY, written);
+		storage("something-else");
+		expect(line()).toEqual([]);
+		storage(KEY);
+		expect(line()).toEqual([t("agents.quickDispatch.progress.starting")]);
+	});
+
 	it("says why a start failed until it is closed or New agent has it", async () => {
 		const { rerender } = render(<QuickDispatchNotices dialogOpen={false} />);
-		const fail = async (message: string) => {
-			const { intentId } = await beginQuickDispatchIntent(request());
-			await failQuickDispatchIntent(intentId, { code: "agent_spawn_failed", message, atMs: Date.now() });
-		};
 
 		await act(() => fail("The server is gone."));
 		expect(line()[0]).toContain("The server is gone.");
@@ -120,5 +138,28 @@ describe("QuickDispatchNotices", () => {
 		rerender(<QuickDispatchNotices dialogOpen />);
 		rerender(<QuickDispatchNotices dialogOpen={false} />);
 		expect(line()).toEqual([]);
+	});
+
+	it("keeps a failure that comes while New agent is open", async () => {
+		const { rerender } = render(<QuickDispatchNotices dialogOpen />);
+		await act(() => fail("It came late."));
+		rerender(<QuickDispatchNotices dialogOpen={false} />);
+		expect(line()[0]).toContain("It came late.");
+	});
+
+	it("stands again for a start that is tried again, and says when that fails too", async () => {
+		const { rerender } = render(<QuickDispatchNotices dialogOpen={false} />);
+		vi.useFakeTimers({ toFake: ["Date"] });
+		const id = await act(() => fail("First."));
+		rerender(<QuickDispatchNotices dialogOpen />);
+		vi.advanceTimersByTime(60_000);
+
+		await act(() => reopenQuickDispatchIntent(id));
+		rerender(<QuickDispatchNotices dialogOpen={false} />);
+		// A start of its own: what takes long isn't said at once.
+		expect(line()).toEqual([t("agents.quickDispatch.progress.starting")]);
+
+		await act(() => fail("Second.", id));
+		expect(line()[0]).toContain("Second.");
 	});
 });
