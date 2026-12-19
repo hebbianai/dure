@@ -58,9 +58,9 @@ On a headless backend, run `dure accounts add codex --name work --backend SERVER
 
 Each time Dure starts Codex or Claude with an account, it writes the account's settings files again from the same files in the provider's own folder, `~/.codex` or `~/.claude`. To change a setting for every account, change it there, outside Dure's accounts. For example, run `codex mcp add` in your regular terminal. What you change in one account reaches neither that folder nor another account.
 
-**In a Codex account**, what you change stays in that account: an MCP server, the default model, a hook, or a setting you removed. Everything else keeps following `~/.codex`. To let a setting follow again, give it the value it has there. Without a `config.toml` in `~/.codex`, the account keeps the one it has. With a mistake in it, the account doesn't start until you correct it.
+**In a Codex account**, what you change stays in that account: an MCP server, the default model, a hook, or a setting you removed. Everything else keeps following `~/.codex`. To let a setting follow again, give it the value it has there. Without a `config.toml` or `hooks.json` in `~/.codex`, the account keeps the one it has. With a mistake in `config.toml` there, the account doesn't start until you correct it.
 
-What decides how much Codex may do without asking comes from `~/.codex`: the approval policy, the sandbox, permission profiles, the approval of single tools, and hooks that answer Codex's questions. An account keeps its own value only where it is stricter. A folder marked as untrusted there is untrusted in every account. The `notify` program comes from there too.
+What decides how much Codex may do without asking comes from `~/.codex`: the approval policy, the sandbox, permission profiles, the approval of single tools, and hooks that answer Codex's questions. An account keeps its own value only where it is stricter. A folder marked as untrusted there is untrusted in every account, with the folders in it. The `notify` program comes from there too.
 
 **In a Claude account**, what you change in `settings.json`, `settings.local.json` or `CLAUDE.md`, such as a plugin, is replaced the next time that account starts, when `~/.claude` has the same file. Claude's MCP servers are not affected: Dure shares them between your accounts.
 

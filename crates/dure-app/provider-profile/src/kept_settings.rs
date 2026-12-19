@@ -316,13 +316,18 @@ impl<'a> SettingsKeeper<'a> {
             }
             Merged::Homes | Merged::Unreadable => (home.to_vec(), file.digests(home)),
         };
-        // A launch that ends before [`Self::finish`] must not leave a record of
-        // what the home had before this.
-        if last != Some(&from) {
-            let _ = std::fs::remove_file(self.directory.join(RECORD_FILE));
-        }
         self.merged_from.insert(name.to_string(), from);
         Ok(content)
+    }
+
+    /// The record, when it is of another home than `name` was merged from. A
+    /// launch that ends before [`Self::finish`] must not leave it, so it goes
+    /// right before the file takes its place. Not earlier: without room for the
+    /// file there is none for the record either.
+    pub(super) fn outdated_record(&self, name: &str) -> Option<PathBuf> {
+        let merged_from = self.merged_from.get(name);
+        (merged_from.is_some() && merged_from != self.recorded.settings.get(name))
+            .then(|| self.directory.join(RECORD_FILE))
     }
 
     /// Whether two contents of `name` hold the same settings.
@@ -394,9 +399,13 @@ impl<'a> SettingsKeeper<'a> {
         let mut lost = &current - &next;
         let recorded = self.recorded.settings.get(name);
         let from_home = recorded.map(single_settings);
-        // As in [`Self::merge`].
         let is_missing = from_home.as_ref().is_some_and(|it| !it.is_subset(&next));
-        if file.rules.is_none() && (is_missing || !self.is_home_unchanged()) {
+        let is_outdated = if file.rules.is_none() {
+            is_missing || !self.is_home_unchanged()
+        } else {
+            self.outdated_record(name).is_some()
+        };
+        if is_outdated {
             let _ = std::fs::remove_file(self.directory.join(RECORD_FILE));
         }
         if let Some(from_home) = &from_home {

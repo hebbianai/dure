@@ -113,6 +113,8 @@ fn an_empty_table_stays_where_one_was_written() {
         assert_eq!(one(None, table, ""), table);
         assert_eq!(one(Some(""), table, table), table);
     }
+    let server = "[mcp_servers.demo]\ncommand = \"a\"\n\n[mcp_servers.demo.env]";
+    assert_eq!(one(Some(""), "", server), server);
 }
 
 /// Every limit: (its place, strictest to loosest).
@@ -194,6 +196,13 @@ fn a_limit_follows_the_home_and_only_a_stricter_one_of_the_account_stays() {
             let (s, l) = (Some(strict), Some(*loose));
             check("tightened in the home", l, s, l, s);
             check("loosened in the home", s, l, s, l);
+            check(
+                "set in the home, unset in the account",
+                Some(""),
+                l,
+                None,
+                l,
+            );
             check("tightened in the account", l, l, s, s);
             check("loosened in the account", s, s, l, s);
             check(
@@ -384,6 +393,52 @@ fn an_approval_in_the_home_is_not_for_another_server_of_the_account() {
             format!("{OTHER}{wanted}").trim()
         );
     }
+}
+
+/// Nor does a home's later approval reach it, whatever mode it had.
+#[test]
+fn an_accounts_own_server_keeps_the_stricter_mode() {
+    let with =
+        |server: &str, mode: &str| format!("{server}default_tools_approval_mode = \"{mode}\"\n");
+    for (last, home, account, wanted) in [
+        ("prompt", "approve", "prompt", "prompt"),
+        ("approve", "prompt", "approve", "prompt"),
+        ("approve", "approve", "approve", "approve"),
+        ("prompt", "prompt", "approve", "prompt"),
+    ] {
+        assert_eq!(
+            one(
+                Some(&with(OLD, last)),
+                &with(OLD, home),
+                &with(OTHER, account)
+            ),
+            with(OTHER, wanted).trim()
+        );
+    }
+}
+
+/// Codex goes by the folder itself before the one around it.
+#[test]
+fn an_account_trusts_nothing_inside_a_folder_the_home_does_not_trust() {
+    let folder =
+        |path: &str, level: &str| format!("[projects.\"{path}\"]\ntrust_level = \"{level}\"\n");
+    let outer = folder("/a", "untrusted");
+    let inner = folder("/a/b/c", "trusted");
+    let both = format!("{outer}\n{inner}");
+    assert_eq!(one(Some(&outer), &outer, &both), outer.trim());
+    // The home's own answer for it, or for one in between, counts.
+    assert_eq!(one(Some(&both), &both, &both), both.trim());
+    let between = format!("{outer}\n{}", folder("/a/b", "trusted"));
+    let all = format!("{between}\n{inner}");
+    assert_eq!(one(Some(&between), &between, &all), all.trim());
+    // So does the account's, when it is the stricter one.
+    let stricter = format!(
+        "{}\n{}",
+        folder("/a", "trusted"),
+        folder("/a/b", "untrusted")
+    );
+    let trusted = folder("/a", "trusted");
+    assert_eq!(one(Some(&trusted), &trusted, &stricter), stricter.trim());
 }
 
 /// A name somebody chose can be that of a limit, or of a table of such names,

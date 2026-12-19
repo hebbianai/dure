@@ -1900,6 +1900,7 @@ fn merge_settings(
     };
     let next = compose(&source, current).unwrap_or(source);
     let unchanged = keeper.is_same(name, &next, current);
+    let outdated_record = keeper.outdated_record(name);
     let validate_sources = || {
         for (path, snapshot) in [(canonical_path, &canonical), (path, &previous)] {
             let observed = match std::fs::symlink_metadata(path) {
@@ -1913,6 +1914,9 @@ fn merge_settings(
                     format!("{name} changed during preparation"),
                 ));
             }
+        }
+        if let Some(record) = &outdated_record {
+            let _ = std::fs::remove_file(record);
         }
         Ok(())
     };

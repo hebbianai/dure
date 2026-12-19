@@ -641,7 +641,7 @@ fn a_file_dure_cannot_read_is_kept_and_does_not_stop_the_launch() {
         account.launch();
         std::fs::write(&own, r#"{"a":2}"#).unwrap();
         std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o000)).unwrap();
-        for home in [r#"{"a":1}"#, r#"{"a":3}"#] {
+        for home in [r#"{"a":3}"#, r#"{"a":4}"#] {
             std::fs::write(account.shared(name), home).unwrap();
             account.launch();
             assert_eq!(account.kept(name).len(), 1, "{name}");
@@ -840,6 +840,7 @@ fn an_account_that_cannot_get_a_limit_of_the_home_does_not_start() {
                 (codex("home", "danger-full-access"), None, nothing, true),
                 // It takes a folder's trust back.
                 (first.replace(TRUSTED, ""), None, nothing, false),
+                (format!("{first}{REFUSED_PROJECT}"), None, nothing, false),
                 (codex("next", "workspace-write"), None, nothing, true),
                 (first.clone(), None, remove, true),
                 (first.clone(), None, damage, true),
@@ -855,6 +856,13 @@ fn an_account_that_cannot_get_a_limit_of_the_home_does_not_start() {
                 (
                     first.clone(),
                     Some("approval_policy = 'never'\n"),
+                    nothing,
+                    false,
+                ),
+                // Nobody can say whether that allows more than an unset one.
+                (
+                    format!("approval_policy = 'never'\n{first}"),
+                    None,
                     nothing,
                     false,
                 ),
@@ -918,6 +926,24 @@ fn an_account_that_cannot_get_a_limit_of_the_home_does_not_start() {
             }
         }
     }
+}
+
+/// Without room for the files there is none to save the record again, so it is
+/// not touched before they are written.
+#[test]
+fn a_launch_without_room_leaves_the_record_where_it_is() {
+    let account = Account::new("codex");
+    std::fs::write(account.shared("config.toml"), "model = 'home'\n").unwrap();
+    account.launch();
+    std::fs::write(account.shared("config.toml"), "model = 'next'\n").unwrap();
+    let record = || std::fs::metadata(account.own(kept_settings::RECORD_FILE)).unwrap();
+    let before = FileGeneration::from(&record());
+    let fault = FaultInjection {
+        disk: DiskFault(Some(WriteStep::Stage)),
+        ..FaultInjection::default()
+    };
+    assert!(account.launch_with(fault, None).unwrap().is_some());
+    assert_eq!(FileGeneration::from(&record()), before);
 }
 
 /// A refused launch takes nothing from what Dure knows: once the home is as it

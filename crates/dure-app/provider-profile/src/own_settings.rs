@@ -17,6 +17,7 @@
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use super::kept_settings::digest;
 
@@ -121,6 +122,8 @@ pub(super) struct Rules {
     dures: Pattern,
     /// Settings that name an entry of a table. A file without it is refused.
     references: &'static [Reference],
+    /// The table of folders with the trust in each.
+    folders: Option<&'static str>,
 }
 
 struct Reference {
@@ -189,6 +192,18 @@ impl Limit {
         }
     }
 
+    /// Whether nothing allows more than `value`, a setting that isn't there
+    /// neither.
+    fn is_loosest(self, value: &Value) -> bool {
+        match self {
+            // Of several nobody can say it.
+            Self::Ordered(groups) => {
+                matches!(groups.last(), Some([loosest]) if value == loosest)
+            }
+            _ => self.is_loose(value),
+        }
+    }
+
     /// Whether an account with `has` allows nothing beyond `due`.
     fn is_met(self, has: Option<&Value>, due: Option<&Value>) -> bool {
         has == due
@@ -197,7 +212,7 @@ impl Limit {
                 (Self::Trust, Some(has)) => has == "untrusted",
                 (Self::Trust, None) => due.is_some_and(|due| due != "untrusted"),
                 (_, Some(has)) => self.is_stricter(has, due),
-                (_, None) => due.is_some_and(|due| self.is_loose(due)),
+                (_, None) => due.is_some_and(|due| self.is_loosest(due)),
             }
     }
 }
@@ -354,6 +369,10 @@ impl Rules {
         let merged = self
             .merge_at(place, Some(home), Some(account), last.map(Some), None)
             .unwrap_or_else(|| D::table(Vec::new()));
+        let merged = match self.folders {
+            Some(table) => trusting_no_more(merged, home, table),
+            None => merged,
+        };
         self.references.iter().fold(merged, |merged, reference| {
             let profiles = merged.entry("profiles").and_then(Document::entries);
             let holders = profiles.unwrap_or_default().into_iter().map(|(_, it)| it);
@@ -396,17 +415,17 @@ impl Rules {
             }
             // What the home allows its own server is no answer for another one
             // the account has under that name.
-            let is_for_another = side == Some(Side::Account)
-                && account.is_none()
-                && home_value.as_ref().is_some_and(|home| limit.is_loose(home));
-            if is_for_another {
+            let is_for_another = side == Some(Side::Account);
+            let is_loose = home_value.as_ref().is_some_and(|home| limit.is_loose(home));
+            if is_for_another && account.is_none() && is_loose {
                 return None;
             }
             let changed = last
                 .is_some_and(|last| account.map(|value| digests_at(place, value)).as_ref() != last);
             let stricter = account_value
                 .is_some_and(|account| limit.is_stricter(&account, home_value.as_ref()));
-            return if changed && stricter { account } else { home }.cloned();
+            let stays = stricter && (changed || is_for_another);
+            return if stays { account } else { home }.cloned();
         }
 
         let is_dures = !self.dures.is_empty() && Place::of(place).is(self.dures);
@@ -546,20 +565,50 @@ impl Rules {
     }
 }
 
+fn owned_entries<D: Document>(document: &D) -> Vec<(String, D)> {
+    let entries = document.entries().unwrap_or_default().into_iter();
+    entries
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect()
+}
+
 /// `document` with `value` as the entry `name` of its `table`.
 fn with_entry<D: Document>(document: &D, table: &str, name: String, value: D) -> D {
-    let entries = |document: &D| -> Vec<(String, D)> {
-        let entries = document.entries().unwrap_or_default().into_iter();
-        entries
-            .map(|(name, value)| (name.clone(), value.clone()))
-            .collect()
-    };
-    let mut tables = entries(document);
-    let mut inside = document.entry(table).map(entries).unwrap_or_default();
+    let mut inside = document.entry(table).map(owned_entries).unwrap_or_default();
     inside.push((name, value));
+    with_table(document, table, inside)
+}
+
+fn with_table<D: Document>(document: &D, table: &str, inside: Vec<(String, D)>) -> D {
+    let mut tables = owned_entries(document);
     tables.retain(|(name, _)| name != table);
-    tables.push((table.to_string(), D::table(inside)));
+    if !inside.is_empty() {
+        tables.push((table.to_string(), D::table(inside)));
+    }
     D::table(tables)
+}
+
+/// `merged` without the trust the account has in a folder inside one that the
+/// home doesn't trust: Codex goes by the folder itself first.
+fn trusting_no_more<D: Document>(merged: D, home: &D, table: &str) -> D {
+    let trust = |document: &D, folder: &str| {
+        let folder = document.entry(table)?.entry(folder)?;
+        folder.entry("trust_level")?.text()
+    };
+    let is_beyond = |folder: &str| {
+        let mut above = Path::new(folder).ancestors().skip(1);
+        trust(&merged, folder).is_some_and(|it| it != "untrusted")
+            && trust(home, folder).is_none()
+            && above.find_map(|it| trust(home, it.to_str()?)).as_deref() == Some("untrusted")
+    };
+    let mut folders = merged.entry(table).map(owned_entries).unwrap_or_default();
+    let all = folders.len();
+    folders.retain(|(folder, _)| !is_beyond(folder));
+    if folders.len() == all {
+        merged
+    } else {
+        with_table(&merged, table, folders)
+    }
 }
 
 const APPROVAL_MODES: Limit = Limit::Ordered(&[&["prompt"], &["auto", "writes"], &["approve"]]);
@@ -715,6 +764,7 @@ pub(super) const CODEX_CONFIG: Rules = Rules {
             accounts: false,
         },
     ],
+    folders: Some("projects"),
 };
 
 /// Programs that can answer Codex's question in a person's place.
@@ -729,4 +779,5 @@ pub(super) const CODEX_HOOKS: Rules = Rules {
     limiting_features: &[],
     dures: &[],
     references: &[],
+    folders: None,
 };
