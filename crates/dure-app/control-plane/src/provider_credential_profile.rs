@@ -18,6 +18,8 @@ use serde::Deserialize;
 
 #[path = "provider_credential_profile_marker.rs"]
 mod marker;
+#[path = "provider_credential_profile_servers.rs"]
+pub(crate) mod servers;
 
 use crate::backend_log;
 use crate::backend_log::event::{self, AccountProvider, SystemCode};
@@ -126,6 +128,11 @@ pub(crate) trait ProviderCredentialProfileLaunchPreparer: Send + Sync {
         _directory: &Path,
     ) -> Result<(), ProviderCredentialLaunchFailureV1> {
         Ok(())
+    }
+
+    /// Where the providers' own folders are.
+    fn platform_home(&self) -> Option<&Path> {
+        None
     }
 
     /// Prepare one profile directory. A refusal's detail names only the failed
@@ -248,6 +255,10 @@ impl NativeProviderCredentialProfileLaunchPreparer {
 }
 
 impl ProviderCredentialProfileLaunchPreparer for NativeProviderCredentialProfileLaunchPreparer {
+    fn platform_home(&self) -> Option<&Path> {
+        self.platform_home.as_deref()
+    }
+
     fn workspace_trusted(
         &self,
         provider_id: &ProviderIdV1,
@@ -268,8 +279,7 @@ impl ProviderCredentialProfileLaunchPreparer for NativeProviderCredentialProfile
         directory: &Path,
     ) -> Result<(), ProviderCredentialLaunchFailureV1> {
         let home = self
-            .platform_home
-            .as_deref()
+            .platform_home()
             .ok_or(ProviderCredentialProfileErrorV1::Unavailable)?;
         dure_provider_profile::check_provider_profile_links(provider_id.as_str(), home, directory)
             .map_err(|error| {

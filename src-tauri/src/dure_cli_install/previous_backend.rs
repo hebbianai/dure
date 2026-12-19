@@ -36,6 +36,9 @@ pub(crate) struct OlderBackend {
     checks: Vec<Check>,
     /// Names exactly this process for an end; absent unless every check held.
     process: Option<String>,
+    /// A terminal ends it now.
+    #[serde(default)]
+    being_ended: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -81,8 +84,7 @@ pub(crate) enum End {
     Answered,
     /// Another process is there than the one the person was shown.
     Changed,
-    /// Another backend was starting, or a terminal is ending this one already,
-    /// so nothing was ended here.
+    /// Another backend was starting, so nothing was ended.
     BackendStarting,
     /// It was told to stop and still holds its lock.
     StillRunning,
@@ -140,15 +142,34 @@ impl From<&ShownPreviousBackend> for ToldPreviousBackend {
     fn from(shown: &ShownPreviousBackend) -> Self {
         Self {
             shown: shown.clone(),
-            under_way: shown.end.is_some_and(End::runs),
+            under_way: match shown.end {
+                Some(end) => end.runs(),
+                None => shown.is_ended_elsewhere(),
+            },
         }
     }
 }
 
 impl ShownPreviousBackend {
+    fn is_ended_elsewhere(&self) -> bool {
+        self.backend
+            .as_ref()
+            .is_some_and(|backend| backend.being_ended)
+    }
+
     /// An older backend was looked for. `later` says that an activation failed
-    /// that started once the one a person ended was gone.
-    pub(crate) fn found(&mut self, found: Option<OlderBackend>, later: bool) {
+    /// that started once the one a person ended was gone. Whether one that a
+    /// terminal ended is gone since, so that an activation goes on now.
+    pub(crate) fn found(&mut self, found: Option<OlderBackend>, later: bool) -> bool {
+        if self.end.is_none() && self.is_ended_elsewhere() && found.is_none() {
+            self.end = Some(End::Starting);
+            return true;
+        }
+        self.keep(found, later);
+        false
+    }
+
+    fn keep(&mut self, found: Option<OlderBackend>, later: bool) {
         match self.end {
             Some(End::Asking | End::Ending) => return,
             Some(End::Starting | End::Answered) if !later => return,
@@ -177,7 +198,9 @@ impl ShownPreviousBackend {
 
     /// Whether an end may start now; it is under way then.
     pub(crate) fn begin_end(&mut self) -> bool {
-        let begins = self.backend.is_some() && !self.end.is_some_and(End::runs);
+        let begins = self.backend.is_some()
+            && !self.is_ended_elsewhere()
+            && !self.end.is_some_and(End::runs);
         if begins {
             self.end = Some(End::Asking);
         }

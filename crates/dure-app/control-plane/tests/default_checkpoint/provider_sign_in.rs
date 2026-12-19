@@ -4,7 +4,7 @@ use super::*;
 /// its own that is not the sign-in page. It records the folder it signs in to
 /// and its PID by folder name, and finishes once the person has entered the
 /// code, which a test stands in for by creating `entered-FOLDER`.
-fn write_codex_sign_in(root: &Path) {
+pub(super) fn write_codex_sign_in(root: &Path) {
     let record = root.display();
     write_fixture_executable(
         root.join(FIXTURE_PROVIDER_DIRECTORY).join("codex"),
@@ -49,13 +49,13 @@ exit 1
 }
 
 /// `dure accounts add` in the background, with its JSON lines.
-struct Adding {
-    child: Child,
+pub(super) struct Adding {
+    pub(super) child: Child,
     lines: std::io::Lines<BufReader<std::process::ChildStdout>>,
 }
 
 impl Adding {
-    fn start(root: &Path, hmux: &Path, provider: &str, name: &str) -> Self {
+    pub(super) fn start(root: &Path, hmux: &Path, provider: &str, name: &str) -> Self {
         let mut child = cli_command(
             root,
             hmux,
@@ -78,7 +78,7 @@ impl Adding {
         Self { child, lines }
     }
 
-    fn next(&mut self) -> Value {
+    pub(super) fn next(&mut self) -> Value {
         serde_json::from_str(&self.lines.next().unwrap().unwrap()).unwrap()
     }
 

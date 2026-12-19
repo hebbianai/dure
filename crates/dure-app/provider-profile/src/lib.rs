@@ -5,6 +5,9 @@
 //! Reviewed state is projected from the canonical provider home while auth
 //! remains private to each profile. See the credential-only switching design.
 
+mod account_servers;
+#[cfg(test)]
+mod account_servers_tests;
 mod antigravity_trust;
 pub mod claude_account_settings;
 pub mod claude_login;
@@ -80,6 +83,9 @@ mod app_home {
     pub const LEGACY_DIR_NAME: &str = ".hebbian";
 }
 
+pub use account_servers::{
+    AccountServer, ChosenServer, CopiedServer, CopyOutcome, SecretPlace, ServerAccounts, ServerRuns,
+};
 use codex_approvals::{Rewritten, made_in_the_account};
 use dure_app::provider_credential_environment_policy_v1;
 use fs2::FileExt;
