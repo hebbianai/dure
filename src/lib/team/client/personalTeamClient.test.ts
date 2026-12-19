@@ -303,7 +303,7 @@ describe("the personal workspace's watch", () => {
 		await vi.advanceTimersByTimeAsync(99);
 		expect(asked).toHaveLength(6);
 		await vi.advanceTimersByTimeAsync(1);
-		expect(asked.at(-1)).toBe("k6");
+		expect(asked).toEqual([undefined, "k1", "k2", "k3", "k4", "k5", "k6"]);
 		// Each gap was told: the store reads again.
 		expect(told).toHaveLength(5);
 		stop();
