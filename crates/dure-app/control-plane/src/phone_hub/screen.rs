@@ -48,7 +48,7 @@ impl Published for FromScreen {
     fn layout(&self, layout: SidebarLayout, box_access: Vec<BoxAccess>) {
         // As for the sidebar: the one an app starts with says nothing yet.
         if layout.is_published() {
-            self.boxes.publish(box_access);
+            self.boxes.tell(box_access);
         }
         self.kept.publish(layout);
     }
@@ -69,6 +69,7 @@ impl Published for FromScreen {
     /// says where the person put each row.
     fn screen_left(&self) {
         self.kept.screen_left();
+        self.alerts.screen_left();
         self.launch.clear();
         self.key_asks.clear();
     }

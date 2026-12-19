@@ -19,6 +19,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type AgentRunPresentationWorktree, projectAgentRunWorkspace } from "@/lib/agents/agentRunWorkspacePresentation";
 import { t } from "@/lib/i18n";
 import { providerInstallCommand, providerInstallExecutionCommand } from "@/lib/agents/providerInstallCommand";
+import { setDesktopPlatform } from "@/test/desktopPlatform";
 import { createAgentRunBackendFixture } from "@/test/dureAgentRunFixtures";
 import {
 	testDureBackendProfile,
@@ -765,7 +766,7 @@ describe("managed runtime creation", () => {
 
 	it("installs a CLI the SSH Host cannot find on that Host, then Try again starts the same agent", async () => {
 		// This computer's platform does not pick the Host's installer.
-		const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+		setDesktopPlatform("windows");
 		const host: SshHostConfig = {
 			id: "host-install", name: "build-box", host: "build.example.test",
 			port: 22, user: "dev", auth: "auto",
@@ -785,55 +786,51 @@ describe("managed runtime creation", () => {
 		mocks.beginManagedRuntimeEnsure.mockReturnValue({ source: "ssh", receipt: create.promise });
 		useStore.setState({ projects: [project], sshHosts: [host], agents: [] });
 		const onClose = vi.fn();
-		try {
-			renderBody({ initialHostId: host.id, initialProvider: "claude", onClose });
-			await waitForSubmitEnabled();
-			fireEvent.click(submitButton());
-			await waitFor(() => expect(mocks.beginManagedRuntimeEnsure).toHaveBeenCalledOnce());
-			const message = t("agents.remote.cliNotFound", {
-				provider: "Claude Code", host: host.name, command: "claude",
-			});
-			await act(async () => create.reject(Object.assign(new Error(message), {
-				code: "remote_provider_preflight_failed",
-				reason: "executable_not_found",
-				provider: "claude",
-				status: 127,
-			})));
-			await screen.findByText(sentence(message));
-			fireEvent.click(screen.getByText(t("agents.add.installationGuide")));
-			screen.getByText(t("agents.add.installationGuideHintHost", { host: host.name }));
-			const command = providerInstallCommand("claude", "linux")!;
-			screen.getByRole("button", { name: t("onboarding.checklist.copyCommand", { command }) });
-			expect(submitButton().textContent).toContain(t("common.retry"));
-			expect(mocks.openTerminal).not.toHaveBeenCalled();
+		renderBody({ initialHostId: host.id, initialProvider: "claude", onClose });
+		await waitForSubmitEnabled();
+		fireEvent.click(submitButton());
+		await waitFor(() => expect(mocks.beginManagedRuntimeEnsure).toHaveBeenCalledOnce());
+		const message = t("agents.remote.cliNotFound", {
+			provider: "Claude Code", host: host.name, command: "claude",
+		});
+		await act(async () => create.reject(Object.assign(new Error(message), {
+			code: "remote_provider_preflight_failed",
+			reason: "executable_not_found",
+			provider: "claude",
+			status: 127,
+		})));
+		await screen.findByText(sentence(message));
+		fireEvent.click(screen.getByText(t("agents.add.installationGuide")));
+		screen.getByText(t("agents.add.installationGuideHintHost", { host: host.name }));
+		const command = providerInstallCommand("claude", "linux")!;
+		screen.getByRole("button", { name: t("onboarding.checklist.copyCommand", { command }) });
+		expect(submitButton().textContent).toContain(t("common.retry"));
+		expect(mocks.openTerminal).not.toHaveBeenCalled();
 
-			fireEvent.click(screen.getByRole("button", { name: `Claude Code ${t("common.install")}` }));
+		fireEvent.click(screen.getByRole("button", { name: `Claude Code ${t("common.install")}` }));
 
-			expect(mocks.openTerminal).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
-				kind: "ssh",
-				hostId: host.id,
-				hostName: host.name,
-				commandLine: providerInstallExecutionCommand("claude", command, "linux"),
-				title: `Claude Code ${t("common.install")}`,
-			});
-			expect(mocks.openCommandTerminalPanel).not.toHaveBeenCalled();
-			// The agent is already registered: the dialog stays for Try again.
-			expect(onClose).not.toHaveBeenCalled();
-			expect(submitButton().textContent).toContain(t("common.retry"));
+		expect(mocks.openTerminal).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
+			kind: "ssh",
+			hostId: host.id,
+			hostName: host.name,
+			commandLine: providerInstallExecutionCommand("claude", command, "linux"),
+			title: `Claude Code ${t("common.install")}`,
+		});
+		expect(mocks.openCommandTerminalPanel).not.toHaveBeenCalled();
+		// The agent is already registered: the dialog stays for Try again.
+		expect(onClose).not.toHaveBeenCalled();
+		expect(submitButton().textContent).toContain(t("common.retry"));
 
-			mocks.beginManagedRuntimeEnsure.mockReturnValue({
-				source: "ssh", receipt: Promise.resolve({ agent }),
-			});
-			fireEvent.click(submitButton());
-			await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
-			expect(register).toHaveBeenCalledOnce();
-			expect(mocks.beginManagedRuntimeEnsure).toHaveBeenCalledTimes(2);
-			expect(mocks.beginManagedRuntimeEnsure).toHaveBeenLastCalledWith(agent, { columns: 120, rows: 30 });
-			expect(mocks.openAgentPanelOnDesktop).toHaveBeenCalledExactlyOnceWith(expect.anything(), agent);
-			expect(mocks.openTerminal).toHaveBeenCalledOnce();
-		} finally {
-			platform.mockRestore();
-		}
+		mocks.beginManagedRuntimeEnsure.mockReturnValue({
+			source: "ssh", receipt: Promise.resolve({ agent }),
+		});
+		fireEvent.click(submitButton());
+		await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+		expect(register).toHaveBeenCalledOnce();
+		expect(mocks.beginManagedRuntimeEnsure).toHaveBeenCalledTimes(2);
+		expect(mocks.beginManagedRuntimeEnsure).toHaveBeenLastCalledWith(agent, { columns: 120, rows: 30 });
+		expect(mocks.openAgentPanelOnDesktop).toHaveBeenCalledExactlyOnceWith(expect.anything(), agent);
+		expect(mocks.openTerminal).toHaveBeenCalledOnce();
 	});
 
 	it("offers no install guide for other SSH start failures", async () => {
@@ -1284,7 +1281,7 @@ describe("an SSH Host with a Dure backend", () => {
 	});
 
 	it("installs a CLI that backend misses on the Host, in a pane the closed dialog leaves usable", async () => {
-		const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+		setDesktopPlatform("windows");
 		spawn = (operation) => {
 			if (operation === "agent_spawn.preview") return undefined;
 			throw {
@@ -1294,32 +1291,28 @@ describe("an SSH Host with a Dure backend", () => {
 			};
 		};
 		const onClose = vi.fn();
-		try {
-			renderBody({ initialHostId: host.id, initialProvider: "claude", onClose });
-			await waitForSubmitEnabled();
-			fireEvent.click(submitButton());
-			fireEvent.click(await screen.findByText(t("agents.add.installationGuide")));
-			screen.getByText(t("agents.add.installationGuideHintHost", { host: host.name }));
-			fireEvent.click(screen.getByRole("button", { name: `Claude Code ${t("common.install")}` }));
+		renderBody({ initialHostId: host.id, initialProvider: "claude", onClose });
+		await waitForSubmitEnabled();
+		fireEvent.click(submitButton());
+		fireEvent.click(await screen.findByText(t("agents.add.installationGuide")));
+		screen.getByText(t("agents.add.installationGuideHintHost", { host: host.name }));
+		fireEvent.click(screen.getByRole("button", { name: `Claude Code ${t("common.install")}` }));
 
-			expect(mocks.openTerminal).toHaveBeenCalledExactlyOnceWith(
-				expect.anything(),
-				expect.objectContaining({
-					kind: "ssh",
-					hostId: host.id,
-					commandLine: providerInstallExecutionCommand("claude", providerInstallCommand("claude", "linux")!, "linux"),
-				}),
-			);
-			expect(onClose).toHaveBeenCalledOnce();
-		} finally {
-			platform.mockRestore();
-		}
+		expect(mocks.openTerminal).toHaveBeenCalledExactlyOnceWith(
+			expect.anything(),
+			expect.objectContaining({
+				kind: "ssh",
+				hostId: host.id,
+				commandLine: providerInstallExecutionCommand("claude", providerInstallCommand("claude", "linux")!, "linux"),
+			}),
+		);
+		expect(onClose).toHaveBeenCalledOnce();
 	});
 });
 
 describe("canonical backend Run", () => {
 	it("opens and copies provider setup guidance without losing the original Run", async () => {
-		const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+		setDesktopPlatform("macos");
 		const copy = vi.fn().mockResolvedValue(undefined);
 		const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
 		Object.defineProperty(navigator, "clipboard", {
@@ -1378,12 +1371,11 @@ describe("canonical backend Run", () => {
 		} finally {
 			if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
 			else Reflect.deleteProperty(navigator, "clipboard");
-			platform.mockRestore();
 		}
 	});
 
 	it("installs the missing CLI in a pane of the target Space, then closes so the pane is usable", async () => {
-		const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+		setDesktopPlatform("macos");
 		const originalInvoke = invokeMock.getMockImplementation()!;
 		let preview: unknown;
 		invokeMock.mockImplementation(async (command, args) => {
@@ -1401,26 +1393,22 @@ describe("canonical backend Run", () => {
 			return result;
 		});
 		const onClose = vi.fn();
-		try {
-			renderBody({ initialProvider: "kimi", onClose });
-			await waitForSubmitEnabled();
-			await act(async () => { fireEvent.click(submitButton()); });
-			fireEvent.click(screen.getByText(t("agents.add.installationGuide")));
-			expect(mocks.openCommandTerminalPanel).not.toHaveBeenCalled();
+		renderBody({ initialProvider: "kimi", onClose });
+		await waitForSubmitEnabled();
+		await act(async () => { fireEvent.click(submitButton()); });
+		fireEvent.click(screen.getByText(t("agents.add.installationGuide")));
+		expect(mocks.openCommandTerminalPanel).not.toHaveBeenCalled();
 
-			fireEvent.click(screen.getByRole("button", { name: `Kimi Code ${t("common.install")}` }));
+		fireEvent.click(screen.getByRole("button", { name: `Kimi Code ${t("common.install")}` }));
 
-			expect(mocks.openCommandTerminalPanel).toHaveBeenCalledExactlyOnceWith("desktop-1", {
-				title: `Kimi Code ${t("common.install")}`,
-				command: expect.stringContaining("https://code.kimi.com/kimi-code/install.sh"),
-				closeOnSuccess: true,
-				onExit: expect.any(Function),
-			});
-			expect(onClose).toHaveBeenCalledOnce();
-			expect(mocks.presentManagedRun).not.toHaveBeenCalled();
-		} finally {
-			platform.mockRestore();
-		}
+		expect(mocks.openCommandTerminalPanel).toHaveBeenCalledExactlyOnceWith("desktop-1", {
+			title: `Kimi Code ${t("common.install")}`,
+			command: expect.stringContaining("https://code.kimi.com/kimi-code/install.sh"),
+			closeOnSuccess: true,
+			onExit: expect.any(Function),
+		});
+		expect(onClose).toHaveBeenCalledOnce();
+		expect(mocks.presentManagedRun).not.toHaveBeenCalled();
 	});
 
 	it("launches an existing branch through Run at the selected branch commit", async () => {

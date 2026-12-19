@@ -14,6 +14,7 @@ import { openTerminal } from "@/lib/workspace/dock/terminalOpen";
 import { closePanelById } from "@/lib/workspace/pane/paneCloseCoordinator";
 import { paneCloseIntentStorageKey } from "@/lib/workspace/pane/paneCloseIntent";
 import { useStore } from "@/store";
+import { setDesktopPlatform } from "@/test/desktopPlatform";
 
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({ label: "main" }),
@@ -59,7 +60,6 @@ const openAgentColumns = () => [
 
 afterEach(() => {
   vi.restoreAllMocks();
-  vi.unstubAllGlobals();
   useStore.setState({ hmuxSessionMetadata: {}, layouts: {} });
 });
 
@@ -368,10 +368,7 @@ describe("createHmuxStandaloneTerminalOn", () => {
   });
 
   it("delivers a one-shot command through exact input on an older backend", async () => {
-    vi.stubGlobal("navigator", {
-      platform: "Win32",
-      userAgent: "Windows",
-    });
+    setDesktopPlatform("windows");
     vi.spyOn(ipc, "backendSupports").mockResolvedValue(false);
     vi.spyOn(hmux, "createStandalone").mockResolvedValue(created);
     const commandInput = vi.spyOn(hmux, "commandInput").mockResolvedValue({

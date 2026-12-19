@@ -411,6 +411,7 @@ export const agents: Record<string, string> = {
 	"agents.add.startFailed": "No se pudo iniciar el agente: {error}",
 	"agents.add.remoteLoginRequired": "Inicia sesión como {account} en {host} y luego inicia el panel de Agent existente. Se conservan su worktree y sus ajustes.",
 	"agents.hostBackend.unreachable": "No se puede conectar con el backend de Dure en {host}. Ajustes → Backends muestra su estado.",
+	"agents.hostBackend.gone": "{host} ya no tiene un backend de Dure. Vuelva a configurarlo en Configuración → Backends.",
 	"agents.hostBackend.replaced": "Ahora se ejecuta otro backend en {host}. Vuelve a fijarlo en Ajustes → Backends e inténtalo de nuevo.",
 	"agents.hostBackend.outdated": "El backend de Dure en {host} es demasiado antiguo para iniciar este agente. Actualízalo en Ajustes → Backends e inténtalo de nuevo.",
 	"agents.hostBackend.moved": "El backend de {host} se configuró para la dirección que tenía antes. Vuelva a configurarlo en Configuración → Backends.",

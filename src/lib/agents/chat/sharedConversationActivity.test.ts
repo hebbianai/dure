@@ -15,7 +15,10 @@ const task = {
 };
 
 function fixture() {
-	const page = chatComposerSessionFixture("codex").page!;
+	const page: AgentTimelinePageV1 = {
+		...chatComposerSessionFixture("codex").page!,
+		liveText: [],
+	};
 	page.rows = [];
 	page.finalCursor.sequence = 0;
 	const invokeCommand = vi.fn(async (_command, args) => {

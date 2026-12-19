@@ -138,8 +138,8 @@ fn route(
     )
 }
 
-/// Off Unix no route is known: a path could name another machine's file once
-/// the terminal runs SSH, so none is given.
+/// Off Unix the route sends no file to a terminal's SSH server yet (#2469), so
+/// a phone's is not taken.
 #[cfg(not(unix))]
 fn route(
     _catalog: &LocalSessionCatalog,

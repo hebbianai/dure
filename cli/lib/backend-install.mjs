@@ -102,7 +102,7 @@ const MESSAGES = Object.freeze({
   backend_install_host_unsupported:
     "dure backend install sets up Linux x86_64 and ARM64 hosts with a 64-bit userland",
   backend_install_libc_unsupported: "this release's Linux backend needs glibc",
-  backend_install_downgrade_refused: "that host runs a newer Dure release",
+  backend_install_downgrade_refused: "that host has a newer Dure release, or data from one",
   backend_install_disk_insufficient: "that host does not have room for this release",
   backend_install_ssh_failed:
     "the connection to that SSH host failed while installing; run the command again",

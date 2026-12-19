@@ -1,5 +1,6 @@
-import { useMemo } from "react";
+import { useContext, useMemo } from "react";
 import { cn } from "@/lib/utils";
+import { EndlessMotion } from "@/components/ui/endless-motion";
 import { Titled } from "@/components/ui/tooltip";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import {
@@ -34,12 +35,18 @@ export function ActivityDot({
   decorative?: boolean;
   className?: string;
 }) {
-  const data = activity && agentStatusMarkData(activity, { still });
+  const movesSince = useContext(EndlessMotion);
+  const data =
+    activity &&
+    agentStatusMarkData(activity, { still, held: movesSince === null });
   const breathing = data?.["data-agent-motion"] === "breathe";
   // Taken when the dot starts breathing, so a re-render keeps its phase.
   const breath = useMemo(
-    () => (breathing ? agentBreathStyle(performance.now()) : undefined),
-    [breathing],
+    () =>
+      breathing
+        ? agentBreathStyle(performance.now() - (movesSince ?? 0))
+        : undefined,
+    [breathing, movesSince],
   );
   const label = activity && !decorative ? activityLabel(activity) : undefined;
   return (
@@ -49,7 +56,11 @@ export function ActivityDot({
         style={breath}
         className={cn(
           "agent-status-dot",
-          activity && activity !== "exited" && unread && "ring-2 ring-ring/50",
+          activity &&
+            activity !== "exited" &&
+            unread &&
+            // With more contrast the breath's stronger ring lies over this one.
+            "ring-2 ring-ring/50 contrast-more:ring-foreground",
           className,
         )}
         aria-label={label}

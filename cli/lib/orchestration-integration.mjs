@@ -3,6 +3,8 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { hasCodexBlock, renderCodexBlock, withCodexBlock, withoutCodexBlock } from "./codex-dure-server.mjs";
+import { keepSettingsCopy } from "./kept-settings-copy.mjs";
 import {
   ORCHESTRATION_API_VERSION,
   ORCHESTRATION_CLIENT_CAPABILITIES,
@@ -25,8 +27,6 @@ export {
 export const ORCHESTRATION_INTEGRATION_PROVIDERS = Object.freeze([...Object.keys(PROVIDERS), ...LAUNCH_ORCHESTRATION_PROVIDERS]);
 const RECEIPT = "install-receipt.json";
 const MCP_NAME = "dure-orchestration";
-const CODEX_BLOCK_BEGIN = "# BEGIN DURE ORCHESTRATION MCP";
-const CODEX_BLOCK_END = "# END DURE ORCHESTRATION MCP";
 // The desktop app's Claude shared-state sync replace-writes the global Claude
 // config while it holds this flock (lock_profile in
 // crates/dure-app/provider-profile). The installer takes the same lock around
@@ -681,62 +681,32 @@ function mcpEntryMatches(candidate, expected) {
 }
 
 function prepareCodexMcp(configPath, receipt) {
+  const next = editCodexConfig(configPath, (content) =>
+    withCodexBlock(content, codexBlockOf(receipt), isDureCodexEntry(receipt)));
+  if (next === null) throw new Error(`provider MCP name is already owned: ${configPath}`);
+  return next;
+}
+
+const isDureCodexEntry = (receipt) => (entry) =>
+  mcpEntryMatches(entry, claudeMcpEntry(receipt)) ||
+  relayEntryLayout(entry)?.provider === "codex" ||
+  entry.args?.[0] === path.join(receipt.installRoot, "orchestration-mcp-server.mjs");
+
+/** What `edit` makes of the config. One that can't be read stays as it is. */
+function editCodexConfig(configPath, edit) {
   const content = readTextFile(configPath);
-  const block = renderCodexBlock(receipt);
-  const owned = extractCodexBlock(content);
-  if (!owned && /^\s*\[mcp_servers\.(?:dure-orchestration|"dure-orchestration")\]\s*$/mu.test(content)) {
-    throw new Error(`provider MCP name is already owned: ${configPath}`);
+  try {
+    // Any other text would come back with its odd characters replaced.
+    if (content.includes("\ufffd") && !fs.readFileSync(configPath).equals(Buffer.from(content))) {
+      throw new Error("it is not UTF-8 text");
+    }
+    return edit(content);
+  } catch (error) {
+    throw new Error(`${configPath} can't be changed: ${error.message}`);
   }
-  return replaceCodexBlock(content, block);
 }
 
-function renderCodexBlock(receipt) {
-  const entry = claudeMcpEntry(receipt);
-  const forwarded = [
-    "TYPESAFE_API_KEY",
-    "DURE_HOME",
-    "DURE_APP_CHANNEL",
-    "HEBBIAN_APP_CHANNEL",
-    "DURE_BACKEND_PROFILE",
-    "DURE_ORCHESTRATION_HOME",
-    "DURE_ORCHESTRATION_ENDPOINT",
-    "DURE_ORCHESTRATION_AUTHORIZATION",
-    "DURE_ORCHESTRATION_PARTICIPANT",
-    "DURE_ORCHESTRATION_ENDPOINT_REF",
-    "DURE_ORCHESTRATION_SESSION_IDENTITY",
-    "DURE_ORCHESTRATION_GENERATION",
-    "DURE_ORCHESTRATION_CHECKPOINT",
-    "HMUX_SESSION_ID",
-    "HMUX_WORKSPACE_ID",
-    "HMUX_RUNNER_PRINCIPAL",
-    "HMUX_RUNNER_INSTANCE",
-    "HMUX_CHANNEL_EPOCH",
-    "HMUX_HOST_INSTANCE_ID",
-    "HMUX_TERMINAL_EPOCH",
-  ];
-  return `${CODEX_BLOCK_BEGIN}\n# digest: ${receipt.digest}\n[mcp_servers.dure-orchestration]\ncommand = ${tomlString(entry.command)}\nargs = [${entry.args.map(tomlString).join(", ")}]\nenv_vars = [${forwarded.map(tomlString).join(", ")}]\n${CODEX_BLOCK_END}`;
-}
-
-function extractCodexBlock(content) {
-  const begin = content.indexOf(CODEX_BLOCK_BEGIN);
-  const end = content.indexOf(CODEX_BLOCK_END);
-  if (begin === -1 && end === -1) return null;
-  if (
-    begin === -1 ||
-    end < begin ||
-    content.indexOf(CODEX_BLOCK_BEGIN, begin + 1) !== -1 ||
-    content.indexOf(CODEX_BLOCK_END, end + 1) !== -1
-  ) {
-    throw new Error("Codex orchestration MCP block is invalid");
-  }
-  return content.slice(begin, end + CODEX_BLOCK_END.length);
-}
-
-function replaceCodexBlock(content, replacement) {
-  const owned = extractCodexBlock(content);
-  const without = owned ? content.replace(owned, "").trim() : content.trim();
-  return `${without ? `${without}\n\n` : ""}${replacement}\n`;
-}
+const codexBlockOf = (receipt) => renderCodexBlock({ ...claudeMcpEntry(receipt), digest: receipt.digest });
 
 function prepareLifecycleHook(target, receipt, previousReceipt) {
   const settings = readJsonObject(target.hookPath, "provider lifecycle hook config");
@@ -791,7 +761,11 @@ function providerAdapterCurrent(target, receipt, { acceptInstalledRelay = false 
       mcpEntryMatches(entry, expected) ||
       (acceptInstalledRelay && installedRelayOfOtherVersion(entry, expected, receipt.provider));
   } else {
-    nativeCurrent = extractCodexBlock(readTextFile(target.nativeConfigPath)) === renderCodexBlock(receipt);
+    nativeCurrent = hasCodexBlock(
+      readTextFile(target.nativeConfigPath),
+      codexBlockOf(receipt),
+      isDureCodexEntry(receipt),
+    );
   }
   const hooks = readJsonObject(target.hookPath, "provider lifecycle hook config");
   return nativeCurrent && hookCommandRegistered(hooks, receipt.lifecycleCommand);
@@ -850,11 +824,7 @@ function prepareProviderRemoval(target, receipt) {
     }
     return `${JSON.stringify(settings, null, 2)}\n`;
   }
-  const content = readTextFile(target.nativeConfigPath);
-  const owned = extractCodexBlock(content);
-  if (!owned) return content;
-  const without = content.replace(owned, "").trim();
-  return without ? `${without}\n` : "";
+  return editCodexConfig(target.nativeConfigPath, (content) => withoutCodexBlock(content, isDureCodexEntry(receipt)));
 }
 
 function hookCommandRegistered(settings, command) {
@@ -943,7 +913,12 @@ function commitNativeConfig(target, options, prepare, rest) {
     const snapshot = snapshotFiles([nativeConfigPath]);
     let written = false;
     try {
-      writeFileAtomic(nativeConfigPath, prepare());
+      const next = prepare();
+      const isCodexConfig = !target.staged && target.adapter.nativeConfig === "codex-toml";
+      if (isCodexConfig && snapshot.get(nativeConfigPath).exists && next !== readTextFile(nativeConfigPath)) {
+        keepSettingsCopy(nativeConfigPath);
+      }
+      writeFileAtomic(nativeConfigPath, next);
       written = true;
       rest();
     } catch (error) {
@@ -1043,7 +1018,9 @@ function restoreFiles(snapshots) {
   }
 }
 
-function writeFileAtomic(filePath, content, mode = 0o600) {
+/** Writes the whole file in one step and keeps its permissions, or gives a new
+ * one `mode`. */
+function writeFileAtomic(filePath, content, mode = fs.statSync(filePath, { throwIfNoEntry: false })?.mode ?? 0o600) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   if (fs.existsSync(filePath) && fs.lstatSync(filePath).isSymbolicLink()) {
     throw new Error(`refusing provider config symlink: ${filePath}`);
@@ -1053,7 +1030,8 @@ function writeFileAtomic(filePath, content, mode = 0o600) {
     `.${path.basename(filePath)}.next-${process.pid}-${crypto.randomUUID()}`,
   );
   try {
-    fs.writeFileSync(temporary, content, { mode });
+    fs.writeFileSync(temporary, content, { mode: 0o600 });
+    fs.chmodSync(temporary, mode & 0o7777);
     fs.renameSync(temporary, filePath);
   } finally {
     if (fs.existsSync(temporary)) fs.rmSync(temporary);
@@ -1077,10 +1055,6 @@ function assertReference(field, value) {
   if (typeof value !== "string" || !SAFE_REFERENCE.test(value)) {
     throw new Error(`${field} is invalid`);
   }
-}
-
-function tomlString(value) {
-  return JSON.stringify(value);
 }
 
 function shellQuote(value) {

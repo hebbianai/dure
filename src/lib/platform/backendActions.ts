@@ -140,6 +140,7 @@ const ACTIONS: {
 			backend_update_running: "running",
 			backend_profiles_add_ssh_failed: "connection",
 			backend_profiles_add_no_backend: "noBackend",
+			backend_profiles_repin_gone: "noBackend",
 			backend_profiles_repin_other_backend: "otherBackend",
 		}),
 	},

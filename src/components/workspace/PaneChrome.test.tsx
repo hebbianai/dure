@@ -155,6 +155,7 @@ import { shareFileAtPointer } from "@/lib/platform/share";
 import { addPanePreservingSizes } from "@/lib/workspace/pane/paneMutationSizing";
 import { useStore } from "@/store";
 import { agentFixture, hmuxSessionMetadataFixture, stopFenceFixture } from "@/test/agentFixtures";
+import { setDesktopPlatform } from "@/test/desktopPlatform";
 import type { Agent } from "@/types";
 import { hoverHint } from "@/test/tooltip";
 
@@ -369,52 +370,44 @@ const terminalRuntime = (activity: "working" | "waiting") => ({
 describe("PaneChrome", () => {
   it("updates file actions when Dockview replaces content in the same historical slot", async () => {
     workspaceRuntimeMocks.desktopId = "file-space";
-    const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    setDesktopPlatform("macos");
     let dock!: DockviewApi;
-    try {
-      render(<DockviewReact components={{ fileviewer: () => null, terminal: () => null }} defaultTabComponent={PaneChrome} onReady={({ api }) => { dock = api; }} />);
-      act(() => {
-        dock.layout(900, 600);
-        dock.addPanel({ id: "file:historical", component: "fileviewer", params: { path: "/before", source: "local" } });
-      });
-      openPaneMenu();
-      fireEvent.click(await screen.findByRole("menuitem", { name: t("common.share") }));
-      expect(shareFileAtPointer).toHaveBeenLastCalledWith("/before");
-      act(() => {
-        addPanePreservingSizes(dock, { id: "unused-new-id", component: "terminal", params: { path: "/before", source: "local" }, replacement: dock.getPanel("file:historical")!.api });
-      });
-      openPaneMenu();
-      await screen.findByRole("menu");
-      expect(screen.queryByRole("menuitem", { name: (name) => name.startsWith(t("workspace.paneMenu.hide")) })).toBeNull();
-      expect(screen.queryByRole("menuitem", { name: t("common.share") })).toBeNull();
-      fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
-      act(() => {
-        addPanePreservingSizes(dock, { id: "another-unused-id", component: "fileviewer", params: { path: "/after", source: "local" }, replacement: dock.getPanel("file:historical")!.api });
-      });
-      openPaneMenu();
-      fireEvent.click(await screen.findByRole("menuitem", { name: t("common.share") }));
-      expect(shareFileAtPointer).toHaveBeenLastCalledWith("/after");
-      expect(shareFileAtPointer).toHaveBeenCalledTimes(2);
-      expect(dock.panels.map((pane) => pane.id)).toEqual(["file:historical"]);
-    } finally {
-      platform.mockRestore();
-    }
+    render(<DockviewReact components={{ fileviewer: () => null, terminal: () => null }} defaultTabComponent={PaneChrome} onReady={({ api }) => { dock = api; }} />);
+    act(() => {
+      dock.layout(900, 600);
+      dock.addPanel({ id: "file:historical", component: "fileviewer", params: { path: "/before", source: "local" } });
+    });
+    openPaneMenu();
+    fireEvent.click(await screen.findByRole("menuitem", { name: t("common.share") }));
+    expect(shareFileAtPointer).toHaveBeenLastCalledWith("/before");
+    act(() => {
+      addPanePreservingSizes(dock, { id: "unused-new-id", component: "terminal", params: { path: "/before", source: "local" }, replacement: dock.getPanel("file:historical")!.api });
+    });
+    openPaneMenu();
+    await screen.findByRole("menu");
+    expect(screen.queryByRole("menuitem", { name: (name) => name.startsWith(t("workspace.paneMenu.hide")) })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: t("common.share") })).toBeNull();
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    act(() => {
+      addPanePreservingSizes(dock, { id: "another-unused-id", component: "fileviewer", params: { path: "/after", source: "local" }, replacement: dock.getPanel("file:historical")!.api });
+    });
+    openPaneMenu();
+    fireEvent.click(await screen.findByRole("menuitem", { name: t("common.share") }));
+    expect(shareFileAtPointer).toHaveBeenLastCalledWith("/after");
+    expect(shareFileAtPointer).toHaveBeenCalledTimes(2);
+    expect(dock.panels.map((pane) => pane.id)).toEqual(["file:historical"]);
   });
 
   it.each(["pane-file-view", "agent:previous", "file:historical"])(
     "offers file actions for the current file content in %s",
     async (id) => {
       workspaceRuntimeMocks.desktopId = "file-space";
-      const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
-      try {
-        render(<PaneChrome {...paneProps(id, { path: "/repo/current.txt", source: "local" }, "fileviewer")} />);
-        openPaneMenu();
-        expect(await screen.findByRole("menuitem", { name: (name) => name.startsWith(t("workspace.paneMenu.hide")) })).toBeTruthy();
-        fireEvent.click(screen.getByRole("menuitem", { name: t("common.share") }));
-        expect(shareFileAtPointer).toHaveBeenCalledExactlyOnceWith("/repo/current.txt");
-      } finally {
-        platform.mockRestore();
-      }
+      setDesktopPlatform("macos");
+      render(<PaneChrome {...paneProps(id, { path: "/repo/current.txt", source: "local" }, "fileviewer")} />);
+      openPaneMenu();
+      expect(await screen.findByRole("menuitem", { name: (name) => name.startsWith(t("workspace.paneMenu.hide")) })).toBeTruthy();
+      fireEvent.click(screen.getByRole("menuitem", { name: t("common.share") }));
+      expect(shareFileAtPointer).toHaveBeenCalledExactlyOnceWith("/repo/current.txt");
     },
   );
 
@@ -424,17 +417,13 @@ describe("PaneChrome", () => {
     { component: "fileviewer", params: { path: "/repo/old.txt", source: "local", hostId: 7 } },
   ])("does not infer file actions from a historical ID with $component content and $params", async ({ component, params }) => {
     workspaceRuntimeMocks.desktopId = "file-space";
-    const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
-    try {
-      render(<PaneChrome {...paneProps("file:historical", params, component)} />);
-      openPaneMenu();
-      await screen.findByRole("menu");
-      expect(screen.queryByRole("menuitem", { name: (name) => name.startsWith(t("workspace.paneMenu.hide")) })).toBeNull();
-      expect(screen.queryByRole("menuitem", { name: t("common.share") })).toBeNull();
-      expect(shareFileAtPointer).not.toHaveBeenCalled();
-    } finally {
-      platform.mockRestore();
-    }
+    setDesktopPlatform("macos");
+    render(<PaneChrome {...paneProps("file:historical", params, component)} />);
+    openPaneMenu();
+    await screen.findByRole("menu");
+    expect(screen.queryByRole("menuitem", { name: (name) => name.startsWith(t("workspace.paneMenu.hide")) })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: t("common.share") })).toBeNull();
+    expect(shareFileAtPointer).not.toHaveBeenCalled();
   });
 
   it.each(["slot", "agent:previous", "launcher:previous"])(

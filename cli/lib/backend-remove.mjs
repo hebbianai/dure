@@ -243,6 +243,7 @@ export function planBackendRemoval({ profileId }, { environment = process.env, .
         unknownReleases: facts.unknownReleases,
         serviceDropIn: facts.serviceDropIn,
         skills: facts.skills,
+        settingsCopies: facts.settingsCopies,
         lingering: facts.lingering,
       },
       unread: facts.unread,
@@ -339,6 +340,9 @@ export function formatBackendRemovalPlan({ profileId, destination, refusal, stop
         : []),
       ...(keeps.skills
         ? ["skills put there with dure skills install; dure skills remove takes each out, while the command is there"]
+        : []),
+      ...(keeps.settingsCopies.length > 0
+        ? [`your settings as they were before Dure changed them: ${keeps.settingsCopies.join(", ")}`]
         : []),
       "Dure's entries in a project's own settings, which this can't look for: where you ran dure integration " +
         "install without --global, run dure integration uninstall first",

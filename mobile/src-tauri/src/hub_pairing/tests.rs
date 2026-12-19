@@ -238,6 +238,8 @@ fn a_one_time_code_becomes_the_token_the_computer_issues() {
     assert_eq!(saved.len(), 1);
     assert_eq!(saved[0].token, "issued-token");
     assert_eq!(saved[0].push_registration, Some(2));
+    // Who this phone is there, for the sync that follows (`held_hosts`).
+    assert!(saved[0].device_id.is_some());
     let stored = std::fs::read_to_string(phone.store()).unwrap();
     assert!(!stored.contains(SECRET), "{stored}");
 
