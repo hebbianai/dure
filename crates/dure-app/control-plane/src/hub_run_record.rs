@@ -268,7 +268,7 @@ impl HubRunRecorder {
             fixed_message: message.is_some(),
             location: info
                 .location()
-                .map(|location| bounded_text(&event::CodePlace::from(location).to_string())),
+                .map(|location| bounded_text(event::CodePlace::from(location).text())),
         });
         let _ = self.persist(&record);
     }

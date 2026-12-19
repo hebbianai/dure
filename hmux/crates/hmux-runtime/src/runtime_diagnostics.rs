@@ -1,5 +1,6 @@
 use fs2::FileExt;
 use hmux_host::local_protocol::SessionFence;
+use hmux_local_platform::panic_evidence;
 use serde::Serialize;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
@@ -160,6 +161,7 @@ pub(crate) struct RuntimeDiagnosticFields {
     panic_thread: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     panic_location: Option<String>,
+    /// Only a text written in the program's source.
     #[serde(skip_serializing_if = "Option::is_none")]
     panic_message: Option<String>,
 }
@@ -316,12 +318,6 @@ impl RuntimeDiagnosticFields {
     }
 
     pub(crate) fn host_panic(info: &std::panic::PanicHookInfo<'_>) -> Self {
-        let payload = info.payload();
-        let message = payload
-            .downcast_ref::<&str>()
-            .map(|message| (*message).to_string())
-            .or_else(|| payload.downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "non-string panic payload".to_string());
         Self {
             panic_thread: Some(
                 std::thread::current()
@@ -329,10 +325,9 @@ impl RuntimeDiagnosticFields {
                     .unwrap_or("unnamed")
                     .to_string(),
             ),
-            panic_location: info
-                .location()
-                .map(|location| format!("{}:{}", location.file(), location.line())),
-            panic_message: Some(truncate_for_record(message, PANIC_MESSAGE_BYTES)),
+            panic_location: info.location().map(panic_evidence::place),
+            panic_message: panic_evidence::fixed_message(info)
+                .map(|message| truncate_for_record(message.to_string(), PANIC_MESSAGE_BYTES)),
             ..Self::default()
         }
     }
@@ -686,6 +681,46 @@ mod tests {
             let metadata = fs::metadata(path).unwrap();
             metadata.len() <= 900 && metadata.permissions().mode() & 0o777 == 0o600
         }));
+    }
+
+    /// A message built while the Host runs can carry a terminal's text. Cutting
+    /// a text in the wrong place puts the whole of it there (#2570).
+    #[test]
+    fn a_panic_over_a_text_leaves_its_place_and_not_the_text() {
+        let root = tempfile::tempdir().unwrap();
+        let diagnostics =
+            RuntimeDiagnostics::open_with_limits(root.path(), context(), MAX_FILE_BYTES, 1)
+                .unwrap();
+        diagnostics.install_panic_hook();
+        let panic_in = |thread: &str, crash: fn(String)| {
+            let text = String::from("a-marker-in-a-text\u{20ac}");
+            let worker = std::thread::Builder::new().name(thread.into());
+            worker.spawn(move || crash(text)).unwrap().join().unwrap_err();
+        };
+        panic_in("cuts-a-text", |text| {
+            std::hint::black_box(&text[..text.len() - 1]);
+        });
+        panic_in("says-a-fixed-text", |_| panic!("a text of our own"));
+        // Other tests' panics are no business of this file.
+        drop(std::panic::take_hook());
+
+        let file = fs::read_to_string(runtime_file(root.path())).unwrap();
+        assert!(!file.contains("a-marker-in-a-text"), "{file}");
+        let of = |thread: &str| -> serde_json::Value {
+            file.lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .find(|record: &serde_json::Value| record["panicThread"] == thread)
+                .unwrap()
+        };
+        let cut = of("cuts-a-text");
+        assert_eq!(cut["event"], "host_panic");
+        assert!(cut.get("panicMessage").is_none(), "{cut}");
+        let place = cut["panicLocation"].as_str().unwrap();
+        assert!(!place.is_empty() && !place.starts_with('/'), "{place}");
+        let fixed = of("says-a-fixed-text");
+        assert_eq!(fixed["panicMessage"], "a text of our own");
+        let place = fixed["panicLocation"].as_str().unwrap();
+        assert!(place.contains("hmux-runtime/src/runtime_diagnostics.rs:"), "{place}");
     }
 
     #[test]

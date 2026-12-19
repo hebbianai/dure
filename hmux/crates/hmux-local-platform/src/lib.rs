@@ -7,6 +7,7 @@
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 pub mod local_peer_identity;
+pub mod panic_evidence;
 pub mod peer_attestation;
 pub mod private_storage;
 pub mod transport;
