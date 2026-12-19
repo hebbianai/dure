@@ -11,9 +11,8 @@ use serde::{Deserialize, Serialize};
 use super::decide::Draft;
 use super::directory::Newcomer;
 use super::{Caller, Change, Host, IdSource, Refusal, Reply};
-use crate::admission::{AGENT_RUN, LimitPlace, PERSONAL_AGENT_RUN};
 use crate::conversation::check_called;
-use crate::id::{DeviceId, Handle, LimitKind, PrincipalId};
+use crate::id::{DeviceId, Handle, PrincipalId};
 use crate::identity::{self, DeviceCertificate, LogEntry, Member, MemberDevice};
 use crate::member::Charter;
 use crate::names::role;
@@ -114,9 +113,8 @@ pub struct FoundedPersonal {
 /// Decides the personal organization of the person a backend serves
 /// (#2651): that person and the agents they own, nobody else, ever. Nobody
 /// signs there and nobody comes by a membership log, so there is nothing to
-/// seal: its charter makes its person, who owns it from then on. Agents that
-/// only answer each other pause there sooner ([`PERSONAL_AGENT_RUN`]). A
-/// store that holds an organization is left as it is.
+/// seal: its charter makes its person, who owns it from then on. A store
+/// that holds an organization is left as it is.
 pub fn found_personal(
     host: &Host<'_>,
     ids: &mut dyn IdSource,
@@ -148,11 +146,6 @@ pub fn found_personal(
     for role in [role::ORGANIZATION_OWNER, role::ORGANIZATION_MEMBER] {
         draft.grant_to(&person, role, &organization)?;
     }
-    draft.changes.push(Change::SetLimit {
-        limit: LimitKind::new(AGENT_RUN.kind).expect("a limit names its own kind"),
-        place: LimitPlace::Organization,
-        to: Some(PERSONAL_AGENT_RUN),
-    });
     Ok(FoundedPersonal {
         person,
         changes: draft.finish()?,
