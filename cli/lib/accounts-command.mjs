@@ -1,4 +1,5 @@
 import { homedir } from "node:os";
+import { hostSignInLines } from "./accounts-by-hand.mjs";
 import { REMOVABLE_PROVIDERS, removeAccount, removeGuidance } from "./accounts-remove.mjs";
 import { addAccount, requestRegistration, SIGN_IN_ID, signInGuidance,
   terminalCodeReader, validAnswer, validProfileDirectory, validSignInName } from "./accounts-sign-in.mjs";
@@ -81,14 +82,6 @@ Dure never copies credentials between machines.
 The desktop app on the backend's own computer lists a registered login once
 its account settings, new-agent dialog or an agent's account menu opens.`;
 
-function signInLines(providerId, directory) {
-  const path = `~/.dure/accounts/${directory}`;
-  const provider = Object.hasOwn(PROVIDERS, providerId) ? PROVIDERS[providerId] : undefined;
-  const login = provider?.remoteLoginCmd ?? provider?.loginCmd;
-  return [`  mkdir -p ${path}`, `  chmod 700 ~/.dure/accounts ${path}`,
-    ...(provider?.configEnv && login ? [`  ${provider.configEnv}=${path} ${login}`] : [])];
-}
-
 function registerGuidance({ remoteCode }, { providerId, directory }, profile) {
   const backendId = profile?.id;
   // Its own sign-in would sign the person's own login in, not the folder's.
@@ -101,7 +94,7 @@ function registerGuidance({ remoteCode }, { providerId, directory }, profile) {
     return [`Directory ${directory} is not ready on backend ${backendId}. It must exist under ` +
       "that host's ~/.dure/accounts, belong to the backend's user, and be closed to other users.",
     "On the backend host, sign in with the provider's own CLI, then run this command again:",
-    ...signInLines(providerId, directory)].join("\n");
+    ...hostSignInLines(providerId, directory)].join("\n");
   }
   if (remoteCode === "provider_credential_profile_conflict") {
     return `${directory} is already registered differently on backend ${backendId}, usually ` +

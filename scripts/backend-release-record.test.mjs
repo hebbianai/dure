@@ -16,7 +16,9 @@ import {
   createBackendTransportRequest,
   parseBackendTransportResponse,
 } from "../cli/lib/backend-transport.mjs";
+import { BACKEND_COMMANDS } from "../cli/lib/backend-commands-help.mjs";
 import { runClaimCommand } from "../cli/lib/claim-command.mjs";
+import { formatSubcommandHelp } from "../cli/lib/command-help.mjs";
 import { runGoalCommand } from "../cli/lib/goal-command.mjs";
 import { resolveRunParent } from "../cli/lib/run-parent.mjs";
 import { runStorageCommand } from "../cli/lib/storage-command.mjs";
@@ -25,7 +27,9 @@ import { sshBackendProfile } from "./lib/dure-cli-ssh-fixture.mjs";
 const CLIENT = JSON.parse(
   readFileSync(new URL("../cli/package.json", import.meta.url), "utf8"),
 ).version;
-const GENERAL = "Update Dure on that host, then run `dure backend activate` there";
+// What a person with agents on that host has to know before running it (#2670).
+const EFFECT = "its agents keep running; a Chat reply in progress can be cut off";
+const GENERAL = `Update Dure on that host, then run \`dure backend activate\` there (${EFFECT})`;
 const GENERATION = `local-v1-${"a".repeat(32)}`;
 const roots = [];
 
@@ -76,7 +80,7 @@ describe("what a refusal says of the backend's release", () => {
     runLocalBackend(root, "0.2.140");
     expect(step(localProfile(), root)).toBe(
       "Backend local runs Dure 0.2.140; this client is 0.2.144. " +
-        "Run `dure backend activate --backend local` to start the current one",
+        `Run \`dure backend activate --backend local\` to start the current one (${EFFECT})`,
     );
   });
 
@@ -91,7 +95,8 @@ describe("what a refusal says of the backend's release", () => {
   it("names what an SSH backend ran when it was pinned, as it may have been updated since", () => {
     const root = home();
     const profile = sshBackendProfile({ id: "vm" });
-    const command = "Run `dure backend update vm` to update it, or `dure backend repin vm` if it was updated since";
+    const command = `Run \`dure backend update vm\` to update it (${EFFECT}), ` +
+      "or `dure backend repin vm` if it was updated since";
     rememberBackendRelease(profile, { state: "reported", version: "0.2.140" }, { DURE_HOME: root });
     expect(step(profile, root)).toBe(
       `Backend vm ran Dure 0.2.140 when this computer pinned it; this client is 0.2.144. ${command}`,
@@ -131,9 +136,19 @@ describe("what a refusal says of the backend's release", () => {
   });
 });
 
+describe("the help of a command that replaces a backend", () => {
+  it.each(["activate", "install", "update"])("says what dure backend %s does to the agents there", (name) => {
+    expect(formatSubcommandHelp(BACKEND_COMMANDS, name)).toContain(EFFECT);
+  });
+
+  it("says nothing of it where the backend stays", () => {
+    expect(formatSubcommandHelp(BACKEND_COMMANDS, "repin")).not.toContain(EFFECT);
+  });
+});
+
 describe("a refusal over a capability the backend lacks", () => {
   const ADVICE = `Backend vm ran Dure 0.0.1 when this computer pinned it; this client is ${CLIENT}. ` +
-    "Run `dure backend update vm` to update it, or `dure backend repin vm` if it was updated since";
+    `Run \`dure backend update vm\` to update it (${EFFECT}), or \`dure backend repin vm\` if it was updated since`;
   const profile = sshBackendProfile({ id: "vm" });
 
   function olderBackend() {

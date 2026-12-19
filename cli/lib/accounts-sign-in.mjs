@@ -10,13 +10,13 @@
 // that ends before the sign-in does cancels it, since nothing would register
 // what it signs in; the backend cancels one no command reads any more.
 import { createInterface } from "node:readline";
+import { REGISTER_OPERATION, signInByHand } from "./accounts-by-hand.mjs";
 import { backendUpdateAdvice } from "./backend-release-record.mjs";
 import { backendCapabilityUnsupported, backendRequestFailure } from "./backend-request-failure.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { accountRows, readRegisteredAccounts, SIGN_IN_CAPABILITY, SIGN_IN_PROVIDERS, wordList }
   from "./recovery-accounts.mjs";
 
-const REGISTER_OPERATION = "provider_credential_profile.register";
 const OPERATIONS = {
   start: "provider_credential_profile.sign_in.start",
   read: "provider_credential_profile.sign_in.read",
@@ -116,16 +116,19 @@ export function signInGuidance(failure, { providerId, directory, signInId }, pro
   const again = `dure accounts add ${providerId}${name ? ` --name ${name}` : ""} --backend ${backendId}`;
   const said = failure.message && failure.code !== "backend_transport_remote_error" ? ` ${failure.message}` : "";
   const capability = failure.capability ?? failure.details?.capability;
+  const orByHand = (sentences) => [sentences, signInByHand({ providerId, directory }, profile)].filter(Boolean).join("\n");
   switch (code) {
     case "backend_capability_unsupported":
     case "backend_transport_capability_missing":
     case "backend_transport_profile_capability_missing":
       if (capability !== SIGN_IN_CAPABILITY) return undefined;
-      return `Backend ${backendId} predates dure accounts add. ${backendUpdateAdvice(profile)}. Or sign in ` +
-        `on that host and register the folder with dure accounts register (see dure accounts help).`;
+      return orByHand(`Backend ${backendId} predates dure accounts add. ${backendUpdateAdvice(profile)}.`);
     case "provider_sign_in_unsupported":
-      return `Backend ${backendId} can't sign ${providerId} in. dure accounts add signs in ` +
-        `${wordList(SIGN_IN_PROVIDERS, "and")}; register another login signed in there with dure accounts register.`;
+      // This client signs it in, so a newer backend does too.
+      return orByHand(SIGN_IN_PROVIDERS.includes(providerId)
+        ? `Backend ${backendId} predates dure accounts add ${providerId}. ${backendUpdateAdvice(profile)}.`
+        : `Backend ${backendId} can't sign ${providerId} in. dure accounts add signs in ` +
+          `${wordList(SIGN_IN_PROVIDERS, "and")}.`);
     case "provider_sign_in_busy":
       return `Backend ${backendId} already runs as many sign-ins as it allows. Finish one, then run ${again}`;
     case "provider_sign_in_not_found":
