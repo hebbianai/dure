@@ -6,6 +6,9 @@
 //
 // First the same windows take turns without the numbers. They must lose
 // changes there, or this run could not have seen the fault.
+//
+// Then they add to the small lists that are not part of that state (#2573),
+// through the functions the app itself calls.
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { webkit } from "@playwright/test";
@@ -16,7 +19,15 @@ const WINDOWS = 3;
 const CHANGES = 120;
 const STATE_KB = 400;
 
+/** The small lists and how many entries each window adds. Two of them hold 16
+ * entries at most. */
+const LISTS = { keptOnTop: 40, followed: 40, quickDispatches: 5, delegations: 5 };
+
 const page = `
+import { beginQuickDispatchIntent, readQuickDispatchIntents } from "@/lib/agents/quickDispatch/quickDispatchIntent";
+import { beginDelegateOnceIntent, readDelegateOnceIntents } from "@/lib/workflows/delegateOnce";
+import { followSessionWindow } from "@/lib/workspace/window/agentSessionWindowSource";
+import { rememberKeepOnTop } from "@/lib/workspace/window/windowKeepOnTop";
 import { DurableWriteCoordinator, durableWriteCoordinator } from "@/lib/persistence/durableWriteCoordinator";
 import { createReferenceAwareLocalStorage } from "@/lib/persistence/persistStorage";
 window.change = async (store, count, numbered) => {
@@ -32,6 +43,45 @@ window.change = async (store, count, numbered) => {
 	}
 };
 window.changes = (store) => createReferenceAwareLocalStorage().read(store, (current) => current?.state.changes ?? 0);
+const stored = (key) => JSON.parse(localStorage.getItem(key) ?? "{}");
+const stopFence = { runnerPrincipal: "runner", runnerInstance: "instance", channelEpoch: "1", hostInstanceId: "host", terminalEpoch: "terminal" };
+const lists = {
+	keptOnTop: {
+		add: (id) => rememberKeepOnTop(localStorage, id, true),
+		kept: () => Object.keys(stored("dure-window-keep-on-top")).length,
+	},
+	followed: {
+		add: (id) => {
+			followSessionWindow(id, "agent");
+			return durableWriteCoordinator.flush();
+		},
+		kept: () => Object.keys(stored("dure:agent-session-followed-windows")).length,
+	},
+	quickDispatches: {
+		add: () => beginQuickDispatchIntent({ promptText: "Review", attachmentPaths: [], projectId: "project", providerId: "claude", accountId: null, model: null, effort: null, typedName: null }),
+		kept: () => readQuickDispatchIntents().length,
+	},
+	delegations: {
+		add: (id) => beginDelegateOnceIntent({
+			contributionId: "dure.core.delegate-once",
+			desktopId: "desktop",
+			coordinator: {
+				id, name: id, projectId: "project", provider: "claude", worktreePath: "/repo", branch: "main", sessionId: id,
+				runtimeBinding: { schemaVersion: 1, runtime: "hmux_managed_v1", source: "local", hostId: "local", sessionId: id, workspaceId: "workspace", stopFence },
+			},
+			task: { summary: "Review", instructions: "Review this change." },
+			providerId: "codex",
+		}),
+		kept: () => readDelegateOnceIntents().length,
+	},
+};
+window.addTo = async (list, me, count) => {
+	for (let turn = 0; turn < count; turn += 1) {
+		await lists[list].add("window-" + me + "-" + turn);
+		await new Promise((resolve) => setTimeout(resolve, Math.random() * 4));
+	}
+};
+window.keptIn = (list) => lists[list].kept();
 window.ready = true;
 `;
 
@@ -39,6 +89,9 @@ const server = await createServer({
 	root,
 	configFile: false,
 	logLevel: "error",
+	// The packages these modules use load as they are. A late discovery would
+	// load a page again in the middle of its changes.
+	optimizeDeps: { noDiscovery: true },
 	server: { host: "127.0.0.1", port: 0 },
 	resolve: { alias: { "@": `${root}src` } },
 	plugins: [
@@ -119,6 +172,24 @@ try {
 	const kept = await race("with-numbers", true);
 	console.log(`With the write numbers: ${kept} of ${expected}.`);
 	assert.equal(kept, expected);
+	const lost = [];
+	for (const [list, count] of Object.entries(LISTS)) {
+		await Promise.all(
+			windows.map((window, me) =>
+				window.evaluate(
+					([name, id, adds]) => globalThis.addTo(name, id, adds),
+					[list, me, count],
+				),
+			),
+		);
+		const inList = await (await open()).evaluate(
+			(name) => globalThis.keptIn(name),
+			list,
+		);
+		console.log(`${list}: ${inList} of ${WINDOWS * count}.`);
+		if (inList !== WINDOWS * count) lost.push(list);
+	}
+	assert.deepEqual(lost, [], "windows lost each other's entries");
 	assert.equal(unseen, 0, "a window went ahead without seeing the newest write");
 	console.log("PASS: no window lost another's change");
 } finally {
