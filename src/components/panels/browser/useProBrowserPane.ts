@@ -174,18 +174,20 @@ export function useProBrowserPane(
 			followCurrent: followingCurrent,
 		});
 	}, [selectedPageId, followingCurrent, session, connection, persist]);
+	/** Runs one action at a time for the pane and shows how it failed. Answers
+	 *  what the action did, or undefined after a failure. */
 	const run = useCallback(
-		async (
-			action: (current: () => boolean) => Promise<unknown>,
+		async <Outcome>(
+			action: (current: () => boolean) => Promise<Outcome>,
 			{ rethrow = false }: { rethrow?: boolean } = {},
-		) => {
+		): Promise<Outcome | undefined> => {
 			const ticket = selection.current;
 			const job = ++operation.current;
 			const current = () => ticket === selection.current;
 			setBusy(true);
 			setError(undefined);
 			try {
-				await action(current);
+				return await action(current);
 			} catch (caught) {
 				if (current() && job === operation.current) setError(caught);
 				if (rethrow) throw caught;
@@ -493,16 +495,24 @@ export function useProBrowserPane(
 		creation.current = undefined;
 		return attach(created);
 	};
-	/** Opens `url` here, in a new browser when the pane has none. */
-	const open = async (current: () => boolean, url: string) => {
+	/** Opens `url` here, in a new browser when the pane has none. A pane nobody
+	 *  sees takes no control, so `url` still waits after "hidden". */
+	const open = async (
+		current: () => boolean,
+		url: string,
+	): Promise<"hidden" | undefined> => {
+		if (!active.current) return "hidden";
 		const opened = session ?? (await create(current));
-		if (!opened || !current() || !active.current) return;
+		if (!opened || !current()) return;
 		if (!session) {
+			if (!active.current) return "hidden";
 			await opened.refresh();
-			if (!current() || !active.current) return;
+			if (!current()) return;
+			if (!active.current) return "hidden";
 			await opened.handoff(controllerId);
-			if (!current() || !active.current) return;
+			if (!current()) return;
 		}
+		if (!active.current) return "hidden";
 		await opened.input({ kind: "navigate", url });
 	};
 	const renderedSelection = selection.current;
@@ -546,7 +556,9 @@ export function useProBrowserPane(
 						if (!current()) return;
 						status = await connection.client.runtimeInstallation();
 					}
-					if (current()) await (url ? open(current, url) : create(current));
+					if (!current()) return;
+					if (url) return await open(current, url);
+					await create(current);
 				} finally {
 					if (current()) setInstalling(false);
 				}
@@ -641,13 +653,8 @@ export function useProBrowserPane(
 		create: () => run(create),
 		navigate: (url: string) =>
 			run(async (current) => {
-				if (
-					renderedSelection !== selection.current ||
-					!visible ||
-					!workspaceActive
-				)
-					return;
-				await open(current, url);
+				if (renderedSelection === selection.current)
+					return await open(current, url);
 			}),
 		close: () =>
 			run(async (current) => {

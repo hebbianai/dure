@@ -48,8 +48,9 @@ let requests: Body[];
 /** What creating a Browser fails with; undefined once it works. */
 let createFailure: string | undefined;
 let install: Record<string, unknown>;
-/** Holds a create's answer back until it resolves. */
+/** Holds a create's or an install's answer back until it resolves. */
 let createAnswer: Promise<void>;
+let installAnswer: Promise<void>;
 
 function answer(body: Body): unknown {
 	const controller = requests.filter(({ kind }) => kind === "control").pop();
@@ -101,6 +102,7 @@ beforeEach(() => {
 	createFailure = "browser_engine_not_installed";
 	install = { state: "ready" };
 	createAnswer = Promise.resolve();
+	installAnswer = Promise.resolve();
 	vi.stubGlobal(
 		"Image",
 		class {
@@ -113,6 +115,7 @@ beforeEach(() => {
 	mocks.invoke.mockImplementation(async (command, { body }) => {
 		if (command === "dure_backend_route_assert") return route;
 		requests.push(body);
+		if (body.kind === "runtime_install") await installAnswer;
 		if (body.kind === "create") {
 			await createAnswer;
 			if (createFailure)
@@ -142,6 +145,9 @@ afterEach(() => {
 	mocks.invoke.mockReset();
 });
 
+/** Shows or hides the pane, as another tab of its group would. */
+let show: (visible: boolean) => void;
+
 type Deliver = () => void;
 /** The pane a link opened for ADDRESS. What it saves in its parameters comes
  *  back to it by a later render: at once, or when `held` hands it over. */
@@ -149,8 +155,9 @@ function OpenedPane({ held }: { held?: Deliver[] }) {
 	const [params, setParams] = useState<Record<string, unknown>>({
 		url: ADDRESS,
 	});
-	const api = useMemo(
-		() => ({
+	const api = useMemo(() => {
+		const listeners = new Set<() => void>();
+		const pane = {
 			id: "browser:main",
 			isVisible: true,
 			updateParameters(update: Record<string, unknown>) {
@@ -159,10 +166,17 @@ function OpenedPane({ held }: { held?: Deliver[] }) {
 				if (held) held.push(deliver);
 				else deliver();
 			},
-			onDidVisibilityChange: () => ({ dispose() {} }),
-		}),
-		[],
-	);
+			onDidVisibilityChange(listener: () => void) {
+				listeners.add(listener);
+				return { dispose: () => void listeners.delete(listener) };
+			},
+		};
+		show = (visible) => {
+			pane.isVisible = visible;
+			for (const listener of listeners) listener();
+		};
+		return pane;
+	}, []);
 	return (
 		<ProBrowserPanel
 			{...({ api, params } as unknown as IDockviewPanelProps<{ url: string }>)}
@@ -210,6 +224,28 @@ it("opens the address it was opened for once the install is done", async () => {
 	);
 	expect(asked().filter((kind) => kind === "create")).toHaveLength(2);
 	expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("opens the address when the pane is shown again after an install it was hidden for", async () => {
+	let finish!: () => void;
+	installAnswer = new Promise((resolve) => {
+		finish = resolve;
+	});
+	render(<OpenedPane />);
+	await pressInstall();
+	act(() => show(false));
+	finish();
+	await settle();
+	expect(asked()).not.toContain("action");
+
+	act(() => show(true));
+
+	await waitFor(() =>
+		expect(requests.find(({ kind }) => kind === "action")).toMatchObject({
+			action: { kind: "navigate", url: ADDRESS },
+		}),
+	);
+	expect(requests.filter(({ kind }) => kind === "action")).toHaveLength(1);
 });
 
 it("keeps the refusal of a create when its own saved parameters arrive late", async () => {

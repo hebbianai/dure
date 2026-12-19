@@ -44,23 +44,25 @@ export function ProBrowserPanel(
 	);
 	const [optionsOpen, setOptionsOpen] = useState(false);
 	const [navigation, setNavigation] = useState<{ url: string }>();
+	// What the pane opens as soon as it can: the address it was opened for, or
+	// one it was hidden for.
+	const [pendingAddress, setPendingAddress] = useState(
+		!props.params.browserBinding && !props.params.browserCreation
+			? props.params.url
+			: undefined,
+	);
 	const navigate = useCallback(
 		async (url: string, open = pane.navigate) => {
 			const intent = { url };
 			setNavigation(intent);
 			setAddress(url);
 			try {
-				await open(url);
+				if ((await open(url)) === "hidden") setPendingAddress(url);
 			} finally {
 				setNavigation((pending) => (pending === intent ? undefined : pending));
 			}
 		},
 		[pane.navigate],
-	);
-	const initialAddress = useRef(
-		!props.params.browserBinding && !props.params.browserCreation
-			? props.params.url
-			: undefined,
 	);
 	const [returnTo, setReturnTo] = useState<string>();
 	const [closeTarget, setCloseTarget] = useState<typeof pane.session>();
@@ -97,11 +99,15 @@ export function ProBrowserPanel(
 		pane.connected &&
 		(pane.session ? enabled : true);
 	useEffect(() => {
-		const url = initialAddress.current;
-		if (!url || url === "about:blank" || !canNavigate) return;
-		initialAddress.current = undefined;
-		void navigate(normalizeBrowserAddress(url));
-	}, [canNavigate, navigate]);
+		if (
+			!pendingAddress ||
+			pendingAddress === "about:blank" ||
+			!canNavigate
+		)
+			return;
+		setPendingAddress(undefined);
+		void navigate(normalizeBrowserAddress(pendingAddress));
+	}, [canNavigate, navigate, pendingAddress]);
 	useEffect(() => {
 		const requested = (event: Event) => {
 			const url = normalizeBrowserAddress(
@@ -193,7 +199,7 @@ export function ProBrowserPanel(
 							event.currentTarget.blur();
 						}
 						if (event.key === "Enter" && canNavigate) {
-							initialAddress.current = undefined;
+							setPendingAddress(undefined);
 							editing.current = false;
 							void navigate(normalizeBrowserAddress(address));
 						}
