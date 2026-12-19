@@ -288,7 +288,11 @@ fn a_hung_backend_that_a_removal_told_to_stop_can_be_ended() {
     assert!(paused.runs());
 
     let (status, ended) = home.end_previous(shown["process"].as_str().unwrap());
-    assert_eq!((status, &ended["outcome"]), (Some(0), &json!("ended")), "{ended}");
+    assert_eq!(
+        (status, &ended["outcome"]),
+        (Some(0), &json!("ended")),
+        "{ended}"
+    );
     // Its lock is free a moment before the process is gone.
     let deadline = Instant::now() + Duration::from_secs(5);
     while !exited(owner.process_id) && Instant::now() < deadline {
