@@ -409,11 +409,11 @@ mod tests {
 
     #[test]
     fn an_address_nothing_answers_at_is_refused_before_carrying() {
-        let port = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        // Bound until the test ends, so that no other socket gets the port, and
+        // never listening, so that every connection to it is refused.
+        let closed = tokio::net::TcpSocket::new_v4().unwrap();
+        closed.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let port = closed.local_addr().unwrap().port();
         let Err(error) = Destination::direct(endpoint(port), "dev").join(Duration::from_secs(5))
         else {
             panic!("a closed port was joined");
