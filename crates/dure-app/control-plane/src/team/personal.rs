@@ -32,6 +32,10 @@ use dure_team::policy::{Attested, Context};
 use dure_team::principal::OrganizationKind;
 use dure_team_sqlite::{HomeRecords, Ports, StoreError, Stored, TeamStore};
 
+mod route;
+
+pub(crate) use route::{Mention, Planned};
+
 use super::cursor::{CursorKey, SealedCursors};
 use super::home::{Audited, NotKept, TeamHome};
 use super::ports::{Clock, HostKeys};
