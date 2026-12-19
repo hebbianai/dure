@@ -1,4 +1,5 @@
-import { inspectAgentRuntimeProjection } from "@/lib/agents/agentRuntimeProjectionInspection";
+import { createDureAgentRuntimeClient } from "@/lib/ipc/dureAgentRuntime";
+import { resolveSelectedDureBackendRouteAuthority } from "@/lib/ipc/dureBackend";
 import { presentManagedRunProjectionInBackground } from "@/lib/cli/managedRunBackgroundPresentation";
 import {
 	type ManagedRunSpawnProjectionInput,
@@ -15,23 +16,21 @@ async function recoverRegistration(hint: ManagedRunSpawnProjectionInput) {
 	const { agentId, operationId, backendProfileId } = hint;
 	const listed = () =>
 		useStore.getState().agents.some((agent) => agent.id === agentId);
-	if (hint.source !== "local" || backendProfileId !== "local" || listed())
-		return;
-	const current = await inspectAgentRuntimeProjection({
-		agentId,
-		backendProfileId,
-	});
+	if (hint.source !== "local" || !backendProfileId || listed()) return;
+	const authority = await resolveSelectedDureBackendRouteAuthority(backendProfileId);
+	if (authority.target.source !== "local") return;
+	const client = createDureAgentRuntimeClient({ profileId: backendProfileId });
+	const current = await client.inspectExact(agentId, authority);
 	if (
 		current.state !== "stable" ||
 		current.interactionProfile !== "native_cli" ||
-		current.routeAuthority.target.source !== "local" ||
 		current.sessionId !== hint.sessionId ||
 		current.workspaceId !== hint.workspaceId ||
 		!sameHmuxManagedGeneration(current.stopFence, hint.generation)
 	)
 		return;
 	const launch = await readNativeRunLaunch(
-		current.routeAuthority,
+		authority,
 		agentId,
 		operationId,
 	);
@@ -50,7 +49,7 @@ async function recoverRegistration(hint: ManagedRunSpawnProjectionInput) {
 	return parseManagedRunProjectionInput({
 		schemaVersion: 1,
 		runtime: "hmux_managed_v1",
-		...current.routeAuthority.target,
+		...authority.target,
 		backendProfileId,
 		...launch,
 		projectPath: project.rootPath,

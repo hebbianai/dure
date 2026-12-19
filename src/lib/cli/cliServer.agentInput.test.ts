@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import * as runtime from "@/lib/agents/agentRuntimeProjectionInspection";
+import * as runtime from "@/lib/ipc/dureAgentRuntime";
 import * as exact from "@/lib/hmux/identity/exactHmuxSessionInspection";
 import * as backend from "@/lib/ipc/dureBackend";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
@@ -132,10 +132,11 @@ it("preserves no-enter through the actual cli:request listener and completes a d
 	).toBe("한글 초안");
 });
 
-async function backgroundRun() {
+async function backgroundRun(backendProfileId = "local") {
 	const project = { id: "app-project", kind: "local", path: "/repo", name: "repo", isRepo: true } as const;
 	useStore.setState({ projects: [project], agents: [] });
-	const routeAuthority = testDureBackendRouteAuthority("local", "1");
+	const routeAuthority = { ...testDureBackendRouteAuthority("local", "1"), profileId: backendProfileId };
+	const resolveRoute = vi.spyOn(backend, "resolveSelectedDureBackendRouteAuthority").mockResolvedValue(routeAuthority);
 	const generation = {
 		runnerPrincipal: "runner", runnerInstance: "instance", channelEpoch: "1",
 		hostInstanceId: "host", terminalEpoch: "terminal",
@@ -150,12 +151,12 @@ async function backgroundRun() {
 	const worktree = { kind: "project_root" };
 	const params = {
 		schemaVersion: 1, runtime: "hmux_managed_v1", source: "local", hostId: "local",
-		backendProfileId: "local", operationId, agentId, sessionId, workspaceId, generation,
+		backendProfileId, operationId, agentId, sessionId, workspaceId, generation,
 		projectId, projectPath: "/stale", providerId, executionProfile, permissionMode: "default",
 		agentName: "stale", worktree,
 	};
-	const inspect = vi.spyOn(runtime, "inspectAgentRuntimeProjection").mockResolvedValue({
-		state: "stable", backend: routeAuthority.backend, routeAuthority, backendProfileId: "local",
+	const inspect = vi.fn<ReturnType<typeof runtime.createDureAgentRuntimeClient>["inspectExact"]>().mockResolvedValue({
+		state: "stable", backend: routeAuthority.backend, routeAuthority, backendProfileId,
 		interactionProfile: "native_cli", providerId, agentId, sessionId, workspaceId,
 		stopFence: generation, executionProfile, providerConversationRef: null,
 		launchSelection: { model: null, effort: null, permissionMode: "default" },
@@ -165,6 +166,9 @@ async function backgroundRun() {
 			project: { projectId, rootPath: project.path },
 			workspace: { workspaceId, projectId, rootPath: project.path },
 		},
+	});
+	vi.spyOn(runtime, "createDureAgentRuntimeClient").mockReturnValue({
+		...runtime.createDureAgentRuntimeClient({ profileId: backendProfileId }), inspectExact: inspect,
 	});
 	const request = vi.fn().mockResolvedValue({
 		routeAuthority, backend: routeAuthority.backend,
@@ -190,21 +194,22 @@ async function backgroundRun() {
 	const deliver = (patch = {}) => mocks.listeners.get("cli:request")?.({
 		event: "cli:request", id: 1, payload: { reqId: "expired", action: "agent.run-background", params: { ...params, ...patch } },
 	});
-	return { deliver, inspect, request, flush, agentId, sessionId, project, operationId, generation, routeAuthority };
+	return { deliver, resolveRoute, inspect, request, flush, agentId, sessionId, project, operationId, generation, routeAuthority };
 }
 
-it("lists a headless Run from the backend when the window takes its registration after the CLI exited", async () => {
-	const { deliver, inspect, request, flush, agentId, sessionId, project, operationId, routeAuthority } = await backgroundRun();
+it.each(["local", "local-primary"])("lists a headless Run on %s when the window takes its registration after the CLI exited", async (profileId) => {
+	const { deliver, inspect, request, flush, agentId, sessionId, project, operationId, routeAuthority } = await backgroundRun(profileId);
 	const { layouts, stats } = useStore.getState();
 	await deliver();
 	await deliver();
 	expect(useStore.getState().agents).toMatchObject([{
 		id: agentId, name: "worker", sessionId, worktreePath: project.path,
-		canonicalSpawn: { operationId }, runParent: { agentId: "lead" },
+		canonicalSpawn: { operationId, backendProfileId: profileId }, runParent: { agentId: "lead" },
 	}]);
 	expect(useStore.getState().stats.agentsStarted).toBe(stats.agentsStarted + 1);
 	expect(useStore.getState().layouts).toBe(layouts);
 	expect(inspect).toHaveBeenCalledOnce();
+	expect(inspect).toHaveBeenCalledWith(agentId, routeAuthority);
 	expect(request).toHaveBeenCalledOnce();
 	expect(request).toHaveBeenCalledWith("agent_spawn.status", { schemaVersion: 1, operationId }, { kind: "exact", authority: routeAuthority });
 	expect(flush).toHaveBeenCalledOnce();
@@ -228,4 +233,13 @@ it("still registers and acknowledges a claimed request without another backend l
 	expect(request).not.toHaveBeenCalled();
 	expect(flush).toHaveBeenCalledOnce();
 	expect(mocks.complete).toHaveBeenCalledWith("expired", { ok: true, agent: { agentId, sessionId } }, "agent.run-background");
+});
+
+it("does not inspect a remote route for a late local registration", async () => {
+	const { deliver, resolveRoute, inspect, request } = await backgroundRun("moved");
+	resolveRoute.mockResolvedValue(testDureBackendRouteAuthority("other", "1", "moved"));
+	await deliver();
+	expect(resolveRoute).toHaveBeenCalledWith("moved");
+	expect(inspect).not.toHaveBeenCalled();
+	expect(request).not.toHaveBeenCalled();
 });

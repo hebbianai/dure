@@ -14,9 +14,9 @@ import {
 import { t } from "@/lib/i18n";
 import { asRecord } from "@/lib/payloadGuards";
 
-const requester = () =>
+const requester = (profileId = "local") =>
 	createDureBackendRequester({
-		profileId: "local",
+		profileId,
 		invalidResponseCode: "session_agents_response_invalid",
 		invalidResponseMessage: "ipc.dureRun.invalidResponse",
 		backendChangedCode: "session_agents_backend_changed",
@@ -85,7 +85,7 @@ export async function readNativeRunLaunch(
 	agentId: string,
 	operationId: string,
 ) {
-	const { result } = await requester()(
+	const { result } = await requester(authority.profileId)(
 		"agent_spawn.status",
 		{ schemaVersion: 1, operationId },
 		{ kind: "exact", authority },
