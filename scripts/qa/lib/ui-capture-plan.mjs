@@ -39,7 +39,7 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "native-conversation-launch": {
     page: "scripts/qa/native-conversation-launch.fixture.html",
     viewport: { width: 900, height: 640 },
-    scenes: ["terminal", "empty", "few", "many", "narrow", "pending"],
+    scenes: ["terminal", "empty", "few", "many", "narrow", "pending", "pending-narrow"],
     about: "A terminal agent's pane seen as Chat: its toolbar, Conversation and composer with the launch pills",
   },
   "pane-toolbar-responsive": {

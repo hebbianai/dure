@@ -27,13 +27,14 @@ import "@/index.css";
 // A terminal Claude Code agent's pane: its real toolbar over its real
 // Conversation view, with the pane's launch pills. Scenes: the terminal
 // shown (`terminal`), the Conversation with no, a few or many turns, a
-// narrow pane, and a change that waits for the turn to end (`pending`).
+// narrow pane, and a change that waits for the turn to end (`pending`),
+// also in a narrow pane.
 const scene = new URLSearchParams(location.search).get("scene") ?? "few";
 const sessionId = "fixture-session";
 const workspaceId = "fixture-workspace";
 const terminalEpoch = "fixture-epoch";
 const conversationId = "fixture-conversation";
-const working = scene === "pending";
+const working = scene.startsWith("pending");
 
 const models: readonly ObservedProviderModelV1[] = [
 	{ value: "opus", displayName: "Opus 5.5", isDefault: true },
@@ -98,7 +99,7 @@ const agent: Agent = managedAgentFixture({
 		: {}),
 });
 
-const turns = { empty: 0, few: 2, narrow: 2, pending: 2, terminal: 2, many: 9 }[
+const turns = { empty: 0, many: 9 }[
 	scene
 ] ?? 2;
 const entries = Array.from({ length: turns }, (_, index) => [
@@ -253,7 +254,7 @@ function Pane() {
 	return (
 		<div
 			className="flex flex-col overflow-hidden border-r bg-background text-foreground"
-			style={{ height: "100%", width: scene === "narrow" ? 440 : "100%" }}
+			style={{ height: "100%", width: scene.endsWith("narrow") ? 440 : "100%" }}
 		>
 			<NativeAgentToolbar agent={shown} binding={binding} runtime={runtime} />
 			<div className="relative min-h-0 flex-1">
