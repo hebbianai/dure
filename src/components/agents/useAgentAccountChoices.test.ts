@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { renderHook } from "@testing-library/react";
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 
 const { useBackendLogins } = vi.hoisted(() => ({ useBackendLogins: vi.fn() }));
 vi.mock("@/lib/agents/backendLoginRegistry", async (original) => ({
@@ -18,6 +18,15 @@ const work: AccountProfile = {
 	dir: "/home/me/.dure/accounts/codex-work",
 };
 const signedOut = { signedIn: false, usage: null };
+const usage = {
+	capturedAtMs: 1,
+	fiveHour: { usedPercent: 63, resetsAtMs: 2 },
+	weekly: null,
+	modelWeekly: [],
+	otherWindows: [],
+	groupWindows: [],
+	resetWindows: [],
+};
 const idle = {
 	registry: undefined,
 	loading: false,
@@ -26,7 +35,8 @@ const idle = {
 	retry: () => {},
 };
 
-it("gives an Agent on this computer what this computer's backend observed of each login, read on open (#2658)", () => {
+const agent = { provider: "codex" } as Agent;
+const observed = (reading: { signedIn: boolean | null; usage: typeof usage | null }) =>
 	useBackendLogins.mockImplementation((profileId?: string) =>
 		profileId === "local"
 			? {
@@ -41,15 +51,19 @@ it("gives an Agent on this computer what this computer's backend observed of eac
 							},
 						],
 						policy: null,
-						logins: new Map([["generation-work", signedOut]]),
+						logins: new Map([["generation-work", reading]]),
 					},
 				}
 			: idle,
 	);
-	const agent = { provider: "codex" } as Agent;
+afterEach(() => useBackendLogins.mockReset());
+
+it("gives an Agent on this computer only whether its backend found each login signed in, read on open (#2658)", () => {
+	observed({ signedIn: false, usage });
 	const { result } = renderHook(() =>
 		useAgentAccountChoices(agent, { accounts: [work], project: undefined }, true),
 	);
+	// The numbers stay this computer's collector's.
 	expect(result.current.choices).toEqual([{ ...work, reading: signedOut }]);
 	expect(result.current.backend).toBeUndefined();
 	expect(useBackendLogins).toHaveBeenCalledWith("local", "codex", {
@@ -61,4 +75,20 @@ it("gives an Agent on this computer what this computer's backend observed of eac
 		open: true,
 		observe: true,
 	});
+});
+
+it("reads nothing of this computer's backend for an Agent on an SSH Host, whose copy of a login may differ (#2658)", () => {
+	observed(signedOut);
+	const { result } = renderHook(() =>
+		useAgentAccountChoices(
+			agent,
+			{
+				accounts: [work],
+				project: { id: "p", path: "/srv/p", kind: "ssh", sshHostId: "build-box" },
+			},
+			true,
+		),
+	);
+	expect(result.current.choices).toEqual([work]);
+	expect(useBackendLogins).not.toHaveBeenCalledWith("local", "codex", expect.anything());
 });

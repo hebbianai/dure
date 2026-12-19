@@ -6,7 +6,10 @@ import {
 	backendAddLoginCommand,
 	registryLoginChoices,
 } from "@/lib/agents/agentAccountChoices";
-import { useBackendLogins } from "@/lib/agents/backendLoginRegistry";
+import {
+	type BackendLoginRegistry,
+	useBackendLogins,
+} from "@/lib/agents/backendLoginRegistry";
 import {
 	type AccountChoice,
 	type AccountChoices,
@@ -43,6 +46,22 @@ export interface AgentAccountChoices {
 
 const NONE: AccountChoices = { choices: [], choiceOf: (id) => id };
 
+/** A registry whose readings say only whether each login is signed in. */
+function signedInOnly(
+	registry: BackendLoginRegistry | undefined,
+): BackendLoginRegistry | undefined {
+	if (!registry?.logins) return registry;
+	return {
+		...registry,
+		logins: new Map(
+			[...registry.logins].map(([generation, { signedIn }]) => [
+				generation,
+				{ signedIn, usage: null },
+			]),
+		),
+	};
+}
+
 /**
  * The account control's choices for `agent` in its `project` (see
  * `agentAccountChoices`): on a remote backend, the logins it registered on
@@ -68,15 +87,21 @@ export function useAgentAccountChoices(
 		observe: true,
 	});
 	// An Agent on this computer: its backend says which of this computer's
-	// logins the provider refused (#2658); their numbers stay this computer's.
-	const own = useBackendLogins(
-		backendProfileId ? undefined : "local",
-		agent.provider,
-		{ open, observe: true },
-	);
+	// logins the provider refused (#2658). Only that: their numbers stay this
+	// computer's collector's. An Agent on an SSH Host reads nothing here, since
+	// the Host's copy of a login may differ.
+	const here = !backendProfileId && project?.kind !== "ssh";
+	const own = useBackendLogins(here ? "local" : undefined, agent.provider, {
+		open,
+		observe: true,
+	});
 	return useMemo(() => {
 		const pool = !backendProfileId
-			? appAccountChoices(agent.provider, accounts, own.registry)
+			? appAccountChoices(
+					agent.provider,
+					accounts,
+					here ? signedInOnly(own.registry) : undefined,
+				)
 			: remote.registry
 				? registryLoginChoices(agent.provider, remote.registry)
 				: NONE;
@@ -119,6 +144,7 @@ export function useAgentAccountChoices(
 		accounts,
 		agent.provider,
 		backendProfileId,
+		here,
 		own.registry,
 		remote.registry,
 		remote.loading,
