@@ -1,0 +1,28 @@
+{
+  "taken": [
+    {"hooks": [{"type": "command", "command": "mine"}]},
+    {},
+    {"hooks": []},
+    {"matcher": "(", "hooks": [{"type": "command", "command": "mine"}]},
+    {"hooks": [{"type": "command", "command": "mine"}], "later": 1},
+    {"hooks": [{"type": "command", "command": ""}]},
+    {"hooks": [{"type": "command", "command": "mine", "timeout": 5}]},
+    {"hooks": [{"type": "command", "command": "mine", "timeout": 0}]},
+    {"hooks": [{"type": "command", "command": "mine", "async": true}]},
+    {"hooks": [{"type": "command", "command": "mine", "later": 1}]},
+    {"hooks": [{"type": "prompt", "prompt": "x"}]},
+    {"hooks": [{"type": "agent"}]},
+    {"hooks": [{"type": "command", "command": "mine", "statusMessage": "x"}]}
+  ],
+  "refused": [
+    5,
+    "x",
+    {"hooks": "x"},
+    {"matcher": 5, "hooks": [{"type": "command", "command": "mine"}]},
+    {"hooks": [{"command": "mine"}]},
+    {"hooks": [{"type": "later", "command": "mine"}]},
+    {"hooks": [{"type": "command"}]},
+    {"hooks": [{"type": "command", "command": "mine", "timeout": "5"}]},
+    {"hooks": [{"type": "command", "command": "mine", "timeout": -1}]}
+  ]
+}

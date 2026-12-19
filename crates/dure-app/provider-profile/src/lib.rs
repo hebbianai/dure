@@ -57,6 +57,7 @@ pub fn workspace_trusted(
         .find(|record| record.provider == provider)
         .map(|record| (record.read)(&root.join(record.path), workspace))
 }
+mod codex_approvals;
 #[cfg(test)]
 mod codex_config_tests;
 mod kept_settings;
@@ -79,6 +80,7 @@ mod app_home {
     pub const LEGACY_DIR_NAME: &str = ".hebbian";
 }
 
+use codex_approvals::{Rewritten, still_in_place};
 use dure_app::provider_credential_environment_policy_v1;
 use fs2::FileExt;
 use hmux_runtime_contract::ProviderStateEnvironment;
@@ -1711,6 +1713,7 @@ fn refresh_spawn_files(
     fault: &mut FaultInjection,
 ) -> Result<(), WriteFailure> {
     let mut transaction = OverlayTransaction::default();
+    let hooks_before = json_settings(&account_directory.join(CODEX_HOOKS_FILE));
     let mut keeper = SettingsKeeper::open(
         policy.settings_files,
         account_directory,
@@ -1755,6 +1758,7 @@ fn refresh_spawn_files(
                 home,
                 account_directory,
                 codex_notify_script,
+                hooks_before.as_ref(),
                 &mut transaction,
                 &mut keeper,
                 fault,
@@ -1823,11 +1827,21 @@ fn codex_trust_rekey_pairs(home: &Path, account_directory: &Path) -> Vec<(String
         .collect()
 }
 
-/// Compose once under the existing profile lock and rollback transaction.
+const CODEX_HOOKS_FILE: &str = "hooks.json";
+
+/// A JSON settings file that can be read.
+fn json_settings(path: &Path) -> Option<serde_json::Value> {
+    let (content, _) = read_settings_file(path).ok()??;
+    serde_json::from_slice(&content).ok()
+}
+
+/// Compose once under the existing profile lock and rollback transaction, after
+/// `hooks.json`, which is `hooks_before` until then.
 fn sync_codex_overlay_config(
     home: &Path,
     account_directory: &Path,
     notify_script: Option<&str>,
+    hooks_before: Option<&serde_json::Value>,
     transaction: &mut OverlayTransaction,
     keeper: &mut SettingsKeeper,
     fault: &mut FaultInjection,
@@ -1835,6 +1849,7 @@ fn sync_codex_overlay_config(
     let name = "config.toml";
     let paths = [home.join(".codex").join(name), account_directory.join(name)];
     let rekey_pairs = codex_trust_rekey_pairs(home, account_directory);
+    let hooks_now = json_settings(&account_directory.join(CODEX_HOOKS_FILE));
     sync_merged_settings(
         name,
         paths,
@@ -1851,7 +1866,19 @@ fn sync_codex_overlay_config(
                 .and_then(|hooks| hooks.get("state"))
                 .and_then(toml::Value::as_table);
             let source = std::str::from_utf8(source).ok()?;
-            composed_codex_overlay_config(source, notify_script, &rekey_pairs, local_state)
+            let merged = toml::from_str::<toml::Table>(source).ok();
+            let rewritten: Vec<_> = rekey_pairs
+                .iter()
+                .map(|(_, prefix)| {
+                    if prefix.ends_with(&format!("/{CODEX_HOOKS_FILE}:")) {
+                        Rewritten::new(prefix, hooks_before, hooks_now.as_ref())
+                    } else {
+                        Rewritten::new(prefix, local.as_ref(), merged.as_ref())
+                    }
+                })
+                .collect();
+            let local_state = local_state.map(|state| still_in_place(state, &rewritten));
+            composed_codex_overlay_config(source, notify_script, &rekey_pairs, local_state.as_ref())
                 .map(String::into_bytes)
         },
     )
@@ -2348,6 +2375,7 @@ fn sync_codex_overlay_config_for_test(
         home,
         account,
         notify,
+        None,
         &mut transaction,
         &mut SettingsKeeper::open(
             kept_settings::CODEX_FILES,

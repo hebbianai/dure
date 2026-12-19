@@ -812,6 +812,7 @@ fn write_config<'a>(
         account.home.path(),
         folder,
         None,
+        None,
         &mut transaction,
         &mut keeper,
         &mut FaultInjection::default(),
@@ -1394,4 +1395,79 @@ fn launches_at_the_same_time_keep_one_copy() {
         }
     });
     assert_eq!(account.kept("config.toml").len(), 1);
+}
+
+/// Codex ties an approval to a position. When the home gets one more hook, the
+/// account's own moves on: Codex asks about it again, and no approval is taken
+/// for another hook.
+#[test]
+fn an_approval_stays_with_its_hook_or_goes() {
+    for name in ["hooks.json", "config.toml"] {
+        let account = Account::new("codex");
+        let groups = |commands: &[&str]| {
+            let groups = commands
+                .iter()
+                .map(|it| serde_json::json!({"hooks": [{"type": "command", "command": it}]}));
+            serde_json::json!({"hooks": {"Stop": groups.collect::<Vec<_>>()}})
+        };
+        let decision = |path: &Path, at: usize, hash: &str| {
+            let path = std::fs::canonicalize(path).unwrap();
+            let key = format!("{}:stop:{at}:0", path.display());
+            format!("\n[hooks.state.\"{key}\"]\ntrusted_hash = \"sha256:{hash}\"\n")
+        };
+        let write = |file: &Path, config: &Path, commands: &[&str], decisions: &[(usize, &str)]| {
+            let hooks = groups(commands);
+            if name == "hooks.json" {
+                std::fs::write(file, hooks.to_string()).unwrap();
+                std::fs::write(config, "model = \"a\"\n").unwrap();
+            } else {
+                std::fs::write(file, toml::to_string(&hooks).unwrap()).unwrap();
+            }
+            let decisions = decisions.iter().map(|(at, hash)| decision(file, *at, hash));
+            let mut text = std::fs::read_to_string(config).unwrap();
+            text.extend(decisions);
+            std::fs::write(config, text).unwrap();
+        };
+        let has = || {
+            let text = std::fs::read_to_string(account.own("config.toml")).unwrap();
+            let document: toml::Table = toml::from_str(&text).unwrap();
+            let prefix = std::fs::canonicalize(account.own(name)).unwrap();
+            let prefix = format!("{}:stop:", prefix.display());
+            let state = document["hooks"]["state"].as_table().unwrap().clone();
+            let mut found = Vec::new();
+            for (key, decision) in &state {
+                if let Some(at) = key.strip_prefix(&prefix) {
+                    let hash = decision["trusted_hash"].as_str().unwrap();
+                    found.push(format!("{at} {hash}"));
+                }
+            }
+            found.sort();
+            found
+        };
+        let (shared, shared_config) = (account.shared(name), account.shared("config.toml"));
+        let (own, own_config) = (account.own(name), account.own("config.toml"));
+        write(&shared, &shared_config, &["home"], &[(0, "home")]);
+        account.launch();
+        write(
+            &own,
+            &own_config,
+            &["home", "own"],
+            &[(0, "home"), (1, "own")],
+        );
+        account.launch();
+        assert_eq!(has(), ["0:0 sha256:home", "1:0 sha256:own"], "{name}");
+
+        // The home edits its hook: what the account decided about it stays.
+        write(&shared, &shared_config, &["edited"], &[]);
+        account.launch();
+        assert_eq!(has(), ["0:0 sha256:home", "1:0 sha256:own"], "{name}");
+
+        // One more, approved there: the account's own is no longer approved.
+        write(&shared, &shared_config, &["edited", "more"], &[(1, "more")]);
+        account.launch();
+        assert_eq!(has(), ["0:0 sha256:home", "1:0 sha256:more"], "{name}");
+        let text = std::fs::read_to_string(&own).unwrap();
+        let [edited, more, own] = ["edited", "more", "own"].map(|it| text.find(it).unwrap());
+        assert!(edited < more && more < own, "{text}");
+    }
 }
