@@ -636,11 +636,12 @@ mod tests {
             (serde_json::json!(7), None),
             (Value::Null, None),
         ] {
-            let (client_stream, mut server_stream) = UnixStream::pair().unwrap();
+            let (client_stream, server_stream) = UnixStream::pair().unwrap();
             let (client, _events, _terminal) =
                 ClaudeDch1Client::from_stream(client_stream, "host-generation-1");
             let server = tokio::spawn(async move {
-                read_frame(&mut server_stream).await.unwrap();
+                let (mut requests, mut replies) = server_stream.into_split();
+                read_frame(&mut requests).await.unwrap();
                 let refusal = encode_frame(serde_json::json!({
                     "error": { "detail": detail, "reason": "runtime_provision_no_room" },
                     "hostGeneration": "host-generation-1",
@@ -649,7 +650,7 @@ mod tests {
                     "requestSequence": 1,
                     "serverSequence": 1
                 }));
-                server_stream.write_all(&refusal.unwrap()).await.unwrap();
+                replies.write_all(&refusal.unwrap()).await.unwrap();
             });
 
             let refused = client.request("bind", serde_json::json!({})).await;
