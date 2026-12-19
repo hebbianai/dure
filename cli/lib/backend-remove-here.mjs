@@ -227,7 +227,7 @@ function wasStopped({ dureHome, generation, ...here }) {
   }
 }
 
-/** Says which process was told to stop, for `dure backend end-previous`, and
+/** Says which process was told to stop, for `dure backend previous`, and
  * once it did, that the files may go without asking it again. */
 function writeRecord(dureHome, generation, stopped) {
   const path = recordPath(dureHome);
@@ -264,13 +264,6 @@ function previousBackend({ controlPlane, dureHome, environment }) {
   }
 }
 
-/** The backend's process as `dure backend end-previous` takes it, when it hung;
- * null otherwise. Only a person ends it. */
-function hungProcess(here) {
-  const { state, process: found } = previousBackend(here) ?? {};
-  return state === "hung" && /^[a-z0-9-]{1,64}:[a-z0-9:]{1,128}$/.test(found) ? found : null;
-}
-
 /** Tells the backend to stop and sees that it did. Its lock is the only proof:
  * one whose answer never came can have heard the request all the same. */
 async function stopBackend(here, tell) {
@@ -282,12 +275,12 @@ async function stopBackend(here, tell) {
 }
 
 function refuseStillRuns(backend, options) {
-  const hung = hungProcess(backend);
   refuse(
     "backend_remove_still_runs",
     "the backend was told to stop and still runs, so its files stay. " +
-      (hung
-        ? `It hung. To end that process and no other, run dure backend end-previous --process ${hung} there, then look at the plan again`
+      // Only a person ends it, with the command that this one shows.
+      (previousBackend(backend)?.state === "hung"
+        ? "It hung. dure backend previous on that server shows its process and how to end it and no other. Then look at the plan again"
         : "Try again, or restart the server first"),
     options,
   );
