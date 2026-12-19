@@ -88,6 +88,7 @@ function show(
 	backends: BackendStatus[],
 	hosts: SshHostConfig[] = [],
 	onClose = () => {},
+	shown?: string,
 ) {
 	useStore.setState({ sshHosts: hosts });
 	useBackendCompatibilityStore.setState({
@@ -110,7 +111,7 @@ function show(
 		},
 		backends,
 	});
-	return render(<BackendsPage onClose={onClose} />);
+	return render(<BackendsPage onClose={onClose} shown={shown} />);
 }
 
 const row = (profileId: string) =>
@@ -142,7 +143,7 @@ describe("a backend another page sent the person to", () => {
 		version: "0.2.117",
 	}));
 
-	it("is brought into view and takes the focus, once the list names it", () => {
+	it("is brought into view and takes the focus, once the list names it", async () => {
 		const seen: (string | null)[] = [];
 		const original = Element.prototype.scrollIntoView;
 		Element.prototype.scrollIntoView = function scroll(this: Element) {
@@ -151,6 +152,8 @@ describe("a backend another page sent the person to", () => {
 		try {
 			useBackendCompatibilityStore.setState({ backends: [] });
 			render(<BackendsPage onClose={() => {}} shown="gpu-box" />);
+			// The rows are final once the catalog is read.
+			await act(async () => {});
 			expect(seen).toEqual([]);
 			act(() => useBackendCompatibilityStore.setState({ backends: two }));
 			expect(seen).toEqual(["gpu-box"]);
@@ -761,6 +764,33 @@ describe("BackendsPage with SSH Hosts", () => {
 
 		fireEvent.click(screen.getByRole("button", { name: "Set up…" }));
 		expect(checkDureBackendSetup).toHaveBeenCalledWith("ssh-build", "build");
+	});
+
+	it("leads to the Host's row, which sets it up again, where the backend is gone", async () => {
+		const original = Element.prototype.scrollIntoView;
+		Element.prototype.scrollIntoView = () => {};
+		try {
+			const gone: BackendStatus[] = [
+				{ profileId: "build", remote, kind: "gone" },
+				{ profileId: "stray", remote, kind: "gone" },
+			];
+			const profiles = [pinned(), testDureBackendProfile("stray", "ssh")];
+			await showRead(profiles, gone, [gpu, build], undefined, "build");
+			expect(document.activeElement).toBe(hostRow("ssh-build"));
+			// The person goes on elsewhere, and the backend is set up meanwhile.
+			const elsewhere = screen.getAllByRole("button")[0];
+			elsewhere.focus();
+			await act(async () => useBackendCompatibilityStore.setState({ backends: [linked] }));
+			expect(row("build")).toBeTruthy();
+			expect(document.activeElement).not.toBe(row("build"));
+			cleanup();
+
+			// A profile of no Host here has a row of its own.
+			await showRead(profiles, gone, [gpu, build], undefined, "stray");
+			expect(document.activeElement).toBe(row("stray"));
+		} finally {
+			Element.prototype.scrollIntoView = original;
+		}
 	});
 
 	it("never says a Host has no backend before the catalog is read, or when it can't be", async () => {
