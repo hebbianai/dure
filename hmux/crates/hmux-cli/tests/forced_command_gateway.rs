@@ -62,6 +62,8 @@ use std::time::{Duration, Instant};
 
 #[path = "forced_command_gateway/login_tests.rs"]
 mod login_tests;
+#[path = "forced_command_gateway/removal.rs"]
+mod removal;
 
 /// Generous because every one of these crosses a real SSH handshake and starts a
 /// real Host. A wrong answer arrives fast; only a hang uses the whole budget.

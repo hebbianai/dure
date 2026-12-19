@@ -243,6 +243,10 @@ if [ -n "$debug_log" ]; then
 fi
 echo "Welcome to build.example"
 export HOME="$FAKE_REMOTE_HOME"
+if [ "$FAKE_OLDER" = yes ]; then
+  "$HMUX_UNDER_TEST" pair "$mode" | sed 's/,"connections":"[a-z_]*"//'
+  exit $?
+fi
 exec "$HMUX_UNDER_TEST" pair "$mode"
 "#,
         )
@@ -938,4 +942,19 @@ fn revocation_uses_the_current_credential_for_the_same_recorded_endpoint() {
                 .unwrap()
                 .contains(&device_id)
     );
+}
+
+#[test]
+fn removal_on_an_older_server_names_the_connection_and_the_update() {
+    let fixture = Fixture::new();
+    let pairing = fixture.start_pairing();
+    let answer = pairing.request(&pairing.signed_request("phone", &sample_public_key(4)));
+    let id = answer["device_id"].as_str().unwrap();
+    pairing.finish();
+    let revoked = fixture.command().env("FAKE_OLDER","yes").args(["pair","revoke",id]).output().unwrap();
+    assert!(revoked.status.success());
+    let report = String::from_utf8(revoked.stdout).unwrap();
+    for expected in ["build.example", "couldn't check", "end the phone's SSH connection", "hmux:provision"] {
+        assert!(report.contains(expected), "{report}");
+    }
 }
