@@ -484,14 +484,25 @@ fn carried_prompt(task: &Value) -> Option<Scheduled> {
         id: task.get("id").and_then(Value::as_str)?.to_string(),
         schedule: task.get("cron").and_then(Value::as_str).and_then(label),
         recurring: task.get("recurring").and_then(Value::as_bool)?,
-        created_unix_ms: task.get("createdAt").and_then(Value::as_u64)?,
+        created_unix_ms: task.get("createdAt").and_then(unix_ms)?,
     };
-    let max_age = task.get("maxAgeMs").and_then(Value::as_u64);
+    let max_age = task.get("maxAgeMs").and_then(unix_ms);
     let fires_as = task.get("prompt").and_then(Value::as_str).map(prompt_key);
     Some(Scheduled::new(prompt, max_age, None, fires_as))
 }
 
 /// Adds a job the scan has not seen yet.
+/// A time or a span in milliseconds, as a job's record gives it. Claude Code
+/// (2.1.346) writes `nextFireAt` with a fraction of a millisecond.
+fn unix_ms(value: &Value) -> Option<u64> {
+    value.as_u64().or_else(|| {
+        value
+            .as_f64()
+            .filter(|ms| ms.is_finite() && *ms >= 0.0 && *ms < u64::MAX as f64)
+            .map(|ms| ms as u64)
+    })
+}
+
 /// How long before its time a fire may still be a job's own: Claude fires a
 /// one-time job up to 90 seconds early.
 const EARLY_FIRE_ROOM_MS: u64 = 3 * 60 * 1_000;
@@ -738,8 +749,8 @@ impl Scan {
                                 recurring,
                                 created_unix_ms: call.started,
                             },
-                            result.get("maxAgeMs").and_then(Value::as_u64),
-                            result.get("nextFireAt").and_then(Value::as_u64),
+                            result.get("maxAgeMs").and_then(unix_ms),
+                            result.get("nextFireAt").and_then(unix_ms),
                             call.prompt,
                         )
                     }),

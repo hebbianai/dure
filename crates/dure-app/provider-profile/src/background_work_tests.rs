@@ -571,7 +571,8 @@ fn cron(session: &mut Session, at: u64, id: &str, job: &str, schedule: &str, rec
         .tool_result(
             at + 10,
             id,
-            json!({"id":job,"humanSchedule":schedule,"recurring":recurring,"durable":false,"nextFireAt":at + 60_000}),
+            // With a fraction of a millisecond, as Claude Code (2.1.346) writes it.
+            json!({"id":job,"humanSchedule":schedule,"recurring":recurring,"durable":false,"nextFireAt":(at + 60_000) as f64 + 0.8066}),
         );
 }
 
