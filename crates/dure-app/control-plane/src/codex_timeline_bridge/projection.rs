@@ -159,6 +159,10 @@ pub(super) struct CodexTimelineProjection {
     /// large for it.
     edits: BTreeMap<(String, String), Vec<EditedFile>>,
     pub(super) turn_by_client_message: BTreeMap<String, AgentTurnIdV1>,
+    /// The timeline's turns by the provider turn their lifecycle rows name,
+    /// first named first: whose turn a provider history means when it doesn't
+    /// say (#2583).
+    turn_by_provider_turn: BTreeMap<String, (AgentClientMessageIdV1, AgentTurnIdV1)>,
     turn_lifecycle: BTreeMap<String, AgentTimelineLifecycleStateV1>,
     /// The provider turn that the newest turn lifecycle row names: the turn
     /// the held history ends with. `None` when that row names none, as rows
@@ -265,6 +269,14 @@ impl CodexTimelineProjection {
         &self,
         turn: &Value,
     ) -> Result<(AgentClientMessageIdV1, AgentTurnIdV1), AgentProviderCommandErrorV1> {
+        // Codex 0.128.0 reports a running turn without the clientId of its
+        // user message. The turn's own rows name it by its provider turn.
+        if reported_client_message_id(turn).is_none()
+            && let Some((client_message_id, turn_id)) =
+                self.turn_by_provider_turn.get(field_string(turn, "id")?)
+        {
+            return Ok((client_message_id.clone(), turn_id.clone()));
+        }
         let client_message_id = turn_client_message_id(turn)?;
         let turn_id = match self.turn_by_client_message.get(client_message_id.as_str()) {
             Some(turn_id) => turn_id.clone(),
@@ -341,6 +353,13 @@ impl CodexTimelineProjection {
         if let (Some(turn_id), AgentTimelineItemBodyV1::Lifecycle { state, .. }) =
             (&row.item.turn_id, &row.item.body)
         {
+            if let (Some(provider_turn), Some(client_message_id)) =
+                (&row.item.provider_message_id, &row.item.client_message_id)
+            {
+                self.turn_by_provider_turn
+                    .entry(provider_turn.as_str().into())
+                    .or_insert_with(|| (client_message_id.clone(), turn_id.clone()));
+            }
             // A turn's lifecycle row names its provider turn, not a message.
             self.observe_turn_lifecycle(
                 turn_id,
@@ -490,11 +509,9 @@ impl ProjectedText {
     }
 }
 
-pub(super) fn turn_client_message_id(
-    turn: &Value,
-) -> Result<AgentClientMessageIdV1, AgentProviderCommandErrorV1> {
-    if let Some(client_message_id) = turn
-        .get("items")
+/// The client message id a turn's user message carries, when Codex says.
+fn reported_client_message_id(turn: &Value) -> Option<AgentClientMessageIdV1> {
+    turn.get("items")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
@@ -502,7 +519,12 @@ pub(super) fn turn_client_message_id(
         .and_then(|item| item.get("clientId"))
         .and_then(Value::as_str)
         .and_then(|id| AgentClientMessageIdV1::new(id.to_owned()).ok())
-    {
+}
+
+pub(super) fn turn_client_message_id(
+    turn: &Value,
+) -> Result<AgentClientMessageIdV1, AgentProviderCommandErrorV1> {
+    if let Some(client_message_id) = reported_client_message_id(turn) {
         return Ok(client_message_id);
     }
     let provider_turn_id = field_string(turn, "id")?;
