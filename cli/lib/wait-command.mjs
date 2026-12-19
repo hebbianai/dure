@@ -9,6 +9,7 @@ import {
   collectAgentSpawnQuery,
   readRunConversation,
 } from "./agent-spawn-query.mjs";
+import { sessionChatAgent } from "./session-chat-runtime.mjs";
 import { collectSessionQuery } from "./session-query.mjs";
 import { boundedString, decimal, sameGeneration } from "./session-runtime-projection.mjs";
 import { readDelegatedWorkflow } from "./workflow-completion.mjs";
@@ -36,6 +37,7 @@ Response: waits for the next Host-reported completed-turn count after the initia
 snapshot. For a fast response or resuming a wait, use --after-turn and --terminal-epoch
 from an earlier 'dure inspect <session> --workspace ID --json' or wait result.
 Names resolve once; an explicit session ID plus --workspace needs no app registry.
+One a chat-runtime agent runs in waits for that agent, as its Agent ID does.
 An agent with no terminal Session in the app's list, or any agent without the app,
 is found by its Run record (Agent ID or name) on --backend or else the default
 backend: a chat-runtime agent completes when its conversation records
@@ -150,6 +152,36 @@ async function agentRun(selector, { backend, listRuns, deadlineMs }) {
   return selected.run;
 }
 
+/** What a wait reads of the agent a Run record names: its chat conversation,
+ * as just read, else the Session its Run started in. No `target` when no Run
+ * record names it or the agent has neither now (`run` says which). */
+async function runTarget(selector, { backend, listRuns, observeRun, deadlineMs }) {
+  const run = await agentRun(selector, { backend, listRuns, deadlineMs });
+  if (!run) return {};
+  const conversation = await observeRun({ backend, operationId: run.operationId, deadlineMs });
+  if (conversation) return { run, conversation, target: { agentId: run.agentId, operationId: run.operationId } };
+  return { run, target: boundedString(run.sessionId) ? { sessionId: run.sessionId, workspaceId: run.workspaceId } : undefined };
+}
+
+/** The chat conversation of the agent whose Chat runtime runs in an exact
+ * Session, as the backend that runs it says: `{ target, conversation,
+ * backend }`. The Session's Host is never told when a chat turn starts or
+ * ends, so only the conversation can complete such a wait. `{}` when no Chat
+ * runtime runs there or no Run record names its agent; `{ error }` when the
+ * backend did not say. The Session's Host is the one to read for both. */
+async function sessionConversation(session, { backend, localBackend, findChatAgent, listRuns, observeRun, deadlineMs }) {
+  try {
+    const chatBackend = backend ?? await localBackend();
+    if (!backendObservesRunConversations(chatBackend)) return {};
+    const { agentId, error } = await findChatAgent(session, { backend: chatBackend, deadlineMs });
+    if (!agentId) return { error };
+    const { target, conversation } = await runTarget(agentId, { backend: chatBackend, listRuns, observeRun, deadlineMs });
+    return conversation ? { target, conversation, backend: chatBackend } : {};
+  } catch (error) {
+    return { error };
+  }
+}
+
 /** What a response wait reads: the agent's terminal Session, or the chat
  * conversation of an agent a Run started. An explicit Session or the app's
  * Agent list names a Session; otherwise the Run record from `readRuns()`
@@ -178,17 +210,15 @@ async function responseTarget(options, { registry, backend, readRuns, listRuns, 
   }
   const runs = await readRuns();
   const searched = backendObservesRunConversations(runs);
-  const deadlineMs = options.deadlineMs;
-  const run = searched ? await agentRun(matches[0]?.id ?? options.query, { backend: runs, listRuns, deadlineMs }) : undefined;
-  if (run) {
-    const conversation = await observeRun({ backend: runs, operationId: run.operationId, deadlineMs });
-    if (conversation) return { agentId: run.agentId, operationId: run.operationId };
-    if (boundedString(run.sessionId)) return { sessionId: run.sessionId, workspaceId: run.workspaceId };
-  } else if (!registryAvailable) {
+  const { run, target } = searched
+    ? await runTarget(matches[0]?.id ?? options.query, { backend: runs, listRuns, observeRun, deadlineMs: options.deadlineMs }) : {};
+  if (target) return target;
+  if (!run && !registryAvailable) {
     invalid(searched
       ? `No Run record on backend ${runs.profile.id} matches ${options.query}, and the app's Agent list is unavailable. Select a Run name or an exact Agent ID, or an exact session ID with --workspace.`
       : "The name projection is unavailable or incomplete; use an exact session ID with --workspace.");
-  } else if (matches.length !== 1) invalid("Select one Agent name, project/name, or exact session ID with --workspace.");
+  }
+  if (!run && matches.length !== 1) invalid("Select one Agent name, project/name, or exact session ID with --workspace.");
   throw Object.assign(new Error("This Agent has no chat conversation or terminal Session to observe now."), { code: "wait_runtime_unavailable" });
 }
 
@@ -225,15 +255,18 @@ const TRANSIENT_OBSERVATION_ERRORS = ["hmux_session_query_timeout", "backend_tra
 /** Consume existing query contracts; no screen parsing, runtime writer or retry action.
  * `backend` is the one the command selected: it answers message, run and task
  * waits and reads the Session --workspace or the app's list names, and the
- * children's Sessions. `runBackend()` gives the backend whose Run records name
+ * children's Sessions. `localBackend()` is the recorded local backend, or
+ * null: without a selected one it says which agent's Chat runtime runs in a
+ * Session --workspace names, and that agent is then read through it.
+ * `runBackend()` gives the backend whose Run records name
  * a parent's children or an agent with no Session in the app's list. A wait
  * resolves it only when it reads them, then reads the agent a Run record names
  * through it and reports it as backendId. */
 export async function collectWait(options, {
-  registry, backend, hmuxCommand, runBackend = async () => backend,
+  registry, backend, hmuxCommand, runBackend = async () => backend, localBackend = async () => null,
   queryMessage, tracking,
   querySession = collectSessionQuery, queryRun = collectAgentSpawnQuery, queryTask = readDelegatedWorkflow,
-  listRuns = listRunsWithin, observeRun = readRunConversation, readChildren, environment = process.env,
+  findChatAgent = sessionChatAgent, listRuns = listRunsWithin, observeRun = readRunConversation, readChildren, environment = process.env,
   signal, now = () => performance.now(), pause = (ms) => sleep(ms, undefined, { signal }),
 } = {}) {
   const startedAt = now();
@@ -246,6 +279,25 @@ export async function collectWait(options, {
   };
   // What this wait reads through: the backend holding Run records once it read them.
   const waitBackend = () => runs ?? backend;
+  const watchesConversation = () => subject === "response" && target.agentId !== undefined;
+  // Why the backend could not say whether a Chat runtime runs in the Session.
+  let chatUnknown;
+  // One read of the Session from its Host. The first read of a Session
+  // --workspace names also asks whether a Chat runtime runs in it, at the same
+  // time, so a terminal's baseline never waits for that answer. A terminal's
+  // turn cursor already says what it is.
+  const readSession = async (deadlineMs, first) => {
+    const { sessionId, workspaceId } = target;
+    const [report, chat] = await Promise.all([
+      querySession({ action: "show", sessionId, workspaceId, hmuxCommand, backend: waitBackend(), deadlineMs }),
+      first && options.workspaceId !== undefined && options.terminalEpoch === undefined
+        ? sessionConversation({ sessionId, workspaceId }, { backend, localBackend, findChatAgent, listRuns, observeRun, deadlineMs }) : {},
+    ]);
+    chatUnknown ??= chat.error?.code;
+    if (!chat.target) return report;
+    ({ target, backend: runs } = chat);
+    return { conversation: chat.conversation };
+  };
   let observeChildren;
   let judgeChildren;
   // A tracked message to a Chat agent is its conversation input (chat-input-tracking.mjs).
@@ -294,7 +346,6 @@ export async function collectWait(options, {
         target = { ...target, afterTurn: options.afterTurn, terminalEpoch: options.terminalEpoch };
       }
     }
-    const watchesConversation = subject === "response" && target.agentId !== undefined;
     if (subject === "children" && !target.parent) target = { parent: waitParent(options, registry, runs, environment), ...target };
     if (subject === "children") {
       observeChildren = childrenObserver({ parent: target.parent, backend: runs, sessionBackend: backend, hmuxCommand,
@@ -342,9 +393,9 @@ export async function collectWait(options, {
           ? await queryRun({ action: "status", ...target, backend, deadlineMs })
           : subject === "task"
             ? await queryTask({ ...target, backend, deadlineMs })
-            : watchesConversation
+            : watchesConversation()
               ? { conversation: await observeRun({ backend: runs, operationId: target.operationId, deadlineMs }) }
-              : await querySession({ action: "show", sessionId: target.sessionId, workspaceId: target.workspaceId, hmuxCommand, backend: waitBackend(), deadlineMs });
+              : await readSession(deadlineMs, observations === 0);
       } catch (error) {
         report = { error: { code: error.code ?? "wait_observation_failed", message: error.message } };
       }
@@ -385,7 +436,7 @@ export async function collectWait(options, {
         observation = report.receipt;
         if (observation.status === "completed") return result("completed", 0);
         if (observation.status === "start_failed") return result("failed", 1, "wait_task_start_failed", "The delegated task could not start.");
-      } else if (watchesConversation) {
+      } else if (watchesConversation()) {
         const { conversation } = report;
         diagnostic = {
           reason: conversation?.state === "observed" ? "awaiting_completed_turn"
@@ -413,6 +464,7 @@ export async function collectWait(options, {
             : !runtime.agentRuntimeState ? "response_observation_missing" : "awaiting_completed_turn",
           health: liveness.health,
           exactGeneration: liveness.exactGeneration,
+          ...(chatUnknown ? { chatRuntimeUnknown: chatUnknown } : {}),
           observedAtDurationMs: Math.max(0, Math.round(now() - startedAt)),
         };
         // A single failed Host probe must not terminate a previously pinned wait.
