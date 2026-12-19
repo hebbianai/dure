@@ -210,8 +210,9 @@ Accounts must be
 registered for that provider on the owning backend; display names are not IDs.
 An unregistered account needs preparation through Dure's account settings first.
 On a headless backend, `dure accounts add codex --name work --backend ID` signs
-one in on that host and registers it as `codex-work`; a backend too old for that
-prints the commands that do it by hand. `dure accounts list
+one in on that host and registers it as `codex-work`. It prints a page for the
+person to open and waits; stopping it cancels the sign-in. A backend too old for
+it prints the commands that do it by hand. `dure accounts list
 --backend ID` then shows whether each login is signed in on that host, how
 much of its limits it has used, and whether no agent has run on it through
 Dure yet: a Terminal session switched there may open on a one-time provider
