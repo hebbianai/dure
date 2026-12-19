@@ -11,17 +11,17 @@
 //! though its prompt is up and takes that message (#2652). It never says so
 //! while a dialog of its own holds the keys: a tool's approval, a question, a
 //! sign-in and a folder to trust all come first and have words of their own.
-//! So that report means its turn is done, as agy says after any other.
 //!
-//! The words are the same whether agy asks for a plan's approval or only left
-//! a note. Its hook adapter reads which it was and reports the approval with
-//! the turn's end (`managed-antigravity-hook.mjs`).
+//! The words are the same for a plan that waits for the person's approval and
+//! for a note they may look at. agy's hook adapter reads which it was
+//! (`managed-antigravity-hook.mjs`): it reports an approval, or names the
+//! turn that asks for nothing. The Host frees the agent only on that name.
 use hmux_session_protocol::{
     ProgramStatusBlockedKind, ProgramStatusProjection, ProgramStatusState,
 };
 
 /// What a program reports while something of a finished turn is left to
-/// review, at its own free prompt.
+/// review, at its own prompt.
 struct OpenReview {
     app: &'static str,
     blocked_kind: ProgramStatusBlockedKind,
@@ -34,92 +34,70 @@ const OPEN_REVIEWS: &[OpenReview] = &[OpenReview {
     message: "Approve plan",
 }];
 
-impl OpenReview {
-    fn is(&self, status: &ProgramStatusProjection) -> bool {
-        status.state == ProgramStatusState::Blocked
-            && status.blocked_kind == Some(self.blocked_kind)
-            && status.app.as_deref() == Some(self.app)
-            && status.message.as_deref() == Some(self.message)
-    }
-}
-
-/// What the program means by `status`. A review it left open is a finished
-/// turn, and keeps its words; every other status says what it means.
+/// Whether `status` says that the program left a review open, at its own
+/// prompt, and not that a dialog holds the keys.
 #[must_use]
-pub fn interpret(status: ProgramStatusProjection) -> ProgramStatusProjection {
-    if !OPEN_REVIEWS.iter().any(|review| review.is(&status)) {
-        return status;
-    }
-    ProgramStatusProjection {
-        state: ProgramStatusState::Done,
-        blocked_kind: None,
-        ..status
-    }
+pub fn is_open_review(status: &ProgramStatusProjection) -> bool {
+    status.state == ProgramStatusState::Blocked
+        && OPEN_REVIEWS.iter().any(|review| {
+            status.blocked_kind == Some(review.blocked_kind)
+                && status.app.as_deref() == Some(review.app)
+                && status.message.as_deref() == Some(review.message)
+        })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ProgramStatusBlockedKind::{Auth, Permission, Question};
 
-    fn blocked(
+    fn status(
+        state: ProgramStatusState,
+        blocked_kind: Option<ProgramStatusBlockedKind>,
         app: &str,
-        blocked_kind: ProgramStatusBlockedKind,
         message: &str,
     ) -> ProgramStatusProjection {
         ProgramStatusProjection {
-            state: ProgramStatusState::Blocked,
-            blocked_kind: Some(blocked_kind),
+            state,
+            blocked_kind,
             app: Some(app.into()),
             message: Some(message.into()),
         }
     }
 
+    /// agy 1.6.1's report, its other waits, each with a dialog that takes the
+    /// keys, and the same words from another program.
     #[test]
-    fn a_review_agy_left_open_is_a_finished_turn() {
-        let review = interpret(blocked(
-            "antigravity",
-            ProgramStatusBlockedKind::Permission,
-            "Approve plan",
-        ));
-        assert_eq!(review.state, ProgramStatusState::Done);
-        assert_eq!(review.message.as_deref(), Some("Approve plan"));
-        assert!(review.is_valid(), "what the Host publishes must be valid");
-    }
-
-    /// agy 1.6.1's other waits, each with a dialog that takes the keys, and
-    /// the same words from another program.
-    #[test]
-    fn a_dialog_that_holds_the_keys_stays_one() {
-        use ProgramStatusBlockedKind::{Auth, Permission, Question};
-        for (app, kind, message) in [
-            ("antigravity", Permission, "Approve Command: ls"),
-            ("antigravity", Permission, "Approve subagent action"),
-            ("antigravity", Permission, "Trust this folder?"),
-            ("antigravity", Question, "Answer question"),
-            ("antigravity", Question, "Approve plan"),
-            ("antigravity", Auth, "Sign in required"),
-            ("claude-code", Permission, "Approve plan"),
+    fn only_agys_own_report_is_an_open_review() {
+        for (app, kind, message, review) in [
+            ("antigravity", Permission, "Approve plan", true),
+            ("antigravity", Permission, "Approve Command: ls", false),
+            ("antigravity", Permission, "Approve subagent action", false),
+            ("antigravity", Permission, "Trust this folder?", false),
+            ("antigravity", Question, "Answer question", false),
+            ("antigravity", Question, "Approve plan", false),
+            ("antigravity", Auth, "Sign in required", false),
+            ("claude-code", Permission, "Approve plan", false),
         ] {
-            let status = blocked(app, kind, message);
-            assert_eq!(interpret(status.clone()), status, "{app}: {message}");
+            let status = status(ProgramStatusState::Blocked, Some(kind), app, message);
+            assert_eq!(is_open_review(&status), review, "{app}: {message}");
         }
     }
 
     #[test]
-    fn a_status_that_is_no_dialog_says_what_it_means() {
+    fn a_program_that_is_not_blocked_left_no_review_open() {
         for state in [
             ProgramStatusState::Idle,
             ProgramStatusState::Working,
             ProgramStatusState::Done,
             ProgramStatusState::Error,
         ] {
-            let status = ProgramStatusProjection {
+            assert!(!is_open_review(&status(
                 state,
-                blocked_kind: None,
-                app: Some("antigravity".into()),
-                message: Some("Approve plan".into()),
-            };
-            assert_eq!(interpret(status.clone()), status);
+                None,
+                "antigravity",
+                "Approve plan"
+            )));
         }
     }
 }

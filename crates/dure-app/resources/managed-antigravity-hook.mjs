@@ -37,38 +37,57 @@ function transcriptTail(transcriptPath) {
   }
 }
 
-function transcriptStep(line) {
-  try {
-    return JSON.parse(line);
-  } catch {
-    // Cut by the tail's start, or still being written.
-  }
-}
-
-/** Whether the turn that ends now asks the person to approve what it wrote.
+/** What the turn that ends now asks of the person for the artifacts it wrote:
+ * "approval" of one, "nothing" for any, or undefined when that is not known.
  * agy (1.6.1) tells the terminal "Approve plan" after every turn that wrote
- * an artifact, a note to keep as much as a plan (#2652), and the Host takes
- * that for a finished turn. Only the tool call says which it was, with
- * `RequestFeedback`. The transcript has one step on each line, and a turn
- * starts with the person's own step: a message, or the review they sent. */
-function asksForApproval(transcriptPath) {
+ * an artifact, a note to keep as much as a plan (#2652). Only the tool calls
+ * say which it was, with `RequestFeedback`. The transcript has one step on
+ * each line, and a turn starts with the person's own step: a message, or the
+ * review they sent. "nothing" takes the whole turn, with an artifact and
+ * each one's own word: anything missed could be a plan. */
+function askedOfArtifacts(transcriptPath) {
+  let wrote = false;
+  let unknown = false;
   for (const line of transcriptTail(transcriptPath).split("\n").reverse()) {
-    const step = transcriptStep(line);
-    if (step?.type === "USER_INPUT") return false;
-    if (step?.tool_calls?.some((call) => call?.args?.ArtifactMetadata?.RequestFeedback === true)) return true;
+    if (line === "") continue;
+    let step;
+    try {
+      step = JSON.parse(line);
+    } catch {
+      // Cut by the tail's start, or still being written.
+      unknown = true;
+      continue;
+    }
+    if (step?.type === "USER_INPUT") return wrote && !unknown ? "nothing" : undefined;
+    for (const call of step?.tool_calls ?? []) {
+      const artifact = call?.args?.ArtifactMetadata;
+      if (!artifact) continue;
+      if (artifact.RequestFeedback === true) return "approval";
+      wrote = true;
+      unknown ||= artifact.RequestFeedback !== false;
+    }
   }
-  return false;
+  return undefined;
 }
 
-/** What a turn that ended leaves for the person. */
-function attentionAfterTurn(input, note) {
-  if (input.terminationReason === "ERROR") return "error";
+/** What a turn that ended leaves for the person. One whose artifacts ask for
+ * nothing is named: the Host takes agy's "Approve plan" for that turn's end
+ * only then, and for a dialog that holds the keys after any other. So a
+ * report that can't tell, or an earlier version of this hook, frees no plan. */
+function endOfTurn(input, note) {
+  const completed = input.terminationReason === "NO_TOOL_CALL";
+  if (input.terminationReason === "ERROR") return { attention: "error", turn_completed: completed };
+  let asked;
   try {
-    return asksForApproval(input.transcriptPath) ? "approval_required" : "none";
+    asked = askedOfArtifacts(input.transcriptPath);
   } catch (error) {
     note(`Dure Antigravity lifecycle: the turn's transcript could not be read (${error?.code ?? error?.name})`);
-    return "none";
   }
+  return {
+    attention: asked === "approval" ? "approval_required" : "none",
+    turn_completed: completed,
+    ...(completed && asked === "nothing" ? { turn_completion_id: randomUUID() } : {}),
+  };
 }
 
 /** What an agy hook event says about the agent's turn. agy (1.5.30) sends
@@ -86,18 +105,14 @@ export function normalizeAntigravityReport(input, environment, note = (line) => 
   if (!input || typeof input.conversationId !== "string" || !conversationIdPattern.test(input.conversationId)) return;
   // A subagent runs in the same terminal; only the root conversation is the agent's.
   if (input.rootConversationId !== undefined && input.rootConversationId !== input.conversationId) return;
-  let activity = "working";
-  let attention = "none";
-  let completed = false;
+  let outcome = { activity: "working", attention: "none", turn_completed: false, working_ttl_ms: "86400000" };
   switch (input.hookEventName) {
     case "PreInvocation":
     case "PostToolUse":
       break;
     case "Stop":
       if (input.fullyIdle !== true) return;
-      activity = "waiting";
-      completed = input.terminationReason === "NO_TOOL_CALL";
-      attention = attentionAfterTurn(input, note);
+      outcome = { activity: "waiting", ...endOfTurn(input, note) };
       if (!knownTerminations.has(input.terminationReason)) {
         note(`Dure Antigravity lifecycle: a turn ended with a terminationReason Dure does not know: ${terminationName(input.terminationReason)}`);
       }
@@ -108,9 +123,7 @@ export function normalizeAntigravityReport(input, environment, note = (line) => 
   return {
     schema: "hmux-managed-agent-state-report-v1", schemaVersion: 1, expectedFence: fence,
     report: {
-      request_id: randomUUID(), identity_only: false, activity, attention,
-      turn_completed: completed,
-      ...(activity === "working" ? { working_ttl_ms: "86400000" } : {}),
+      request_id: randomUUID(), identity_only: false, ...outcome,
       conversation_identity: { provider_id: "antigravity", conversation_id: input.conversationId },
     },
   };

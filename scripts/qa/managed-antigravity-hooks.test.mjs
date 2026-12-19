@@ -794,20 +794,38 @@ const answered = { source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", co
 const ended = (transcriptPath, note, fields = {}) => normalizeAntigravityReport(event("Stop",
   { terminationReason: "NO_TOOL_CALL", fullyIdle: true, transcriptPath, ...fields }), fence, note).report;
 
-test("a turn that asks for an artifact's approval ends waiting for it, and a note it wrote does not", () => {
+/** What a report says of the turn that ended: its attention, and whether it
+ * names the turn, which has the Host free agy's "Approve plan". */
+const left = (report) => {
+  assert.deepEqual([report.activity, report.turn_completed], ["waiting", true]);
+  return [report.attention, report.turn_completion_id !== undefined];
+};
+
+test("a turn that asks for an artifact's approval ends waiting for it, and only one that asks for nothing is named", () => {
   const plan = [asked("Plan it"), wrote(true), created, answered];
-  for (const [name, attention, ...steps] of [
-    ["a note", "none", asked("Write a note"), wrote(false), created, answered],
-    ["a plan", "approval_required", ...plan],
-    ["a revised plan", "approval_required", asked("/plan it"), wrote(true), created, wrote(true, "edit_file"), created, answered],
-    ["a plan beside a note", "approval_required", asked("Both"), wrote(true), created, wrote(false), created, answered],
+  const note = [asked("Write a note"), wrote(false), created, answered];
+  for (const [name, attention, named, ...steps] of [
+    ["a note", "none", true, ...note],
+    ["a plan", "approval_required", false, ...plan],
+    ["a revised plan", "approval_required", false, asked("/plan it"), wrote(true), created, wrote(true, "edit_file"), created, answered],
+    ["a plan before a note", "approval_required", false, asked("Both"), wrote(true), created, wrote(false), created, answered],
+    ["a plan after a note", "approval_required", false, asked("Both"), wrote(false), created, wrote(true), created, answered],
     // The review the person sends is a turn of its own, and so is a reply.
-    ["an approved plan", "none", ...plan, asked("[Approved] implementation_plan.md"), edited, created, answered],
-    ["no artifact", "none", asked("Hello"), answered],
+    ["an approved plan", "none", false, ...plan, asked("[Approved] implementation_plan.md"), edited, created, answered],
+    ["a note after a plan's turn", "none", true, ...plan, ...note],
+    ["no artifact", "none", false, asked("Hello"), answered],
+    // What the turn wrote is not known whole, so it may have been a plan.
+    ["an artifact without its word", "none", false, asked("Write a note"), wrote(false), wrote(undefined), answered],
+    ["a step that can't be read", "none", false, asked("Write a note"), '{"type":"PLANNER_RESP', wrote(false), answered],
+    ["a turn without its start", "none", false, wrote(false), created, answered],
   ]) {
-    const report = ended(transcript(name, ...steps), assert.fail);
-    assert.deepEqual([report.activity, report.turn_completed, report.attention], ["waiting", true, attention], name);
+    assert.deepEqual(left(ended(transcript(name, ...steps), assert.fail)), [attention, named], name);
   }
+  // Each end has a name of its own: the Host drops one it has seen.
+  const file = transcript("the same note", ...note);
+  assert.notEqual(ended(file, assert.fail).turn_completion_id, ended(file, assert.fail).turn_completion_id);
+  // The Host takes a name only with a completed turn.
+  assert.equal(ended(file, assert.fail, { terminationReason: "USER_CANCELED" }).turn_completion_id, undefined);
   // However the turn that asked was cut short, and an error stays one.
   for (const [terminationReason, attention] of [["USER_CANCELED", "approval_required"], ["ERROR", "error"]]) {
     assert.equal(ended(transcript("cut short", ...plan), assert.fail, { terminationReason }).attention, attention);
@@ -816,16 +834,17 @@ test("a turn that asks for an artifact's approval ends waiting for it, and a not
 
 test("a long transcript is read from its end", () => {
   const long = asked("x".repeat(2 * 1024 * 1024));
-  assert.equal(ended(transcript("long", long, answered, asked("Plan it"), wrote(true), created, answered), assert.fail)
-    .attention, "approval_required");
-  assert.equal(ended(transcript("longer", wrote(true), long, answered), assert.fail).attention, "none");
+  assert.deepEqual(left(ended(transcript("long", long, answered, asked("Plan it"), wrote(true), created, answered), assert.fail)),
+    ["approval_required", false]);
+  // The plan is out of reach: the end names no turn, so the Host frees nothing.
+  assert.deepEqual(left(ended(transcript("longer", asked("Both"), wrote(true), created, { ...created, content: long.content },
+    wrote(false), answered), assert.fail)), ["none", false]);
 });
 
 test("a transcript that can't be read still ends the turn, and says so by the failure's name", () => {
   const notes = [];
   for (const transcriptPath of [path.join(transcripts, "absent.jsonl"), transcripts, "relative.jsonl", undefined]) {
-    const report = ended(transcriptPath, (line) => notes.push(line));
-    assert.deepEqual([report.activity, report.turn_completed, report.attention], ["waiting", true, "none"]);
+    assert.deepEqual(left(ended(transcriptPath, (line) => notes.push(line))), ["none", false]);
   }
   assert.equal(notes.length, 4);
   for (const line of notes) {

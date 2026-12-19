@@ -77,7 +77,7 @@ pub use held_brief::FreshPromptHold;
 use held_prompts::HeldAgentPrompts;
 pub use held_prompts::{AgentPromptKey, HeldAgentPrompt, HeldMessages};
 pub use process_load::ProcessLoadObservation;
-pub use program_status::ProgramStatusInterpreter;
+pub use program_status::OpenReviewCheck;
 pub use provider_prompt::{ALWAYS_RULE_SETTLE, APPROVAL_ANSWER_DELAY};
 use provider_prompt::{AlwaysRule, AnswerableSince, AskedRequest, ProviderPrompt};
 use reported_prompt::PromptRequest;
@@ -1481,13 +1481,6 @@ impl TerminalReplay {
         self.program_status.direct_launch();
     }
 
-    /// Reads what the terminal's programs report about themselves from now on
-    /// as `interpret` says they mean it. The Host's records, and so all it
-    /// decides and publishes from them, hold that.
-    pub fn interpret_program_status(&mut self, interpret: ProgramStatusInterpreter) {
-        self.program_status.interpret_with(interpret);
-    }
-
     #[must_use]
     pub fn current_agent_provider(&self) -> Option<AgentProvider> {
         self.agent_identity
@@ -1796,6 +1789,13 @@ impl TerminalReplay {
         {
             return Ok(AgentStateReportFold::NoOp);
         }
+        // Taken as delivered: the program says the same within milliseconds,
+        // long before an identified completion settles.
+        let review_ended = if delivered {
+            self.follow_open_review(&report, now)?
+        } else {
+            None
+        };
         if self.signs_in_at_no_gate(&report) {
             return self.open_sign_in_confirmation(&report, now, arrival);
         }
@@ -1864,11 +1864,11 @@ impl TerminalReplay {
                 } else {
                     input_projection
                 };
-                return Ok(
-                    input_projection.map_or(AgentStateReportFold::NoOp, |projection| {
+                return Ok(input_projection
+                    .or(review_ended)
+                    .map_or(AgentStateReportFold::NoOp, |projection| {
                         AgentStateReportFold::Applied(Box::new(projection))
-                    }),
-                );
+                    }));
             }
         }
         // What the report says once it is read beside the program's dialog.

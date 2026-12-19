@@ -47,13 +47,14 @@
 //!   its attention. The end of a turn ends it too, unless the program still
 //!   reports a dialog open (see `provider_prompt`).
 //!
-//! A program can report more than is so. What each report means is then its
-//! adapter's to say (`ProgramStatusInterpreter`), and the records hold that,
-//! so every place above reads the same.
+//! A `blocked` can also be a review left open at the program's own prompt.
+//! Once the provider's report says that the turn asks for nothing, the record
+//! says `done`, so every place above reads the same (see `open_review`).
 //!
 //! When the Host sees an agent start, it keeps only the records that agent
 //! can call its own (see `attribution`).
 mod attribution;
+mod open_review;
 mod records;
 mod report;
 
@@ -64,6 +65,8 @@ use crate::local_protocol::{
     AgentRuntimeLifecycle, AgentRuntimeStateProjection, ProgramStatusBlockedKind,
     ProgramStatusProjection, ProgramStatusState,
 };
+pub use open_review::OpenReviewCheck;
+use open_review::OpenReviews;
 use records::ProgramStatusRecords;
 use report::ProgramStatusCommand;
 use std::time::Instant;
@@ -87,14 +90,9 @@ const FILTERS: &[OscFilter] = &[
     },
 ];
 
-/// What a program means by the status it reports, from an adapter that knows
-/// the program. Some report a state that says more than is so, such as
-/// `blocked` while their own prompt is up and free.
-pub type ProgramStatusInterpreter = fn(ProgramStatusProjection) -> ProgramStatusProjection;
-
 pub(super) struct ProgramStatus {
     scanner: OscScanner,
-    interpret: ProgramStatusInterpreter,
+    open_reviews: OpenReviews,
     records: ProgramStatusRecords,
     /// The dialog the root record reports open, while it does.
     open_dialog: Option<OpenDialog>,
@@ -130,7 +128,7 @@ impl Default for ProgramStatus {
     fn default() -> Self {
         Self {
             scanner: OscScanner::new(FILTERS),
-            interpret: std::convert::identity,
+            open_reviews: OpenReviews::default(),
             records: ProgramStatusRecords::default(),
             open_dialog: None,
             busy_reports: 0,
@@ -153,7 +151,7 @@ impl ProgramStatus {
     pub(super) fn ingest(&mut self, bytes: &[u8], now: Instant) -> ProgramStatusIngest {
         let Self {
             scanner,
-            interpret,
+            open_reviews,
             records,
             open_dialog,
             busy_reports,
@@ -193,7 +191,11 @@ impl ProgramStatus {
                     }
                     Some(ProgramStatusCommand::Query) | None => {}
                     Some(ProgramStatusCommand::Report { id, record }) => {
-                        let report = records.report(id, interpret(record));
+                        let worked = records.root_state() == Some(ProgramStatusState::Working);
+                        let report = records.report(id, open_reviews.read(record));
+                        if !worked && records.root_state() == Some(ProgramStatusState::Working) {
+                            open_reviews.turn_began();
+                        }
                         changed(records, report);
                     }
                     Some(ProgramStatusCommand::Clear { id }) => {
@@ -236,12 +238,6 @@ impl ProgramStatus {
     /// `blocked`) so far.
     pub(super) fn busy_reports(&self) -> u64 {
         self.busy_reports
-    }
-
-    /// What the program means is what `interpret` says of each report from
-    /// now on.
-    pub(super) fn interpret_with(&mut self, interpret: ProgramStatusInterpreter) {
-        self.interpret = interpret;
     }
 
     /// The terminal's provider is the agent itself, its first and only

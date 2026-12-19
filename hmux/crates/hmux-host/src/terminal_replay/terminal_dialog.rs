@@ -8,8 +8,9 @@
 //! publishes that wait as `input_required` with the reason
 //! `terminal_dialog` (see `person_wait`), so every view reads one fact. It
 //! ends when the program stops reporting `blocked`, and a provider attention
-//! always replaces it. A `blocked` that its adapter knows to hold no keys is
-//! no dialog, and is never recorded as one (`ProgramStatusInterpreter`).
+//! always replaces it. A review left open at the program's own prompt is one
+//! too, until the provider says that its turn asks for nothing
+//! (`program_status::open_review`).
 //!
 //! The grace starts again whenever the dialog may be another one: when the
 //! program reports a dialog of another kind, when the person submits,

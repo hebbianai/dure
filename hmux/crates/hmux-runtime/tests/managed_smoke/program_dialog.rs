@@ -272,13 +272,15 @@ fn a_key_that_answers_the_dialog_is_no_unsent_draft() {
 }
 
 /// Antigravity reports an artifact left to review as `blocked`, though the
-/// agent is at its prompt (#2652). A prompt to its conversation is admitted,
-/// and the same words from another program still hold it back.
+/// agent is at its prompt (#2652). Once its hook names the turn's end, a
+/// prompt to its conversation is admitted. Without that, or from another
+/// program, the same words hold it back.
 #[test]
-fn a_review_left_open_holds_no_prompt_back() {
-    for (name, app, admitted) in [
-        ("open-review", "antigravity", true),
-        ("other-review", "fixture", false),
+fn a_review_left_open_holds_no_prompt_back_once_its_turn_asks_for_nothing() {
+    for (name, app, names_turn, admitted) in [
+        ("open-review", "antigravity", true, true),
+        ("untold-review", "antigravity", false, false),
+        ("other-review", "fixture", true, false),
     ] {
         let status =
             format!("\\033]7501;state=blocked:kind=permission:app={app}:msg=QXBwcm92ZSBwbGFu\\007");
@@ -288,6 +290,11 @@ fn a_review_left_open_holds_no_prompt_back() {
         let expected = ProviderConversationIdentitySeed::new("codex", name).unwrap();
         fs::write(fixture.marker("open"), b"").unwrap();
         wait_for_screen_text(fixture.created.session(), &["TURN_ENDED"]);
+        if names_turn {
+            fixture.report_identified_completion(name, "turn-1");
+            // An identified completion settles before the agent is idle.
+            thread::sleep(Duration::from_millis(500));
+        }
 
         let mut surface = fixture.surface();
         let outcome = surface.send_existing_idle_agent_prompt_confirmed(
@@ -297,7 +304,7 @@ fn a_review_left_open_holds_no_prompt_back() {
         );
         surface.detach().unwrap();
         if admitted {
-            outcome.expect("an open review holds no prompt back");
+            outcome.expect("a review of a turn that asks for nothing holds no prompt back");
             wait_for_screen_text(
                 fixture.created.session(),
                 &["AGENT_PROMPT_CONSUMED:the next turn"],

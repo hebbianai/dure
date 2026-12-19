@@ -385,12 +385,12 @@ impl SessionHost {
         Ok(())
     }
 
-    /// What the terminal's programs mean by the status they report; see
-    /// `TerminalReplay::interpret_program_status`.
-    pub fn interpret_program_status(
+    /// How to tell a review a program left open at its own prompt; see
+    /// `TerminalReplay::recognize_open_reviews`.
+    pub fn recognize_open_reviews(
         &mut self,
         expected_fence: &SessionFence,
-        interpret: crate::terminal_replay::ProgramStatusInterpreter,
+        is_one: crate::terminal_replay::OpenReviewCheck,
     ) -> Result<(), SessionHostError> {
         let ProviderEpoch::Running { replay, .. } = &mut self.current else {
             return Err(SessionHostError::SessionExited);
@@ -398,7 +398,7 @@ impl SessionHost {
         expected_fence
             .ensure_matches(replay.fence())
             .map_err(|_| SessionHostError::FenceMismatch)?;
-        replay.interpret_program_status(interpret);
+        replay.recognize_open_reviews(is_one);
         Ok(())
     }
 

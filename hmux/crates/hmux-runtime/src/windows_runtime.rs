@@ -1537,7 +1537,7 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
         session_host.observe_direct_agent_launch(&fence)?;
     }
     session_host
-        .interpret_program_status(&fence, dure_provider_hooks::program_status::interpret)?;
+        .recognize_open_reviews(&fence, dure_provider_hooks::program_status::is_open_review)?;
     if first_run_prompt::unanswered(
         &packet.provider_id,
         &packet.first_run_prompts,

@@ -1,7 +1,7 @@
 //! A provider that reports only through its hooks: no program status of its
-//! own and no first-run question the runtime expects, as Antigravity's agy
-//! 1.5, whose brief rides its launch command. (agy 1.6 reports a status too;
-//! see `open_review`.) Its startup screens (sign-in, folder trust, an update
+//! own and no first-run question the runtime expects, as Antigravity's agy,
+//! whose brief rides its launch command, when its program status is off (see
+//! `open_review` for when it is on). Its startup screens (sign-in, folder trust, an update
 //! notice) can be up while it already runs, and it says nothing until a turn
 //! starts; after a restart it resumes its conversation without a word. So
 //! nothing may be typed for it as a wake before its first report, and once it
