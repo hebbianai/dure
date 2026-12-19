@@ -52,7 +52,7 @@ async fn failed_attach_keeps_the_conversation_allocated_before_its_failure() {
         let manager = ManagedStructuredRuntimeManager::new(
             ManagedStructuredRuntimeConfiguration::new(
                 "generation-fixture",
-                ManagedProviderExecutable::new(provider, None),
+                ManagedProviderExecutable::missing(provider),
                 "/bin/sh",
                 "/bin/sh",
                 root.path(),

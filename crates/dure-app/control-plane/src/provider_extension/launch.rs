@@ -282,7 +282,11 @@ impl AgentProviderImplementation for BundledAgentProvider {
                     .expect("static failure code is valid"),
             );
         }
-        structured_session_plan(self.structured_session_available, request)
+        structured_session_plan(
+            self.structured_sessions
+                .supports_new_sessions(request.provider_id),
+            request,
+        )
     }
 
     fn prompt_target(
@@ -398,7 +402,8 @@ impl AgentProviderImplementation for NativeAgentProviders {
         request: AgentProviderStructuredSessionRequestV1<'_>,
     ) -> Result<Option<AgentProviderStructuredSessionPlanV1>, ExtensionFailureCodeV1> {
         structured_session_plan(
-            self.structured_providers.contains(request.provider_id),
+            self.structured_sessions
+                .supports_new_sessions(request.provider_id),
             request,
         )
     }
