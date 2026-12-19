@@ -84,14 +84,16 @@ fn official_npm_wrapper_resolves_to_the_native_binary_when_present() {
     let Some(wrapper) = installed_codex_wrapper() else {
         return;
     };
-    let resolved = super::provider::preferred_native_codex(&wrapper);
-    assert!(resolved.is_file());
+    let native = super::provider::native_codex(&wrapper);
     if wrapper.file_name().and_then(|name| name.to_str()) == Some("codex.js") {
-        assert_ne!(resolved, wrapper);
+        let native = native.unwrap();
+        assert!(native.is_file());
         assert_eq!(
-            resolved.file_name().and_then(|name| name.to_str()),
+            native.file_name().and_then(|name| name.to_str()),
             Some("codex")
         );
+    } else {
+        assert_eq!(native, None);
     }
 }
 
@@ -130,7 +132,6 @@ fn a_provider_installed_or_upgraded_while_the_backend_runs_is_the_one_that_start
         write_fixture_executable(release.join("codex"), "#!/bin/sh\nexit 97\n");
         let _ = fs::remove_file(&codex);
         std::os::unix::fs::symlink(release.join("codex"), &codex).unwrap();
-        release.join("codex")
     };
     let configuration = ManagedStructuredRuntimeConfiguration::new(
         "generation-1",
@@ -150,16 +151,24 @@ fn a_provider_installed_or_upgraded_while_the_backend_runs_is_the_one_that_start
         Some("codex executable is unavailable")
     );
 
-    let first = install("1");
+    install("1");
     assert!(configuration.supports_new_sessions());
-    assert_eq!(configuration.provider.current().unwrap(), first);
+    let before = configuration.provider.current().unwrap();
+    assert_eq!(before, codex);
 
-    let second = install("2");
+    // The upgrade deletes the release the first lookup found. The command stays
+    // the same, so a create prepared before it can still be retried.
+    install("2");
     fs::remove_dir_all(root.join("1")).unwrap();
-    assert_eq!(configuration.provider.current().unwrap(), second);
+    assert_eq!(configuration.provider.current().unwrap(), before);
+    assert_eq!(before.canonicalize().unwrap(), root.join("2").join("codex"));
 
     // A program others may rewrite is refused as before, for this provider only.
-    fs::set_permissions(&second, fs::Permissions::from_mode(0o775)).unwrap();
+    fs::set_permissions(
+        root.join("2").join("codex"),
+        fs::Permissions::from_mode(0o775),
+    )
+    .unwrap();
     assert!(!configuration.supports_new_sessions());
 }
 

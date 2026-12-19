@@ -89,22 +89,24 @@ impl ManagedProviderExecutable {
         Self::new(kind, "/dure-test-missing-provider")
     }
 
-    /// The program as it is installed now.
+    /// The program as it is installed now, checked through its resolved file.
+    /// The path is where it was found, which an upgrade keeps, so a create
+    /// that is retried after one still asks for the same command.
     pub(super) fn current(&self) -> Result<PathBuf, Error> {
-        let executable = self
-            .program
-            .to_str()
-            .and_then(|program| crate::resolve_provider_executable(program).ok())
-            .and_then(|program| exact_executable(&program).ok())
-            .ok_or_else(|| {
-                unavailable().with_detail(Some(format!(
-                    "{} executable is unavailable",
-                    self.kind.id()
-                )))
-            })?;
-        Ok(match self.kind {
-            ManagedProviderKind::Codex => preferred_native_codex(&executable),
-            ManagedProviderKind::OpenCode | ManagedProviderKind::Pi => executable,
+        self.lookup().ok_or_else(|| {
+            unavailable().with_detail(Some(format!(
+                "{} executable is unavailable",
+                self.kind.id()
+            )))
+        })
+    }
+
+    fn lookup(&self) -> Option<PathBuf> {
+        let found = crate::resolve_provider_executable(self.program.to_str()?).ok()?;
+        let resolved = exact_executable(&found).ok()?;
+        Some(match self.kind {
+            ManagedProviderKind::Codex => native_codex(&resolved).unwrap_or(found),
+            ManagedProviderKind::OpenCode | ManagedProviderKind::Pi => found,
         })
     }
 
@@ -178,17 +180,16 @@ impl ManagedProviderExecutable {
     }
 }
 
-pub(super) fn preferred_native_codex(wrapper: &Path) -> PathBuf {
-    if wrapper.file_name().and_then(|name| name.to_str()) != Some("codex.js") {
-        return wrapper.to_path_buf();
+/// The program npm's `codex.js` starts, when `wrapper` is that script and the
+/// program is installed beside it.
+pub(super) fn native_codex(wrapper: &Path) -> Option<PathBuf> {
+    if wrapper.file_name()? != "codex.js" {
+        return None;
     }
-    let Some(package_root) = wrapper.parent().and_then(Path::parent) else {
-        return wrapper.to_path_buf();
-    };
-    let Some((package, target)) = native_codex_package() else {
-        return wrapper.to_path_buf();
-    };
-    let candidate = package_root
+    let (package, target) = native_codex_package()?;
+    let candidate = wrapper
+        .parent()?
+        .parent()?
         .join("node_modules")
         .join("@openai")
         .join(package)
@@ -196,7 +197,7 @@ pub(super) fn preferred_native_codex(wrapper: &Path) -> PathBuf {
         .join(target)
         .join("bin")
         .join("codex");
-    exact_executable(&candidate).unwrap_or_else(|_| wrapper.to_path_buf())
+    exact_executable(&candidate).ok()
 }
 
 fn native_codex_package() -> Option<(&'static str, &'static str)> {
