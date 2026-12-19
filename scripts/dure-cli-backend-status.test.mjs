@@ -942,7 +942,7 @@ describe("Dure backend status CLI", () => {
   );
 
   test.each([
-    ["critical", "computer load: critical (12.0 on 4 cores; dure ls shows the CPU each session uses)"],
+    ["critical", "computer load: critical (12.0 on 4 cores; dure ls --backend local shows the CPU each session uses)"],
     ["unavailable", "computer load: unknown"],
   ])("says in words that %s pressure is the computer's load", (level, line) => {
     const report = JSON.parse(
