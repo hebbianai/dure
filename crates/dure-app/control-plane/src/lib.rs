@@ -4287,6 +4287,8 @@ async fn dispatch_authorized(
         | provider_sign_in::ANSWER_OPERATION
         | provider_sign_in::CANCEL_OPERATION
         | provider_sign_in::REMOVE_OPERATION
+        | provider_credential_profile::servers::LIST_OPERATION
+        | provider_credential_profile::servers::COPY_OPERATION
         | "provider_catalog.read" => {
             boxed_operation(|| provider_commands::dispatch(state, request)).await
         }
