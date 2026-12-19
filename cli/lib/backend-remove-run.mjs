@@ -96,7 +96,27 @@ function readLines(stdout) {
 const records = (value) => (Array.isArray(value) ? value.filter((entry) => entry !== null && typeof entry === "object") : []);
 const texts = (value) => (Array.isArray(value) ? value.map((entry) => hostText(String(entry))) : []);
 
-async function removeThere(host, { continues, generation, stops }) {
+/** For a person who would rather keep the backend that a removal left running
+ * when it stopped at `step`: what it has lost by then, and how that comes back.
+ * Null once nothing of it is left to keep, or while it lost nothing. */
+function waysToKeep(step, { profileId, stops, removes }) {
+  const began = ["settings", "service", "phones", "backend"].indexOf(step);
+  if (began < 0) return null;
+  const lost = [
+    ...(began >= 1 && removes.service ? ["no longer starts with the server"] : []),
+    ...(removes.providerSettings.length > 0 ? ["has lost Dure's entries in Claude's and Codex's settings"] : []),
+  ];
+  if (lost.length === 0) return null;
+  const back = [
+    ...(began >= 1 && removes.service ? [`dure backend update ${profileId}`] : []),
+    ...(removes.providerSettings.length > 0 ? ["on that server, dure integration install --global --approve-global-config"] : []),
+    ...(began >= 3 && stops.phones.length > 0 ? ["pair its phones again"] : []),
+  ];
+  return `Its backend may still run, but it ${lost.join(" and ")}. To keep it after all: ${back.join("; ")}`;
+}
+
+async function removeThere(host, plan) {
+  const { continues, generation, stops } = plan;
   if (!GENERATION.test(generation) || host.profile.expected.generation !== generation) {
     throw new BackendRemoveError("backend_remove_plan_changed");
   }
@@ -119,6 +139,7 @@ async function removeThere(host, { continues, generation, stops }) {
   // It says each step as it begins one, so before the first nothing has changed.
   throw new BackendRemoveError(error !== null && step === null ? "backend_remove_refused" : "backend_remove_stopped", {
     detail: hostText(error?.message) || describeSshFailure(exchange),
+    then: waysToKeep(step, plan),
     step: step ?? null,
     reason: hostText(error?.code),
   });

@@ -85,9 +85,10 @@ const MESSAGES = Object.freeze({
 });
 
 export class BackendRemoveError extends Error {
-  /** `step` is the last one a removal began, and `reason` the server's code. */
-  constructor(code, { detail, step, reason, ...options } = {}) {
-    super(sentence(code, detail), options);
+  /** `step` is the last one a removal began, `reason` the server's code, and
+   * `then` what a person can do besides, in sentences of its own. */
+  constructor(code, { detail, step, reason, then, ...options } = {}) {
+    super(then ? `${sentence(code, detail)}. ${then}` : sentence(code, detail), options);
     this.code = code;
     this.step = step;
     this.reason = reason;
@@ -504,7 +505,7 @@ export function formatBackendRemovalPlan({ profileId, destination, refusal, cont
           ]
         : []),
       "your projects, worktrees and branches, and everything the agents wrote",
-      "Hmux, which this app still runs sessions there through",
+      "Hmux, and the agents and terminals the app runs there through it, without the backend",
       ...(keeps.otherCommands.length > 0
         ? [`commands that aren't this install's: ${keeps.otherCommands.join(", ")}`]
         : []),

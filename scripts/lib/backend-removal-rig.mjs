@@ -39,8 +39,14 @@ export function removalServer(roots, { answers = {}, processes = {}, sessions = 
     writeFileSync(at(path), text, { mode });
   };
   const installRoot = at(".local/share/hebbian-ide-cli");
-  // A control plane that says the backend has stopped, unless `held` is there.
-  const controlPlane = `[ "$1" = await-generation-stopped ] || exit 3\n[ ! -e '${at("held")}' ]\n`;
+  // A control plane that says the backend has stopped, unless `held` is there,
+  // and that no older one is in its way, unless `previous` says so.
+  const controlPlane = `case "$1" in
+previous-backend) cat '${at("previous")}' 2>/dev/null || echo '{"state":"none"}';;
+await-generation-stopped) [ ! -e '${at("held")}' ];;
+*) exit 3;;
+esac
+`;
   const [old, current] = ["0.2.4", "0.2.5"].map((version) => writeInstalledRelease(installRoot, version, { controlPlane }));
   symlinkSync(`versions/${current}`, join(installRoot, "current"));
   file(".local/share/hebbian-ide-cli/launcher/dure.mjs");

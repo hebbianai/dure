@@ -86,6 +86,8 @@ describe.skipIf(process.platform === "win32")("the removal that runs on the serv
     ["the backend doesn't answer", {}, ({ state }) => {
       state.runs = false;
     }, "backend_remove_backend_silent"],
+    ["an older backend is in its way", {}, ({ file }) => file("previous", '{"state":"answers"}'), "backend_remove_older_in_way"],
+    ["it can't be told whether one is", {}, ({ file }) => file("previous", "?"), "backend_remove_older_in_way"],
     ["what uses a release can't be read", {}, () => {}, "no code", { releases: { machineUse: () => {
       throw new Error("unreadable");
     } } }],
@@ -293,14 +295,32 @@ describe.skipIf(process.platform === "win32")("the removal that runs on the serv
 
   it("names the one process to end when the backend hangs", async () => {
     const there = server();
-    writeFileSync(join(there.installRoot, "versions", there.current, "bin/dure-control-plane"), `#!/bin/sh
-[ "$1" = previous-backend ] || exit 3
-printf '{"state":"hung","process":"linux-proc-start-v2:7:1"}'
-`);
-    const error = await there.remove().catch((failure) => failure);
+    there.file("held");
+    const error = await there.remove({ onStep: (step) => {
+      if (step === "backend") there.file("previous", '{"state":"hung","process":"linux-proc-start-v2:7:1"}');
+    } }).catch((failure) => failure);
     expect(error.code).toBe("backend_remove_still_runs");
     expect(error.message).toContain("dure backend end-previous --process linux-proc-start-v2:7:1 there, then look at the plan again");
     expect(existsSync(there.at(".dure/runtimes/claude-code"))).toBe(true);
+  });
+
+  it("takes the lock's word for the end, also where the answer to the request never came", async () => {
+    const there = server({ answers: { "backend.shutdown": () => {
+      throw Object.assign(new Error("no answer"), { code: "backend_transport_timeout" });
+    } } });
+    expect((await there.remove()).releases.removed).toHaveLength(2);
+    // And no answer's word for it while the lock is held.
+    const held = server();
+    held.file("held");
+    expect(await codeOf(held.remove())).toBe("backend_remove_still_runs");
+  });
+
+  it("deletes only the folder in Dure's home that it knows by name", async () => {
+    const there = server();
+    there.file(".dure/managed-later/needed.txt", "keep");
+    await there.remove();
+    expect(readFileSync(there.at(".dure/managed-later/needed.txt"), "utf8")).toBe("keep");
+    expect(there.left().filter((name) => /managed-(backend-hooks|claude)/.test(name))).toEqual([]);
   });
 
   it("deletes nothing behind a link in the install's own folder", async () => {

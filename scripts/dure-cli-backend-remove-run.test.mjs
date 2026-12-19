@@ -1,17 +1,21 @@
-import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { BOOT_SERVICE_SCRIPT } from "../cli/lib/backend-boot-service.mjs";
 import { HOST_LEFTOVERS_SCRIPT, hostRemoveScript } from "../cli/lib/backend-remove-host.mjs";
 import { formatBackendRemoved, removalToken, removeBackend } from "../cli/lib/backend-remove-run.mjs";
 import { formatBackendRemovalPlan } from "../cli/lib/backend-remove.mjs";
 import { removeSshProfile } from "../cli/lib/backend-profile-files.mjs";
 import { stopsDigest } from "../cli/lib/backend-stops.mjs";
+import { mutateOrchestrationIntegrations } from "../cli/lib/orchestration-integration.mjs";
 import { removalServer, removingComputer, tree } from "./lib/backend-removal-rig.mjs";
 import { computerOf, FACTS, GENERATION, RELEASE, success } from "./lib/backend-remove-server.mjs";
 import { writeInstalledRelease } from "./lib/installed-release-fixture.mjs";
 
+const CLI = fileURLToPath(new URL("../cli/dure.mjs", import.meta.url));
 const roots = [];
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
@@ -122,6 +126,18 @@ describe("carrying out the plan for removing a backend", () => {
     const halfway = await looked(answer(step("settings"), step("service"), why));
     expect(await halfway.remove(halfway.token).catch((failure) => failure)).toMatchObject({ code: "backend_remove_stopped", step: "service" });
     expect(profilesOf(halfway.root)).toContain("build");
+  });
+
+  it.each([
+    ["settings", "has lost Dure's entries in Claude's and Codex's settings. To keep it after all: on that server, dure integration install --global --approve-global-config"],
+    ["service", "no longer starts with the server and has lost Dure's entries in Claude's and Codex's settings. To keep it after all: " +
+      "dure backend update build; on that server, dure integration install --global --approve-global-config"],
+    ["files", null],
+  ])("says what the backend has lost when it stopped at %s, and how to keep it", async (last, said) => {
+    const halfway = await looked({ run: () => ({ kind: "nonzero", code: 255, stdout: Buffer.from(lines(step(last))) }) });
+    const { message } = await halfway.remove(halfway.token).catch((failure) => failure);
+    if (said === null) expect(message).not.toContain("To keep it after all");
+    else expect(message).toContain(`Its backend may still run, but it ${said}`);
   });
 
   it("finishes where one of the profiles is gone here already", async () => {
@@ -390,6 +406,35 @@ describe.skipIf(process.platform === "win32")("a removal, from the plan to the l
     }
     expect(inTheEnd).toBeGreaterThan(15);
   }, 120_000);
+
+  it("can be undone with the two commands it names, while its backend still runs", async () => {
+    const { there, computer } = pair({ cut: () => ({ onStep: (step) => {
+      if (step === "phones") throw killed();
+    } }) });
+    const unit = ".config/systemd/user/dure-backend.service";
+    const enabled = ".config/systemd/user/default.target.wants/dure-backend.service";
+    const settings = [".claude.json", ".claude/settings.json", ".codex/hooks.json", ".codex/config.toml"];
+    const contents = () => settings.map((path) => readFileSync(there.at(path), "utf8"));
+    // As an update leaves it, which writes the service each time.
+    there.file("stand-ins/systemctl", '#!/bin/sh\ncase "$*" in *is-system-running*) echo running;; esac\n', 0o755);
+    there.sh(BOOT_SERVICE_SCRIPT);
+    const before = [contents(), readFileSync(there.at(unit), "utf8")];
+
+    const error = await computer.again().catch((failure) => failure);
+    expect(error.message).toContain("To keep it after all: dure backend update build; on that server, " +
+      "dure integration install --global --approve-global-config");
+    expect(there.state.runs).toBe(true);
+    expect(existsSync(there.at(unit))).toBe(false);
+    expect(contents().join()).not.toContain("dure-orchestration");
+
+    // What dure backend update runs there for the start at boot, and the install.
+    there.sh(BOOT_SERVICE_SCRIPT);
+    mutateOrchestrationIntegrations({
+      action: "install", cliScriptPath: CLI, channel: "test", homeDirectory: there.home, global: true, approval: true,
+    });
+    expect([contents(), readFileSync(there.at(unit), "utf8")]).toEqual(before);
+    expect(readlinkSync(there.at(enabled))).toBe("../dure-backend.service");
+  });
 
   it.each(["the removal", "the finishing script", "a person"])("is through when %s took the last folder and only its record is left", async (who) => {
     const { there, computer, heal } = pair({ cut: inOwn("after") });

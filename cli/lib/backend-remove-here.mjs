@@ -28,7 +28,6 @@ import { APP_DATA_FOLDER, REMOVAL_RECORD } from "./backend-remove-host.mjs";
 import { PHONE_HUB_CAPABILITY, refusalCode, runningAmong, stopsDigest, whatStops } from "./backend-stops.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { recordedManagedLocalProfile } from "./local-backend.mjs";
-import { stopSource } from "./local-backend-replacement.mjs";
 import {
   deleteTree,
   holdInstalledReleases,
@@ -44,6 +43,11 @@ import { LIFECYCLE_EXTENSION_LOCATIONS } from "./provider-lifecycle-extensions.m
 import { PUBLISHED_FILES } from "./release-uses.mjs";
 
 const REQUEST_DEADLINE_MS = 10_000;
+/** How long the backend has to take the request to stop. It stops only once it
+ * has sent its answer, so giving up sooner on a slow one would leave it. */
+const STOP_ANSWER_MS = 10_000;
+/** How long it then has to end, or to turn out to have heard it. */
+const STOP_MS = 15_000;
 /** For the phone hub, which saves what it gives up: a loaded server can take
  * a while, and nothing is gained by stopping there. */
 const PHONES_DEADLINE_MS = 30_000;
@@ -112,8 +116,7 @@ const KINDS = Object.freeze({
   },
   /** A file or link by Dure's own name. */
   file: (path) => isOwn(at(path)) && !at(path).isDirectory(),
-  /** The same, or a folder that only Dure writes. */
-  any: (path) => isOwn(at(path)),
+  /** A folder by the exact name of one that only Dure writes. */
   folder: (path) => isOwn(at(path)) && at(path).isDirectory(),
 });
 
@@ -131,8 +134,10 @@ function ownFiles({ home, dureHome, installRoot }) {
     // A command by the same name that isn't Dure's stays, and isn't listed.
     ...there("command", GLOBAL_COMMANDS.map((name) => join(home, ".local", "bin", name)))
       .filter(({ path }) => KINDS.command(path, place)),
-    ...there("any", entries(dureHome).filter((name) => PUBLISHED_FILES.test(name)).map((name) => join(dureHome, name))),
+    ...there("file", entries(dureHome).filter((name) => PUBLISHED_FILES.test(name)).map((name) => join(dureHome, name))
+      .filter((path) => !at(path).isDirectory())),
     ...there("folder", [
+      join(dureHome, "managed-backend-hooks"),
       join(dureHome, "runtimes", "claude-code"),
       ...[home, ...entries(accounts).map((name) => join(accounts, name))]
         .flatMap((folder) => LIFECYCLE_EXTENSION_LOCATIONS.map((location) => join(folder, location))),
@@ -234,30 +239,45 @@ const dropRecord = (dureHome) => {
   if (at(recordPath(dureHome))) unlinkSync(recordPath(dureHome));
 };
 
-/** Whether the backend of `generation` gave up its lock, which only its end
- * does. It is asked nothing. */
-function hasEnded({ controlPlane, dureHome, generation, environment }) {
+/** Whether the backend of `generation` gives up its lock within `withinMs`,
+ * which only its end does. It is asked nothing. */
+function hasEnded({ controlPlane, dureHome, generation, environment }, withinMs = 0) {
   const { status, error } = spawnSync(
     controlPlane,
-    ["await-generation-stopped", "--home", dureHome, "--generation", generation, "--timeout-ms", "0"],
-    { env: environment, stdio: "ignore", timeout: 15_000 },
+    ["await-generation-stopped", "--home", dureHome, "--generation", generation, "--timeout-ms", String(withinMs)],
+    { env: environment, stdio: "ignore", timeout: withinMs + 15_000 },
   );
   return !error && status === 0;
 }
 
-/** The backend's process as `dure backend end-previous` takes it, when the
- * control plane finds that it hung; null when it can't tell, or when it doesn't
- * hang. Only a person ends it. */
-function hungProcess({ controlPlane, dureHome, environment }) {
+/** What `dure backend previous` finds here: an older backend that a replacement
+ * waits for, or the one that a removal told to stop. Null when it can't tell. */
+function previousBackend({ controlPlane, dureHome, environment }) {
   const { stdout } = spawnSync(controlPlane, ["previous-backend", "--home", dureHome], {
     encoding: "utf8", env: environment, timeout: 15_000,
   });
   try {
-    const { state, process: found } = JSON.parse(stdout);
-    return state === "hung" && /^[a-z0-9-]{1,64}:[a-z0-9:]{1,128}$/.test(found) ? found : null;
+    return JSON.parse(stdout);
   } catch {
     return null;
   }
+}
+
+/** The backend's process as `dure backend end-previous` takes it, when it hung;
+ * null otherwise. Only a person ends it. */
+function hungProcess(here) {
+  const { state, process: found } = previousBackend(here) ?? {};
+  return state === "hung" && /^[a-z0-9-]{1,64}:[a-z0-9:]{1,128}$/.test(found) ? found : null;
+}
+
+/** Tells the backend to stop and sees that it did. Its lock is the only proof:
+ * one whose answer never came can have heard the request all the same. */
+async function stopBackend(here, tell) {
+  const refused = await tell(STOP_ANSWER_MS).then(
+    ({ result }) => (result?.status === "stopping" ? null : new Error("it doesn't stop")),
+    (error) => error,
+  );
+  if (!hasEnded(here, STOP_MS)) refuseStillRuns(here, { cause: refused });
 }
 
 function refuseStillRuns(backend, options) {
@@ -394,15 +414,21 @@ export async function removeBackendHere({
       refuse("backend_remove_changed", "the backend here isn't the one the plan was made for any more");
     }
     openGate = holdStarts(dureHome, startGateMs);
-    const ping = (deadlineMs = REQUEST_DEADLINE_MS) =>
-      request(profile, { operation: "backend.ping", body: { schemaVersion: 1 } }, { deadlineMs });
-    const answer = await ping().catch(() => null);
+    const ping = { operation: "backend.ping", body: { schemaVersion: 1 } };
+    const answer = await request(profile, ping, { deadlineMs: REQUEST_DEADLINE_MS }).catch(() => null);
     let backend = null;
     if (answer) {
       const { capabilities } = answer.backend;
       backend = { profile: { ...profile, expected: { ...profile.expected, capabilities } }, request };
       // It runs, so what an earlier removal wrote says nothing of it any more.
       dropRecord(dureHome);
+      // One that hasn't taken over yet can't be told to stop.
+      if (previousBackend(here)?.state !== "none") {
+        refuse(
+          "backend_remove_older_in_way",
+          "an older backend is still in the way of this one. dure backend previous on this server shows it, and what to do",
+        );
+      }
       await assertAsShown(backend, stops);
     } else if (!wasStopped(here)) {
       refuse("backend_remove_backend_silent", "the backend here doesn't answer, so agents may be running that can't be listed");
@@ -428,19 +454,8 @@ export async function removeBackendHere({
       // Last of all before it is told to stop: telling the phones takes a while.
       await assertNoAgents(backend);
       writeRecord(dureHome, generation, false);
-      try {
-        await stopSource({
-          answers: () => ping().then(() => true, () => false),
-          requestStop: (deadlineMs) =>
-            request(profile, { operation: "backend.shutdown", body: { schemaVersion: 2, mode: "stop" } }, { deadlineMs }),
-          executable: store.controlPlane,
-          root: dureHome,
-          generation,
-          environment,
-        });
-      } catch (cause) {
-        refuseStillRuns(here, { cause });
-      }
+      await stopBackend(here, (deadlineMs) =>
+        request(profile, { operation: "backend.shutdown", body: { schemaVersion: 2, mode: "stop" } }, { deadlineMs }));
     }
     writeRecord(dureHome, generation, true);
 
