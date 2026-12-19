@@ -993,7 +993,7 @@ pub(crate) fn revoke(args: PairRevokeArgs, json: bool) -> CommandResult {
         // The pin is recorded before anything is sent, so a server that
         // failed without one was never sent the key.
         if !record.this_laptop && !record.installed && record.host_key_fingerprint.is_none() {
-            results.push((record, Ok(false)));
+            results.push((record, Ok(None)));
             continue;
         }
         let host = revocation_host(record, current_hosts.as_deref());
@@ -1006,7 +1006,7 @@ pub(crate) fn revoke(args: PairRevokeArgs, json: bool) -> CommandResult {
             &device.authorized_keys_entry,
             record.host_key_fingerprint.as_deref(),
         ) {
-            Ok(removed) => results.push((record, Ok(removed))),
+            Ok(receipt) => results.push((record, Ok(Some(receipt)))),
             Err(error) => {
                 unreachable += 1;
                 results.push((record, Err(error)));
@@ -1026,7 +1026,9 @@ pub(crate) fn revoke(args: PairRevokeArgs, json: bool) -> CommandResult {
                     "host": record.host,
                     "port": record.port,
                     "user": record.user,
-                    "removed": outcome.as_ref().ok().copied().unwrap_or(false),
+                    "removed": outcome.as_ref().ok().and_then(|v| v.as_ref()).is_some_and(|r| r.installed),
+                    "connections": outcome.as_ref().ok().and_then(|v| v.as_ref()).and_then(|r| r.connections),
+                    "connectionWarning": outcome.as_ref().ok().and_then(|v| v.as_ref()).and_then(|r| r.warning()),
                     "failure": outcome.as_ref().err(),
                 })).collect::<Vec<_>>(),
             }))
@@ -1036,11 +1038,12 @@ pub(crate) fn revoke(args: PairRevokeArgs, json: bool) -> CommandResult {
         cli_println!("Revoking {} ({})", device.device_name, device.device_id)?;
         for (record, outcome) in &results {
             match outcome {
-                Ok(true) => {
-                    cli_println!("  Removed  {}@{}:{}", record.user, record.host, record.port)?
-                }
-                Ok(false) => {
-                    cli_println!("  Absent   {}@{}:{}", record.user, record.host, record.port)?
+                Ok(receipt) => {
+                    let action = if receipt.as_ref().is_some_and(|r| r.installed) { "Removed" } else { "Absent " };
+                    cli_println!("  {action}  {}@{}:{}", record.user, record.host, record.port)?;
+                    if let Some(receipt) = receipt {
+                        cli_println!("           {}", receipt.warning().unwrap_or("All earlier phone gateways using the current Hmux have ended."))?;
+                    }
                 }
                 Err(error) => cli_println!(
                     "  FAILED   {}@{}:{} — {error}",
@@ -1179,16 +1182,7 @@ pub(crate) fn apply_authorized_key_stdio(remove: bool) -> CommandResult {
         .into());
     }
     let (receipt, legacy_host_key_fingerprint) = if remove {
-        let removed = installer::revoke_locally(&home, &line).map_err(CliError)?;
-        (
-            installer::ApplyReceipt {
-                version: installer::APPLY_PROTOCOL_VERSION,
-                installed: removed,
-                already_present: !removed,
-                authorized_keys_path: home.join(".ssh/authorized_keys").display().to_string(),
-            },
-            None,
-        )
+        (installer::revoke_locally(&home, &line).map_err(CliError)?, None)
     } else {
         // Keep the v1 field readable by deployed controllers. Current code
         // authorizes only the key observed by its own OpenSSH process.

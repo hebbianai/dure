@@ -151,17 +151,19 @@ impl AuthorizedKeysFile {
     }
 
     /// Removes `entry` under the same lock and the same atomicity.
-    pub(crate) fn remove(&self, entry: &str) -> io::Result<AppliedChange> {
+    pub(crate) fn remove<T>(&self, entry: &str, after: impl FnOnce() -> T) -> io::Result<(AppliedChange, T)> {
         let directory = self.ssh_directory()?;
         let _lock = DirectoryLock::acquire(&directory)?;
         let existing = read_optional(&self.path)?;
-        match remove_entry(&existing, entry) {
-            None => Ok(AppliedChange::AlreadyPresent),
+        let change = match remove_entry(&existing, entry) {
+            None => AppliedChange::AlreadyPresent,
             Some(contents) => {
                 self.replace_contents(&directory, &contents)?;
-                Ok(AppliedChange::Written)
+                AppliedChange::Written
             }
-        }
+        };
+        // Also publish on retry after a key that was already taken out.
+        Ok((change, after()))
     }
 
     fn ssh_directory(&self) -> io::Result<PathBuf> {

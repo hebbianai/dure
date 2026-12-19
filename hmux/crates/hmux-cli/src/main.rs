@@ -21,6 +21,7 @@ mod conversation_sessions;
 #[cfg(unix)]
 mod doctor;
 mod exact_probe_batch;
+mod key_removal;
 mod exited_session_cleanup;
 #[cfg(unix)]
 mod left_routes;

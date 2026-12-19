@@ -59,6 +59,7 @@ pub(super) fn stage_session_file(
     pinned_session: Option<&str>,
     pinned_workspace: Option<&str>,
     input: &mut impl Read,
+    watch: &crate::key_removal::Watch,
 ) -> Result<SessionFileResult, RequestRefusal> {
     let expected = &request.expected_fence;
     let answered = paste::receive(
@@ -66,7 +67,8 @@ pub(super) fn stage_session_file(
         &request.image,
         || admit(catalog, expected, role, pinned_session, pinned_workspace),
         |(), kind, bytes| {
-            paste::save_and_route(kind, bytes, |paths| route(catalog, expected, paths))
+            watch.check();
+            paste::save_and_route(kind, bytes, |paths| route(catalog, expected, paths, watch))
         },
     );
     match answered {
@@ -126,8 +128,9 @@ fn route(
     catalog: &LocalSessionCatalog,
     expected: &SessionFence,
     paths: Vec<String>,
+    watch: &crate::key_removal::Watch,
 ) -> Result<Vec<String>, String> {
-    hmux_client::session_files::route_files(
+    hmux_client::session_files::route_files_while(
         catalog,
         &hmux_client::SessionSelector::new(
             &expected.session_id,
@@ -135,6 +138,7 @@ fn route(
         ),
         &expected.terminal_epoch,
         paths,
+        || { watch.check(); true },
     )
 }
 
@@ -145,6 +149,7 @@ fn route(
     _catalog: &LocalSessionCatalog,
     _expected: &SessionFence,
     _paths: Vec<String>,
+    _watch: &crate::key_removal::Watch,
 ) -> Result<Vec<String>, String> {
     Err("session_file_route_unsupported".into())
 }
