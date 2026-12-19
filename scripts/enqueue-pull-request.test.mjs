@@ -4,7 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { MAX_UNSEEN_READS, mergeThroughQueue, POLL_MS, removalReason } from "./enqueue-pull-request.mjs";
+import {
+  MAX_TRIES,
+  MAX_UNSEEN_READS,
+  mergeThroughQueue,
+  placeNext,
+  POLL_MS,
+  removalReason,
+} from "./enqueue-pull-request.mjs";
 
 const HEAD = "a".repeat(40);
 const MERGED = "c".repeat(40);
@@ -98,6 +105,15 @@ describe("merging through the merge queue", () => {
     expect(result).toEqual({ outcome: "not merged", detail: "the merge queue removed it: failed_checks" });
   });
 
+  it("looks twice at a removal by hand, because --next puts the entry back", async () => {
+    const moved = open({ removed: removal("R1", "manual") });
+    const back = await land([open(), queued(3), moved, queued(4, removal("R1", "manual")), merged]);
+    expect(back.result.outcome).toBe("merged");
+    const out = await land([open(), queued(3), moved]);
+    expect(out.result).toEqual({ outcome: "not merged", detail: "the merge queue removed it: manual" });
+    expect(out.sleeps).toHaveLength(3);
+  });
+
   it("does not take an earlier removal for this one", async () => {
     const earlier = removal("R1", "failed_checks");
     const { result, enqueued, sleeps } = await land([
@@ -167,6 +183,108 @@ describe("merging through the merge queue", () => {
   });
 });
 
+describe("going in front of the entries that wait", () => {
+  // "1 2 | 3 4": #1 and #2 are being checked, #3 and #4 wait. `on.read(queue, reads)` changes
+  // the queue before a read; `move` and `enqueue` replace what GitHub does.
+  async function place(number, text, on = {}) {
+    const [checked, waiting] = text.split("|").map((part) => part.trim().split(" ").filter(Boolean).map(Number));
+    const entry = (state) => (of) => ({ state, number: of, id: `PR_${of}`, headRefOid: HEAD });
+    const queue = [...checked.map(entry("AWAITING_CHECKS")), ...waiting.map(entry("QUEUED"))];
+    const github = {
+      dequeue: ({ number: of }) => queue.splice(queue.findIndex((one) => one.number === of), 1),
+      enqueue: ({ number: of }) => queue.push(entry("QUEUED")(of)),
+    };
+    const moves = [];
+    const logs = [];
+    let reads = 0;
+    await placeNext({
+      number,
+      readEntries: () => {
+        reads += 1;
+        on.read?.(queue, reads);
+        return queue.map((one) => ({ ...one }));
+      },
+      moveToEnd: (one) => {
+        moves.push(one.number);
+        if (on.move) return on.move(one, github);
+        github.dequeue(one);
+        github.enqueue(one);
+      },
+      enqueue: (one) => (on.enqueue ?? github.enqueue)(one, github),
+      sleep: async () => {},
+      log: (line) => logs.push(line),
+    });
+    const order = (state) => queue.filter((one) => one.state === state).map((one) => one.number).join(" ");
+    return { queue: `${order("AWAITING_CHECKS")} | ${order("QUEUED")}`, moves, logs };
+  }
+
+  it("moves only entries that wait, and keeps their order", async () => {
+    expect(await place(9, "1 2 3 | 4 5 6 9")).toEqual({ queue: "1 2 3 | 9 4 5 6", moves: [4, 5, 6], logs: [] });
+    expect((await place(9, "1 2 3 | 4 5 9 6 7")).queue).toBe("1 2 3 | 9 4 5 6 7");
+  });
+
+  it("moves nothing when nothing waits in front of it", async () => {
+    for (const text of ["1 2 | 9", "1 2 | 9 3", "1 9 | 3", "9 |"]) expect((await place(9, text)).moves).toEqual([]);
+  });
+
+  it("leaves alone what starts to be checked, or leaves the queue, in the meantime", async () => {
+    const starts = (of) => (queue, reads) => {
+      if (reads === 2) queue.find((one) => one.number === of).state = "AWAITING_CHECKS";
+    };
+    expect(await place(9, "1 2 | 4 5 9", { read: starts(4) })).toEqual({ queue: "1 2 4 | 9 5", moves: [5], logs: [] });
+    expect(await place(9, "1 2 | 4 5 9", { read: starts(9) })).toEqual({ queue: "1 2 9 | 4 5", moves: [], logs: [] });
+    const leaves = (queue, reads) => {
+      if (reads === 2) queue.splice(2, 1);
+    };
+    expect(await place(9, "1 2 | 4 5 9", { read: leaves })).toEqual({ queue: "1 2 | 9 5", moves: [5], logs: [] });
+  });
+
+  it("puts back an entry that a failed request took out, or names it", async () => {
+    const half = (one, github) => {
+      github.dequeue(one);
+      throw new Error("HTTP 502");
+    };
+    expect(await place(9, "1 | 4 9", { move: half })).toEqual({ queue: "1 | 9 4", moves: [4], logs: [] });
+    const untouched = () => {
+      throw new Error("HTTP 502");
+    };
+    expect((await place(9, "1 | 4 9", { move: untouched })).queue).toBe("1 | 4 9");
+    let tries = 0;
+    const refused = () => {
+      tries += 1;
+      throw new Error("Pull request has merge conflicts");
+    };
+    const lost = await place(9, "1 | 4 9", { move: half, enqueue: refused });
+    expect(lost.logs).toEqual(["#4 may be out of the merge queue, add it again: Pull request has merge conflicts"]);
+    expect(tries).toBe(MAX_TRIES);
+  });
+
+  it("waits a moment for its own entry to show", async () => {
+    const shows = (queue, reads) => {
+      if (reads === 3) queue.push({ state: "QUEUED", number: 9, id: "PR_9", headRefOid: HEAD });
+    };
+    expect((await place(9, "1 | 4", { read: shows })).queue).toBe("1 | 9 4");
+    await expect(place(9, "1 | 4")).rejects.toThrow("#9 is not in the queue");
+  });
+
+  it("still waits for the pull request when it can't be moved", async () => {
+    const logs = [];
+    const readings = [open(), queued(5), merged];
+    const result = await mergeThroughQueue({
+      read: () => readings.shift(),
+      enqueue: () => {},
+      place: async () => {
+        throw new Error("HTTP 502");
+      },
+      describeRemoval: ({ reason }) => reason,
+      sleep: async () => {},
+      log: (line) => logs.push(line),
+    });
+    expect(result.outcome).toBe("merged");
+    expect(logs[0]).toBe("It keeps its place in the queue: HTTP 502");
+  });
+});
+
 describe("the command", () => {
   const script = fileURLToPath(new URL("./enqueue-pull-request.mjs", import.meta.url));
   const directories = [];
@@ -174,17 +292,21 @@ describe("the command", () => {
     for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
   });
   // Runs it with a `gh` that answers the pull request query and the mutation.
-  const command = (args, { pull, mutation = { output: "{}", status: 0 } }) => {
+  const command = (args, { pull, entries = [], mutation = { output: "{}", status: 0 } }) => {
     const bin = mkdtempSync(join(tmpdir(), "dure-enqueue-"));
     directories.push(bin);
     writeFileSync(join(bin, "pull.json"), JSON.stringify({ data: { repository: { pullRequest: pull } } }));
+    const mergeQueue = { entries: { nodes: entries } };
+    writeFileSync(join(bin, "entries.json"), JSON.stringify({ data: { repository: { mergeQueue } } }));
     writeFileSync(join(bin, "mutation.json"), mutation.output);
     writeFileSync(
       join(bin, "gh"),
       `#!/bin/sh
 printf '%s\\n' "$@" >> "${bin}/args"
 case "$4" in
+  *dequeuePullRequest*) kill "$PPID" ;;
   *enqueuePullRequest*) cat "${bin}/mutation.json"; exit ${mutation.status} ;;
+  *"entries("*) cat "${bin}/entries.json" ;;
   *) cat "${bin}/pull.json" ;;
 esac
 `,
@@ -219,9 +341,21 @@ esac
     expect(refused.args()).toContain(`-f\nid=PR_1\n-f\nhead=${HEAD}\n`);
   });
 
+  it("moves a waiting entry to the end in one request with --next", () => {
+    const entry = (state, number) => ({ state, pullRequest: { id: `PR_${number}`, number, headRefOid: HEAD } });
+    const entries = [entry("AWAITING_CHECKS", 1), entry("QUEUED", 4), entry("QUEUED", 1598)];
+    // The fake gh ends the command there, before its first wait of a minute.
+    const moved = command(["1598", "--next"], { pull: queued(3), entries });
+    expect(moved.signal, moved.stderr).toBe("SIGTERM");
+    const request = moved.args().slice(moved.args().lastIndexOf("graphql"));
+    expect(request).toMatch(/dequeuePullRequest\(input: \{ id: \$id \}\)[^]*enqueuePullRequest\(/);
+    expect(request).toContain(`-f\nid=PR_4\n-f\nhead=${HEAD}\n`);
+  });
+
   it("separates a wrong call or an unreadable pull request from a refusal", () => {
     expect(command([], { pull: merged }).status).toBe(2);
     expect(command(["1598", "--admin"], { pull: merged }).status).toBe(2);
+    expect(command(["1598", "--next", "--admin"], { pull: merged }).status).toBe(2);
     const missing = command(["1598"], { pull: null });
     expect(missing.stderr).toBe("pull request #1598 is unreadable\n");
     expect(missing.status).toBe(2);
