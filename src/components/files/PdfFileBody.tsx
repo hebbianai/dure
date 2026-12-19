@@ -20,8 +20,10 @@ function useBlobUrl(base64: string | undefined, type: string): string | undefine
 }
 
 /** How long a frame has to load before the sentence takes the loading
- * state's place anyway: WebKitGTK fires no load event for a PDF frame. */
-const PDF_FRAME_SETTLE_MS = 3_000;
+ * state's place anyway: WebKitGTK fires no load event for a PDF frame. Well
+ * past the 2.3 s a first PDF took to load in a busy WKWebView, so a slow load
+ * that is still coming never shows the sentence. */
+const PDF_FRAME_SETTLE_MS = 6_000;
 
 /** The source once its frame has loaded or had {@link PDF_FRAME_SETTLE_MS}
  * to, whichever comes first. */

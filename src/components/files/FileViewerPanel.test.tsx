@@ -436,7 +436,11 @@ describe("PDFs", () => {
       await waitFor(() => expect(frame()).toBeTruthy());
       expect(sentence()).toBeNull();
       act(() => {
-        vi.advanceTimersByTime(3_000);
+        vi.advanceTimersByTime(5_000);
+      });
+      expect(sentence()).toBeNull();
+      act(() => {
+        vi.advanceTimersByTime(1_000);
       });
       expect(sentence()?.closest("[aria-hidden=true]")).toBeTruthy();
       expect(screen.queryByText(t("common.loading"))).toBeNull();
