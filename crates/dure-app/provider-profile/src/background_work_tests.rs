@@ -721,6 +721,31 @@ fn a_fire_ends_only_a_job_whose_time_has_come() {
     assert!(ids(&s, T0 + 3_600_000).is_empty());
 }
 
+/// A one-time job a compaction carried has no time in its record. Its fire
+/// ends it all the same, and without one it is given up a week after it was
+/// created.
+#[test]
+fn a_carried_one_shot_job_ends_by_its_fire_or_a_week_after_its_creation() {
+    let mut s = Session::new();
+    s.push(json!({"type":"attachment","timestamp":iso(T0 + 1_000),"attachment":{"type":"session_cron_carry","tasks":[
+        {"id":"c4441ed0","cron":"30 9 20 12 *","prompt":"Check the deploy secret-prompt","createdAt":T0,"recurring":false}
+    ]}}));
+    let ids = |s: &Session, now| {
+        scheduled(s, None, now)
+            .into_iter()
+            .map(|prompt| prompt.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&s, T0 + 2_000), ["c4441ed0"]);
+    assert_eq!(
+        ids(&s, T0 + RECURRING_SCHEDULED_PROMPT_LIFETIME_MS - 1),
+        ["c4441ed0"]
+    );
+    assert!(ids(&s, T0 + RECURRING_SCHEDULED_PROMPT_LIFETIME_MS).is_empty());
+    fired(&mut s, T0 + 3_000);
+    assert!(ids(&s, T0 + 4_000).is_empty());
+}
+
 /// Claude fires a job only once it is idle. A turn that runs past the job's
 /// time leaves it pending, whatever else that turn writes as user records,
 /// until the job's own prompt comes.

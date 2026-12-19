@@ -244,10 +244,13 @@ impl Scheduled {
         // A one-time job ends when it fires (see `Scan::fired`). One that
         // has not may still: after a turn that ran past its time, or once
         // the computer wakes. Only a job as old as a recurring one lives is
-        // given up.
-        if self.until_unix_ms.is_some_and(|due| {
-            now_unix_ms >= due.saturating_add(RECURRING_SCHEDULED_PROMPT_LIFETIME_MS)
-        }) {
+        // given up, counted from its time, or from its creation when its
+        // time is not known.
+        let given_up_at = self
+            .until_unix_ms
+            .unwrap_or(self.prompt.created_unix_ms)
+            .saturating_add(RECURRING_SCHEDULED_PROMPT_LIFETIME_MS);
+        if now_unix_ms >= given_up_at {
             return false;
         }
         since_unix_ms.is_none_or(|since| {
@@ -390,7 +393,8 @@ impl Scan {
     }
 
     /// A one-time job whose prompt came as a fire at `at` is over, if its
-    /// time had come; of two with the same prompt, the one due first fired.
+    /// time had come or is not known (a job a compaction carried); of two
+    /// with the same prompt, the one due first fired.
     /// A terminal session writes a fire record as well, which already ended
     /// the job, so the job due later is left alone.
     fn fired(&mut self, prompt: u64, at: u64) {
@@ -403,7 +407,7 @@ impl Scan {
                     && job.fires_as == Some(prompt)
                     && job
                         .until_unix_ms
-                        .is_some_and(|due| due <= at.saturating_add(EARLY_FIRE_ROOM_MS))
+                        .is_none_or(|due| due <= at.saturating_add(EARLY_FIRE_ROOM_MS))
             })
             .min_by_key(|(_, job)| job.until_unix_ms.unwrap_or(u64::MAX))
             .map(|(index, _)| index);
