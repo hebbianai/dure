@@ -262,7 +262,7 @@ async fn after_restart_only_a_turn_delivered_to_the_other_computer_quiets_the_st
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Boundary {
     Resting,
-    Busy,
+    Unfenced,
     Resumed,
     Exited,
 }
@@ -290,7 +290,7 @@ async fn stop_terminal(
     let idle = ManagedStopQuiescenceFence::new(&authority.terminal_epoch, 3, 9).unwrap();
     let expected = match boundary {
         Boundary::Resting | Boundary::Exited => vec![Some(&idle)],
-        Boundary::Busy => vec![None],
+        Boundary::Unfenced => vec![None],
         Boundary::Resumed => vec![Some(&idle), None],
     };
     assert_eq!(
@@ -391,13 +391,19 @@ async fn a_chat_lead_hears_only_stops_that_add_news_after_a_restart() {
         ("waiting", ("none", None), "2", Resting, false),
         ("waiting", ("none", None), "1", Resumed, false),
         ("waiting", ("none", None), "1", Exited, false),
-        ("working", ("none", None), "1", Busy, false),
-        ("waiting", ("input_required", Some("q")), "1", Busy, false),
+        ("working", ("none", None), "1", Unfenced, false),
+        (
+            "waiting",
+            ("input_required", Some("q")),
+            "1",
+            Unfenced,
+            false,
+        ),
         (
             "working",
             ("approval_required", Some("p")),
             "1",
-            Busy,
+            Unfenced,
             false,
         ),
     ] {
@@ -523,4 +529,28 @@ async fn a_quiet_stop_keeps_the_turn_chat_put_back_after_an_interrupt() {
         assert_eq!(lead.queue(&state).await, queue);
         assert_eq!(lead.provider.steered().len(), 1);
     }
+}
+
+#[tokio::test]
+async fn an_idle_host_left_by_another_build_cannot_confirm_the_stop_fence() {
+    let (_root, mut state, _, _) = fixture(vec![LaunchOutcome::Succeed]).await;
+    let lead = BusyLead::start(&state, &["work-5"]).await;
+    lead.report(&state, 0, "waiting", ("none", None), "1");
+    lead.rewrite_report(&state, 0, |session| {
+        session["host_build_version"] = json!("old-host")
+    });
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    assert_eq!(lead.provider.steered().len(), 1);
+    assert!(
+        stop_terminal(&mut state, &lead.children[0], Boundary::Unfenced)
+            .await
+            .is_none()
+    );
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    assert!(lead.provider.steered()[1].contains("was stopped"));
 }

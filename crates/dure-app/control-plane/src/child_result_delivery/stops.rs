@@ -32,6 +32,14 @@ pub(crate) async fn resting_terminal(
     let (run, parent) = parent_of(state, &source.agent_id).await?;
     let inspection = inspect_terminal(state, source, authority).await.ok()??;
     let (fence, turn) = idle_stop(&inspection)?;
+    // A Unix Host left running by an earlier build can acknowledge a
+    // competing stop without checking this request's idle fence.
+    if !crate::hmux_build_info::pinned(state)
+        .await?
+        .matches_host(&inspection.host_build_version)
+    {
+        return None;
+    }
     let heard_turn = heard_at_stop(state, &run, &parent, &turn).await;
     Some((fence, RestingTurn { turn, heard_turn }))
 }

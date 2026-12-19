@@ -71,6 +71,7 @@ mod dispatch_deadlines;
 #[cfg(test)]
 mod fixture_executable;
 mod generation_lock;
+mod hmux_build_info;
 mod hmux_session_inspection;
 mod host_pass;
 mod hub_run_record;

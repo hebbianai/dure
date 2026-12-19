@@ -147,6 +147,7 @@ fn report_child_at(
         "runner_instance": authority.runner_instance,
         "channel_epoch": authority.channel_epoch,
         "host_instance_id": authority.host_instance_id,
+        "host_build_version": "fixture-host",
         "terminal_epoch": authority.terminal_epoch,
         "output_seq": "9",
         "health": if lifecycle == "exited" { "exited" } else { "healthy" },

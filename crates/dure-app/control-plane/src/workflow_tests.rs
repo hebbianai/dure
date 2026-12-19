@@ -3074,6 +3074,7 @@ fn fake_stop_runtime_replies(
 ) -> String {
     format!(
         r#"#!/bin/sh
+if [ "$1" = hmux-build-info ]; then echo '{{"buildId":"fixture-host"}}'; exit 0; fi
 case "$2" in
   {MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND}) cat >/dev/null; exec cat '{reconcile}' ;;
   {MANAGED_STOP_BROKER_SUBCOMMAND})

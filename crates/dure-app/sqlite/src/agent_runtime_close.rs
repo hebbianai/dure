@@ -226,17 +226,18 @@ impl crate::SqliteDomainStore {
         &self,
         operation_id: &OperationIdV1,
     ) -> Result<Option<RestingTurn>, DomainStoreErrorV1> {
-        let json: Option<String> = sqlx::query_scalar(
-            "SELECT resting_turn_json FROM agent_runtime_closes WHERE operation_id = ?1",
+        let json: Option<Vec<u8>> = sqlx::query_scalar(
+            "SELECT CAST(resting_turn_json AS BLOB) FROM agent_runtime_closes WHERE operation_id = ?1",
         )
         .bind(operation_id.as_str())
         .fetch_one(&self.pool)
         .await
         .map_err(|error| map_sqlx("read_agent_runtime_close", error))?;
-        json.as_deref()
-            .map(serde_json::from_str)
-            .transpose()
-            .map_err(|error| serialization("resting turn", error))
+        // A damaged optional observation cannot silence an otherwise
+        // readable stop or keep the parent waiting for a retry.
+        Ok(json
+            .as_deref()
+            .and_then(|bytes| serde_json::from_slice(bytes).ok()))
     }
 
     /// Commits the observation with the stop. Replaying the advance keeps
