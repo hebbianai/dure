@@ -50,9 +50,13 @@ const policyOf = (
 	activatedAtMs: 1,
 	updatedAtMs: 1,
 });
-/** The registry as last read, and the backend's policy now. */
-const registryWith = (policy: RecoveryPolicy, profiles = [login("acc-work"), login("acc-home", "home")]) => {
-	get.mockResolvedValue({ policy, routeAuthority: "route" });
+const defaultLogins = [login("acc-work"), login("acc-home", "home")];
+/** What the backend reads now. */
+const backendHas = (policy: RecoveryPolicy | null, profiles = defaultLogins) =>
+	get.mockResolvedValue({ providerId: "codex", policy, profiles, routeAuthority: "route" });
+/** The registry as last read, which the backend still has. */
+const registryWith = (policy: RecoveryPolicy, profiles = defaultLogins) => {
+	backendHas(policy, profiles);
 	return [{ providerId: "codex", profiles, policy }];
 };
 
@@ -94,8 +98,41 @@ it("takes every ID of the login out of the policy's accounts and groups, and dro
 
 it("writes the policy as the backend has it now, which may name the login no more", async () => {
 	const registry = registryWith(policyOf(["acc-work"]));
-	get.mockResolvedValue({ policy: policyOf(["acc-home"]), routeAuthority: "route" });
+	backendHas(policyOf(["acc-home"]));
 	expect(await removeAccountFromApp(work, registry)).toBe("removed");
+	expect(put).not.toHaveBeenCalled();
+});
+
+it("asks the backend, so a policy written since the page read it, or a registry it couldn't read, still lets the login go", async () => {
+	const older = registryWith(policyOf(["acc-home"]));
+	backendHas(policyOf(["acc-work", "acc-home"]));
+	expect(accountInRecovery(work, older)).toBe(false);
+	expect(await removeAccountFromApp(work, older)).toBe("removed");
+	expect(put).toHaveBeenLastCalledWith(
+		expect.objectContaining({ accounts: [policyOf(["acc-home"]).accounts[0]] }),
+		"route",
+	);
+
+	useStore.setState({ accounts: [work] });
+	expect(await removeAccountFromApp(work, undefined)).toBe("removed");
+	expect(put).toHaveBeenCalledTimes(2);
+});
+
+it("when the backend can't answer, goes by the registry last read, and keeps an account it can't be sure of", async () => {
+	const unread = new Error("backend unreachable");
+	const elsewhere = registryWith(policyOf(["acc-home"]));
+	get.mockRejectedValue(unread);
+	expect(await removeAccountFromApp(work, elsewhere)).toBe("removed");
+	// No local backend at all: the registry reads as empty.
+	useStore.setState({ accounts: [work] });
+	expect(await removeAccountFromApp(work, [])).toBe("removed");
+
+	useStore.setState({ accounts: [work] });
+	const inside = registryWith(policyOf(["acc-work"]));
+	get.mockRejectedValue(unread);
+	expect(await removeAccountFromApp(work, inside)).toBe("recovery_failed");
+	expect(await removeAccountFromApp(work, undefined)).toBe("recovery_failed");
+	expect(useStore.getState().accounts).toEqual([work]);
 	expect(put).not.toHaveBeenCalled();
 });
 
@@ -109,7 +146,6 @@ it("leaves the policy alone for a login it doesn't name, or one the next sync li
 	const back = registryWith(policyOf(["acc-work"]), [login("acc-work"), login("codex-work")]);
 	expect(accountInRecovery(work, back)).toBe(false);
 	expect(await removeAccountFromApp(work, back)).toBe("removed");
-	expect(get).not.toHaveBeenCalled();
 	expect(put).not.toHaveBeenCalled();
 });
 
@@ -125,6 +161,7 @@ it("keeps the account when the policy can't be written, and its name too", async
 it("keeps an account whose sign-in Dure keeps when no pane opens to remove it", async () => {
 	const agy: AccountProfile = { ...work, id: "acc-agy", provider: "antigravity" };
 	useStore.setState({ accounts: [agy] });
+	get.mockResolvedValue({ providerId: "antigravity", policy: null, profiles: [], routeAuthority: "route" });
 	openRemoval.mockReturnValue(false);
 	expect(await removeAccountFromApp(agy, undefined)).toBe("unopened");
 	expect(useStore.getState().accounts).toEqual([agy]);

@@ -814,7 +814,7 @@ describe("AccountsPage account rows", () => {
 		};
 		const registry = [{ providerId: "claude", agentRan: null, profiles: [profile], policy }];
 		useRegisteredAccountSyncMock.mockReturnValue(registry);
-		recoveryGet.mockResolvedValue({ policy, routeAuthority: "route" });
+		recoveryGet.mockResolvedValue({ ...registry[0], routeAuthority: "route" });
 		return registry;
 	};
 	const confirmRemoval = async () => {
@@ -836,10 +836,22 @@ describe("AccountsPage account rows", () => {
 			accounts: [{ id: "acc-work", provider: "claude", name: "Office", dir: "/tmp/claude-work" }],
 		});
 		const registry = inRecovery();
-		recoveryPut.mockResolvedValue({});
+		let written: (policy: unknown) => void = () => {};
+		recoveryPut.mockReturnValue(new Promise((resolve) => (written = resolve)));
 		render(<AccountsPage onClose={() => {}} />);
 		await confirmRemoval();
+		// The row waits for the backend: neither confirmed twice nor dismissed.
+		const remove = screen.getByRole("button", {
+			name: t("settings.accounts.removeConfirmLabel"),
+		}) as HTMLButtonElement;
+		expect(remove.disabled).toBe(true);
+		fireEvent.keyDown(remove, { key: "Escape" });
+		await waitFor(() => expect(recoveryPut).toHaveBeenCalled());
+		expect(screen.getByRole("alertdialog")).toBeTruthy();
+		expect(useStore.getState().accounts).toHaveLength(1);
+		written({});
 		await waitFor(() => expect(useStore.getState().accounts).toEqual([]));
+		expect(screen.queryByRole("alertdialog")).toBeNull();
 		expect(recoveryPut).toHaveBeenCalledWith(
 			expect.objectContaining({ providerId: "claude", expectedRevision: 3, enabled: true, accounts: [] }),
 			"route",
@@ -848,6 +860,24 @@ describe("AccountsPage account rows", () => {
 			expect.objectContaining({ id: "acc-work", provider: "claude" }),
 			registry,
 		);
+	});
+
+	it("asks to remove an account outside automatic recovery without a word about it (#2659)", async () => {
+		useStore.setState({
+			accounts: [{ id: "acc-work", provider: "claude", name: "Office", dir: "/tmp/claude-work" }],
+		});
+		useRegisteredAccountSyncMock.mockReturnValue([
+			{ providerId: "claude", agentRan: null, profiles: [] },
+		]);
+		render(<AccountsPage onClose={() => {}} />);
+		const [menu] = screen.getAllByTitle(t("settings.accounts.actionsMenu"));
+		fireEvent.pointerDown(menu, { button: 0, ctrlKey: false });
+		fireEvent.click(
+			await screen.findByRole("menuitem", { name: t("settings.accounts.removeFromApp") }),
+		);
+		expect(
+			await screen.findByText(t("settings.accounts.removeConfirm", { name: "Office" })),
+		).toBeTruthy();
 	});
 
 	it("keeps an account whose place in automatic recovery couldn't be given up, and says why (#2659)", async () => {

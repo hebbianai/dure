@@ -45,7 +45,8 @@ function policyWithoutLogin(
  * Whether removing the account from the app takes its login out of this
  * computer's automatic recovery (#2659): the policy allows it or one of its
  * groups names it, by the registry last read, and the login leaves the
- * app's list with the account.
+ * app's list with the account. What the confirmation says; the removal
+ * itself asks the backend again.
  */
 export function accountInRecovery(
 	account: Pick<AccountProfile, "id" | "provider">,
@@ -65,20 +66,28 @@ export function accountInRecovery(
 /**
  * Takes the login of an account a person removes from the app out of this
  * computer's recovery policy, groups included, so Agents no longer move to
- * an account the person no longer sees. Agents running on it stay. Reads
- * the policy afresh and writes it once; throws when it can't. Does nothing
- * when `accountInRecovery` is false.
+ * an account the person no longer sees. Agents running on it stay. Decides
+ * by the backend's registry and policy as it reads them now, since the
+ * page's may be older or missing a provider. Only when the backend can't
+ * answer does the registry last read decide: an account it doesn't place
+ * in recovery leaves all the same, and one it does, or a registry never
+ * read, makes this throw. Writes the policy once; throws when it can't.
  */
 async function leaveRecovery(
 	account: Pick<AccountProfile, "id" | "provider">,
 	snapshots: Snapshots | undefined,
 ): Promise<void> {
-	if (!accountInRecovery(account, snapshots)) return;
-	const ids = new Set(loginReferenceIds(account, snapshots));
 	const client = createAccountRecoveryClient("local");
-	const { policy, routeAuthority } = await client.get(account.provider);
-	const without = policy && policyWithoutLogin(policy, ids);
-	if (!policy || !without) return;
+	const now = await client.get(account.provider).catch((error: unknown) => {
+		if (snapshots && !accountInRecovery(account, snapshots)) return null;
+		throw error;
+	});
+	if (!now?.policy) return;
+	const { policy } = now;
+	const without =
+		loginLeavesWithAccount(account, [now]) &&
+		policyWithoutLogin(policy, new Set(loginReferenceIds(account, [now])));
+	if (!without) return;
 	await client.put(
 		{
 			providerId: account.provider,
@@ -89,14 +98,14 @@ async function leaveRecovery(
 			continueAfterReset: policy.continueAfterReset,
 			groups: without.groups,
 		},
-		routeAuthority,
+		now.routeAuthority,
 	);
 }
 
 /**
  * Removes one of this computer's accounts from the app's list, as a person
- * confirmed (#2659). Its login leaves automatic recovery first; when the
- * policy can't be written, the account stays (`recovery_failed`). An
+ * confirmed (#2659). Its login leaves automatic recovery first; when Dure
+ * can't make sure it did, the account stays (`recovery_failed`). An
  * account whose sign-in Dure keeps is then removed with it in a pane
  * (`unopened` when no pane could open); another keeps its folder and login,
  * and the name its backend keeps goes.

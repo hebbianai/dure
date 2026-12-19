@@ -501,6 +501,8 @@ export function AccountsPage({
 	const [confirmingRemoveId, setConfirmingRemoveId] = useState<string | null>(
 		null,
 	);
+	/** Accounts whose confirmed removal is under way: their rows wait. */
+	const [removing, setRemoving] = useState<ReadonlySet<string>>(new Set());
 	const nowSec = Date.now() / 1000;
 
 	const accountUsage = (
@@ -725,7 +727,7 @@ export function AccountsPage({
 										{pool.map((a) => (
 											<Fragment key={a.id}>
 												<Separator />
-												{confirmingRemoveId === a.id ? (
+												{confirmingRemoveId === a.id || removing.has(a.id) ? (
 													<InlineConfirmRow
 														question={[
 															t(
@@ -742,21 +744,23 @@ export function AccountsPage({
 														confirmLabel={t(
 															"settings.accounts.removeConfirmLabel",
 														)}
+														busy={removing.has(a.id)}
 														onConfirm={() => {
-															setConfirmingRemoveId(null);
 															setError(null);
-															void removeAccountFromApp(a, registry).then(
-																(outcome) =>
-																	outcome === "recovery_failed" &&
+															setRemoving((ids) => new Set(ids).add(a.id));
+															void removeAccountFromApp(a, registry).then((outcome) => {
+																setRemoving((ids) => new Set([...ids].filter((id) => id !== a.id)));
+																setConfirmingRemoveId((id) => (id === a.id ? null : id));
+																if (outcome === "recovery_failed")
 																	setError({
 																		provider,
 																		message: t("settings.accounts.removeKeptInRecovery", {
 																			name: a.name,
 																		}),
-																	}),
-															);
+																	});
+															});
 														}}
-														onCancel={() => setConfirmingRemoveId(null)}
+														onCancel={() => !removing.has(a.id) && setConfirmingRemoveId(null)}
 													/>
 												) : (
 												<AccountRow
