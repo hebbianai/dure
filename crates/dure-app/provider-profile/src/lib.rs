@@ -1133,12 +1133,30 @@ fn canonical_entry_exists(path: &Path) -> Result<bool, String> {
 }
 
 fn require_canonical_entry(path: &Path, expected_directory: bool) -> Result<(), String> {
-    let metadata = std::fs::symlink_metadata(path).map_err(|error| {
-        typed_error(
-            "credential_overlay_source_untrusted",
-            format!("inspect canonical entry: {error}"),
-        )
-    })?;
+    inspect_canonical_entry(path, expected_directory)?
+        .map(|_| ())
+        .ok_or_else(|| {
+            typed_error(
+                "credential_overlay_source_untrusted",
+                "canonical entry is missing",
+            )
+        })
+}
+
+fn inspect_canonical_entry(
+    path: &Path,
+    expected_directory: bool,
+) -> Result<Option<std::fs::Metadata>, String> {
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(typed_error(
+                "credential_overlay_io",
+                format!("inspect canonical entry: {error}"),
+            ));
+        }
+    };
     let valid = if expected_directory {
         metadata.is_dir() && !metadata.file_type().is_symlink()
     } else {
@@ -1150,7 +1168,7 @@ fn require_canonical_entry(path: &Path, expected_directory: bool) -> Result<(), 
             "canonical entry has an unexpected type or owner",
         ));
     }
-    Ok(())
+    Ok(Some(metadata))
 }
 
 fn ensure_overlay_parent_directories(

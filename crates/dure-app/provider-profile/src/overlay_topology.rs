@@ -1,9 +1,9 @@
 //! Reviewed provider-profile overlay topology.
 
 use super::{
-    FaultInjection, OverlayPolicy, OverlayTransaction, PublishedPath, canonical_entry_exists,
-    ensure_overlay_parent_directories, require_canonical_entry, require_owned_real_directory,
-    reviewed_overlay_policy, sync_parent_directory, typed_error,
+    FaultInjection, OverlayPolicy, OverlayTransaction, PublishedPath,
+    ensure_overlay_parent_directories, inspect_canonical_entry, require_canonical_entry,
+    require_owned_real_directory, reviewed_overlay_policy, sync_parent_directory, typed_error,
 };
 use std::fs::{DirBuilder, OpenOptions};
 use std::io::ErrorKind;
@@ -42,9 +42,7 @@ pub fn check_provider_profile_links(
         )
     })?;
     let canonical = home.join(policy.canonical_directory_name);
-    if canonical_entry_exists(&canonical)? {
-        require_canonical_entry(&canonical, true)?;
-    }
+    inspect_canonical_entry(&canonical, true)?;
     SharedEntries::inspect(&canonical, &account, policy).map(|_| ())
 }
 
@@ -60,15 +58,8 @@ fn existing_canonical_directory(canonical: &Path, relative_path: &Path) -> Resul
         };
         has_component = true;
         source.push(name);
-        match std::fs::symlink_metadata(&source) {
-            Ok(_) => require_canonical_entry(&source, true)?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            Err(error) => {
-                return Err(typed_error(
-                    "credential_overlay_io",
-                    format!("inspect canonical shared tooling path: {error}"),
-                ));
-            }
+        if inspect_canonical_entry(&source, true)?.is_none() {
+            return Ok(false);
         }
     }
     if !has_component {
@@ -88,6 +79,9 @@ enum Link {
 
 impl Link {
     fn inspect(self, source: &Path, destination: &Path) -> Result<SharedEntry, String> {
+        // The provider may have no shared state before the first launch.
+        // An unreadable or untrusted source still blocks a missing link.
+        let shared = inspect_canonical_entry(source, matches!(self, Self::Directory))?;
         let entry = match std::fs::symlink_metadata(destination) {
             Ok(entry) => entry,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(SharedEntry::Missing),
@@ -108,9 +102,7 @@ impl Link {
                 })? == source
             }
             Self::AppendFile if entry.is_file() => {
-                // Before a first launch the shared file might not exist yet.
-                std::fs::symlink_metadata(source)
-                    .is_ok_and(|shared| (entry.dev(), entry.ino()) == (shared.dev(), shared.ino()))
+                shared.is_some_and(|file| (entry.dev(), entry.ino()) == (file.dev(), file.ino()))
             }
             _ => return Ok(SharedEntry::Blocked("credential_overlay_wrong_type")),
         };
@@ -401,6 +393,44 @@ mod tests {
             refusal
         );
         assert_eq!(check().unwrap_err(), refusal);
+    }
+
+    #[test]
+    fn preflight_refuses_an_untrusted_source_before_the_account_link_exists() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let account = home.join(".dure/accounts/codex-work");
+        std::fs::create_dir_all(&account).unwrap();
+        std::fs::create_dir(home.join(".codex")).unwrap();
+        std::os::unix::fs::symlink(home, home.join(".codex/skills")).unwrap();
+        let error = super::check_provider_profile_links("codex", home, &account).unwrap_err();
+        assert!(error.starts_with("credential_overlay_source_untrusted:"));
+        assert!(has_no_entry(&account.join("skills")));
+    }
+
+    #[test]
+    fn preflight_preserves_permissions_and_distinguishes_inaccessible_links_from_conflicts() {
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let account = home.join(".dure/accounts/codex-work");
+        let canonical = home.join(".codex");
+        std::fs::create_dir_all(&account).unwrap();
+        std::fs::create_dir_all(canonical.join("packages/standalone")).unwrap();
+        prepare_codex_overlay_for_test(home, &account, None).unwrap();
+        for folder in [canonical, account.join("packages")] {
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o600)).unwrap();
+            let error = super::check_provider_profile_links("codex", home, &account).unwrap_err();
+            assert!(
+                error.starts_with("credential_overlay_io: inspect "),
+                "{error}"
+            );
+            assert_eq!(std::fs::metadata(&folder).unwrap().mode() & 0o777, 0o600);
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+            super::check_provider_profile_links("codex", home, &account).unwrap();
+        }
     }
 
     #[test]

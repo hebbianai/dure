@@ -10,6 +10,10 @@ const BLOCKED_LINK = "The account folder has its own files, folders or links whe
 const ACCOUNT_REFUSALS = {
   credential_overlay_wrong_type: BLOCKED_LINK,
   credential_overlay_wrong_target: BLOCKED_LINK,
+  credential_overlay_io: "Dure couldn't inspect the account's shared folders. Check that the backend user can " +
+    "read and enter both the provider's and the account's folders, then try again.",
+  credential_overlay_source_untrusted: "Dure couldn't verify the provider's shared files. Check that the backend " +
+    "user owns them and that each shared folder in the provider's home is a real directory.",
   credential_overlay_home_unreadable: "The provider's own settings file has a mistake in it, ~/.codex/config.toml or " +
     "~/.claude/settings.json for example, and the account's limits come from there. Codex names the line when you " +
     "run it in your regular terminal; for Claude, run claude doctor. Correct it and run the command again.",

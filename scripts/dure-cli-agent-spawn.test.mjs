@@ -266,6 +266,8 @@ describe("agent spawn query contract", () => {
       "with dure accounts remove.");
     expect(refused("credential_overlay_unwritable")).toContain("Dure couldn't write the account's settings files.");
     expect(refused("credential_overlay_home_unreadable")).toContain("settings file has a mistake in it");
+    expect(refused("credential_overlay_io")).toContain("read and enter");
+    expect(refused("credential_overlay_source_untrusted")).toContain("backend user owns them");
     expect(refused("provider_credential_profile_unavailable")).toBe("Dure agent spawn unavailable: " +
       "provider_credential_profile_unavailable\nthe backend rejected the request");
   });

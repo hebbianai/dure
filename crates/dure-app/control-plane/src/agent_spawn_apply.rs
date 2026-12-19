@@ -76,6 +76,8 @@ pub(super) fn spawn_preparation_error(
     const CHECKS: &[&str] = &[
         "credential_overlay_wrong_type: ",
         "credential_overlay_wrong_target: ",
+        "credential_overlay_source_untrusted: ",
+        "credential_overlay_io: inspect ",
         "provider_account_login_",
         "credential_overlay_unwritable: ",
         "credential_overlay_home_unreadable: ",
