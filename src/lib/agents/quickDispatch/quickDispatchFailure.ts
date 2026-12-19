@@ -27,22 +27,38 @@ export function quickDispatchFailureCode(cause: unknown): string {
 	return "quick_dispatch_failed";
 }
 
-/** The file this computer's own backend keeps isn't there or can't be read: it
- *  has not come up here yet, or could not. */
-const NO_BACKEND_HERE = "backend_transport_profile_unavailable";
+/** This computer's own backend isn't there: it keeps no file here yet, or the
+ *  app tried to bring it up or back and could not
+ *  (`dure_backend_coordinator.rs`, whose steps are all `backend_reconcile_*`). */
+const NO_BACKEND_HERE: ReadonlySet<unknown> = new Set([
+	"backend_transport_profile_unavailable",
+	"backend_transport_recovery_timeout",
+	"backend_transport_recovery_unavailable",
+	"backend_transport_startup_unavailable",
+]);
+const isNoBackendHere = (code: unknown): boolean =>
+	NO_BACKEND_HERE.has(code) || (typeof code === "string" && code.startsWith("backend_reconcile_"));
+
+/** The codes of a failed start: its own, and those of the start's request and
+ *  of the question afterwards what became of it. */
+function startCodes(cause: unknown): { code?: unknown; applyCode?: unknown; statusCode?: unknown } {
+	if (typeof cause !== "object" || cause === null) return {};
+	const { code, details } = cause as { code?: unknown; details?: Record<string, unknown> };
+	return { code, applyCode: details?.applyCode, statusCode: details?.statusCode };
+}
+
+/** Whether this computer's backend was still gone when last asked. The app
+ *  has waited for its return by then, so the next try would only wait again. */
+export function backendIsGoneHere(cause: unknown): boolean {
+	const { code, statusCode } = startCodes(cause);
+	return isNoBackendHere(statusCode ?? code);
+}
 
 /** Whether the backend gave no answer: to this request, or to the start and
  *  then to the question what became of it. Trying again goes on with a start
  *  that the backend may have begun. */
-const gaveNoAnswer = (cause: unknown): boolean => {
-	const { code, details } = cause as {
-		code?: unknown;
-		details?: { applyCode?: unknown; statusCode?: unknown };
-	};
-	return [code, details?.applyCode, details?.statusCode].some(
-		(one) => dureBackendReachFailure({ code: one }) === "unreachable",
-	);
-};
+const gaveNoAnswer = (codes: readonly unknown[]): boolean =>
+	codes.some((code) => dureBackendReachFailure({ code }) === "unreachable");
 
 /** What a person reads about a start that failed on `hostName` (null for this
  *  computer). A home without room is said so in numbers and nothing else. */
@@ -51,8 +67,9 @@ export function quickDispatchFailureMessage(cause: unknown, hostName: string | n
 	// It names the Host and the way out already (hostBackendFailure.ts).
 	if (cause instanceof HostBackendUnavailableError) return message;
 	const code = quickDispatchFailureCode(cause);
-	if (code === NO_BACKEND_HERE) return t("agents.quickDispatch.unreachableHere");
-	if (typeof cause === "object" && cause !== null && gaveNoAnswer(cause)) {
+	const codes = Object.values(startCodes(cause));
+	if (codes.some(isNoBackendHere)) return t("agents.quickDispatch.unreachableHere");
+	if (gaveNoAnswer(codes)) {
 		return hostName === null
 			? t("agents.quickDispatch.unreachableHere")
 			: t("agents.hostBackend.unreachable", { host: hostName });

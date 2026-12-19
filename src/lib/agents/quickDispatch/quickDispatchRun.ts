@@ -40,7 +40,7 @@ import {
 	repoClaimedAgentNames,
 	suggestQuickDispatchName,
 } from "@/lib/agents/quickDispatch/quickDispatchNaming";
-import { quickDispatchFailureCode, quickDispatchFailureMessage } from "@/lib/agents/quickDispatch/quickDispatchFailure";
+import { backendIsGoneHere, quickDispatchFailureCode, quickDispatchFailureMessage } from "@/lib/agents/quickDispatch/quickDispatchFailure";
 import {
 	buildQuickDispatchPrompt,
 	MAX_QUICK_DISPATCH_PROMPT_BYTES,
@@ -434,7 +434,8 @@ async function runIntent(
 			} catch (cause) {
 				if (!startGoesOn(cause)) {
 					failures += 1;
-					if (!shouldRetryCanonicalAddAgentAction(cause) || failures >= MAX_FAILED_ATTEMPTS) throw cause;
+					const another = shouldRetryCanonicalAddAgentAction(cause) && !backendIsGoneHere(cause);
+					if (!another || failures >= MAX_FAILED_ATTEMPTS) throw cause;
 				}
 				await deps.delay(SAME_INTENT_RETRY_DELAY_MS);
 			}
