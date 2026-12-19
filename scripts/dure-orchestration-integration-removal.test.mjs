@@ -225,6 +225,38 @@ describe.skipIf(process.platform === "win32")("dure integration uninstall and ea
     expect(codexServers(codex("config.toml"))).toEqual({ mine: { command: "mine" } });
   });
 
+  it.each(["the person's own settings", "an account's copy"])("says what to do when %s are a link, and either way out works", (which) => {
+    for (const wayOut of ["edit the file", "replace the link"]) {
+      const person = installed();
+      const file = which === "an account's copy" ? person.claude("settings.json") : person.at(".claude", "settings.json");
+      const dotfile = person.at("dotfiles", "claude-settings.json");
+      fs.mkdirSync(path.dirname(dotfile));
+      fs.renameSync(file, dotfile);
+      fs.symlinkSync(path.relative(path.dirname(file), dotfile), file);
+      const before = tree(person.root);
+
+      expect(() => person.uninstall()).toThrow(
+        `nothing was removed: Dure's integration can't be taken out of ${file} (it is a link to ${dotfile}. ` +
+          "Take Dure's entries out of that file yourself, or replace the link with the file). Run the command again once it can",
+      );
+      expect(tree(person.root)).toEqual(before);
+
+      if (wayOut === "edit the file") {
+        const settings = readJson(dotfile);
+        const isDures = ({ command }) => command.includes("orchestration-lifecycle");
+        for (const group of settings.hooks.SessionStart) group.hooks = group.hooks.filter((hook) => !isDures(hook));
+        writeJson(dotfile, settings);
+      } else {
+        fs.rmSync(file);
+        fs.renameSync(dotfile, file);
+      }
+      expect(person.uninstall().map(({ status }) => status)).toEqual(["removed", "removed"]);
+      expect(fs.readFileSync(file, "utf8")).not.toContain("orchestration-lifecycle");
+      expect(fs.readFileSync(file, "utf8")).toContain("my-hook");
+      expect(fs.lstatSync(file).isSymbolicLink()).toBe(wayOut === "edit the file");
+    }
+  });
+
   it("refuses a copy that is a link, and never enters an account folder that is one", () => {
     const person = installed();
     const elsewhere = person.at("elsewhere");
@@ -235,7 +267,7 @@ describe.skipIf(process.platform === "win32")("dure integration uninstall and ea
     fs.renameSync(person.claude("settings.json"), person.at("real.json"));
     fs.symlinkSync(person.at("real.json"), person.claude("settings.json"));
     const before = tree(person.root);
-    expect(() => person.uninstall()).toThrow(/nothing was removed: .*settings\.json \(it is a link\)/);
+    expect(() => person.uninstall()).toThrow(/nothing was removed: .*settings\.json \(it is a link to /);
     expect(tree(person.root)).toEqual(before);
 
     fs.unlinkSync(person.claude("settings.json"));

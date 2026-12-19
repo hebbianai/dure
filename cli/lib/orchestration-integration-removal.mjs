@@ -341,7 +341,13 @@ function readEntries(file, edit) {
   if (!Buffer.from(content).equals(before)) throw new Error("it is not UTF-8 text");
   const next = edit(content);
   if (next === content) return null;
-  if (fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("it is a link");
+  if (fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    // The file behind it can be anywhere, such as in a dotfiles repository.
+    throw new Error(
+      `it is a link to ${ifThere(() => fs.realpathSync(file)) ?? fs.readlinkSync(file)}. ` +
+        "Take Dure's entries out of that file yourself, or replace the link with the file",
+    );
+  }
   if (process.getuid && found.uid !== process.getuid()) throw new Error("it belongs to another user");
   assertReplaceable(file);
   return { before, after: Buffer.from(next), mode: found.mode & 0o7777 };
