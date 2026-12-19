@@ -7,6 +7,7 @@ import type { AccountProfile } from "@/types";
 import type { RegisteredLoginReading } from "@/lib/usage/registeredLoginUsage";
 import {
 	accountChoices,
+	accountNameSync,
 	registeredLoginProfile,
 	registryKeeps,
 	unlistedLoginAccounts,
@@ -120,6 +121,20 @@ describe("unlistedLoginAccounts", () => {
 				({ name }) => name,
 			),
 		).toEqual(["Team"]);
+	});
+
+	it("takes the name its backend keeps before the recovery policy's (#2659)", () => {
+		const work = profile("claude-work");
+		expect(
+			unlistedLoginAccounts({
+				provider: "claude",
+				profiles: [work, profile("claude-home")],
+				policy: policy([{ profile: work, name: "Team" }]),
+				names: new Map([["generation-claude-work", "Office"]]),
+				accounts: [],
+				accountsRoot: ROOT,
+			}).map(({ name }) => name),
+		).toEqual(["Office", "home"]);
 	});
 });
 
@@ -271,6 +286,64 @@ describe("accountChoices", () => {
 				reading: { signedIn: null, usage: null },
 			},
 		]);
+	});
+});
+
+describe("names a backend keeps (#2659)", () => {
+	it("name a login before its app account and its recovery policy", () => {
+		const work = profile("claude-work", "generation-1");
+		const { choices: listed } = accountChoices({
+			provider: "claude",
+			profiles: [profile("acc-1", "generation-1"), work, profile("claude-home", "generation-2")],
+			policy: policy([{ profile: work, name: "Team" }]),
+			accounts: [{ ...account("acc-1", "claude-work"), name: "Work" }],
+			names: new Map([["generation-1", "Office"]]),
+		});
+		expect(listed).toEqual([
+			{ id: "claude-work", name: "Office" },
+			{ id: "claude-home", name: "home" },
+		]);
+	});
+
+	it("are taken by the accounts whose logins they name, and an unnamed login takes its account's name once", () => {
+		const accounts = [
+			{ ...account("acc-1", "claude-work"), name: "Work" },
+			{ ...account("acc-2", "claude-home"), name: "Home" },
+			{ ...account("acc-3", "claude-same"), name: "Same" },
+			{ ...account("acc-4", "claude-new"), name: "New" },
+			{ ...account("acc-5", "codex-work", "codex"), name: "Codex" },
+		];
+		const { adopt, handOver } = accountNameSync({
+			provider: "claude",
+			// acc-2 is registered under its directory's name, as the CLI does;
+			// acc-4 is not registered at all.
+			profiles: [
+				profile("acc-1", "generation-1"),
+				profile("claude-home", "generation-2"),
+				profile("acc-3", "generation-3"),
+				profile("acc-5", "generation-5", "codex"),
+			],
+			names: new Map([
+				["generation-1", "Office"],
+				["generation-3", "Same"],
+				["generation-5", "Elsewhere"],
+			]),
+			accounts,
+		});
+		expect([...adopt]).toEqual([["acc-1", "Office"]]);
+		expect(handOver).toEqual([{ account: accounts[1], referenceId: "claude-home" }]);
+	});
+
+	it("hand over no name the app made up for a login the CLI registered", () => {
+		const madeUp = { ...account("claude-cli", "claude-cli"), name: "cli" };
+		const given = { ...account("claude-team", "claude-team"), name: "Team" };
+		const { handOver } = accountNameSync({
+			provider: "claude",
+			profiles: [profile("claude-cli"), profile("claude-team")],
+			names: new Map(),
+			accounts: [madeUp, given],
+		});
+		expect(handOver).toEqual([{ account: given, referenceId: "claude-team" }]);
 	});
 });
 

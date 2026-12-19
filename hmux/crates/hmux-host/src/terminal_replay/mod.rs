@@ -32,6 +32,7 @@ mod held_prompts;
 mod history_find;
 mod line_reading;
 mod osc_scanner;
+mod person_enter;
 mod person_wait;
 mod process_load;
 mod program_status;
@@ -619,6 +620,9 @@ pub struct TerminalReplay {
     pending_turn_completion: Option<PendingTurnCompletion>,
     accepted_turn_completions: causal_reports::RecentTurns,
     report_causality: Option<crate::local_protocol::AgentStateReportCausality>,
+    /// The sequence of the last report that said the provider's own turn
+    /// works, not only its background work; see `turn_work_reported_since`.
+    turn_work_reported_at: Option<u64>,
     /// See `submitted_over_completed_turn`.
     submitted_over_turn: Option<causal_reports::SubmittedOverTurn>,
     /// A prompt was submitted and no turn began since that would run it. A
@@ -646,6 +650,7 @@ pub struct TerminalReplay {
     // fresh brief's Enter that came before it rested may never have been
     // read. See `turnless_submit` and `brief_submit`.
     submit_note: Option<turnless_submit::SubmitNote>,
+    person_enter: Option<person_enter::PersonEnter>,
     // The Host's estimate of the draft-capable controller input accepted
     // after the last accepted submit. Unlike `pending_controller_input`, this
     // fact does not wait for provider acknowledgement and is cleared by any
@@ -1050,6 +1055,7 @@ impl TerminalReplay {
             pending_turn_completion: None,
             accepted_turn_completions: Default::default(),
             report_causality: None,
+            turn_work_reported_at: None,
             submitted_over_turn: None,
             prompt_unread: false,
             prompts_queued: false,
@@ -1060,6 +1066,7 @@ impl TerminalReplay {
             recovered_history_boundary: None,
             pending_controller_input: PendingControllerInput::None,
             submit_note: None,
+            person_enter: None,
             unsubmitted_controller_draft: ControllerDraft::Empty,
             draft_revision: 0,
             draft_unfollowed_key: false,
@@ -1122,6 +1129,7 @@ impl TerminalReplay {
             pending_turn_completion: None,
             accepted_turn_completions: Default::default(),
             report_causality: None,
+            turn_work_reported_at: None,
             submitted_over_turn: None,
             prompt_unread: false,
             prompts_queued: false,
@@ -1131,6 +1139,7 @@ impl TerminalReplay {
             recovered_presentation: None,
             pending_controller_input: PendingControllerInput::None,
             submit_note: None,
+            person_enter: None,
             unsubmitted_controller_draft: ControllerDraft::Empty,
             draft_revision: 0,
             draft_unfollowed_key: false,
@@ -1614,7 +1623,7 @@ impl TerminalReplay {
     /// so the prompts a draft holds stay counted against that draft.
     #[must_use]
     pub fn holds_agent_prompt(&self, target: &AgentPromptTarget) -> bool {
-        !self.has_pending_controller_input()
+        !self.person_input_holds_prompt()
             && self.agent_runtime_state.as_ref().is_some_and(|runtime| {
                 held_at_provider_limit(target, runtime, self.terminal_prompt_facts())
             })
@@ -1630,7 +1639,7 @@ impl TerminalReplay {
         if self.fresh_prompt_spent(target) {
             return AgentPromptAdmission::Refused;
         }
-        if self.has_pending_controller_input() {
+        if self.person_input_holds_prompt() {
             // While the program reports a dialog, the person's keys answer it,
             // and its rest settles a bare Enter that did; keys at a startup
             // gate answer the gate, keys at a first-run question answer it,
@@ -2134,12 +2143,13 @@ impl TerminalReplay {
         // The person's line read once the program drew the last key, which
         // may end a draft whose keys put nothing there, or whose text the
         // program took off the line; the program back at its empty prompt
-        // may end the wait of an Enter that started no turn. A dialog the
-        // program reports open, or prompts unsent text holds, is raised once
-        // its grace is up. A prompt the provider dropped at its limit leaves
-        // the agent there.
+        // may end a person's hold on the keys after their Enter, and the wait
+        // of an Enter that started no turn. A dialog the program reports open,
+        // or prompts unsent text holds, is raised once its grace is up. A
+        // prompt the provider dropped at its limit leaves the agent there.
         self.read_person_line(now);
         self.end_counted_draft_gone_from_line(now);
+        self.settle_person_enter(now);
         self.settle_turnless_submit(now);
         if let Some(projection) = self.settle_dropped_prompt(now)? {
             return Ok(Some(projection));
@@ -2259,11 +2269,13 @@ impl TerminalReplay {
         let previous_limit_behind_prompt = self.limit_behind_prompt.clone();
         let previous_agent_runtime_changed_at = self.agent_runtime_changed_at;
         let previous_controller_input = self.pending_controller_input;
+        let previous_person_enter = self.person_enter.clone();
         let previous_interrupt_requested = self.interrupt_requested;
         let previous_working_deadline = self.working_deadline;
         let previous_pending_turn_completion = self.pending_turn_completion.clone();
         let previous_accepted_turn_completions = self.accepted_turn_completions.clone();
         let previous_report_causality = self.report_causality.clone();
+        let previous_turn_work_reported_at = self.turn_work_reported_at;
         let previous_submitted_over_turn = self.submitted_over_turn.clone();
         let previous_prompt_unread = self.prompt_unread;
         let previous_prompts_queued = self.prompts_queued;
@@ -2297,11 +2309,13 @@ impl TerminalReplay {
             self.limit_behind_prompt = previous_limit_behind_prompt;
             self.agent_runtime_changed_at = previous_agent_runtime_changed_at;
             self.pending_controller_input = previous_controller_input;
+            self.person_enter = previous_person_enter;
             self.interrupt_requested = previous_interrupt_requested;
             self.working_deadline = previous_working_deadline;
             self.pending_turn_completion = previous_pending_turn_completion;
             self.accepted_turn_completions = previous_accepted_turn_completions;
             self.report_causality = previous_report_causality;
+            self.turn_work_reported_at = previous_turn_work_reported_at;
             self.submitted_over_turn = previous_submitted_over_turn;
             self.prompt_unread = previous_prompt_unread;
             self.prompts_queued = previous_prompts_queued;
@@ -2522,9 +2536,12 @@ impl TerminalReplay {
                 .agent_runtime_state
                 .as_ref()
                 .is_none_or(|current| current.lifecycle != AgentRuntimeLifecycle::Running);
-        // A program's status describes the agent that reported it.
+        self.person_enter_follows(&observation, turn_completed, acknowledges_input);
+        // A program's status describes the agent that reported it, as the
+        // prompt it drew is its own.
         if observation.lifecycle == AgentRuntimeLifecycle::Exited {
             self.program_status.clear();
+            self.line_view.agent_exited();
             self.forget_queued_prompts();
         } else if agent_started {
             self.program_status.agent_started(now);

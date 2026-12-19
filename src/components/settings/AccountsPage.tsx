@@ -18,8 +18,10 @@ import {
 } from "lucide-react";
 import { Fragment, type ReactNode, useMemo, useState } from "react";
 import { ProviderGlyph } from "@/components/agents/ProviderLogo";
+import { AccountNameEditor } from "@/components/settings/AccountNameEditor";
 import { PageTitle } from "@/components/settings/PageTitle";
 import { SettingsSection } from "@/components/settings/SettingsSection";
+import { AccountServersRow } from "@/components/settings/AccountServersRow";
 import { useAccountsPageState } from "@/components/settings/useAccountsPageState";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -42,6 +44,7 @@ import { useRecentUsage } from "@/components/usage/useRecentUsage";
 import { accountsWithoutAgentRuns } from "@/lib/agents/accountAgentRuns";
 import { appAccountReadings } from "@/lib/agents/agentAccountChoices";
 import { preflightAccountProfileCreation } from "@/lib/agents/accountProfilePreflight";
+import { accountNameRefusal, accountNameTaken } from "@/lib/agents/accountRename";
 import { useAvailableProviders } from "@/lib/agents/agentInstalls";
 import { useBackendLoginRegistries } from "@/lib/agents/backendLoginRegistry";
 import type { CredentialProfileRecovery } from "@/lib/agents/credentialSwitchRecovery";
@@ -435,7 +438,6 @@ export function AccountsPage({
 		accounts,
 		activeAccounts,
 		addAccount,
-		renameAccount,
 		removeAccount,
 		setActiveAccount,
 	} = useAccountsPageState();
@@ -498,7 +500,6 @@ export function AccountsPage({
 	} | null>(null);
 	const [submitting, setSubmitting] = useState(false);
 	const [renaming, setRenaming] = useState<string | null>(null);
-	const [renameDraft, setRenameDraft] = useState("");
 	/** Account id awaiting in-place removal confirmation (SOUL §6). */
 	const [confirmingRemoveId, setConfirmingRemoveId] = useState<string | null>(
 		null,
@@ -548,17 +549,16 @@ export function AccountsPage({
 		onSignIn: () => signIn(provider, name, account),
 	});
 
-	const commitRename = () => {
-		const name = renameDraft.trim();
-		if (renaming && name) renameAccount(renaming, name);
-		setRenaming(null);
-	};
-
 	const add = async (provider: Provider) => {
 		const name = draft.trim();
 		// create_account_dir는 같은 이름에 같은 디렉터리를 되돌려 준다 — 왕복 중에
 		// 한 번 더 누르면 같은 자격 증명을 가리키는 계정이 둘 생긴다.
 		if (!name || submitting) return;
+		// Two accounts of one provider never share a name (#2659).
+		if (accountNameTaken(provider, name)) {
+			setError({ provider, message: accountNameRefusal(provider, name, "taken") });
+			return;
+		}
 		setSubmitting(true);
 		setError(null);
 		try {
@@ -766,21 +766,10 @@ export function AccountsPage({
 													}
 													editor={
 														renaming === a.id ? (
-															<Input
-																autoFocus
-																value={renameDraft}
-																onChange={(e) => setRenameDraft(e.target.value)}
-																onClick={(e) => e.stopPropagation()}
-																onBlur={commitRename}
-																onKeyDown={(e) => {
-																	if (e.key === "Enter") commitRename();
-																	if (e.key === "Escape") {
-																		// 위로 새면 설정 모달 자체가 닫힌다
-																		e.stopPropagation();
-																		setRenaming(null);
-																	}
-																}}
-																className="h-5 rounded-md px-1.5 py-0 text-sm"
+															<AccountNameEditor
+																account={a}
+																onClose={() => setRenaming(null)}
+																setError={setError}
 															/>
 														) : undefined
 													}
@@ -821,12 +810,7 @@ export function AccountsPage({
 																	{t("settings.storage.revealInFolder")}
 																</DropdownMenuItem>
 																<DropdownMenuSeparator />
-																<DropdownMenuItem
-																	onSelect={() => {
-																		setRenameDraft(a.name);
-																		setRenaming(a.id);
-																	}}
-																>
+																<DropdownMenuItem onSelect={() => setRenaming(a.id)}>
 																	<PenLine />
 																	{t("settings.accounts.rename")}
 																</DropdownMenuItem>
@@ -867,6 +851,10 @@ export function AccountsPage({
 													}
 												/>
 												)}
+												<AccountServersRow
+													account={a}
+													others={pool.filter((other) => other.id !== a.id)}
+												/>
 											</Fragment>
 										))}
 									</Card>

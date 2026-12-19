@@ -60,11 +60,18 @@ export const BACKEND_COMMANDS = Object.freeze({
     },
     {
       name: "remove",
-      usage: ["dure backend remove <ID> [--json]"],
+      usage: ["dure backend remove <ID> [--plan <TOKEN>] [--json]"],
       summary: [
         "Show what removing the backend on the host profile ID reaches would stop,",
-        "remove and leave there; changes nothing",
+        "remove and leave there; changes nothing. With the token it ends with,",
+        "carry that plan out",
       ],
+    },
+    {
+      name: "remove-here",
+      usage: ["dure backend remove-here --generation <GENERATION>"],
+      summary: ["What `dure backend remove` runs on the server it removes a backend from"],
+      unlisted: true,
     },
     {
       name: "prepare",

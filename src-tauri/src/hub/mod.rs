@@ -20,6 +20,7 @@ mod kept;
 mod last_phone;
 mod linked;
 mod open_codes;
+pub mod personal;
 mod phones;
 mod removed_phones;
 mod screen;

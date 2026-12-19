@@ -1593,6 +1593,17 @@ impl PhoneHubService {
         }
     }
 
+    /// Whether a phone's permission to write ends as its request comes.
+    #[cfg(test)]
+    pub(crate) async fn permit_nothing(&self, nothing: bool) {
+        let hosting = self.hosting.lock().await;
+        hosting
+            .as_ref()
+            .expect("hosting")
+            .link
+            .permit_nothing(nothing);
+    }
+
     /// Stop hosting. The watch raises nothing more here, and the screen goes
     /// first, which answers every phone that waits for it. The relay link then
     /// stops and is joined before the lock goes, so the next host's

@@ -1272,8 +1272,10 @@ fn apply_recorded(
 
 #[test]
 fn draft_guarded_input_is_refused_without_a_byte_until_a_person_submits() {
-    // Plain shells and provider-reported sessions share the same guard.
-    for mut session in [host(true), ready_host(true)] {
+    // Plain shells and provider-reported sessions share the same guard. An
+    // agent's prompt may be gone after the Enter, so there a message also
+    // waits until the provider reports the turn it started.
+    for (mut session, of_an_agent) in [(host(true), false), (ready_host(true), true)] {
         let mut scanner = SubmitScanner::default();
         let mut writes = Vec::new();
         assert_eq!(
@@ -1312,6 +1314,22 @@ fn draft_guarded_input_is_refused_without_a_byte_until_a_person_submits() {
             InputTransactionOutcome::Written
         );
         assert!(!session.has_unsubmitted_controller_draft(&fence()).unwrap());
+        if of_an_agent {
+            assert_eq!(
+                apply_recorded(
+                    &mut session,
+                    &mut scanner,
+                    PtyInput::Structured(&report),
+                    guarded_admission(&report),
+                    &mut writes,
+                ),
+                InputTransactionOutcome::NotWritten(OperationReceiptReason::UnsubmittedDraft)
+            );
+            assert_eq!(writes.last().unwrap(), b"10 seconds)\r");
+            let mut turn = waiting_report(AgentRuntimeAttention::None, false);
+            turn.activity = AgentRuntimeActivity::Working;
+            session.apply_agent_state_report(&fence(), turn).unwrap();
+        }
         assert_eq!(
             apply_recorded(
                 &mut session,

@@ -16,6 +16,7 @@
 //! hears of it — the protocol twin of `--confirm-restart`.
 
 use super::roundtrip::{Deliver, deliver_or};
+use crate::permission::PhonePermission;
 use dure_hub_protocol::session_account::HubSessionAccountResult;
 use serde::Serialize;
 
@@ -80,12 +81,13 @@ impl super::screen_link::ScreenKind for HubSessionAccountResult {
 pub fn answer_read(
     sink: Option<&SessionAccountSink>,
     session_id: String,
+    permission: &PhonePermission,
 ) -> HubSessionAccountResult {
     let request = SessionAccountRequest {
         session_id,
         switch: None,
     };
-    deliver_or(sink, request, |_| unavailable())
+    deliver_or(sink, request, permission, |_| unavailable())
 }
 
 /// Switch the session's account, once the restart is confirmed.
@@ -95,6 +97,7 @@ pub fn answer_switch(
     action_id: String,
     account_id: Option<String>,
     confirm_restart: bool,
+    permission: &PhonePermission,
 ) -> HubSessionAccountResult {
     if !confirm_restart {
         return HubSessionAccountResult::refused(
@@ -112,7 +115,7 @@ pub fn answer_switch(
             account_id,
         }),
     };
-    deliver_or(sink, request, |_| unavailable())
+    deliver_or(sink, request, permission, |_| unavailable())
 }
 
 fn unavailable() -> HubSessionAccountResult {
@@ -132,7 +135,11 @@ mod tests {
     struct Recorder(Mutex<Vec<serde_json::Value>>);
 
     impl Deliver<SessionAccountRequest, HubSessionAccountResult> for Recorder {
-        fn deliver(&self, request: SessionAccountRequest) -> HubSessionAccountResult {
+        fn deliver(
+            &self,
+            request: SessionAccountRequest,
+            _: &PhonePermission,
+        ) -> HubSessionAccountResult {
             self.0
                 .lock()
                 .unwrap()
@@ -151,6 +158,7 @@ mod tests {
             "press-1".into(),
             Some("account-spare".into()),
             false,
+            &crate::permission::PhonePermission::always(),
         );
         assert_eq!(result.outcome, SessionAccountOutcome::Refused);
         assert_eq!(result.code.as_deref(), Some("confirmation_required"));
@@ -166,6 +174,7 @@ mod tests {
             "press-1".into(),
             None,
             true,
+            &crate::permission::PhonePermission::always(),
         );
         assert_eq!(result.outcome, SessionAccountOutcome::Switched);
         assert_eq!(
@@ -181,7 +190,11 @@ mod tests {
     #[test]
     fn a_read_carries_no_switch() {
         let screen = Recorder::default();
-        let _ = answer_read(Some(&screen), "session-1".into());
+        let _ = answer_read(
+            Some(&screen),
+            "session-1".into(),
+            &crate::permission::PhonePermission::always(),
+        );
         assert_eq!(
             screen.0.lock().unwrap().as_slice(),
             [serde_json::json!({ "session_id": "session-1" })]
@@ -190,7 +203,11 @@ mod tests {
 
     #[test]
     fn a_hub_without_a_screen_says_so() {
-        let result = answer_read(None, "session-1".into());
+        let result = answer_read(
+            None,
+            "session-1".into(),
+            &crate::permission::PhonePermission::always(),
+        );
         assert_eq!(result.code.as_deref(), Some("screen_unreachable"));
     }
 }

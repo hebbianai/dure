@@ -38,6 +38,7 @@
 //! stopped are `unavailable`, which a phone may ask again.
 
 use super::conversation::{self, BoxRoute, ConversationSink, PromptRequest};
+use super::permission::{self, PhonePermission};
 use dure_hub_protocol::conversation::{
     AgentPromptState, ConversationRefusal, HubAgentPromptResult,
 };
@@ -73,6 +74,7 @@ pub(crate) fn answer(
     request: PromptRequest,
     headers: &[PromptImageHeader],
     stream: &mut impl Read,
+    permission: &PhonePermission,
 ) -> HubAgentPromptResult {
     if let Err(error) = prompt_image::check_bounds(headers) {
         return refused(ConversationRefusal::InvalidRequest, error);
@@ -95,6 +97,9 @@ pub(crate) fn answer(
     // An early return drops `pictures` unkept, which removes them.
     for (index, (header, kind)) in headers.iter().zip(kinds).enumerate() {
         let refusal = match prompt_image::read_image(stream, header, kind) {
+            Ok(_) if permission.to_write().is_err() => {
+                return refused(ConversationRefusal::Unavailable, permission::ENDED);
+            }
             Ok(bytes) => match pictures.add(&format!("image.{}", kind.extension()), &bytes) {
                 Ok(_) => continue,
                 Err(detail) => refused(ConversationRefusal::Unavailable, detail),
@@ -115,10 +120,11 @@ pub(crate) fn answer(
         .iter()
         .map(|path| path.to_string_lossy().into_owned())
         .collect();
-    let result = sink.prompt(PromptRequest {
+    let request = PromptRequest {
         attachments: paths,
         ..request
-    });
+    };
+    let result = sink.prompt(request, permission);
     if matches!(
         result.state,
         AgentPromptState::WrittenToPty | AgentPromptState::Unknown
@@ -222,7 +228,11 @@ mod tests {
         fn transcript(&self, _: TranscriptRequest) -> HubConversationTranscriptResult {
             unreachable!("only prompts here")
         }
-        fn prompt(&self, request: PromptRequest) -> HubAgentPromptResult {
+        fn prompt(
+            &self,
+            request: PromptRequest,
+            _: &crate::permission::PhonePermission,
+        ) -> HubAgentPromptResult {
             let bytes = request
                 .attachments
                 .iter()
@@ -234,7 +244,11 @@ mod tests {
         fn background_work(&self, _: SessionRequest) -> HubAgentBackgroundWorkResult {
             unreachable!("only prompts here")
         }
-        fn approval_answer(&self, _: ApprovalAnswerRequest) -> HubAgentPromptResult {
+        fn approval_answer(
+            &self,
+            _: ApprovalAnswerRequest,
+            _: &crate::permission::PhonePermission,
+        ) -> HubAgentPromptResult {
             unreachable!("only prompts here")
         }
         fn image(&self, _: ImageRequest) -> HubConversationImageResult {
@@ -302,7 +316,15 @@ mod tests {
     ) -> (HubAgentPromptResult, usize) {
         let sent = frames(pictures);
         let mut stream = sent.as_slice();
-        let result = answer(Some(desk), route, root, request(text), headers, &mut stream);
+        let result = answer(
+            Some(desk),
+            route,
+            root,
+            request(text),
+            headers,
+            &mut stream,
+            &crate::permission::PhonePermission::always(),
+        );
         (result, stream.len())
     }
 
@@ -375,6 +397,26 @@ mod tests {
         assert!(left(home.path()).is_empty());
     }
 
+    /// The pictures of a phone that was removed while it sent them are not saved, and
+    /// nobody is asked to prompt with them.
+    #[test]
+    fn a_removed_phones_pictures_are_not_saved() {
+        let home = tempfile::tempdir().unwrap();
+        let desk = Desk::answering(HubAgentPromptResult::written("terminal-1", "7"));
+        let result = answer(
+            Some(&desk),
+            BoxRoute::Local,
+            Some(home.path()),
+            request("Look"),
+            &[header("image/png", png_shot())],
+            &mut frames(&[png_shot()]).as_slice(),
+            &PhonePermission::given_while(|| false),
+        );
+        assert_eq!(result.detail.as_deref(), Some(permission::ENDED));
+        assert!(desk.prompts.lock().unwrap().is_empty());
+        assert!(left(home.path()).is_empty());
+    }
+
     /// It may have been written: the conversation may name the pictures.
     #[test]
     fn a_prompt_that_may_have_been_written_keeps_its_pictures() {
@@ -442,6 +484,7 @@ mod tests {
                     header("image/jpeg", jpeg_shot()),
                 ],
                 &mut stream,
+                &crate::permission::PhonePermission::always(),
             );
             assert_eq!(result.code, Some(ConversationRefusal::InvalidRequest));
             assert!(stream.is_empty());
@@ -548,6 +591,7 @@ mod tests {
                     header("image/jpeg", jpeg_shot()),
                 ],
                 &mut &sent[..],
+                &crate::permission::PhonePermission::always(),
             );
             assert_eq!(result.code, Some(ConversationRefusal::Unavailable));
             assert!(
@@ -649,6 +693,7 @@ mod tests {
                 request("Look"),
                 &headers,
                 &mut [].as_slice(),
+                &crate::permission::PhonePermission::always(),
             );
             assert_eq!(result.code, Some(ConversationRefusal::InvalidRequest));
         }

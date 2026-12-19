@@ -19,7 +19,8 @@
 //!   dialog, as does a key the dialog surely took
 //!   (`TerminalReplay::dialog_awaits_its_answer`), and the program reporting
 //!   itself at rest afterwards ends that answer's wait
-//!   (`TerminalReplay::program_status_changed`);
+//!   (`TerminalReplay::program_status_changed`), as does its closing that
+//!   dialog with no turn reported in time after (`turnless_submit`);
 //! - a dialog the program reports open that nothing else reports is
 //!   published as a wait on the person, over the provider's state rather
 //!   than folded into it (see `terminal_dialog`);
@@ -389,10 +390,13 @@ impl TerminalReplay {
     /// written just before the program read the Enter can settle it too. That
     /// is why only a bare Enter, with no text the Host counted, answers a
     /// dialog: had the dialog already closed, it submitted an empty prompt.
-    /// One the program goes on working from may have started a turn, and a
-    /// cleared or unchanged record says nothing, so neither settles it; such
-    /// work also ends a confirmation of a sign-in the person answered. Any
-    /// change moves the start of an agent whose brief is held (`held_brief`).
+    /// One the program goes on working from may have started a turn, so it
+    /// does not settle it at once: leaving the dialog for that work starts
+    /// the time in which that turn is reported (`turnless_submit`). A
+    /// cleared or unchanged record says nothing, so neither settles it.
+    /// Such work also ends a confirmation of a sign-in the person answered.
+    /// Any change moves the start of an agent whose brief is held
+    /// (`held_brief`).
     /// Nothing the provider reported changes, so semantic idle age stays put,
     /// unless the program shows the provider's own question or approval or
     /// is past it (`follow_provider_prompt`).
@@ -415,6 +419,8 @@ impl TerminalReplay {
         };
         if self.program_rests() {
             self.acknowledge_controller_submit(InputAcknowledgement::ProgramAtRest);
+        } else if dialog_closed && self.program_state().is_some() {
+            self.answered_dialog_left(now);
         }
         self.follow_brief_submit(now);
         Ok(projection)

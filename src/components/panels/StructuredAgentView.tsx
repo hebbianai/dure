@@ -6,10 +6,12 @@ import { AgentConversationHistoryControl } from "@/components/agents/AgentConver
 import { AgentCredentialSwitcher } from "@/components/agents/AgentCredentialSwitcher";
 import { AgentProjectMove } from "@/components/agents/AgentProjectMove";
 import { AgentRuntimeProfileSwitch } from "@/components/agents/AgentRuntimeProfileSwitch";
+import { ChatFileLinks } from "@/components/agents/chat/ChatFileLinks";
 import type { ChatTurnFailureRecovery } from "@/components/agents/chat/ChatTurnFailureActions";
 import type { ChatRuntimeRepairView } from "@/components/agents/chat/ChatRuntimeRepairNotice";
 import { StructuredAgentChatSurface } from "@/components/agents/chat/StructuredAgentChatSurface";
 import { useChatAttachmentTarget } from "@/components/agents/chat/useChatAttachmentTarget";
+import { useAccountServersOffer } from "@/components/agents/useAccountServersOffer";
 import { useAgentAccountChoices } from "@/components/agents/useAgentAccountChoices";
 import {
 	AgentToolbarSurfaceProvider,
@@ -89,7 +91,9 @@ export function StructuredAgentView(props: {
 }) {
 	return (
 		<AgentToolbarSurfaceProvider value={props.runtime.surface}>
-			<StructuredAgentViewContent {...props} />
+			<ChatFileLinks agent={props.agent}>
+				<StructuredAgentViewContent {...props} />
+			</ChatFileLinks>
 		</AgentToolbarSurfaceProvider>
 	);
 }
@@ -133,9 +137,10 @@ function StructuredAgentViewContent({
 	const send = (
 		command: StructuredAgentPaneCommand,
 		scope: "account" | "conversation",
+		through = (go: () => Promise<unknown>) => go(),
 	) => {
 		setLocalFailure(undefined);
-		void run(command).catch((error: unknown) =>
+		void through(() => run(command)).catch((error: unknown) =>
 			setLocalFailure({
 				scope,
 				message: error instanceof Error ? error.message : String(error),
@@ -147,6 +152,14 @@ function StructuredAgentViewContent({
 		agentCredentialReferenceId(agent),
 	);
 	const { backend } = accountChoices;
+	const servers = useAccountServersOffer({
+		agentId: agent.id,
+		provider: agent.provider,
+		accounts: accountChoices.choices,
+		currentId: agentCredentialReferenceId(agent) ?? null,
+		enabled: !backend && project?.kind === "local",
+		open: accountMenuOpen,
+	});
 	const remoteHost =
 		project?.kind === "ssh"
 			? sshHosts.find((host) => host.id === project.sshHostId)
@@ -263,6 +276,7 @@ function StructuredAgentViewContent({
 							accountsFailure={backend?.failed ? backend : undefined}
 							accountsChecking={!!backend?.observing}
 							addLogin={backend?.addLoginCommand}
+							servers={servers.offer}
 							followsGlobal={false}
 							failure={accountFailure}
 							hostName={remoteHost?.name ?? backend?.profileId}
@@ -271,7 +285,9 @@ function StructuredAgentViewContent({
 							disabled={presentation.accountMovesLocked || locked}
 							disabledTitle={sourceUnavailableTitle ?? t("common.paneAccount")}
 							onSwitch={(accountId) =>
-								send({ kind: "switch_account", accountId }, "account")
+								send({ kind: "switch_account", accountId }, "account", (go) =>
+									servers.switchTo(accountId, go),
+								)
 							}
 							onApplyNow={() => {}}
 							onCancel={() => {}}

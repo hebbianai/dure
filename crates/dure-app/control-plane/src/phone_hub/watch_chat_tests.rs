@@ -923,6 +923,7 @@ impl dure_phone_hub::agent_read::AgentReads for StoreMarks {
         _: &str,
         _: u64,
         _: Duration,
+        _: &dure_phone_hub::permission::PhonePermission,
     ) -> dure_hub_protocol::agent_read::HubAgentReadResult {
         unreachable!("a row's catalog raises no mark")
     }

@@ -24,13 +24,20 @@ export async function readRegisteredAccountProfiles({ providerId, backend, reque
     ...(agentRan ? { agentRan: agentRan.has(credentialGeneration) } : {}) }));
 }
 
+/** Whether `account` is the login's name, in any case as the backend compares
+ * names (#2659), or its folder's name. */
+function namesLogin({ name, profileName }, account) {
+  return (typeof name === "string" && name.toLowerCase() === account.toLowerCase()) ||
+    profileName === account;
+}
+
 /** The one login an account ID or name selects, as its profile. An exact ID
  * comes first, and one the backend returned twice selects none. Several IDs
  * can name one login; a name that several logins share selects none. */
 export function selectRegisteredAccount(profiles, account) {
   const byId = profiles.filter((profile) => profile.referenceId === account);
   if (byId.length) return byId.length === 1 ? byId[0] : undefined;
-  const named = profiles.filter(({ name, profileName }) => [name, profileName].includes(account));
+  const named = profiles.filter((profile) => namesLogin(profile, account));
   return new Set(named.map((profile) => profile.credentialGeneration)).size === 1
     ? named.find((profile) => profile.name) ?? named[0] : undefined;
 }
@@ -43,7 +50,7 @@ export function registeredAccountLabel(profiles, profile) {
 
 export function registeredAccountUnavailableMessage({ providerId, account, profiles, backendId }) {
   const choices = new Set(profiles.map((profile) => registeredAccountLabel(profiles, profile)));
-  const shared = profiles.some(({ name, profileName }) => [name, profileName].includes(account));
+  const shared = profiles.some((profile) => namesLogin(profile, account));
   return `${shared ? `Several ${providerId} accounts on backend ${backendId} are named ${account}.`
     : `${providerId} account ${account} is not registered on backend ${backendId}.`} ` +
     `Usable accounts: ${[...choices].join(", ") || "none"}. ` +

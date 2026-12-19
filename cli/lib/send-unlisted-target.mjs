@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { runtimeWakeArgs, wakeAgentRuntime } from "./agent-runtime-command.mjs";
-import { backendRequestFailure, isBackendRequestError } from "./backend-request-failure.mjs";
+import { CAPABILITY_MISSING, backendRequestFailure, isBackendRequestError } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { sendChatInput } from "./chat-input.mjs";
 import { sendTrackedChatInput } from "./chat-input-tracking.mjs";
@@ -19,7 +19,7 @@ import {
 import { refusalLabel } from "./runtime-source-busy.mjs";
 import { hasNoSendBackend, requireSendBackend } from "./send-backend-refusal.mjs";
 import { SendFailure, invalidSendArguments, requireChatInputKey, sendTargetUnavailable } from "./send-failure.mjs";
-import { collectSessionQuery } from "./session-query.mjs";
+import { sessionChatAgent } from "./session-chat-runtime.mjs";
 
 // `dure send` to a target the app's Agent list does not name: any target on a
 // backend that runs without the app, or an Agent the app does not list. The
@@ -40,8 +40,6 @@ import { collectSessionQuery } from "./session-query.mjs";
 //   backend knows no Agent by it, a failed Session lookup says so too.
 // A submitted message to a Chat agent the app lists goes the same way, through
 // the backend the list places it on (sendThroughBackend).
-
-const CAPABILITY_MISSING = new Set(["backend_transport_capability_missing", "backend_transport_profile_capability_missing"]);
 
 const unreadable = (target, error) => new SendFailure("dure_send_target_unreadable",
   `Could not ask the backend what ${target} is (${error?.code ?? "request_failed"}). Nothing was sent.`, { cause: error });
@@ -92,16 +90,13 @@ function notAgent({ message, agentId }, target, scope) {
   return command ? `${message} If it runs on a computer that uses this backend, use ${command} instead.` : message;
 }
 
-/** The Agent whose Chat runtime runs in Session `target`, as the backend's
- * row of it says (`chatRuntime`), or null. A Session the backend answers it
- * cannot show is left to the exact Session lookup, which says why. */
+/** The Agent whose Chat runtime runs in Session `target`, or null. A Session
+ * the backend cannot show is left to the exact Session lookup, which says
+ * why. */
 async function chatRuntimeAgent(target, workspaceId, scope) {
-  const shown = await collectSessionQuery({
-    action: "show", sessionId: target, workspaceId, backend: scope.backend, requestBackend: scope.requestBackend,
-  });
-  if (shown.kind === "dure.sessions.show") return shown.session.chatRuntime?.agentId ?? null;
-  if (shown.error?.code === "backend_transport_remote_error" || CAPABILITY_MISSING.has(shown.error?.code)) return null;
-  throw unreadable(target, shown.error);
+  const { agentId, error } = await sessionChatAgent({ sessionId: target, workspaceId }, scope);
+  if (error) throw unreadable(target, error);
+  return agentId;
 }
 
 /** A printed command for `backend`, the one this send asked. */

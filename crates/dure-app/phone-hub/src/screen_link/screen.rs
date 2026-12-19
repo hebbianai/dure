@@ -11,6 +11,7 @@ use crate::alerts::AlertRules;
 use crate::box_access::BoxAccess;
 use crate::host::ListedBox;
 use crate::layout::SidebarLayout;
+use crate::permission::PhonePermission;
 use crate::roundtrip::ROUND_TRIP_DEADLINE;
 use crate::terminal_width::Snapshot;
 use dure_hub_protocol::frame::{self, FrameError};
@@ -389,7 +390,7 @@ pub fn refuse_older_session_file(stream: UnixStream, detail: &str) {
 /// the hub gives, and write it. The question is the JSON the main window gets.
 pub fn answer_round_trip<T: ScreenKind>(
     stream: UnixStream,
-    ask: impl FnOnce(Value, Duration) -> T,
+    ask: impl FnOnce(Value, Duration, &PhonePermission) -> T,
 ) {
     let mut stream = UntilStream::new(stream, Instant::now() + ROUND_TRIP_DEADLINE);
     let Ok(question) =
@@ -398,7 +399,8 @@ pub fn answer_round_trip<T: ScreenKind>(
         return;
     };
     let within = Duration::from_millis(question.answer_within_ms);
-    if let Ok(framed) = ask(question.request, within).encode_answer() {
+    let permission = stream.permission();
+    if let Ok(framed) = ask(question.request, within, &permission).encode_answer() {
         let _ = stream.write_all(&framed);
     }
 }

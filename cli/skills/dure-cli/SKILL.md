@@ -41,7 +41,9 @@ driving and waiting on a session. Parse `--json` — `dure.sessions/v1`,
 
 Showing the person a result needs no identifier: present the file you made
 with `dure client pane open file PATH --window` (MCP: `app_file_present`). It
-opens one large window in front of them instead of leaving a path to find.
+opens one large window in front of them instead of leaving a path to find. On a
+server without the app (`client_unavailable`), link the file in your answer:
+`[/path/report.csv](/path/report.csv)` opens from Chat.
 
 ```sh
 dure ls   # SESSION WORKSPACE PROVIDER PID LIVE CWD AGENTS ACCOUNT FAILURE
@@ -50,6 +52,10 @@ dure projects list             # project ids; dure spaces list gives desk ids
 ```
 
 `FAILURE`, not `LIVE`, is the column that explains a broken session.
+`HOST` is the Dure release a session's Host runs, marked `(older)` when the
+Host started before the installed update: it keeps the bugs fixed since until
+it moves to a new Host. `dure hmux rehost --name PROJECT/AGENT` previews that
+move.
 
 Plain `dure ls` lists every live session first, then fills its page of 128
 rows with sessions that are not alive. Do not conclude that an unlisted
@@ -302,7 +308,8 @@ stays at the limit until recovery or someone sends it input after the reset.
 `dure ls` observes Sessions. `dure runs list --json` reads durable Run records,
 including headless Runs after an app restart. Follow `nextCursor` with `--cursor`
 until null, keeping the same backend. `launchState` records the original launch;
-it does not prove that a process is still running.
+it does not prove that a process is still running. For a Run that did not launch,
+`dure runs show` names the stage and the error (`launch` in `--json`).
 
 ```sh
 dure runs show worker --json
@@ -475,19 +482,22 @@ used in `target`. Without one, the error lists Agents on the same conversation.
 
 Terminal `send` never merges into text a person has typed but not submitted, and
 never answers a question, approval prompt or other dialog the target agent shows
-its person. It waits up to `--draft-wait` seconds (default 30) for them to submit
-or for the agent to move past its prompt; otherwise it fails with `hmux_input_draft_pending`
-and nothing written. Only their Enter clears the draft; erased text does not.
+its person, and waits while what their Enter opened, such as a `/model` list, may
+be on screen. It waits up to `--draft-wait` seconds (default 30) for them to
+submit, for the agent to move past its prompt, or, after their Enter, for the agent
+to start new work or show its prompt again; otherwise it fails with
+`hmux_input_draft_pending` and nothing written. Only their Enter clears the draft; erased text does not.
 Retry later or send a `--track` message instead. `--ignore-draft` writes over
 the person's draft, and its Enter sends that draft with your text: use it only
 when the user asks for it. A current local session still holds it for a
-question, approval prompt, dialog or brief; through the Dure app (SSH agents,
-`--idempotency-key`, `--window-label`) or to a session started before guarded
-writes over a draft it goes as typed, with a stderr warning, and answers what
-is open. A session
+question, approval prompt, dialog, the person's Enter or a brief; through the
+Dure app (SSH agents, `--idempotency-key`, `--window-label`) or to a session
+started before guarded writes over a draft it goes as typed, with a stderr
+warning, and answers what is open. A session
 started before the guard gets ordinary input and a stderr
 warning; restarting it enables the guard. A session started before the guard covered
-program dialogs still writes into one; restart it after updating Dure.
+program dialogs, or the person's Enter, doesn't wait for them; restart it after
+updating Dure.
 
 A program stopped while it reports a dialog can leave that report standing in a
 shell without prompt marks, until a program reports again or the terminal

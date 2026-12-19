@@ -1,4 +1,4 @@
-import { permissionFilesText, presentPendingAnswer } from "./contracts/agent-pending-presentation.mjs";
+import { pendingPresentation, pendingRequestText, permissionFilesText, presentPendingAnswer } from "./contracts/agent-pending-presentation.mjs";
 import { waitingPrompts } from "./contracts/agent-prompt-take-up.mjs";
 import { commandWithInstructions, readConversationSummary, summarizedPrompt } from "./contracts/conversation-summary.mjs";
 import { sessionExitReason } from "./contracts/agent-session-exit.mjs";
@@ -263,6 +263,30 @@ function liveEntry(value, completedItemIds) {
   return { ...base, kind: value.kind, text: value.text };
 }
 
+/** How a request that waits for a person is headed, by its kind. */
+const PENDING_REQUESTS = new Map([
+  ["permission", "Waiting for approval"],
+  ["question", "Waiting for an answer"],
+  ["unknown", "Waiting for an answer"],
+]);
+
+/** A request the agent waits on now. It is no row of the timeline until it is
+ * answered (`pending_answer`). One this reader can't show, as from a newer
+ * backend, still says that it waits, and the rest of the transcript stays. */
+function pendingRequestEntry(pending, index) {
+  const request = record(pending) && record(pending.request) ? pending.request : {};
+  const kind = PENDING_REQUESTS.has(request.kind) ? request.kind : "unknown";
+  return {
+    id: `pending:${isDureDomainIdV1(request.requestId) ? request.requestId : `unreadable-${index}`}`,
+    createdAtMs: Number.isSafeInteger(request.createdAtMs) && request.createdAtMs >= 0 ? request.createdAtMs : 0,
+    kind: "pending_request",
+    request: kind,
+    text: kind !== "unknown" && record(request.payload)
+      ? pendingRequestText(pendingPresentation(request))
+      : "Dure could not display this request.",
+  };
+}
+
 function parsePage(read, request, expectedBinding, expectedIdentity) {
   if (record(read) && read.type === "reset") {
     fail(
@@ -291,6 +315,7 @@ function parsePage(read, request, expectedBinding, expectedIdentity) {
     !Array.isArray(page.rows) ||
     page.rows.length > PAGE_ROWS ||
     !Array.isArray(page.liveText) ||
+    !Array.isArray(page.pendingRequests) ||
     typeof page.hasMore !== "boolean" ||
     !cursor(page.finalCursor, parsedBinding.timelineEpoch)
   ) {
@@ -358,7 +383,8 @@ function parsePage(read, request, expectedBinding, expectedIdentity) {
     rows,
     activeTurn: activeTurn(page.activeTurn),
     entries,
-    liveEntries,
+    // What the agent does now, then what it waits for.
+    currentEntries: [...liveEntries, ...page.pendingRequests.map(pendingRequestEntry)],
     hasMore: page.hasMore,
     beforeCursor:
       sequences.length === 0
@@ -646,7 +672,7 @@ export async function collectAgentTranscript({
   };
   let transcriptBinding;
   let turn = null;
-  let liveEntries = [];
+  let currentEntries = [];
   let entries = [];
   let rows = [];
 
@@ -657,7 +683,7 @@ export async function collectAgentTranscript({
     });
     transcriptBinding ??= page.binding;
     if (request.direction === "tail") {
-      liveEntries = page.liveEntries;
+      currentEntries = page.currentEntries;
       turn = page.activeTurn;
     }
     rows = [...page.rows, ...rows];
@@ -666,17 +692,17 @@ export async function collectAgentTranscript({
       rows,
       page.binding.timelineEpoch,
     );
-    if (entryLimit === null && entries.length + liveEntries.length > AGENT_TRANSCRIPT_MAX_ENTRIES) {
+    if (entryLimit === null && entries.length + currentEntries.length > AGENT_TRANSCRIPT_MAX_ENTRIES) {
       fail(
         "agent_transcript_entry_limit",
         `The transcript exceeds ${AGENT_TRANSCRIPT_MAX_ENTRIES} entries.`,
       );
     }
-    const selectedCount = entries.length + liveEntries.length;
+    const selectedCount = entries.length + currentEntries.length;
     if (!page.hasMore || (entryLimit !== null && selectedCount >= entryLimit)) {
       const selected = [
         ...markHeldPrompts(entries, rows, turn, transcriptBinding.timelineEpoch),
-        ...liveEntries,
+        ...currentEntries,
       ];
       return transcriptResult(
         { ...transcriptBinding, source: { kind: "canonical_timeline" } },
@@ -744,6 +770,8 @@ function formatEntry(entry) {
       return `## Goal continuation\n\n${entry.text}`;
     case "pending_answer":
       return `## Confirmed answer\n\n${entry.text}`;
+    case "pending_request":
+      return `## ${PENDING_REQUESTS.get(entry.request)} (a person answers it in the Dure app)\n\n${entry.text}`;
     case "reasoning":
       return `## Reasoning\n\n${entry.text}`;
     case "tool": {

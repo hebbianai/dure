@@ -317,16 +317,23 @@ mod tests {
                 "client_link.relay.put",
                 "client_link.relay.remove",
                 "client_link.runs",
+                "provider_credential_profile.servers.copy",
+                "provider_credential_profile.servers.list",
             ]
         );
         for operation in &local {
             assert!(!listed.screens.contains_key(*operation), "{operation}");
+        }
+        // A copied server takes its token along, so a phone sends neither.
+        for operation in listed.app.keys() {
+            assert!(!operation.contains(".servers."), "{operation}");
         }
         let asked: std::collections::BTreeSet<&str> = super::requestable_capabilities().collect();
         for capability in [
             "agent_runtime.native_session.resolve.v1",
             "client_link.v1",
             "client_link.relay.v1",
+            "provider_credential_profile.servers.v1",
         ] {
             assert!(!asked.contains(capability), "{capability} {asked:?}");
         }

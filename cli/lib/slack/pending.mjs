@@ -1,6 +1,6 @@
-import { presentPendingAnswer } from "../contracts/agent-pending-presentation.mjs";
+import { pendingPresentation, presentPendingAnswer } from "../contracts/agent-pending-presentation.mjs";
 import { slackKey } from "./event.mjs";
-import { canAllow, canAnswerQuestions, pendingMessage, pendingModal, pendingPresentation, pendingSubmission } from "./pending-view.mjs";
+import { canAllow, canAnswerQuestions, pendingMessage, pendingModal, pendingSubmission } from "./pending-view.mjs";
 
 /** Pending entries are display snapshots and exact answer delivery targets.
  * The conversation authority alone accepts answers and resolves requests. */

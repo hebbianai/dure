@@ -12,6 +12,7 @@
 
 use super::catalog::HubCatalogEntry;
 use super::layout::{ChatAgent, RemoteHost, SidebarLayout};
+use super::permission::PhonePermission;
 use super::seats::{SessionKey, UnplacedAgent};
 use crate::session_file::PasteTarget;
 use dure_hub_protocol::offer::HostMachine;
@@ -186,29 +187,6 @@ impl From<Vec<HubCatalogEntry>> for ListedBox {
     }
 }
 
-/// Whether whoever asked for something still may have it. A phone that was removed
-/// while its terminal was being opened gets none.
-#[derive(Clone)]
-pub struct StillAsked(Arc<dyn Fn() -> bool + Send + Sync>);
-
-impl StillAsked {
-    #[must_use]
-    pub fn new(still: impl Fn() -> bool + Send + Sync + 'static) -> Self {
-        Self(Arc::new(still))
-    }
-
-    /// For one that nobody can be removed from.
-    #[must_use]
-    pub fn always() -> Self {
-        Self::new(|| true)
-    }
-
-    #[must_use]
-    pub fn says_so(&self) -> bool {
-        (self.0)()
-    }
-}
-
 /// The remote boxes this hub's host reaches, with the credentials they were
 /// added with. The hub never sees those: it is given rows and open streams.
 pub trait RemoteBoxes: Send + Sync {
@@ -216,13 +194,13 @@ pub trait RemoteBoxes: Send + Sync {
     /// with the account they were read as. The layout places them afterwards.
     fn catalog(&self, host: &RemoteHost, within: Duration) -> Result<ListedBox, String>;
 
-    /// Open one remote box's `hmux mobile-gateway`, while `asked` says that
-    /// somebody still may have it.
+    /// Open one remote box's `hmux mobile-gateway`, while `permission`
+    /// holds.
     fn gateway(
         &self,
         host: &RemoteHost,
         writable: bool,
-        asked: &StillAsked,
+        permission: &PhonePermission,
     ) -> Result<RemoteGateway, String>;
 
     /// Whether [`Self::paste`] saves a picture pasted into a session's
@@ -245,8 +223,9 @@ pub trait RemoteBoxes: Send + Sync {
         image: &PromptImageHeader,
         picture: &[u8],
         until: Instant,
+        permission: &PhonePermission,
     ) -> SessionFileResult {
-        let _ = (target, image, picture, until);
+        let _ = (target, image, picture, until, permission);
         SessionFileResult::refused(format!(
             "This computer cannot paste into the sessions of {}",
             host.name
