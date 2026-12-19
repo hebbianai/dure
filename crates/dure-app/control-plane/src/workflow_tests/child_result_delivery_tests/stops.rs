@@ -1,0 +1,415 @@
+use super::super::inbox_digest_tests::worker_read;
+use super::*;
+use crate::agent_runtime_close_apply::AgentRuntimeStopBodyV1;
+
+fn stop_body(agent: &AgentIdV1) -> AgentRuntimeStopBodyV1 {
+    AgentRuntimeStopBodyV1 {
+        schema_version: 1,
+        agent_id: agent.clone(),
+    }
+}
+
+async fn stop(state: &ServiceState, agent: &AgentIdV1) {
+    agent_runtime_close_apply::apply(state, &format!("stop-{agent}"), stop_body(agent))
+        .await
+        .unwrap();
+}
+
+async fn finish_chat_turn(state: &mut ServiceState, agent: &AgentIdV1) -> ChatConversation {
+    let mut chat = ChatConversation {
+        binding: move_child_to_chat(state, agent).await,
+        sequence: 0,
+    };
+    chat.commit(
+        state,
+        vec![
+            chat.lifecycle("started", AgentTimelineLifecycleStateV1::TurnStarted),
+            chat.lifecycle("done", AgentTimelineLifecycleStateV1::TurnCompleted),
+        ],
+    )
+    .await;
+    install_runtime(state, chat.binding.provider_id.clone(), None);
+    chat
+}
+
+#[tokio::test]
+async fn a_chat_reading_lapses_when_the_conversation_moves_before_stop() {
+    let (_root, mut state, _, _) = fixture(vec![LaunchOutcome::Succeed]).await;
+    let (child, _repository) = spawn_linked_child(&state).await;
+    let mut chat = finish_chat_turn(&mut state, &child.plan.agent_id).await;
+    let turn = child_result_delivery::resting_chat(&state, &chat.binding)
+        .await
+        .unwrap();
+    chat.write_unannounced(
+        &state,
+        vec![chat.lifecycle("resumed", AgentTimelineLifecycleStateV1::TurnStarted)],
+    )
+    .await;
+    assert!(turn.confirm(&state, &chat.binding).await.is_none());
+    assert!(
+        child_result_delivery::resting_chat(&state, &chat.binding)
+            .await
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn stopping_a_resting_child_keeps_the_stop_without_waking_its_parent_again() {
+    let (_root, mut state, _, wakes) = fixture_with_delivery(
+        vec![LaunchOutcome::Succeed],
+        vec![DeliveryOutcome::Succeed; 2],
+    )
+    .await;
+    let (context, _) = prepare_exact_session_run(&state).await;
+    let (child, _repository) = spawn_linked_child(&state).await;
+    let agent = &child.plan.agent_id;
+    finish_chat_turn(&mut state, agent).await;
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    assert_eq!(wakes.requests().len(), 1);
+    let read = worker_read(&state, &context, "read-done", &json!(0), 128, None).await;
+    let turn = child_result_delivery::settlement(&state, agent).await;
+    stop(&state, agent).await;
+    let stopped = child_result_delivery::settlement(&state, agent).await;
+    assert_eq!(stopped.reading, json!({"state": "stopped"}));
+    assert_ne!(stopped.outcome_id.unwrap(), turn.outcome_id.unwrap());
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    assert_eq!(wakes.requests().len(), 1);
+    child_result_delivery::tick(&state, &mut ChildResultDeliveries::new(&state))
+        .await
+        .unwrap();
+    assert_eq!(wakes.requests().len(), 1);
+    let after = worker_read(
+        &state,
+        &context,
+        "read-stop",
+        &read["nextCursor"],
+        128,
+        None,
+    )
+    .await;
+    assert_eq!(after["events"], json!([]));
+}
+
+#[tokio::test]
+async fn a_stop_before_the_first_poll_reaches_the_parent_once() {
+    let (_root, mut state, _, _) = fixture(vec![LaunchOutcome::Succeed]).await;
+    let busy = BusyCoordinator::start(&state).await;
+    report_child(
+        &state,
+        &busy.authority,
+        "ready",
+        "waiting",
+        ("none", None),
+        "1",
+    );
+    assert!(
+        stop_terminal(&mut state, &busy.authority, Boundary::Resting)
+            .await
+            .is_some()
+    );
+    for _ in 0..2 {
+        child_result_delivery::tick(&state, &mut ChildResultDeliveries::new(&state))
+            .await
+            .unwrap();
+        let steers = busy.provider.steered();
+        assert_eq!(steers.len(), 1);
+        assert!(steers[0].contains("was stopped"));
+    }
+}
+
+#[tokio::test]
+async fn after_restart_only_a_turn_delivered_to_the_other_computer_quiets_the_stop() {
+    use super::super::client_outbox_tests::{COMPUTER, outbox_request, read_body_accepting};
+    let read = || read_body_accepting(0, &["child_result"]);
+    for delivered in [false, true] {
+        let (root, mut state, _, _) = fixture(vec![LaunchOutcome::Succeed]).await;
+        let (child, _repository) = spawn_child_linked_to(
+            &state,
+            json!({ "parentClient": { "clientId": COMPUTER, "agentId": "remote-lead" } }),
+        )
+        .await;
+        outbox_request(&state, "client_outbox.read", read())
+            .await
+            .unwrap();
+        let agent = &child.plan.agent_id;
+        finish_chat_turn(&mut state, agent).await;
+        child_result_delivery::tick(&state, &mut ChildResultDeliveries::new(&state))
+            .await
+            .unwrap();
+        let page = outbox_request(&state, "client_outbox.read", read())
+            .await
+            .unwrap();
+        let turn = &page["entries"][0];
+        assert_eq!(turn["content"]["outcome"], "turn_completed");
+        if delivered {
+            outbox_request(
+                &state,
+                "client_outbox.settle",
+                json!({
+                    "schemaVersion": 1, "clientId": COMPUTER,
+                    "settlements": [{ "entryId": turn["entryId"], "outcome": "delivered" }]
+                }),
+            )
+            .await
+            .unwrap();
+        }
+        stop(&state, agent).await;
+        state.store.close().await;
+        let (restarted, _) =
+            reopen_fixture_service_state(&state, &root.path().join("domain.sqlite")).await;
+        child_result_delivery::tick(&restarted, &mut ChildResultDeliveries::new(&restarted))
+            .await
+            .unwrap();
+        let after = outbox_request(&restarted, "client_outbox.read", read())
+            .await
+            .unwrap();
+        let entries = after["entries"].as_array().unwrap();
+        if delivered {
+            assert!(entries.is_empty());
+        } else {
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0]["content"]["outcome"], "stopped");
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Boundary {
+    Resting,
+    Busy,
+    Resumed,
+    Exited,
+}
+
+/// The fixture broker accepts only the expected stop identity. A child that
+/// resumed between inspection and stop refuses the idle fence first.
+async fn stop_terminal(
+    state: &mut ServiceState,
+    authority: &AgentCheckpointBindingAuthorityV1,
+    boundary: Boundary,
+) -> Option<String> {
+    let agent = &authority.binding.agent_id;
+    let intent = agent_runtime_close_apply::prepare_close_intent(
+        state,
+        &format!("stop-{agent}"),
+        &stop_body(agent),
+    )
+    .await
+    .unwrap();
+    let op = &intent.operation_id;
+    let receipt = stop_receipt(authority, op, boundary);
+    let calls = install_stop_broker(state, op, receipt, boundary);
+    stop(state, agent).await;
+    let sent: Vec<ManagedStopRequest> = decode_frames(&fs::read(calls).unwrap());
+    let idle = ManagedStopQuiescenceFence::new(&authority.terminal_epoch, 3, 9).unwrap();
+    let expected = match boundary {
+        Boundary::Resting | Boundary::Exited => vec![Some(&idle)],
+        Boundary::Busy => vec![None],
+        Boundary::Resumed => vec![Some(&idle), None],
+    };
+    assert_eq!(
+        sent.iter()
+            .map(ManagedStopRequest::expected_quiescence)
+            .collect::<Vec<_>>(),
+        expected
+    );
+    state.store.resting_turn_at_close(op).await.unwrap()
+}
+
+fn stop_receipt(
+    authority: &AgentCheckpointBindingAuthorityV1,
+    op: &OperationIdV1,
+    boundary: Boundary,
+) -> ManagedStopReceipt {
+    let id = if matches!(boundary, Boundary::Resting | Boundary::Exited) {
+        agent_runtime_transition_apply::quiescent_stop_identity(op, 3, 9)
+    } else {
+        agent_runtime_transition_apply::stop_identity(op, 0)
+    };
+    let request = ManagedStopRequest::new(
+        format!("close-{id}"),
+        &authority.binding.session_id,
+        &authority.runtime_workspace_id,
+    )
+    .unwrap()
+    .with_expected_fence(
+        &authority.runner_principal,
+        &authority.runner_instance,
+        authority.channel_epoch.parse().unwrap(),
+        &authority.host_instance_id,
+        &authority.terminal_epoch,
+    )
+    .unwrap();
+    let outcome = if boundary == Boundary::Exited {
+        ManagedStopOutcome::AlreadyExited
+    } else {
+        ManagedStopOutcome::Stopped
+    };
+    ManagedStopReceipt::from_request(&request, outcome, "stopped").unwrap()
+}
+
+fn install_stop_broker(
+    state: &mut ServiceState,
+    op: &OperationIdV1,
+    receipt: ManagedStopReceipt,
+    boundary: Boundary,
+) -> std::path::PathBuf {
+    let root = &state.hmux_identity.discovery_root;
+    let calls = root.join(op.as_str());
+    let responses = [
+        (
+            "reconcile",
+            ManagedStopBrokerResponse::refused(
+                "hmux_managed_stop_intent_not_found",
+                "no prior stop",
+            ),
+        ),
+        (
+            "refused",
+            ManagedStopBrokerResponse::refused(
+                "hmux_managed_stop_fence_mismatch",
+                "the child resumed",
+            ),
+        ),
+        (
+            "accepted",
+            ManagedStopBrokerResponse::Completed(Box::new(receipt)),
+        ),
+    ];
+    for (file, response) in responses {
+        fs::write(root.join(file), framed(&response)).unwrap();
+    }
+    let first = match boundary {
+        Boundary::Resumed => "refused",
+        _ => "accepted",
+    };
+    let script = fake_stop_runtime_replies(
+        &root.join("reconcile"),
+        &calls,
+        &root.join(first),
+        &root.join("accepted"),
+    );
+    let runtime = &state.hmux_identity.runtime_executable_path;
+    write_fixture_executable(runtime, script);
+    state.hmux_identity =
+        resolve_hmux_toolchain_identity(&state.hmux_identity.executable_path, runtime, root)
+            .unwrap();
+    calls.with_extension("requests")
+}
+
+#[tokio::test]
+async fn a_chat_lead_hears_only_stops_that_add_news_after_a_restart() {
+    use Boundary::*;
+    for (activity, attention, count, boundary, quiet) in [
+        ("waiting", ("none", None), "1", Resting, true),
+        ("waiting", ("none", None), "2", Resting, false),
+        ("waiting", ("none", None), "1", Resumed, false),
+        ("waiting", ("none", None), "1", Exited, false),
+        ("working", ("none", None), "1", Busy, false),
+        ("waiting", ("input_required", Some("q")), "1", Busy, false),
+        (
+            "working",
+            ("approval_required", Some("p")),
+            "1",
+            Busy,
+            false,
+        ),
+    ] {
+        let (_root, mut state, _, _) =
+            fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+        let busy = BusyCoordinator::start(&state).await;
+        report_child(
+            &state,
+            &busy.authority,
+            "ready",
+            "waiting",
+            ("none", None),
+            "1",
+        );
+        let mut deliveries = ChildResultDeliveries::new(&state);
+        child_result_delivery::tick(&state, &mut deliveries)
+            .await
+            .unwrap();
+        assert_eq!(busy.provider.steered().len(), 1);
+
+        // No delivery poll sees what the child did between the turn and stop.
+        report_child(&state, &busy.authority, "ready", activity, attention, count);
+        let resting = stop_terminal(&mut state, &busy.authority, boundary).await;
+        assert_eq!(resting.is_some(), boundary == Resting);
+        for mut poll in [ChildResultDeliveries::new(&state), deliveries] {
+            child_result_delivery::tick(&state, &mut poll)
+                .await
+                .unwrap();
+            let steers = busy.provider.steered();
+            assert_eq!(steers.len(), if quiet { 1 } else { 2 });
+            if !quiet {
+                assert!(steers[1].contains("was stopped"));
+            }
+            assert!(busy.queue(&state).await.is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn each_parent_hears_a_stop_only_if_its_turn_was_still_waiting() {
+    let (_root, mut state, _, wakes) = fixture_with_delivery(
+        vec![LaunchOutcome::Succeed; 2],
+        vec![DeliveryOutcome::Succeed],
+    )
+    .await;
+    let (context, _) = prepare_exact_session_run(&state).await;
+    let busy = BusyCoordinator::start(&state).await;
+    busy.provider.lack_steering();
+    let other = spawn_registered_child(
+        &state,
+        json!({
+            "parent": {"sessionId": PARENT_SESSION, "workspaceId": PARENT_WORKSPACE},
+            "agentName": "other", "idempotencyKey": "other",
+        }),
+    )
+    .await;
+    let other = state
+        .store
+        .agent_checkpoint_binding_authority(&other.plan.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    for child in [&busy.authority, &other] {
+        report_child(&state, child, "ready", "waiting", ("none", None), "1");
+    }
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    assert_eq!(wakes.requests().len(), 1);
+    parent_reads_inbox(&state, &context, "read-other").await;
+    assert_eq!(
+        busy.queue(&state).await[0].preview.lines().next(),
+        Some("Your child Run **fix-12** finished a turn and is waiting for more work.")
+    );
+    for child in [&busy.authority, &other] {
+        assert!(
+            stop_terminal(&mut state, child, Boundary::Resting)
+                .await
+                .is_some()
+        );
+    }
+    for mut poll in [ChildResultDeliveries::new(&state), deliveries] {
+        child_result_delivery::tick(&state, &mut poll)
+            .await
+            .unwrap();
+        assert_eq!(wakes.requests().len(), 1);
+        let queue = busy.queue(&state).await;
+        assert_eq!(queue.len(), 1);
+        assert!(
+            queue[0]
+                .preview
+                .starts_with("Your child Run **fix-12** was stopped.")
+        );
+    }
+}

@@ -128,13 +128,6 @@ impl structured_provider_runtime::StructuredProviderRuntime for ResumingChatRunt
     }
 }
 
-fn framed(value: &impl serde::Serialize) -> Vec<u8> {
-    let payload = serde_json::to_vec(value).unwrap();
-    let mut frame = (payload.len() as u32).to_be_bytes().to_vec();
-    frame.extend_from_slice(&payload);
-    frame
-}
-
 struct ClearedTerminal {
     _root: TempDir,
     state: ServiceState,

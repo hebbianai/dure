@@ -1110,3 +1110,66 @@ async fn schema_thirty_seven_migrates_close_uniqueness_to_selection_generation()
     assert!(index_sql.contains("json_extract"));
     assert!(index_sql.contains("source.revision"));
 }
+
+/// An old stop has no evidence about work at the stop boundary. Neither
+/// migration nor replay may infer it from a turn the parent heard earlier.
+#[tokio::test]
+async fn schema_eighty_four_closes_have_no_resting_turn() {
+    for advance in [
+        None,
+        Some(AgentRuntimeCloseAdvanceV1::Stopped),
+        Some(AgentRuntimeCloseAdvanceV1::SourceRetained),
+    ] {
+        let root = TempDir::new().unwrap();
+        let path = root.path().join("store.sqlite");
+        let store = initialized_store(&path).await;
+        let intent = close_intent();
+        let admitted = store.admit_agent_runtime_close(&intent).await.unwrap();
+        let request = AgentRuntimeCloseAdvanceRequestV1 {
+            schema_version: 1,
+            operation_id: intent.operation_id.clone(),
+            expected_journal_revision: admitted.journal_revision,
+            advance: advance.unwrap_or(AgentRuntimeCloseAdvanceV1::Stopped),
+            advanced_at_ms: 120,
+        };
+        let original = match advance {
+            Some(_) => store.advance_agent_runtime_close(&request).await.unwrap(),
+            None => admitted,
+        };
+        for statement in [
+            "ALTER TABLE agent_runtime_closes DROP COLUMN resting_turn",
+            "DROP TABLE provider_credential_profile_names",
+            "UPDATE store_metadata SET schema_version = 84, min_reader_version = 84, min_writer_version = 84",
+        ] {
+            sqlx::query(statement).execute(&store.pool).await.unwrap();
+        }
+        store.close().await;
+
+        let migrated = SqliteDomainStore::open(&path).await.unwrap();
+        assert_eq!(
+            migrated.schema_info().schema_version,
+            CURRENT_STORE_SCHEMA_VERSION
+        );
+        let id = &intent.operation_id;
+        assert_eq!(
+            migrated.agent_runtime_close(id).await.unwrap(),
+            Some(original)
+        );
+        assert_eq!(migrated.resting_turn_at_close(id).await.unwrap(), None);
+        if advance != Some(AgentRuntimeCloseAdvanceV1::SourceRetained) {
+            let turn = "turn_completed:interaction-1:turn-3";
+            migrated
+                .advance_close_with_resting_turn(&request, Some(turn))
+                .await
+                .unwrap();
+            migrated
+                .advance_agent_runtime_close(&request)
+                .await
+                .unwrap();
+            assert_eq!(
+                migrated.resting_turn_at_close(id).await.unwrap().as_deref(),
+                advance.is_none().then_some(turn)
+            );
+        }
+    }
+}

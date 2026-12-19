@@ -1,7 +1,7 @@
 use dure_app::AgentCheckpointBindingAuthorityV1;
 use hmux_client::{
-    LocalSessionCatalog, ManagedStopConversationFence, ManagedStopProviderNotGone,
-    ManagedStopQuiescenceFence, ManagedStopRequest,
+    LocalSessionCatalog, ManagedStopConversationFence, ManagedStopOutcome,
+    ManagedStopProviderNotGone, ManagedStopQuiescenceFence, ManagedStopRequest,
 };
 
 use super::{ExactStopFailure, ServiceState, stop_managed_request};
@@ -14,7 +14,7 @@ pub(super) async fn stop_exact(
     workspace: &std::path::Path,
     stop_id: String,
     quiescence: Option<ManagedStopQuiescenceFence>,
-) -> Result<(), ExactStopFailure> {
+) -> Result<ManagedStopOutcome, ExactStopFailure> {
     let request = exact_request(authority, conversation, stop_id, quiescence)?;
     stop_managed_request(state, workspace, request).await
 }
@@ -42,7 +42,9 @@ pub(super) async fn stop_unreachable(
             )))
         })
         .map_err(|reason| ExactStopFailure::Unreachable(reason.to_string()))?;
-    stop_managed_request(state, workspace, request).await
+    stop_managed_request(state, workspace, request)
+        .await
+        .map(|_| ())
 }
 
 fn exact_request(
