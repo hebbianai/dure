@@ -162,24 +162,25 @@ impl Options {
     }
 }
 
-/// The params of the pane conversation's own thread request. Native clients
-/// also start ephemeral threads for title generation; those are not the
-/// pane's conversation and keep their payload.
+/// Native clients also start or fork side threads, for example to generate titles.
+fn is_side_thread(payload: &Value) -> bool {
+    payload
+        .pointer("/params/ephemeral")
+        .and_then(Value::as_bool)
+        == Some(true)
+        || payload
+            .pointer("/params/threadSource")
+            .and_then(Value::as_str)
+            == Some("system")
+}
+
+/// The params of the pane conversation's own thread request.
 fn conversation_thread_params<'a>(
     payload: &'a mut Value,
     methods: &[&str],
 ) -> Option<&'a mut serde_json::Map<String, Value>> {
     let method = payload.get("method").and_then(Value::as_str);
-    if !method.is_some_and(|method| methods.contains(&method))
-        || payload
-            .pointer("/params/ephemeral")
-            .and_then(Value::as_bool)
-            == Some(true)
-        || payload
-            .pointer("/params/threadSource")
-            .and_then(Value::as_str)
-            == Some("system")
-    {
+    if !method.is_some_and(|method| methods.contains(&method)) || is_side_thread(payload) {
         return None;
     }
     payload.get_mut("params").and_then(Value::as_object_mut)
