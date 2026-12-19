@@ -227,8 +227,8 @@ enum Limit {
     /// without those that were taken out in the account.
     Grants,
     /// A list of rules that refuse or ask, each for itself: the home's, and
-    /// those that were added in the account.
-    Refusals,
+    /// those that were added in the account in a shape the provider takes.
+    Refusals(&'static Shape),
     /// A folder's trust: a home's `untrusted` counts, any other answer is the
     /// account's own.
     Trust,
@@ -297,7 +297,13 @@ impl Limit {
             || match (self, has) {
                 (Self::Dures, _) => true,
                 (Self::Grants, has) => is_within(has, due),
-                (Self::Refusals, has) => is_within(due, has),
+                (Self::Refusals(shape), has) => {
+                    let is_within = is_within(due, has);
+                    let mut entries = has.and_then(Value::as_array).into_iter().flatten();
+                    let due = due.and_then(Value::as_array);
+                    let is_due = |entry| due.is_some_and(|due| due.contains(entry));
+                    is_within && entries.all(|entry| shape.fits(entry) || is_due(entry))
+                }
                 (Self::Trust, Some(has)) => has == "untrusted",
                 (Self::Trust, None) => due.is_some_and(|due| due != "untrusted"),
                 (_, Some(has)) => self.is_stricter(has, due),
@@ -519,7 +525,7 @@ impl Rules {
         if let Some(limit) = self.limit(Place::of(place)) {
             let of = |value: Option<&D>| value.and_then(|value| serde_json::to_value(value).ok());
             let (home_value, account_value) = (of(home), of(account));
-            if matches!(limit, Limit::Grants | Limit::Refusals)
+            if matches!(limit, Limit::Grants | Limit::Refusals(_))
                 && let Some(merged) = merge_lists(limit, place, home, account, last)
             {
                 return merged;
@@ -741,13 +747,14 @@ fn merge_lists<D: Document>(
             .and_then(Value::as_array)
             .is_some_and(|last| entry.as_array().is_some_and(|it| last.contains(&it[0])))
     };
-    let merged: Vec<D> = if matches!(limit, Limit::Grants) {
-        let stays = |entry: &&D| !was_homes(entry) || accounts.contains(entry);
-        homes.iter().filter(stays).cloned().collect()
-    } else {
-        let added = |entry: &&D| !was_homes(entry) && !homes.contains(entry);
+    let merged: Vec<D> = if let Limit::Refusals(shape) = limit {
+        let fits = |entry: &D| serde_json::to_value(entry).is_ok_and(|entry| shape.fits(&entry));
+        let added = |entry: &&D| !was_homes(entry) && !homes.contains(entry) && fits(entry);
         let added = accounts.iter().filter(added);
         homes.iter().chain(added).cloned().collect()
+    } else {
+        let stays = |entry: &&D| !was_homes(entry) || accounts.contains(entry);
+        homes.iter().filter(stays).cloned().collect()
     };
     Some((home.is_some() || !merged.is_empty()).then(|| D::of_list(merged)))
 }
@@ -1010,8 +1017,8 @@ pub(super) const CLAUDE_SETTINGS: Rules = Rules {
         (&["permissions"], Limit::Each),
         (&["permissions", "allow"], Limit::Grants),
         (&["permissions", "additionalDirectories"], Limit::Grants),
-        (&["permissions", "ask"], Limit::Refusals),
-        (&["permissions", "deny"], Limit::Refusals),
+        (&["permissions", "ask"], Limit::Refusals(&Shape::Any)),
+        (&["permissions", "deny"], Limit::Refusals(&Shape::Any)),
         (
             &["permissions", "defaultMode"],
             // Claude starts in auto mode where none is set.
@@ -1074,13 +1081,28 @@ pub(super) const CLAUDE_SETTINGS: Rules = Rules {
         (&["sandbox", "filesystem", "disabled"], Limit::Switch(false)),
         (&["sandbox", "network", "allowedDomains"], Limit::Grants),
         (&["sandbox", "network", "allowUnixSockets"], Limit::Grants),
-        (&["sandbox", "network", "deniedDomains"], Limit::Refusals),
+        (
+            &["sandbox", "network", "deniedDomains"],
+            Limit::Refusals(&Shape::Text),
+        ),
         (&["sandbox", "filesystem", "allowRead"], Limit::Grants),
         (&["sandbox", "filesystem", "allowWrite"], Limit::Grants),
-        (&["sandbox", "filesystem", "denyRead"], Limit::Refusals),
-        (&["sandbox", "filesystem", "denyWrite"], Limit::Refusals),
-        (&["sandbox", "credentials", "envVars"], Limit::Refusals),
-        (&["sandbox", "credentials", "files"], Limit::Refusals),
+        (
+            &["sandbox", "filesystem", "denyRead"],
+            Limit::Refusals(&Shape::Text),
+        ),
+        (
+            &["sandbox", "filesystem", "denyWrite"],
+            Limit::Refusals(&Shape::Text),
+        ),
+        (
+            &["sandbox", "credentials", "envVars"],
+            Limit::Refusals(&claude_shapes::HIDDEN_VARIABLE),
+        ),
+        (
+            &["sandbox", "credentials", "files"],
+            Limit::Refusals(&claude_shapes::HIDDEN_FILE),
+        ),
         (&["sandbox", "*"], Limit::Unordered),
         (&["sandbox", "*", "*"], Limit::Unordered),
         (&["disableAutoMode"], DISABLED),
@@ -1088,9 +1110,9 @@ pub(super) const CLAUDE_SETTINGS: Rules = Rules {
         (&["useAutoModeDuringPlan"], Limit::Switch(false)),
         (&["enableAllProjectMcpServers"], Limit::Switch(false)),
         (&["enabledMcpjsonServers"], Limit::Grants),
-        (&["disabledMcpjsonServers"], Limit::Refusals),
+        (&["disabledMcpjsonServers"], Limit::Refusals(&Shape::Text)),
         (&["allowedMcpServers"], Limit::Unordered),
-        (&["deniedMcpServers"], Limit::Refusals),
+        (&["deniedMcpServers"], Limit::Refusals(&Shape::Any)),
         (&["skipWebFetchPreflight"], Limit::Switch(false)),
         (&["disableSkillShellExecution"], Limit::Switch(true)),
         (&["disableRemoteControl"], Limit::Switch(true)),

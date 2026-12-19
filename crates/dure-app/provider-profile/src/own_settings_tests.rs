@@ -711,7 +711,6 @@ fn claudes_rules_merge_one_by_one() {
         ("deniedMcpServers", true),
         ("sandbox.network.deniedDomains", true),
         ("sandbox.filesystem.denyRead", true),
-        ("sandbox.credentials.files", true),
     ] {
         let list = |entries: &[&str]| at(place, json!(entries));
         let none = json!({});
@@ -873,6 +872,54 @@ fn a_value_claude_refuses_never_becomes_an_accounts_own() {
             // The same in the home is no change of the account.
             assert!(CLAUDE_SETTINGS.has_every_limit::<Value>(&files[1], &files[1], None));
         }
+    }
+}
+
+/// The same for an entry somebody adds to a list that refuses or asks. Claude
+/// drops a wrong rule alone, but not a wrong entry of most other lists.
+#[test]
+fn an_entry_claude_refuses_never_joins_the_homes() {
+    let answers: Value = serde_json::from_str(include_str!("claude_shapes_tests.json")).unwrap();
+    for (answer, is_taken) in [("entriesTaken", true), ("entriesRefused", false)] {
+        for case in answers[answer].as_array().unwrap() {
+            let (place, entry) = (case[0].as_str().unwrap(), &case[1]);
+            let home = at(place, json!(["mine"]));
+            let account = at(place, json!(["mine", entry]));
+            let merged = claude(Some(&home), &home, &account);
+            // Dure may leave out more than Claude would.
+            let wanted = if merged == account {
+                is_taken
+            } else {
+                merged == home
+            };
+            assert!(wanted, "{answer}: {case}: {merged}");
+            let files = [&home, &account].map(|it| it.to_string().into_bytes());
+            let starts = CLAUDE_SETTINGS.has_every_limit::<Value>(&files[0], &files[1], None);
+            assert_eq!(starts, merged == account, "{answer}: {case}");
+        }
+    }
+    // Nor is it left out where Claude takes it.
+    for (place, entry) in [
+        ("permissions.deny", json!("Bash(git push:*)")),
+        ("permissions.ask", json!("Edit")),
+        ("disabledMcpjsonServers", json!("a")),
+        ("deniedMcpServers", json!({"serverName": "a"})),
+        ("sandbox.network.deniedDomains", json!("a.b")),
+        ("sandbox.filesystem.denyRead", json!("/a")),
+        ("sandbox.filesystem.denyWrite", json!("/a")),
+        (
+            "sandbox.credentials.files",
+            json!({"path": "/a", "mode": "deny"}),
+        ),
+        (
+            "sandbox.credentials.envVars",
+            json!({"name": "A", "mode": "mask"}),
+        ),
+    ] {
+        let (none, account) = (json!({}), at(place, json!([entry])));
+        assert_eq!(claude(Some(&none), &none, &account), account, "{place}");
+        let known = answers["entriesTaken"].as_array().unwrap();
+        assert!(known.contains(&json!([place, entry])) || place.starts_with("permissions"));
     }
 }
 

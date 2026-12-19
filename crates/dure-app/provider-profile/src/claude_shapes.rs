@@ -81,6 +81,16 @@ pub(super) fn shape_at(place: &[String]) -> Option<&'static Shape> {
     within.iter().try_fold(shape, |shape, name| shape.of(name))
 }
 
+/// An entry of `sandbox.credentials.files` and of its `envVars`.
+pub(super) const HIDDEN_FILE: Shape = Shape::Fields(&[
+    ("path", true, Shape::FilledText),
+    ("mode", true, Shape::OneOf(&["deny", "mask"])),
+]);
+pub(super) const HIDDEN_VARIABLE: Shape = Shape::Fields(&[
+    ("name", true, Shape::FilledText),
+    ("mode", true, Shape::OneOf(&["deny", "mask"])),
+]);
+
 const PLUGIN_OPTION: Shape =
     Shape::Either(&[Shape::Text, Shape::Number, Shape::Switch, Shape::Texts]);
 
