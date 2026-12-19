@@ -11,6 +11,7 @@ import {
   mutateOrchestrationIntegrations,
 } from "../cli/lib/orchestration-integration.mjs";
 import { assertPersonsKept } from "../cli/lib/codex-dure-server.mjs";
+import * as statements from "../cli/lib/toml-statements.mjs";
 import { addedServer, droppingComments, keepingComments } from "./lib/codex-config-writers.mjs";
 
 const CLI = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../cli/dure.mjs");
@@ -30,6 +31,12 @@ command = "true"
 const ALLOWED = '[mcp_servers.dure-orchestration.tools.ask]\napproval_mode = "approve"\n';
 const CODEX = process.env.DURE_TEST_CODEX ?? "codex";
 const roots = [];
+
+// Lets a test cut one character too many, which the code itself can't be made to.
+vi.mock("../cli/lib/toml-statements.mjs", async (original) => {
+  const real = await original();
+  return { ...real, tomlStatements: vi.fn(real.tomlStatements) };
+});
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -220,10 +227,40 @@ describe("Dure's server in a person's Codex config", () => {
       twice.replace("# about before\n", ""),
       twice.replace("[more]\n", ""),
       twice.replace("not a mark", "changed"),
+      twice.replace("a = 1", "a = 1\nb = 2"),
       `[more]\na = 1\n# about before\n${PERSONS.replace(/^.*model.*\n/m, "")}`,
     ]) {
       expect(() => assertPersonsKept(`${twice}${dures}`, after)).toThrow(/without changing your other settings/);
     }
+  });
+
+  it.each(["update", "uninstall"])("writes nothing on %s when the cut itself goes wrong", (action) => {
+    const { run, read, write, config } = person();
+    run("install");
+    write(`${read()}\n${addedServer("github", "my-secret")}`);
+    const before = read();
+    const real = statements.tomlStatements.getMockImplementation();
+    statements.tomlStatements.mockImplementation((content) => {
+      const found = real(content);
+      if (content !== before) return found;
+      return { ...found, comments: found.comments.map((comment) => (comment.text === END ? { ...comment, end: comment.end + 2 } : comment)) };
+    });
+    expect(() => run(action)).toThrow(/config\.toml.*(without changing your other settings|is not valid TOML)/);
+    expect(fs.readFileSync(config, "utf8")).toBe(before);
+  });
+
+  it("keeps a setting in Dure's table, or stops", () => {
+    const dures = `${BEGIN}\n[mcp_servers.dure-orchestration]\ncommand = "dure"\nenabled = false\n${END}\n`;
+    expect(() => assertPersonsKept(dures, "")).toThrow(/without changing/);
+    expect(assertPersonsKept(dures, "# enabled = false\n")).toBe("# enabled = false\n");
+    expect(assertPersonsKept(dures, dures)).toBe(dures);
+  });
+
+  it("doesn't take a server for Dure's because a mark is somewhere above it", () => {
+    const settings = `[mine]\na = 1\n${BEGIN}\nb = 2\n\n[mcp_servers.dure-orchestration]\ncommand = "other"\n`;
+    const { run, read } = person({ settings });
+    expect(() => run("install")).toThrow(/already owned/);
+    expect(read()).toBe(settings);
   });
 
   it("keeps a comment between Dure's own lines in front of the marks, and stays the same after that", () => {
@@ -254,7 +291,7 @@ describe("Dure's server in a person's Codex config", () => {
     run("install");
     const bytes = Buffer.concat([Buffer.from([0x23, 0x20, 0xe9, 0x0a]), fs.readFileSync(config)]);
     fs.writeFileSync(config, bytes);
-    expect(() => run(action)).toThrow(/config\.toml can't be changed: it is not UTF-8 text$/);
+    expect(() => run(action)).toThrow(/config\.toml.* it is not UTF-8 text|config\.toml \(it is not UTF-8 text\)/);
     expect(fs.readFileSync(config).equals(bytes)).toBe(true);
   });
 
@@ -296,7 +333,7 @@ describe("Dure's server in a person's Codex config", () => {
     for (const name of keptBeside()) fs.rmSync(path.join(path.dirname(config), name));
     const broken = `${read()}token = "my-secret\n`;
     write(broken);
-    expect(() => run(action)).toThrow(new RegExp(`config\\.toml can't be changed: line ${broken.split("\n").length - 1} is not valid TOML$`));
+    expect(() => run(action)).toThrow(new RegExp(`config\\.toml( can't be changed: | \\()line ${broken.split("\n").length - 1} is not valid TOML`));
     expect(read()).toBe(broken);
     expect(keptBeside()).toEqual([]);
     expect(fs.existsSync(path.join(root, ".codex", "dure", "orchestration", "install-receipt.json"))).toBe(true);
