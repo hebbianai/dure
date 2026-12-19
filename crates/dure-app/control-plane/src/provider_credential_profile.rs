@@ -2614,7 +2614,7 @@ mod tests {
         // The provider ran with the folder as its home: the refusal names
         // what to move, and even the longest list passes the public check.
         fs::remove_file(&credential).unwrap();
-        fs::create_dir(profile_path.join("projects")).unwrap();
+        fs::create_dir_all(profile_path.join("projects/own")).unwrap();
         let move_out = "where Dure links the shared ones from the provider's home; move them out \
                         of the folder and try again";
         assert_eq!(
@@ -2640,7 +2640,7 @@ mod tests {
             "skills",
             "tasks",
         ] {
-            fs::create_dir(profile_path.join(name)).unwrap();
+            fs::create_dir_all(profile_path.join(name).join("own")).unwrap();
         }
         fs::write(profile_path.join("history.jsonl"), b"own history").unwrap();
         assert_eq!(

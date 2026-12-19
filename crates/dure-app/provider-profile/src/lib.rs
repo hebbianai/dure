@@ -961,7 +961,7 @@ impl PublishedPath {
         Self {
             path,
             generation: FileGeneration::from(metadata),
-            content_sensitive: metadata.is_file() && !metadata.file_type().is_symlink(),
+            content_sensitive: !metadata.is_dir(),
         }
     }
 
@@ -988,6 +988,7 @@ impl PublishedPath {
 struct OverlayTransaction {
     created: Vec<PublishedPath>,
     created_directories: Vec<PublishedPath>,
+    removed_directories: Vec<overlay_topology::RemovedDirectory>,
     replacements: Vec<Replacement>,
     committed: bool,
 }
@@ -1046,6 +1047,9 @@ impl Drop for OverlayTransaction {
                 let _ = std::fs::remove_file(&created.path);
                 let _ = sync_parent_directory(&created.path);
             }
+        }
+        for removed in self.removed_directories.iter().rev() {
+            let _ = removed.restore();
         }
         for created in self.created_directories.iter().rev() {
             if created.is_current() {
@@ -1137,15 +1141,16 @@ fn canonical_entry_exists(path: &Path) -> Result<bool, String> {
     }
 }
 
-fn require_canonical_entry(path: &Path, expected_directory: bool) -> Result<(), String> {
-    inspect_canonical_entry(path, expected_directory)?
-        .map(|_| ())
-        .ok_or_else(|| {
-            typed_error(
-                "credential_overlay_source_untrusted",
-                "canonical entry is missing",
-            )
-        })
+fn require_canonical_entry(
+    path: &Path,
+    expected_directory: bool,
+) -> Result<std::fs::Metadata, String> {
+    inspect_canonical_entry(path, expected_directory)?.ok_or_else(|| {
+        typed_error(
+            "credential_overlay_source_untrusted",
+            "canonical entry is missing",
+        )
+    })
 }
 
 fn inspect_canonical_entry(
@@ -1470,14 +1475,6 @@ fn prepare_reviewed_overlay(
         },
     )?;
     let account_directory = require_owned_real_directory(account_directory, "profile directory")?;
-    std::fs::set_permissions(&account_directory, std::fs::Permissions::from_mode(0o700)).map_err(
-        |error| {
-            typed_error(
-                "credential_overlay_io",
-                format!("secure profile directory: {error}"),
-            )
-        },
-    )?;
     let profile_name = account_directory
         .file_name()
         .and_then(|name| name.to_str())
@@ -1489,6 +1486,15 @@ fn prepare_reviewed_overlay(
         })?;
     let _lock = lock_profile(&account_root, profile_name)?;
 
+    let entries = overlay_topology::SharedEntries::inspect(home, &account_directory, policy)?;
+    std::fs::set_permissions(&account_directory, std::fs::Permissions::from_mode(0o700)).map_err(
+        |error| {
+            typed_error(
+                "credential_overlay_io",
+                format!("secure profile directory: {error}"),
+            )
+        },
+    )?;
     let credential = account_directory.join(policy.credential_file_name);
     match std::fs::symlink_metadata(&credential) {
         Ok(metadata) => {
@@ -1530,12 +1536,7 @@ fn prepare_reviewed_overlay(
     )?;
     let mut transaction = OverlayTransaction::default();
     overlay_topology::reserve_reviewed_sources(&canonical, policy)?;
-    overlay_topology::SharedEntries::inspect(&canonical, &account_directory, policy)?.publish(
-        &canonical,
-        &account_directory,
-        &mut transaction,
-        &mut fault,
-    )?;
+    entries.publish(&canonical, &account_directory, &mut transaction, &mut fault)?;
     let unrefreshed = match refresh_spawn_files(
         home,
         &canonical,
@@ -3303,7 +3304,7 @@ command = "/unchanged/server"
         let account = account_root.join("codex-work");
         std::fs::create_dir_all(canonical.join("sessions")).unwrap();
         std::fs::create_dir_all(&account).unwrap();
-        std::fs::create_dir(account.join("sessions")).unwrap();
+        std::fs::create_dir_all(account.join("sessions/own")).unwrap();
 
         let wrong_type = prepare_managed_provider_profile(
             "codex",
@@ -3369,20 +3370,18 @@ command = "/unchanged/server"
         let canonical = home.join(".codex");
         let account = home.join(".dure/accounts/codex-work");
         std::fs::create_dir_all(canonical.join("sessions")).unwrap();
-        std::fs::create_dir_all(&account).unwrap();
+        std::fs::create_dir_all(account.join("sessions")).unwrap();
         std::fs::write(canonical.join("config.toml"), b"shared=true").unwrap();
 
-        let home_a = home.clone();
-        let account_a = account.clone();
-        let first =
-            std::thread::spawn(move || prepare_codex_overlay_for_test(&home_a, &account_a, None));
-        let home_b = home.clone();
-        let account_b = account.clone();
-        let second =
-            std::thread::spawn(move || prepare_codex_overlay_for_test(&home_b, &account_b, None));
-
-        first.join().unwrap().unwrap();
-        second.join().unwrap().unwrap();
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    start.wait();
+                    prepare_codex_overlay_for_test(&home, &account, None).unwrap();
+                });
+            }
+        });
         assert_eq!(
             std::fs::read_link(account.join("sessions")).unwrap(),
             std::fs::canonicalize(&canonical).unwrap().join("sessions")
