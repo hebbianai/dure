@@ -363,3 +363,94 @@ async fn the_hosted_organizations_operations_never_reach_the_personal_workspace(
         organization
     );
 }
+
+async fn watch(state: &ServiceState, cursor: Option<&Value>) -> Value {
+    let mut body = json!({ "schemaVersion": 1, "limit": 50 });
+    if let Some(cursor) = cursor {
+        body["cursor"] = cursor.clone();
+    }
+    let watched = request(state, "team.personal_watch", body).await.unwrap();
+    assert_eq!(watched["answer"]["answer"], "watched", "{watched}");
+    watched["answer"]["with"].clone()
+}
+
+/// A window's watch starts with a gap, hears of what is logged as soon as it
+/// is, and with nothing to tell answers so after a few seconds with a cursor
+/// to go on from.
+#[tokio::test]
+async fn a_window_hears_at_once_of_what_is_logged() {
+    let (_root, state) = turned_on().await;
+    let conversation = notes(&state).await;
+    let first = watch(&state, None).await;
+    assert_eq!(first["gap"], true, "{first}");
+
+    let quiet = watch(&state, Some(&first["cursor"])).await;
+    assert_eq!(quiet["gap"], false, "{quiet}");
+    assert_eq!(quiet["events"], json!([]), "{quiet}");
+
+    let watching = watch(&state, Some(&quiet["cursor"]));
+    let posting = async {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        command(&state, None, &post(&conversation, "hello", "c-hello"))
+            .await
+            .unwrap()
+    };
+    // Well before the watch's own wait is over: what was logged woke it.
+    let (heard, posted) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(watching, posting)
+    })
+    .await
+    .expect("the post wakes the watch");
+    assert_eq!(posted["reply"]["reply"], "posted", "{posted}");
+    let events = heard["events"].as_array().unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|event| event["event"] == "posted" && event["body"] == "hello"),
+        "{heard}"
+    );
+}
+
+/// Which of this backend's agents are in the workspace, asked by their ids
+/// here or by their principals there: each once, and nobody else. Only the
+/// person's windows ask, and only so much at once.
+#[tokio::test]
+async fn the_workspace_says_which_of_this_backends_agents_are_in() {
+    let (_root, state) = turned_on().await;
+    known_agent(&state, "agent-lead", "project-one").await;
+    known_agent(&state, "agent-docs", "project-one").await;
+    let conversation = notes(&state).await;
+    let lead = add(&state, "agent-lead", &conversation).await;
+    let person = status(&state).await["personal"]["person"].clone();
+
+    let asked = json!({
+        "schemaVersion": 1,
+        "agents": ["agent-lead", "agent-docs", "agent-gone"],
+        "principals": [lead, person],
+    });
+    let found = request(&state, "team.personal_agents", asked)
+        .await
+        .unwrap();
+    assert_eq!(
+        found["agents"],
+        json!([{ "agentId": "agent-lead", "principal": lead }])
+    );
+
+    let many: Vec<String> = (0..513).map(|index| format!("agent-{index}")).collect();
+    let too_many = json!({ "schemaVersion": 1, "agents": many });
+    let refused_many = request(&state, "team.personal_agents", too_many).await;
+    assert_eq!(refused(refused_many), "team_request_invalid");
+    for (operation, body) in [
+        (
+            "team.personal_agents",
+            json!({ "schemaVersion": 1, "agent": { "agentId": "agent-lead" } }),
+        ),
+        (
+            "team.personal_watch",
+            json!({ "schemaVersion": 1, "limit": 1, "agent": { "agentId": "agent-lead" } }),
+        ),
+    ] {
+        let answer = request(&state, operation, body).await;
+        assert_eq!(refused(answer), "team_request_invalid", "{operation}");
+    }
+}
