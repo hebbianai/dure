@@ -209,10 +209,9 @@ name is refused with a command for each candidate; use `project/name`.
 Accounts must be
 registered for that provider on the owning backend; display names are not IDs.
 An unregistered account needs preparation through Dure's account settings first.
-On a headless backend, sign in on that host with the provider's own CLI pointed
-at a directory like `~/.dure/accounts/codex-work`, then run
-`dure accounts register codex --dir codex-work --backend ID`. The directory name
-is the account ID, and running the command again keeps it. `dure accounts list
+On a headless backend, `dure accounts add codex --name work --backend ID` signs
+one in on that host and registers it as `codex-work`; a backend too old for that
+prints the commands that do it by hand. `dure accounts list
 --backend ID` then shows whether each login is signed in on that host, how
 much of its limits it has used, and whether no agent has run on it through
 Dure yet: a Terminal session switched there may open on a one-time provider

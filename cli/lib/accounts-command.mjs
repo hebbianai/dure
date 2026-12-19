@@ -55,10 +55,8 @@ that predates add or a provider add does not sign in. Sign in there first,
 with the provider's own CLI pointed at a directory named PROVIDER-something
 under that host's ~/.dure/accounts:
 
-  mkdir -p ~/.dure/accounts/codex-work
-  chmod 700 ~/.dure/accounts ~/.dure/accounts/codex-work
-  CODEX_HOME=~/.dure/accounts/codex-work codex login --device-auth
-  CLAUDE_CONFIG_DIR=~/.dure/accounts/claude-work claude auth login
+${hostSignInLines("codex", "codex-work").join("\n")}
+${hostSignInLines("claude", "claude-work").at(-1)}
 
 Both folders must belong to the backend's user and be closed to other users.
 Only sign in there: a Run links history, plugins and sessions into the folder

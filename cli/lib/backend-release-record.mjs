@@ -22,11 +22,11 @@ const CACHE_SCHEMA = "dure-backend-release-cache/v1";
 const MAX_CACHE_BYTES = 4 * 1024;
 const RELEASE_VERSION = /^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/;
 
-/** What replacing a backend with another release does to the agents it runs,
- * for whoever decides whether to run the command now. Terminals and providers
- * run in processes of their own, which the next backend finds again; a reply
- * may be lost where the replaced backend stops following it. */
-export const BACKEND_REPLACEMENT_EFFECT = "its agents keep running; a Chat reply in progress can be cut off";
+/** What replacing a backend does to the agents it runs, for whoever decides
+ * whether to run the command now. Terminals and Chats run in processes of
+ * their own, which the next backend finds again. An older backend may stop a
+ * Chat's provider on its way out: the Chat goes on, its reply is gone. */
+export const BACKEND_REPLACEMENT_EFFECT = "its agents keep running; a Chat reply in progress can be lost";
 
 /** Whether `value` is a release as a backend reports it: `major.minor.patch`. */
 export function isBackendRelease(value) {

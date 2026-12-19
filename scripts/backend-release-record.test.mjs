@@ -28,7 +28,7 @@ const CLIENT = JSON.parse(
   readFileSync(new URL("../cli/package.json", import.meta.url), "utf8"),
 ).version;
 // What a person with agents on that host has to know before running it (#2670).
-const EFFECT = "its agents keep running; a Chat reply in progress can be cut off";
+const EFFECT = "its agents keep running; a Chat reply in progress can be lost";
 const GENERAL = `Update Dure on that host, then run \`dure backend activate\` there (${EFFECT})`;
 const GENERATION = `local-v1-${"a".repeat(32)}`;
 const roots = [];

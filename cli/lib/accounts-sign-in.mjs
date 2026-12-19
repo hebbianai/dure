@@ -116,19 +116,22 @@ export function signInGuidance(failure, { providerId, directory, signInId }, pro
   const again = `dure accounts add ${providerId}${name ? ` --name ${name}` : ""} --backend ${backendId}`;
   const said = failure.message && failure.code !== "backend_transport_remote_error" ? ` ${failure.message}` : "";
   const capability = failure.capability ?? failure.details?.capability;
-  const orByHand = (sentences) => [sentences, signInByHand({ providerId, directory }, profile)].filter(Boolean).join("\n");
+  // An update helps only with a provider this client's release signs in.
+  const cannotSignIn = (command) => [
+    SIGN_IN_PROVIDERS.includes(providerId)
+      ? `Backend ${backendId} predates ${command}. ${backendUpdateAdvice(profile)}.`
+      : `Backend ${backendId} can't sign ${providerId} in. dure accounts add signs in ` +
+        `${wordList(SIGN_IN_PROVIDERS, "and")}.`,
+    signInByHand({ providerId, directory }, profile),
+  ].filter(Boolean).join("\n");
   switch (code) {
     case "backend_capability_unsupported":
     case "backend_transport_capability_missing":
     case "backend_transport_profile_capability_missing":
       if (capability !== SIGN_IN_CAPABILITY) return undefined;
-      return orByHand(`Backend ${backendId} predates dure accounts add. ${backendUpdateAdvice(profile)}.`);
+      return cannotSignIn("dure accounts add");
     case "provider_sign_in_unsupported":
-      // This client signs it in, so a newer backend does too.
-      return orByHand(SIGN_IN_PROVIDERS.includes(providerId)
-        ? `Backend ${backendId} predates dure accounts add ${providerId}. ${backendUpdateAdvice(profile)}.`
-        : `Backend ${backendId} can't sign ${providerId} in. dure accounts add signs in ` +
-          `${wordList(SIGN_IN_PROVIDERS, "and")}.`);
+      return cannotSignIn(`dure accounts add ${providerId}`);
     case "provider_sign_in_busy":
       return `Backend ${backendId} already runs as many sign-ins as it allows. Finish one, then run ${again}`;
     case "provider_sign_in_not_found":
