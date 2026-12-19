@@ -856,6 +856,9 @@ export function formatBackendStatus(report) {
     ...(release?.state === "older"
       ? [`  release: ${backendReleaseNotice(report.target.id, release)}`]
       : release?.version ? [`  release: Dure ${release.version}`] : []),
+    ...(report.controlPlane.reasonCode === "backend_waits_for_previous"
+      ? [`  ${report.controlPlane.lastTypedError.message}`]
+      : []),
     `  sessions: ${sessions}`,
     ...(report.backendLog ? [`  log: ${report.backendLog}`] : []),
     `  duration: ${report.durationMs}ms`,

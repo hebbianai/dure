@@ -102,6 +102,10 @@ fn strip_codex_config(document: &mut Value) {
             table.remove(setting);
         }
     }
+    // Codex asks again about a hook whose approval went.
+    if let Some(hooks) = document.get_mut("hooks").and_then(Value::as_object_mut) {
+        hooks.remove("state");
+    }
     // A Chat that skips permissions has Codex trust its repository by itself.
     // Any other answer is a person's.
     let projects = document.get_mut("projects").and_then(Value::as_object_mut);

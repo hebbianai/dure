@@ -40,6 +40,24 @@ impl Charter {
             person: (self.kind == OrganizationKind::Personal).then(|| self.root.clone()),
         }
     }
+
+    /// The one person a personal organization is founded for, as the policy
+    /// knows them in `scope`: in it from its founding, for good. Its charter
+    /// is all there is of them. Nobody signs there, so they have no key, no
+    /// membership log lets them in and nothing ever takes them out (#2651).
+    /// A team organization's people come by its log instead: `None`.
+    pub fn person(&self, scope: &Scope) -> Option<(PrincipalId, PrincipalFacts)> {
+        (self.kind == OrganizationKind::Personal).then(|| {
+            let facts = PrincipalFacts {
+                scope: scope.clone(),
+                kind: PrincipalKind::known(PrincipalKind::PERSON),
+                standing: Standing::Active,
+                owner: None,
+                expires_at_ms: None,
+            };
+            (self.root.clone(), facts)
+        })
+    }
 }
 
 /// Someone who is in the organization, was, or waits to be.

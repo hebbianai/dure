@@ -1,9 +1,17 @@
+import { spawn } from "node:child_process";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { CLIENT_OUTBOX_CAPABILITY } from "../cli/lib/client-outbox-send.mjs";
+import { resolveLocalManagedInputBinding } from "../cli/lib/exact-session-input.mjs";
+import { NATIVE_SESSION_RESOLVE_CAPABILITY } from "../cli/lib/run-agent-selection.mjs";
+import { listen, localBackendServer, managedLocalCatalog } from "./fixtures/local-backend.mjs";
+import { SHOW, refusal, runtimeOf } from "./fixtures/send-backend.mjs";
 import { hmuxSession, runSessionCli, writeRegistry } from "./lib/dure-session-test-fixture.mjs";
 
+const cliPath = fileURLToPath(new URL("../cli/dure.mjs", import.meta.url));
 const roots = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 // `shows` answers the first Session lookups in order; null fails the lookup
@@ -171,6 +179,45 @@ describe("exact managed Session send without a client registry", () => {
       expect(f.calls().some((args) => args.includes("command-input"))).toBe(false);
     },
   );
+  it("says a target its backend knows no Agent by is neither, instead of blaming a busy Host", async () => {
+    const f = fixture(hmuxSession(), {}, { shows: [null, null, null] });
+    const lookup = resolveLocalManagedInputBinding({ sessionId: "mac-lead", hmuxCommand: f.hmux, channel: "stable",
+      notAgent: "No Agent on backend local matches mac-lead." });
+    await expect(lookup).rejects.toMatchObject({ code: "target_unavailable", message:
+      "No Agent on backend local matches mac-lead. Looking up mac-lead as a Session ID failed too (hmux_session_query_failed " +
+      "after 3 attempts). Input was not sent. If it is a Session ID, retry: a busy Host can also fail the lookup, so " +
+      "this does not show that the Session exited." });
+  });
+  it.skipIf(process.platform === "win32").each([["", []], [", tracked", ["--track"]]])(
+    "says what its backend said of a target that is neither an Agent nor a Session there%s", async (_case, track) => {
+      const f = fixture(hmuxSession(), {}, { shows: [null, null, null] });
+      const { profile, socketPath } = managedLocalCatalog(f.root, ["agent_spawn.list", "agent_runtime.projection.inspect",
+        NATIVE_SESSION_RESOLVE_CAPABILITY, SHOW, CLIENT_OUTBOX_CAPABILITY], { backendId: "fixture" });
+      const { server } = localBackendServer(profile, ({ operation, body }) => {
+        if (operation === SHOW) throw refusal("hmux_session_query_failed");
+        return {
+          "agent_spawn.list": { schemaVersion: 1, nextCursor: null, runs: [] },
+          "agent_runtime.projection.inspect": runtimeOf(body.agentId),
+          [NATIVE_SESSION_RESOLVE_CAPABILITY]: { schemaVersion: 1, sessionId: body.sessionId, complete: true, agents: [] },
+        }[operation];
+      });
+      await listen(server, socketPath);
+      try {
+        const child = spawn(process.execPath, [cliPath, "send", "mac-lead", "hello", ...track, "--json"], { env: {
+          PATH: process.env.PATH, DURE_APP_CHANNEL: "stable", DURE_HOME: f.root, DURE_HMUX_BIN: f.hmux,
+          DURE_AGENT_ID: "agent-here" } });
+        let stdout = "";
+        child.stdout.on("data", (chunk) => { stdout += chunk; });
+        const status = await new Promise((resolve, reject) => child.once("error", reject).once("close", resolve));
+        expect(status).toBe(1);
+        expect(JSON.parse(stdout).error).toEqual({ code: "dure_send_target_unavailable", deliveryState: "not_sent",
+          message: expect.stringMatching(new RegExp("^No Run record, managed Agent ID or bound Session on backend local " +
+            "matches mac-lead\\..* use dure send --to-client mac-lead instead\\. Looking up mac-lead as a Session ID failed")) });
+        expect(f.calls().some((args) => args.includes("command-input"))).toBe(false);
+      } finally {
+        await new Promise((resolve) => server.close(resolve));
+      }
+    });
   it("names an unanswered Host probe without calling the Session exited", () => {
     const f = fixture(hmuxSession(1, { health: "unprobed", effectiveLifecycle: "unprobed" }));
     const result = runSessionCli(f.root, f.hmux, ["send", "session-1", "hello", "--workspace", "workspace-1"]);

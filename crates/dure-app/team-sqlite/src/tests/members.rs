@@ -619,18 +619,16 @@ async fn an_organization_is_founded_whole_or_not_at_all() {
 }
 
 /// A personal organization is its one person's, as its charter names them,
-/// and the store says so as the contract does.
+/// and the store says so as the contract does: the charter makes them, with
+/// no record beside it (#2651).
 #[tokio::test]
 async fn a_personal_organization_is_its_person_s() {
     let directory = tempfile::tempdir().expect("a directory");
-    let founding = vec![
-        Change::Found(Charter {
-            name: "Mina's".to_string(),
-            kind: OrganizationKind::Personal,
-            root: principal("prn-mina"),
-        }),
-        person("prn-mina", 1, owner(), None),
-    ];
+    let founding = vec![Change::Found(Charter {
+        name: "Mina's".to_string(),
+        kind: OrganizationKind::Personal,
+        root: principal("prn-mina"),
+    })];
     let mut memory = MemoryHost::empty(org(HARBOR));
     memory.apply(founding.clone());
     let made = TeamStore::found(directory.path(), org(HARBOR), quiet_ports(), move |_, _| {
@@ -648,6 +646,12 @@ async fn a_personal_organization_is_its_person_s() {
         expected.and_then(|facts| facts.person),
         Some(principal("prn-mina"))
     );
+    let mina = look(&store, |store| store.principal(&principal("prn-mina")));
+    let expected = dure_team::policy::PolicyFacts::principal(&memory, &principal("prn-mina"));
+    assert_eq!(mina.await.expect("looked"), expected);
+    assert_eq!(expected.map(|it| it.standing), Some(Standing::Active));
+    let record = look(&store, |store| store.person_record(&principal("prn-mina")));
+    assert_eq!(record.await.expect("looked"), None);
 }
 
 /// What is to be done once a request is stored reaches whoever runs the

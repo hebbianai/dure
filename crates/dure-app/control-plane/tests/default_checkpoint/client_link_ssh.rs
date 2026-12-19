@@ -338,18 +338,6 @@ fn add_profile_at(
     }
 }
 
-/// Polls `read` until it answers `Some`, or fails after `limit`.
-pub(super) fn until<T>(limit: Duration, what: &str, mut read: impl FnMut() -> Option<T>) -> T {
-    let deadline = Instant::now() + limit;
-    loop {
-        if let Some(value) = read() {
-            return value;
-        }
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        thread::sleep(Duration::from_millis(25));
-    }
-}
-
 /// Leaves a message on the remote from its agent, as `dure send --to-client`
 /// does there: its entry ID.
 fn send(remote: &Path, recipient: &str, text: &str) -> String {
@@ -464,12 +452,12 @@ fn leave_result_on(
 
 /// Both backends, the remote machine between them, and the computer's
 /// profile of the remote. Each test has its own.
-struct Lab {
+pub(super) struct Lab {
     runtime: tokio::runtime::Runtime,
-    machine: Machine,
-    remote: PathBuf,
-    computer: PathBuf,
-    computer_hmux: PathBuf,
+    pub(super) machine: Machine,
+    pub(super) remote: PathBuf,
+    pub(super) computer: PathBuf,
+    pub(super) computer_hmux: PathBuf,
     _stop_on_failure: StopOnFailure,
     // Last, so that the sshd log is still there when a failure prints it.
     _temporary: tempfile::TempDir,
@@ -478,7 +466,7 @@ struct Lab {
 /// Kills the backend that `root`'s descriptor names, only while that process
 /// still serves `root`: a process ID above 1 whose command line has
 /// `--home <root>`. The descriptor, when it did.
-fn kill_backend(root: &Path) -> Option<Descriptor> {
+pub(super) fn kill_backend(root: &Path) -> Option<Descriptor> {
     let source = fs::read(root.join("backend/control-plane.json")).ok()?;
     let descriptor: Descriptor = serde_json::from_slice(&source).ok()?;
     if descriptor.process_id <= 1 {
@@ -534,7 +522,7 @@ pub(super) fn remote_machine(lab: &Path) -> Machine {
 }
 
 impl Lab {
-    fn start(outbox: bool) -> Self {
+    pub(super) fn start(outbox: bool) -> Self {
         let temporary = tempfile::Builder::new()
             .prefix("dure-client-link-")
             .tempdir_in("/tmp")
@@ -580,7 +568,7 @@ impl Lab {
     }
 
     /// The person consents, as at a terminal on Linux: by typing the host.
-    fn consent(&self) {
+    pub(super) fn consent(&self) {
         self.consent_to(PROFILE, "127.0.0.1", "any").unwrap();
     }
 

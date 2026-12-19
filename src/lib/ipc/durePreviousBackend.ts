@@ -43,6 +43,8 @@ export interface PreviousBackend {
 	readonly checks: readonly PreviousBackendCheck[];
 	/** Names exactly this process for an end; null unless every check held. */
 	readonly process: string | null;
+	/** A terminal ends it now. */
+	readonly beingEnded: boolean;
 }
 
 export interface ShownPreviousBackend {
@@ -92,6 +94,7 @@ function parseBackend(value: unknown): PreviousBackend | null {
 			},
 		),
 		process: text(backend.process),
+		beingEnded: backend.beingEnded === true,
 	};
 }
 

@@ -50,8 +50,10 @@ pub(crate) fn hold_stopped(
     if !valid_generation(generation) {
         return Err(ControlPlaneError::Invalid("generation is invalid"));
     }
+    // For writing too, which a lock of one's own needs on NFS.
     let lock = match fs::OpenOptions::new()
         .read(true)
+        .write(true)
         .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
         .open(lock_path(root, generation))
     {
@@ -67,6 +69,12 @@ pub(crate) fn hold_stopped(
 /// keeps open.
 pub(crate) fn file(root: &Path, generation: &str) -> io::Result<LocalFileIdentity> {
     LocalFileIdentity::at(&lock_path(root, generation))
+}
+
+/// Whether a process that holds its lock ever served `generation`. One from
+/// before the locks left none.
+pub(crate) fn exists(root: &Path, generation: &str) -> bool {
+    fs::symlink_metadata(lock_path(root, generation)).is_ok()
 }
 
 /// Whether no process serves `generation`.

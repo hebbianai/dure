@@ -336,7 +336,30 @@ fn a_successor_takes_authority_only_once_a_source_that_acknowledged_its_stop_is_
     );
     assert_ne!(successor.generation, generation);
     assert!(intent.exists());
-    assert_eq!(profile_generation(), generation);
+    // What only reads asks the successor already, which says that it waits.
+    assert_eq!(profile_generation(), successor.generation);
+
+    // An older CLI takes silence for the end and drops the intent. The
+    // successor still doesn't take over, and the source can still be found.
+    fs::remove_file(&intent).unwrap();
+    let refused = backend_request(
+        root,
+        &successor,
+        "agent_checkpoint.read",
+        &[],
+        json!({ "schemaVersion": 1 }),
+    );
+    assert_eq!(refused["error"]["code"], "recovering", "{refused}");
+    let previous = cli_command(root, &hmux, &["backend", "previous", "--json"])
+        .output()
+        .unwrap();
+    let previous: Value = serde_json::from_slice(&previous.stdout).unwrap();
+    assert_eq!(previous["generation"], generation, "{previous}");
+    // Nor does an activation call it ready.
+    let refused = cli_command(root, &hmux, &["backend", "activate", "--json"])
+        .output()
+        .unwrap();
+    assert!(waits_for_an_older_backend(&refused), "{refused:?}");
 
     drop(source_lock);
     let upgraded = output_with_recovery(&mut cli_command(
@@ -350,7 +373,12 @@ fn a_successor_takes_authority_only_once_a_source_that_acknowledged_its_stop_is_
         String::from_utf8_lossy(&upgraded.stdout),
         String::from_utf8_lossy(&upgraded.stderr)
     );
-    assert!(!intent.exists());
+    // The successor removes what is left of the replacement once it is in charge.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while intent.exists() {
+        assert!(Instant::now() < deadline, "the intent is still there");
+        thread::sleep(Duration::from_millis(20));
+    }
     assert_eq!(read_descriptor(root).generation, successor.generation);
     assert_eq!(profile_generation(), successor.generation);
     stop_owned_service(root, &successor);
