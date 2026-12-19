@@ -8,6 +8,7 @@ import { remoteHmuxCatalog, remoteHmuxKnownHostTrust } from "@/lib/ipc";
 import type { ExitedManagedAgentCleanupCandidate } from "@/lib/sessions/cleanup/exitedManagedAgentCleanup";
 import {
 	type CleanupCompensationStorage,
+	EXITED_MANAGED_AGENT_COMPENSATION_STORAGE_KEY,
 	type ExitedManagedAgentCleanupCompensation,
 	exitedManagedAgentCleanupCompensations,
 	markExitedManagedAgentCleanupReplacement,
@@ -26,6 +27,7 @@ import {
 	bindingForAgent,
 	normalizeTerminalPaneBindingV1,
 } from "@/lib/terminal/terminalBinding";
+import { inDurableTurn } from "@/lib/persistence/durableWriteCoordinator";
 import { agentPaneLocations } from "@/lib/workspace/layout/agentPaneLocations";
 import { openAgentPanel } from "@/lib/workspace/dock";
 import { findAgentPanel } from "@/lib/workspace/dock/dockPanelParameters";
@@ -55,7 +57,7 @@ export interface ExitedManagedAgentCleanupCompensationReceipt {
 	outcome: "restored" | "pending" | "refused";
 }
 
-export function browserCleanupCompensationStorage():
+function browserCleanupCompensationStorage():
 	| CleanupCompensationStorage
 	| undefined {
 	try {
@@ -192,10 +194,10 @@ function productionRuntime(
 	};
 }
 
-export function stageCurrentExitedManagedAgentCleanupCompensation(
+export const stageCurrentExitedManagedAgentCleanupCompensation = inDurableTurn(EXITED_MANAGED_AGENT_COMPENSATION_STORAGE_KEY, (
 	candidate: ExitedManagedAgentCleanupCandidate,
 	options?: { storage?: CleanupCompensationStorage },
-): boolean {
+): boolean => {
 	const storage = options?.storage ?? browserCleanupCompensationStorage();
 	if (!storage) return false;
 	const state = useStore.getState();
@@ -216,12 +218,12 @@ export function stageCurrentExitedManagedAgentCleanupCompensation(
 		desktopIds: currentAgentPaneDesktopIds(agent.id),
 		storage,
 	});
-}
+});
 
-export function stageCurrentRemoteNeverCreatedManagedAgentCleanupCompensation(
+export const stageCurrentRemoteNeverCreatedManagedAgentCleanupCompensation = inDurableTurn(EXITED_MANAGED_AGENT_COMPENSATION_STORAGE_KEY, (
 	candidate: RemoteNeverCreatedManagedAgentCleanupCandidate,
 	options?: { storage?: CleanupCompensationStorage },
-): boolean {
+): boolean => {
 	const storage = options?.storage ?? browserCleanupCompensationStorage();
 	if (!storage) return false;
 	const state = useStore.getState();
@@ -241,7 +243,7 @@ export function stageCurrentRemoteNeverCreatedManagedAgentCleanupCompensation(
 		desktopIds: currentAgentPaneDesktopIds(candidate.agent.id),
 		storage,
 	});
-}
+});
 
 function restoreCompensationRecord(
 	record: ExitedManagedAgentCleanupCompensation,
@@ -314,13 +316,25 @@ function canonicalSuccessorRefusal(
 		: undefined;
 }
 
-export function reconcileExitedManagedAgentCleanupCompensations(
+/** Brings back every Agent whose session turns out to have a replacement. One
+ * turn for all of it: no other window acts on a record halfway through. */
+export async function reconcileExitedManagedAgentCleanupCompensations(
 	sessions: readonly HmuxSessionSummary[],
 	deps?: ExitedManagedAgentCleanupCompensationRuntime,
-): ExitedManagedAgentCleanupCompensationReceipt[] {
+): Promise<ExitedManagedAgentCleanupCompensationReceipt[]> {
 	const storage = deps?.storage ?? browserCleanupCompensationStorage();
-	if (!storage) return [];
-	const current = deps ?? productionRuntime(storage);
+	// Every census asks, and there is hardly ever a record: no turn without one.
+	if (!storage || exitedManagedAgentCleanupCompensations(storage).length === 0) {
+		return [];
+	}
+	return reconcileInTurn(sessions, deps ?? productionRuntime(storage));
+}
+
+const reconcileInTurn = inDurableTurn(EXITED_MANAGED_AGENT_COMPENSATION_STORAGE_KEY, (
+	sessions: readonly HmuxSessionSummary[],
+	current: ExitedManagedAgentCleanupCompensationRuntime,
+): ExitedManagedAgentCleanupCompensationReceipt[] => {
+	const { storage } = current;
 	const receipts: ExitedManagedAgentCleanupCompensationReceipt[] = [];
 	for (const record of exitedManagedAgentCleanupCompensations(storage)) {
 		const canonicalRefusal = canonicalSuccessorRefusal(record, current);
@@ -400,16 +414,14 @@ export function reconcileExitedManagedAgentCleanupCompensations(
 		});
 	}
 	return receipts;
-}
+});
 
-function reconcileRemoteManagedAgentCleanupCompensations(
+const reconcileRemoteInTurn = inDurableTurn(EXITED_MANAGED_AGENT_COMPENSATION_STORAGE_KEY, (
 	hostId: string,
 	sessions: readonly RemoteHmuxCatalogSessionV1[],
-	deps?: ExitedManagedAgentCleanupCompensationRuntime,
-): ExitedManagedAgentCleanupCompensationReceipt[] {
-	const storage = deps?.storage ?? browserCleanupCompensationStorage();
-	if (!storage) return [];
-	const current = deps ?? productionRuntime(storage);
+	current: ExitedManagedAgentCleanupCompensationRuntime,
+): ExitedManagedAgentCleanupCompensationReceipt[] => {
+	const { storage } = current;
 	const receipts: ExitedManagedAgentCleanupCompensationReceipt[] = [];
 	for (const record of exitedManagedAgentCleanupCompensations(storage)) {
 		if (
@@ -449,7 +461,7 @@ function reconcileRemoteManagedAgentCleanupCompensations(
 		receipts.push(restoreCompensationRecord(record, replacement, current));
 	}
 	return receipts;
-}
+});
 
 let remoteRecoveryInFlight:
 	| Promise<ExitedManagedAgentCleanupCompensationReceipt[]>
@@ -492,10 +504,11 @@ export function recoverRemoteManagedAgentCleanupCompensations(): Promise<
 					.sshHosts.find((entry) => entry.id === hostId);
 				if (JSON.stringify(finalHost) !== hostSnapshot) continue;
 				receipts.push(
-					...reconcileRemoteManagedAgentCleanupCompensations(
+					...(await reconcileRemoteInTurn(
 						hostId,
 						catalog.sessions,
-					),
+						productionRuntime(storage),
+					)),
 				);
 			} catch {
 				// Durable compensation remains authoritative until a later retry.
