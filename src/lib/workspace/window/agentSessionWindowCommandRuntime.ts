@@ -267,6 +267,7 @@ export async function executeAgentSessionWindowCommand(
 			agentId: command.agentId,
 			targetCredentialId: command.targetCredentialId,
 			sourcePanelId: command.panelId,
+			shareConversations: command.shareConversations,
 		});
 	}
 

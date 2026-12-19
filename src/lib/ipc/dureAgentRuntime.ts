@@ -979,6 +979,7 @@ export function createDureAgentRuntimeClient(options?: {
 			targetExecutionProfile,
 			targetLaunchSelection,
 			sourceStopPolicy = "preserve",
+			shareConversations,
 			routeAuthority,
 		}) {
 			if (
@@ -1017,6 +1018,7 @@ export function createDureAgentRuntimeClient(options?: {
 					expectedSourceRevision,
 					expectedOperationId,
 					sourceStopPolicy,
+					shareConversations,
 					targetExecutionProfile,
 					targetLaunchSelection,
 				}),

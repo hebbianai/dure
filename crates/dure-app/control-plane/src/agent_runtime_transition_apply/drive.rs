@@ -57,7 +57,10 @@ pub(crate) async fn drive_locked(
                     }
                 };
                 let target = match prepared_profile {
-                    Ok(prepared) => start_target(state, &transition, prepared).await,
+                    Ok(prepared) => match account_conversations::share(state, &transition).await {
+                        Ok(()) => start_target(state, &transition, prepared).await,
+                        Err(failure) => Err(failure),
+                    },
                     Err(error) => Err(credential_failure(error)),
                 };
                 match target {

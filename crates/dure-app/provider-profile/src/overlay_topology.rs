@@ -92,7 +92,7 @@ fn listed_names(names: &[&str]) -> String {
     }
 }
 
-fn reserve_directory(path: &Path) -> Result<(), String> {
+pub(super) fn reserve_directory(path: &Path) -> Result<(), String> {
     let created = match std::fs::symlink_metadata(path) {
         Ok(_) => false,
         Err(error) if error.kind() == ErrorKind::NotFound => {

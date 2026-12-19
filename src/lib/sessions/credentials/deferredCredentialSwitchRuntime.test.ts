@@ -336,6 +336,46 @@ describe("deferred managed credential switch runtime", () => {
 		expect(mocks.changeSettings).toHaveBeenCalledOnce();
 		expect(mocks.switchRuntime).not.toHaveBeenCalled();
 	});
+	it("keeps the agreement to share with a switch that waits, also once settings are added", async () => {
+		await scheduleBusyAgentCredentialSwitch(
+			"agent-managed",
+			"account-crispy",
+			"agent:agent-managed",
+			7,
+			undefined,
+			true,
+		);
+		const persisted = normalizeDeferredCredentialSwitchIntent(
+			JSON.parse(JSON.stringify(pendingSwitch())),
+		);
+		expect(persisted?.shareConversations).toBe(true);
+		expect(
+			normalizeDeferredCredentialSwitchIntent({
+				...persisted,
+				shareConversations: "yes",
+			}),
+		).toBeUndefined();
+
+		await scheduleBusyAgentCredentialSwitch(
+			"agent-managed",
+			"account-crispy",
+			"agent:agent-managed",
+			7,
+			{
+				selection: { model: "gpt-6-astra", effort: "xhigh", permissionMode: "default" },
+				conversationId: "conversation-1",
+			},
+		);
+		expect(pendingSwitch()?.shareConversations).toBe(true);
+		installWatch();
+		mocks.changeSettings.mockResolvedValue({});
+		pushSessionRuntime(turnCompletedIdle("14"));
+		await vi.waitFor(() => expect(mocks.changeSettings).toHaveBeenCalledOnce());
+		expect(mocks.changeSettings).toHaveBeenCalledWith(
+			expect.objectContaining({ shareConversations: true }),
+		);
+	});
+
 	it("queues settings that keep the Default account and applies them without a credential change", async () => {
 		const selection = {
 			model: null,

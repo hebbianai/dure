@@ -90,6 +90,40 @@ it("reads the logins an Agent ran on, and nothing either way from an older backe
 	});
 });
 
+it("reads which accounts keep conversations of their own still", async () => {
+	const own = { ...profile, keptFolder: "~/kept" };
+	const answers = [
+		{ ownConversations: [own, { ...own, staysBehind: 3 }] },
+		{},
+		{ ownConversations: [{ ...own, providerId: "claude" }] },
+		{ ownConversations: [{ ...own, staysBehind: -1 }] },
+		{ ownConversations: [{ ...own, keptFolder: "" }] },
+		{ ownConversations: [{ ...own, files: ["notes.md"] }] },
+	];
+	const invoke = vi.fn();
+	for (const answer of answers) {
+		invoke.mockResolvedValueOnce(
+			envelope({ policy: null, profiles: [profile], ...answer }),
+		);
+	}
+	const client = createAccountRecoveryClient("team", invoke);
+	await expect(client.get("codex")).resolves.toMatchObject({
+		ownConversations: [
+			{ profile, keptFolder: "~/kept", staysBehind: 0 },
+			{ profile, keptFolder: "~/kept", staysBehind: 3 },
+		],
+	});
+	// A backend that predates sharing says nothing, which is not "none".
+	await expect(client.get("codex")).resolves.toMatchObject({
+		ownConversations: null,
+	});
+	for (const _ of answers.slice(2)) {
+		await expect(client.get("codex")).rejects.toMatchObject({
+			code: "provider_recovery_response_invalid",
+		});
+	}
+});
+
 it("reads account choices against the conversation's exact server route", async () => {
 	const invoke = vi
 		.fn()
