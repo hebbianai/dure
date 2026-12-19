@@ -2,6 +2,10 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::agent_conversation::AgentConversationService;
+use crate::backend_log::{
+    self,
+    event::{ConversationId, Count, codex_attach_given_up},
+};
 use crate::codex_connection_driver_protocol::{
     THREAD_ATTACH_METHOD, supports_thread_attach, thread_attach_params,
 };
@@ -232,11 +236,10 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
 /// ([`MAX_ATTACH_INCOMING_BYTES`]). Not a launch failure: a provider that is
 /// already running keeps running, as one the attach could not reach.
 fn attach_backlog_exceeded(binding: &AgentInteractionBindingV1) -> Error {
-    eprintln!(
-        "dure-control-plane: Codex attach for {} closed: more than {} bytes arrived before its replies",
-        binding.interaction_session_id.as_str(),
-        MAX_ATTACH_INCOMING_BYTES,
-    );
+    backend_log::record(codex_attach_given_up(
+        ConversationId::of(&binding.interaction_session_id),
+        Count::of(MAX_ATTACH_INCOMING_BYTES),
+    ));
     error(
         ErrorKind::RuntimeUnavailable,
         "codex_app_server_attach_backlog_exceeded",

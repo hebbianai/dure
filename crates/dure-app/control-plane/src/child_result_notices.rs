@@ -36,6 +36,10 @@ use crate::agent_conversation_api::{
     refused_steer_requeue_id,
 };
 use crate::agent_inbox::input_intent;
+use crate::backend_log::{
+    self,
+    event::{ConversationId, notice_not_requeued},
+};
 use crate::{BackendDispatchError, ServiceState, now_ms};
 
 /// A change to one child's part in its parent's notice.
@@ -189,11 +193,8 @@ async fn requeue_dropped(state: &ServiceState, interrupt: &serde_json::Value) {
             }
         }
     };
-    if let Err(error) = requeued.await {
-        eprintln!(
-            "Dure conversation {conversation}: a dropped notice was not queued again: {}",
-            error.code
-        );
+    if requeued.await.is_err() {
+        backend_log::record(notice_not_requeued(ConversationId::of(&conversation)));
     }
 }
 

@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::{Mutex, OwnedSemaphorePermit, RwLock, Semaphore};
 
+use crate::backend_log::event::{BrowserMoment, browser_not_closed};
 use crate::browser_engine::{
     NativeBrowserEngineConfig,
     runtime::{BrowserProfileAction, BrowserRuntime, BrowserRuntimeError, capture::CapturedFile},
@@ -614,12 +615,9 @@ impl BrowserService {
         let mut unconfirmed = false;
         for managed in resources.values() {
             let identity = managed.runtime.control().await.resource;
-            if let Err(error) = managed.runtime.close(&identity).await {
+            if managed.runtime.close(&identity).await.is_err() {
                 unconfirmed = true;
-                eprintln!(
-                    "browser retirement remains unconfirmed: {} ({error:?})",
-                    identity.resource_id.as_str()
-                );
+                crate::backend_log::record(browser_not_closed(BrowserMoment::End));
             }
         }
         if unconfirmed {

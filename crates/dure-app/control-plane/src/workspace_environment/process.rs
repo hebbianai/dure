@@ -9,6 +9,7 @@ use serde_json::json;
 
 use super::recipe::label;
 use super::store::{RecipeResult, Record, Status, Store};
+use crate::backend_log::event::{FileStep, OwnFile, own_file_failed};
 
 pub(super) async fn execute(store: Store, record: Record, mode: String, lock: File) {
     run(store, record, mode, &lock).await;
@@ -88,8 +89,12 @@ async fn run(store: Store, mut record: Record, mode: String, lock: &File) {
     record.updated_at_ms = crate::now_ms().unwrap_or(record.updated_at_ms);
     // A failed durable write leaves the pending record. The next observer can
     // detect the released operation lock and surface interrupted cleanup.
-    if let Err(error) = store.write(&record) {
-        eprintln!("workspace environment {}: {error}", record.id);
+    if store.write(&record).is_err() {
+        crate::backend_log::record(own_file_failed(
+            OwnFile::WorkspaceEnvironment,
+            FileStep::Write,
+            None,
+        ));
     }
 }
 

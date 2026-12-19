@@ -27,6 +27,10 @@ use super::{
     ChannelProviderRuntimeIntegrationSource, ProviderRuntimeIntegrationRequirement,
     require_owner_directory,
 };
+use crate::backend_log::{
+    self,
+    event::{LeftOut, SystemCode, SystemRefusal as _, provider_left_out},
+};
 use crate::{ControlPlaneError, private_record};
 
 const CLAUDE_SETTINGS_FILE: &str = "managed-claude-backend-settings.json";
@@ -141,7 +145,7 @@ pub(super) fn publish_at(
                 ProviderRuntimeIntegrationV1::CommandWrapper { path },
             );
         }
-        Err(error) => eprintln!("left Codex out of the backend's managed integrations: {error}"),
+        Err(errno) => backend_log::record(provider_left_out(LeftOut::Codex, errno)),
     }
     publish_hooks(control_dir, hmux_runtime, &mut integrations);
     let document = ProviderRuntimeIntegrationsV1 {
@@ -184,23 +188,24 @@ fn publish_codex(
     control_plane: &Path,
     hmux_runtime: &Path,
     config_root: Result<PathBuf, String>,
-) -> Result<String, String> {
-    let chain = codex_notify_chain_v1(&config_root?)?;
+) -> Result<String, Option<SystemCode>> {
+    let config_root = config_root.map_err(|_| None)?;
+    let chain = codex_notify_chain_v1(&config_root).map_err(|_| None)?;
     let notify = if chain.is_empty() {
         None
     } else {
         let (digest, contents) = codex_user_notify_wrapper_v1(&chain);
         let path = control_dir.join(format!("{CODEX_USER_NOTIFY_PREFIX}{digest}.sh"));
         private_record::replace_bytes(&path, &contents, 0o700)
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| error.system_code())?;
         Some(path)
     };
     let launcher = control_dir.join(CODEX_LAUNCHER_FILE);
     let contents = codex_native_launcher_v1(control_plane, hmux_runtime, notify.as_deref())
-        .map_err(|error| error.to_string())?;
+        .map_err(|_| None)?;
     private_record::replace_bytes(&launcher, &contents, 0o700)
-        .map_err(|error| error.to_string())?;
-    utf8(&launcher).map_err(|error| error.to_string())
+        .map_err(|error| error.system_code())?;
+    utf8(&launcher).map_err(|_| None)
 }
 
 /// Write the integrations of the providers whose hooks are scripts into the
@@ -213,32 +218,27 @@ fn publish_hooks(
 ) {
     let directory = control_dir.join(HOOKS_DIRECTORY);
     let created = match fs::DirBuilder::new().mode(0o700).create(&directory) {
-        Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => Err(error.to_string()),
-        _ => require_owner_directory(&directory).map_err(|_| {
-            format!(
-                "{} must be a directory only this user can open",
-                directory.display()
-            )
-        }),
+        Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => Err(error.system_code()),
+        // It must be a directory only this user can open.
+        _ => require_owner_directory(&directory).map_err(|_| None),
     };
-    if let Err(error) = created {
-        eprintln!(
-            "left the providers whose hooks are scripts out of the backend's managed integrations: {error}"
-        );
+    if let Err(errno) = created {
+        backend_log::record(provider_left_out(LeftOut::Scripts, errno));
         return;
     }
     for provider in MANAGED_HOOK_PROVIDERS_V1 {
         let written = managed_hook_integration_v1(provider, &directory, hmux_runtime)
-            .map_err(|error| error.to_string())
+            .ok()
+            .flatten()
+            .ok_or(None)
             .and_then(|rendered| {
-                let rendered = rendered.ok_or("it has no managed integration")?;
                 for file in &rendered.files {
                     private_record::replace_bytes(
                         &directory.join(file.name),
                         &file.contents,
                         file.mode,
                     )
-                    .map_err(|error| error.to_string())?;
+                    .map_err(|error| error.system_code())?;
                 }
                 Ok(rendered.integration)
             });
@@ -249,8 +249,8 @@ fn publish_hooks(
                     integration,
                 );
             }
-            Err(error) => {
-                eprintln!("left {provider} out of the backend's managed integrations: {error}");
+            Err(errno) => {
+                backend_log::record(provider_left_out(LeftOut::named(provider), errno));
             }
         }
     }

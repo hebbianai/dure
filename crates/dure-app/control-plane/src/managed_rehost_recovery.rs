@@ -18,7 +18,6 @@
 //! so the pane's ordinary unavailable-Host recovery applies and the client can
 //! admit the same operation again.
 
-use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -29,6 +28,10 @@ use hmux_client::recovery_journal::{
     pending_managed_rehost_operations,
 };
 
+use crate::backend_log::{
+    self,
+    event::{move_completed_late, move_given_up, moves_not_recovered},
+};
 use crate::{HmuxToolchainIdentity, ServiceState};
 
 #[cfg(test)]
@@ -52,18 +55,13 @@ pub(crate) async fn run(state: Arc<ServiceState>) {
         state.wait_for_mutation_authority().await;
         let resumer: Arc<dyn PendingRehostResumer> =
             Arc::new(RuntimeResumer::new(&state.hmux_identity));
-        match sweep(
+        let swept = sweep(
             state.hmux_identity.discovery_root.clone(),
             resumer,
             MINIMUM_PENDING_AGE,
-        )
-        .await
-        {
-            Ok(report) if report.changed() => {
-                eprintln!("dure-control-plane: managed rehost recovery {report}");
-            }
-            Ok(_) => {}
-            Err(code) => eprintln!("dure-control-plane: managed rehost recovery failed: {code}"),
+        );
+        if swept.await.is_err() {
+            backend_log::record(moves_not_recovered());
         }
         tokio::select! {
             () = state.managed_rehost_recovery_wake.notified() => {}
@@ -164,22 +162,6 @@ pub(crate) struct SweepReport {
     pub(crate) deferred: usize,
 }
 
-impl SweepReport {
-    fn changed(&self) -> bool {
-        self.resumed > 0 || self.expired > 0
-    }
-}
-
-impl fmt::Display for SweepReport {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "resumed={} expired={} retained={} deferred={}",
-            self.resumed, self.expired, self.retained, self.deferred
-        )
-    }
-}
-
 /// One pass over every pending managed rehost in `discovery_root`.
 ///
 /// Journal reads, the runtime broker and expiry all block, so each runs on
@@ -219,15 +201,11 @@ pub(crate) async fn sweep(
         match disposition(&outcome) {
             Disposition::Finished => {
                 report.resumed += 1;
-                eprintln!(
-                    "dure-control-plane: resumed stranded managed rehost {}",
-                    operation.operation_id
-                );
+                backend_log::record(move_completed_late());
             }
             Disposition::Retry => report.retained += 1,
             Disposition::Expire if operation.progress_checkpointed => report.retained += 1,
             Disposition::Expire => {
-                let failure = outcome.expect_err("expiry follows a refused resumption");
                 let request = operation.reconcile_request()?;
                 let expiry = {
                     let root = discovery_root.clone();
@@ -239,10 +217,7 @@ pub(crate) async fn sweep(
                 };
                 if expiry == ManagedRehostExpiry::Expired {
                     report.expired += 1;
-                    eprintln!(
-                        "dure-control-plane: expired stranded managed rehost {} after {}: {}",
-                        operation.operation_id, failure.code, failure.message
-                    );
+                    backend_log::record(move_given_up());
                 } else {
                     report.retained += 1;
                 }

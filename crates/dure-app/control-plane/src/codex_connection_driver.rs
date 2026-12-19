@@ -17,6 +17,8 @@ use tokio_tungstenite::{WebSocketStream, accept_async_with_config, client_async_
 
 use crate::codex_connection_driver_protocol::{THREAD_ATTACH_METHOD, advertise_thread_attach};
 
+// A program of its own, beside the backend and without its log.
+#[allow(clippy::print_stderr)]
 pub mod native;
 mod state;
 #[cfg(test)]

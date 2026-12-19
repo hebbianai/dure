@@ -1,5 +1,6 @@
 //! One resource table retains both pending and published native binding handles.
 use super::*;
+use crate::backend_log::event::{BrowserMoment, browser_not_closed};
 use crate::browser_engine::chromium::OwnedChromium;
 use tokio::sync::{oneshot, watch};
 
@@ -102,16 +103,9 @@ impl BindingSlot {
         &self,
         result: Result<BrowserInstanceId, BrowserRuntimeError>,
     ) -> Result<BrowserInstanceId, BrowserRuntimeError> {
-        if let Err(primary) = &result
-            && let Err(cleanup) = self.retire_pending().await
-        {
-            // Cleanup uncertainty determines the public outcome. Keep the
-            // initiating failure available to diagnose this same native owner.
-            eprintln!(
-                "browser construction cleanup unconfirmed: resource={:?} instance={} primary={primary:?} cleanup={cleanup:?}",
-                self.retirement.identity,
-                self.retirement.instance.as_str()
-            );
+        if result.is_err() && self.retire_pending().await.is_err() {
+            // Cleanup uncertainty determines the public outcome.
+            crate::backend_log::record(browser_not_closed(BrowserMoment::Start));
             return Err(
                 BrowserEngineError::after("browser_instance_retirement_unconfirmed").into(),
             );

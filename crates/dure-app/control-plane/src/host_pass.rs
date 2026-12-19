@@ -30,6 +30,10 @@ use tokio::sync::{Notify, watch};
 use tokio::time::{Duration, Instant, MissedTickBehavior};
 
 use crate::agent_runtime_session_lookup::session_owners;
+use crate::backend_log::{
+    self,
+    event::{AgentId, Reason, host_round_failed, host_round_skipped},
+};
 use crate::hmux_session_inspection::{
     AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle, AgentRuntimeState,
 };
@@ -385,7 +389,7 @@ impl HostPass {
                 Some(Between::Nudged) => self.read_nudged(state, readers, nudges).await,
             };
             if let Err(code) = outcome {
-                eprintln!("Dure Host pass failed: {code}");
+                backend_log::record(host_round_failed(Reason::of(code)));
             }
             if between != Some(Between::Nudged) || quick.is_none() {
                 quick = (!self.working.is_empty()).then(|| Instant::now() + QUICK_INTERVAL);
@@ -430,12 +434,8 @@ impl HostPass {
                 // An Agent only the widening, or its provider's quota groups,
                 // lists costs only its own reading, so recovery's candidates
                 // are read as without them.
-                Err(error) if !agent.recovery_candidate => {
-                    eprintln!(
-                        "Dure Host pass skipped Agent {}: its checkpoint authority is unreadable: \
-                         {error}",
-                        agent.agent_id
-                    );
+                Err(_) if !agent.recovery_candidate => {
+                    backend_log::record(host_round_skipped(AgentId::of(&agent.agent_id)));
                     for reader in readers.iter_mut() {
                         reader.unread(state, agent);
                     }

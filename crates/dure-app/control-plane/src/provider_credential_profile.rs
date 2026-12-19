@@ -265,15 +265,7 @@ impl ProviderCredentialProfileLaunchPreparer for NativeProviderCredentialProfile
             None,
         )
         .map_err(|error| {
-            let check = public_preparation_check(&error);
-            eprintln!(
-                "dure-control-plane: provider profile preparation failed: {}",
-                check
-                    .split(':')
-                    .next()
-                    .unwrap_or("provider_profile_prepare_failed")
-            );
-            ProviderCredentialLaunchFailureV1::unavailable(check)
+            ProviderCredentialLaunchFailureV1::unavailable(public_preparation_check(&error))
         })
     }
 

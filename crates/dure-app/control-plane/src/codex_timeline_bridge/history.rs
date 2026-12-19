@@ -1,5 +1,9 @@
 use super::*;
 
+use crate::backend_log::{
+    self,
+    event::{ConversationId, Count, answer_kept_as_shown},
+};
 use crate::codex_app_server_protocol::{thread_turns_page_params, thread_turns_paged};
 
 /// The turn data a resumed thread's history window holds before it stops
@@ -625,12 +629,7 @@ where
                 // the snapshot would refuse every later launch of the
                 // conversation (#2467). The answer stays as it was shown.
                 if kind == AgentTimelineTextKindV1::Assistant && existing_text != snapshot_text {
-                    self.report_kept_answer(
-                        &provider_message_id,
-                        item_id,
-                        &existing_text,
-                        &snapshot_text,
-                    );
+                    self.report_kept_answer(&existing_text, &snapshot_text);
                 }
                 projection.text.insert(
                     provider_key,
@@ -680,12 +679,7 @@ where
                     .expect("one matching stream was proven");
                 let plan = assistant_text_plan(&live.text, &snapshot_text, terminal);
                 if plan.diverges {
-                    self.report_kept_answer(
-                        &provider_message_id,
-                        item_id,
-                        &live.text,
-                        &snapshot_text,
-                    );
+                    self.report_kept_answer(&live.text, &snapshot_text);
                 }
                 if !plan.suffix.is_empty() {
                     mutations.push(AgentTimelineMutationV1::AppendText {
@@ -774,21 +768,12 @@ where
     }
 
     /// Logs an answer the timeline keeps although Codex's snapshot of it
-    /// differs (#2467): its ids and both lengths, never its text.
-    fn report_kept_answer(
-        &self,
-        provider_message_id: &AgentProviderMessageIdV1,
-        item_id: &str,
-        kept: &str,
-        snapshot: &str,
-    ) {
-        eprintln!(
-            "dure-control-plane: Codex thread {} keeps answer {} ({} bytes) as shown; \
-             its snapshot of item {item_id:?} differs ({} bytes)",
-            self.thread_id,
-            provider_message_id.as_str(),
-            kept.len(),
-            snapshot.len(),
-        );
+    /// differs (#2467): both lengths, never its text.
+    fn report_kept_answer(&self, kept: &str, snapshot: &str) {
+        backend_log::record(answer_kept_as_shown(
+            ConversationId::of(&self.binding.interaction_session_id),
+            Count::of(kept.len()),
+            Count::of(snapshot.len()),
+        ));
     }
 }

@@ -7,6 +7,7 @@
 //! runtime reports the name to that exact session generation once the
 //! conversation's timeline records it.
 
+use crate::backend_log::{self, event::conversation_not_filed};
 use std::sync::Mutex;
 
 use hmux_client::{ClientError, ManagedAgentStateReporter, SessionDescriptor};
@@ -55,10 +56,7 @@ impl ProviderConversationObserver for ManagedSessionConversationReporter {
                 // A Host that predates identity-only reports keeps filing
                 // exits as it always has.
                 Err(ClientError::MissingCapability { .. }) => {}
-                Err(error) => eprintln!(
-                    "dure-control-plane: managed session conversation report failed: {}",
-                    error.code()
-                ),
+                Err(_) => backend_log::record(conversation_not_filed()),
             }
         });
     }

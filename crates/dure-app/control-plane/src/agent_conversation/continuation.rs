@@ -14,6 +14,10 @@ use tokio::task::{Id, JoinSet};
 use crate::agent_conversation::AgentConversationNotificationKindV1;
 use crate::agent_conversation_api::AgentConversationApiErrorV1;
 use crate::agent_recovery::AgentRecoveryHoldV1;
+use crate::backend_log::{
+    self,
+    event::{AgentId, ChatStep, Reason, chat_step_failed, chat_work_stopped},
+};
 use crate::{
     ServiceState, agent_goal, agent_recovery, agent_runtime_recovery, host_pass, now_ms, phone_hub,
 };
@@ -78,14 +82,11 @@ impl Wakes {
     fn failed(&mut self, owed: Owed, code: &'static str, now_ms: i64) {
         let (failures, reported) = self.failures.get(&owed).copied().unwrap_or((0, ""));
         if reported != code {
-            match &owed {
-                Owed::Scan => eprintln!(
-                    "Dure conversation continuation could not read its work: {code}; retrying"
-                ),
-                Owed::Agent(agent_id) => {
-                    eprintln!("Dure conversation {agent_id} continuation failed: {code}; retrying")
-                }
-            }
+            let (agent, step) = match &owed {
+                Owed::Scan => (None, ChatStep::ReadWork),
+                Owed::Agent(agent_id) => (AgentId::of(agent_id), ChatStep::Continue),
+            };
+            backend_log::record(chat_step_failed(agent, step, Reason::of(code), true));
         }
         let failures = failures.saturating_add(1);
         self.at_ms.insert(
@@ -252,10 +253,12 @@ async fn fail_goal(state: &ServiceState, agent_id: &AgentIdV1, revision: u64, co
                 .publish_goal_change(agent_id)
                 .await
             {
-                eprintln!(
-                    "Dure conversation {agent_id} goal change was not published: {}",
-                    error.code()
-                );
+                backend_log::record(chat_step_failed(
+                    AgentId::of(agent_id),
+                    ChatStep::PublishGoal,
+                    Reason::of(error.code()),
+                    false,
+                ));
             }
             true
         }
@@ -362,7 +365,12 @@ async fn run_inner(state: Arc<ServiceState>) -> Result<(), &'static str> {
                         if stalled.owed || !goal_recorded {
                             wakes.failed(owed, stalled.code, clock()?);
                         } else {
-                            eprintln!("Dure conversation {agent_id} continuation failed: {}", stalled.code);
+                            backend_log::record(chat_step_failed(
+                                AgentId::of(&agent_id),
+                                ChatStep::Continue,
+                                Reason::of(stalled.code),
+                                false,
+                            ));
                             wakes.settle(&owed);
                         }
                     }
@@ -387,7 +395,7 @@ fn pass_guard(task: tokio::task::JoinHandle<()>) -> impl Drop {
 /// failure leaves its work owed instead.
 pub(crate) async fn run(state: Arc<ServiceState>) {
     if let Err(code) = run_inner(state).await {
-        eprintln!("Dure conversation continuation stopped: {code}");
+        backend_log::record(chat_work_stopped(Reason::of(code)));
     }
 }
 

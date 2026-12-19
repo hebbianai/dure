@@ -17,6 +17,10 @@ use tokio::sync::Mutex;
 
 use crate::agent_conversation::AgentConversationService;
 use crate::agent_conversation_api::AgentConversationRuntimeRegistry;
+use crate::backend_log::{
+    self,
+    event::{ConversationId, Count, messages_not_stored},
+};
 use crate::provider_credential_profile::{
     ProviderCredentialProfileErrorV1, ProviderCredentialProfileRegistry,
 };
@@ -842,10 +846,10 @@ where
         for (session, bridge) in &attached {
             let unhandled = bridge.unhandled();
             if unhandled > 0 {
-                eprintln!(
-                    "dure-control-plane: Chat {} ended with {unhandled} incoming messages unstored",
-                    session.as_str(),
-                );
+                backend_log::record(messages_not_stored(
+                    ConversationId::of(session),
+                    Count(unhandled),
+                ));
             }
         }
     }

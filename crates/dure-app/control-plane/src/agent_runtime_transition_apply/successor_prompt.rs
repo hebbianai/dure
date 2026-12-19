@@ -24,6 +24,10 @@ use super::ServiceState;
 use super::native::target_attempt_operation_id;
 use super::source_background_work::scheduled_prompts_notice;
 use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds};
+use crate::backend_log::{
+    self,
+    event::{ChangeId, scheduled_prompts_not_told},
+};
 use crate::workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START;
 
 const INBOX_TITLE: &str = "Your cron jobs carried over to this session";
@@ -79,10 +83,8 @@ async fn send_successor_prompt(
     };
     // A notice that may have reached the provider is not repeated as a
     // Message, which would say it twice.
-    let inbox = if host.may_have_written {
-        "not_sent".to_owned()
-    } else {
-        match AgentInbox::Session(session.clone())
+    if !host.may_have_written
+        && AgentInbox::Session(session.clone())
             .deliver(
                 state,
                 InboxMessage {
@@ -95,18 +97,14 @@ async fn send_successor_prompt(
                 },
             )
             .await
-        {
-            Ok(()) => return,
-            Err(error) => error.code,
-        }
-    };
-    eprintln!(
-        "Runtime change {} could not tell its new session {} which scheduled prompts carried \
-         over: the Host answered {}, its inbox {inbox}",
-        operation_id.as_str(),
-        session.session_id,
-        host.code,
-    );
+            .is_ok()
+    {
+        return;
+    }
+    backend_log::record(scheduled_prompts_not_told(
+        ChangeId::of(operation_id),
+        host.may_have_written,
+    ));
 }
 
 /// One Message per target start, so a retried send finds it already opened.
