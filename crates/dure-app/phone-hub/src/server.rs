@@ -19,7 +19,9 @@
 //! 사람이 스위치를 누르는 시간에 묻힌다.
 
 use super::agent_setting;
-use super::catalog::{self, HUB_CATALOG_VERSION, HubCatalog, HubCatalogEntry, UnreachableBox};
+use super::catalog::{
+    self, HUB_CATALOG_VERSION, HubBox, HubCatalog, HubCatalogEntry, UnreachableBox,
+};
 use super::conversation;
 use super::devices::DeviceRegistry;
 use super::file_diff;
@@ -1214,9 +1216,11 @@ impl CatalogSource for LocalSessions {
                     box_label: self.box_label.clone(),
                     detail,
                 }));
+            let mut read = Vec::new();
             for (host, task) in remote {
                 match task.join() {
                     Ok(Ok(ListedBox { mut rows, account })) => {
+                        read.push(&host.id);
                         rows.iter_mut().for_each(|row| {
                             shown.present(row);
                             row.paste_images = takes_pastes;
@@ -1238,6 +1242,14 @@ impl CatalogSource for LocalSessions {
                         box_label: host.name.clone(),
                         detail: "remote catalog task stopped".to_string(),
                     }),
+                }
+            }
+            // A server whose rows weren't read, by the account its backend proved
+            // to the app: it may run chat agents alone, or none from here, and a
+            // phone that holds its hub says by this which server that is (#2247).
+            for HubBox { box_id, account } in &layout.box_accounts {
+                if !read.contains(&box_id) {
+                    catalog.name_box(box_id.clone(), account.clone());
                 }
             }
             catalog
