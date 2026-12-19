@@ -484,10 +484,11 @@ export function NativeAgentPanel({
     }
   };
 
-  const responseViewDisabled =
-    runtimeTransitioning ||
-    structuredAttachRecoveryVisible ||
-    staleManagedRecoveryVisible;
+  // The toolbar's View and the response view read the same two locks, so
+  // both agree on what the pane presents, and the launch pills sit in one.
+  const conversationViewDisabled =
+    structuredAttachRecoveryVisible || staleManagedRecoveryVisible;
+  const responseViewDisabled = runtimeTransitioning || conversationViewDisabled;
   const viewPort = localNativeAgentViewPort(
     agent.id,
     (sourceStopPolicy, expectedSourceRevision) =>
@@ -580,8 +581,7 @@ export function NativeAgentPanel({
             surface: "pane",
             transitioning: runtimeTransitioning,
             setTransitioning: setResuming,
-            conversationViewDisabled:
-              structuredAttachRecoveryVisible || staleManagedRecoveryVisible,
+            conversationViewDisabled,
             presentFork: (forkedAgent) =>
               presentForkInAgentPanelDesktop(
                 { desktopId: paneDesktopId, panelId: paneId },
@@ -643,6 +643,7 @@ export function NativeAgentPanel({
               disabled={responseViewDisabled}
               shown={paneVisible}
               paneId={paneId}
+              launchSelection={launchControls}
               setView={viewPort.setView}
             >
               <TerminalView
