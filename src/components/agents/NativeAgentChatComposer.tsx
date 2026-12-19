@@ -529,9 +529,10 @@ export function NativeAgentChatComposer({
 								composer.kind === "disabled" &&
 								composer.reason === "sending"
 							}
-							// A state is read whole: where the pills leave it too
-							// little room it takes the next line, and wraps there.
-							className="min-w-0 flex-[1_1_18em] break-words pl-1 text-[0.85em] text-muted-foreground"
+							// A state is read whole: it keeps its one-line width, so
+							// where the pills leave too little room for all of it,
+							// it takes the next line and wraps only there.
+							className="min-w-0 flex-auto break-words pl-1 text-[0.85em] text-muted-foreground"
 						>
 							{reason.text}
 						</TextShimmer>
