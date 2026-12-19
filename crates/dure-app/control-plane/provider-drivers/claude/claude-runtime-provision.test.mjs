@@ -204,6 +204,38 @@ test("a full disk ends the download at once, also when the network stalls", { ti
 		assert.equal(signal.aborted, true);
 	}));
 
+test("a line that stays silent ends the download, and a slow one doesn't", { timeout: 10_000 }, () =>
+	withFixture(async ({ archive, configuration }) => {
+		const pieces = (last) => {
+			let sent = 0;
+			return streamed(async (controller) => {
+				if (sent === 8) return last(controller);
+				await new Promise((resolve) => setTimeout(resolve, 100));
+				const size = Math.ceil(archive.length / 8);
+				controller.enqueue(new Uint8Array(archive.subarray(sent * size, (sent + 1) * size)));
+				sent += 1;
+			});
+		};
+		const unanswered = (_url, { signal }) =>
+			new Promise((_resolve, reject) => {
+				signal.addEventListener("abort", () => reject(signal.reason));
+			});
+		const hangs = async () => pieces(() => new Promise(() => {}));
+		for (const fetchRequest of [unanswered, hangs]) {
+			await assert.rejects(
+				ensureClaudeRuntimeArtifact(configuration, { fetchRequest, stalledMs: 400 }),
+				(error) => error.reason === "download_failed",
+			);
+			assert.deepEqual(fs.readdirSync(configuration.runtimeRoot), []);
+		}
+
+		// Twice as long as the limit for silence, but something keeps arriving.
+		await ensureClaudeRuntimeArtifact(configuration, {
+			fetchRequest: async () => pieces((controller) => controller.close()),
+			stalledMs: 400,
+		});
+	}));
+
 test("a disk that fills up while the program is installed says so too", (t) =>
 	withFixture(async ({ archive, configuration }) => {
 		const write = fs.writeFileSync;
@@ -256,7 +288,7 @@ test("what a killed download left goes, and nothing else does", () =>
 	withFixture(async ({ archive, configuration, root }) => {
 		const { runtimeRoot } = configuration;
 		const gone = endedProcess();
-		const folder = (at, name, { age = 60 } = {}) => {
+		const folder = (at, name, { age = 61 } = {}) => {
 			const made = path.join(at, name);
 			fs.mkdirSync(made, { mode: 0o700 });
 			fs.writeFileSync(path.join(made, "claude-source"), "half of it");
@@ -270,13 +302,13 @@ test("what a killed download left goes, and nothing else does", () =>
 			"something-else",
 		];
 		folder(runtimeRoot, `.provision-${gone}-killed`);
-		folder(runtimeRoot, `.provision-${gone}-young1`, { age: 9 });
+		folder(runtimeRoot, `.provision-${gone}-young1`, { age: 59 });
 		for (const name of stays) folder(runtimeRoot, name);
 		folder(root, "elsewhere");
 		const link = path.join(runtimeRoot, `.provision-${gone}-linked`);
 		fs.symlinkSync(path.join(root, "elsewhere"), link);
-		const hourAgo = new Date(Date.now() - 60 * 60 * 1000);
-		fs.lutimesSync(link, hourAgo, hourAgo);
+		const dayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
+		fs.lutimesSync(link, dayAgo, dayAgo);
 
 		await ensureClaudeRuntimeArtifact(configuration, {
 			fetchRequest: async () => new Response(archive, { status: 200 }),
@@ -293,8 +325,8 @@ test("a leftover that can't be removed doesn't stop the download", (t) =>
 	withFixture(async ({ archive, configuration }) => {
 		const leftover = path.join(configuration.runtimeRoot, `.provision-${endedProcess()}-killed`);
 		fs.mkdirSync(leftover, { mode: 0o700 });
-		const hourAgo = new Date(Date.now() - 60 * 60 * 1000);
-		fs.utimesSync(leftover, hourAgo, hourAgo);
+		const dayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
+		fs.utimesSync(leftover, dayAgo, dayAgo);
 		const remove = fs.rmSync;
 		t.mock.method(fs, "rmSync", (target, options) => {
 			if (target === leftover) throw Object.assign(new Error("busy"), { code: "EBUSY" });

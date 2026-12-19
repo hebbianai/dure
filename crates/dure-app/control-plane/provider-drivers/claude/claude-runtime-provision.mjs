@@ -8,7 +8,10 @@ import {
 } from "./claude-runtime-artifact.mjs";
 import { spawn } from "./program-launch.mjs";
 
-const DOWNLOAD_TIMEOUT_MS = 5 * 60 * 1_000;
+/** A download ends when nothing has arrived for this long, or after the limit: a
+ * slow line gets the program too, as the first Claude chat waits for it. */
+const STALLED_MS = 60 * 1_000;
+const DOWNLOAD_LIMIT_MS = 30 * 60 * 1_000;
 const TAR = "/usr/bin/tar";
 const REGISTRY = "registry.npmjs.org";
 const PROVISION = "DURE_CLAUDE_RUNTIME_PROVISION";
@@ -83,12 +86,22 @@ function tarballUrl(packageName, sdkVersion) {
 	return `https://${REGISTRY}/${packageName}/-/${packageLeaf}-${sdkVersion}.tgz`;
 }
 
+/** Aborts `stop` once `arrived` has not been called for `stalledMs`. */
+function watchArrivals(stop, stalledMs) {
+	let timer;
+	const arrived = () => {
+		clearTimeout(timer);
+		if (!stop.signal.aborted) timer = setTimeout(() => stop.abort(), stalledMs);
+	};
+	stop.signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
+	arrived();
+	return arrived;
+}
+
 async function requestArchive(url, fetchRequest, stopped) {
 	let response;
 	try {
-		response = await fetchRequest(url, {
-			signal: AbortSignal.any([AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS), stopped]),
-		});
+		response = await fetchRequest(url, { signal: stopped });
 	} catch (cause) {
 		throw downloadFailed(cause);
 	}
@@ -98,15 +111,24 @@ async function requestArchive(url, fetchRequest, stopped) {
 
 /** Writes the archive's `entry` to `target` while the archive arrives. The
  * download ends once tar has ended or the program can't be written, also when
- * the network has stalled by then. */
-async function unpackExecutable({ archive, entry, executableSize, maximumBytes, target }) {
+ * the network has stalled by then, and once `stopped` is aborted. */
+async function unpackExecutable({
+	archive,
+	arrived,
+	entry,
+	executableSize,
+	maximumBytes,
+	stopped,
+	target,
+}) {
 	let failure;
 	/** `chunks` while they are at most `limit` bytes. The first failure is why the
 	 * whole failed: what the pipes say after it only follows. */
-	async function* atMost(chunks, limit, tooMany, lost) {
+	async function* atMost(chunks, limit, tooMany, lost, onChunk = () => {}) {
 		let bytes = 0;
 		try {
 			for await (const chunk of chunks) {
+				onChunk();
 				bytes += chunk.byteLength;
 				if (bytes > limit) throw (failure ??= provisionError(tooMany));
 				yield chunk;
@@ -129,13 +151,20 @@ async function unpackExecutable({ archive, entry, executableSize, maximumBytes, 
 		fs.createWriteStream(target, { flags: "wx", mode: 0o600 }),
 	);
 	const receiving = pipeline(
-		atMost(archive, maximumBytes, "archive_too_large", downloadFailed),
+		atMost(archive, maximumBytes, "archive_too_large", downloadFailed, arrived),
 		child.stdin,
 	);
+	const end = () => {
+		failure ??= downloadFailed(stopped.reason);
+		child.stdin.destroy();
+	};
+	if (stopped.aborted) end();
+	else stopped.addEventListener("abort", end, { once: true });
 	// Its failure is in `failure`; one that only says that tar ended is none.
 	receiving.catch(() => {});
 	writing.catch(() => child.kill());
 	const [written, exit] = await Promise.allSettled([writing, exited]);
+	stopped.removeEventListener("abort", end);
 	const full = within(written.reason, isFull);
 	if (full ?? failure) throw full ?? failure;
 	// tar's exit and the program's size and digest decide.
@@ -163,7 +192,7 @@ function mayRun(pid) {
  * can share a home and not see each other's processes, so a young one stays
  * too. Whatever goes wrong here never stops the new download. */
 function removeLeftovers(runtimeRoot) {
-	const before = Date.now() - 2 * DOWNLOAD_TIMEOUT_MS;
+	const before = Date.now() - 2 * DOWNLOAD_LIMIT_MS;
 	let names = [];
 	try {
 		names = fs.readdirSync(runtimeRoot);
@@ -224,6 +253,8 @@ async function provisionedArtifact(configuration, dependencies) {
 	const before = room();
 	if (lacksRoom(before)) throw noRoom(before);
 	const stop = new AbortController();
+	const stopped = AbortSignal.any([AbortSignal.timeout(DOWNLOAD_LIMIT_MS), stop.signal]);
+	const arrived = watchArrivals(stop, dependencies.stalledMs ?? STALLED_MS);
 	let staging;
 	const discard = () => {
 		if (staging !== undefined) fs.rmSync(staging, { force: true, recursive: true });
@@ -236,11 +267,13 @@ async function provisionedArtifact(configuration, dependencies) {
 			archive: await requestArchive(
 				tarballUrl(runtimeSource.packageName, sdkVersion),
 				dependencies.fetchRequest ?? globalThis.fetch,
-				stop.signal,
+				stopped,
 			),
+			arrived,
 			entry: `package/${runtimeSource.binary}`,
 			executableSize: runtimeSource.executableSize,
 			maximumBytes: runtimeSource.executableSize + 1024 * 1024,
+			stopped,
 			target: sourceExecutable,
 		});
 		return await installClaudeRuntimeArtifact({
