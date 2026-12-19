@@ -36,8 +36,7 @@ import {
   releasesRun,
   removeReleasesWithBackend,
 } from "./installed-releases.mjs";
-import { prepareIntegrationUninstall } from "./orchestration-integration.mjs";
-import { prepareCheckpointHookRemoval } from "./orchestration-integration-removal.mjs";
+import { prepareCheckpointHookRemoval, prepareIntegrationUninstall } from "./orchestration-integration-removal.mjs";
 import { spawnSync } from "./program-launch.mjs";
 import { LIFECYCLE_EXTENSION_LOCATIONS } from "./provider-lifecycle-extensions.mjs";
 import { PUBLISHED_FILES } from "./release-uses.mjs";

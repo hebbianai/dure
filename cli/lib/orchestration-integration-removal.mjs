@@ -21,7 +21,7 @@ import {
   removeClaudeServer,
   removeHooks,
 } from "./orchestration-integration-entries.mjs";
-import { RECEIPT, selectedProviders, targetFor } from "./orchestration-integration-target.mjs";
+import { assertSafeTarget, dureHomeOf, RECEIPT, selectedProviders, targetFor } from "./orchestration-integration-target.mjs";
 
 /** Between a payload's name and the process that set it aside to delete it. */
 const SET_ASIDE = ".remove-";
@@ -43,7 +43,7 @@ const NAMED_FILES = 3;
  * The person's own settings go first, together with the payload or not at all.
  * The accounts' copies follow, when no launch can copy the entries there again.
  */
-export function prepareIntegrationRemoval({ target, global, dureHome, timeoutMs }) {
+function prepareIntegrationRemoval({ target, global, dureHome, timeoutMs }) {
   const payload = installedPayload(target, installRootPaths(target));
   // Also where its record says the install was, before the home was renamed.
   const installRoots = [...new Set([...installRootPaths(target), ...(payload ? [payload.receipt.installRoot] : [])])];
@@ -65,6 +65,35 @@ export function prepareIntegrationRemoval({ target, global, dureHome, timeoutMs 
     if (everywhere && target.adapter.nativeConfig === "claude-json") holdingClaudeSharedState({ dureHome, timeoutMs }, remove);
     else remove();
     for (const left of setAsidePayloads(target)) fs.rmSync(left, { recursive: true, force: true });
+  };
+}
+
+/** Checks the uninstall of every provider in `options` and changes nothing:
+ * throws when one can't be done whole. Returns the uninstall, which answers
+ * with the targets it took Dure out of. */
+export function prepareIntegrationUninstall(options) {
+  const removals = selectedProviders(options.provider).map(([provider, adapter]) => {
+    const target = targetFor({ ...options, provider, adapter });
+    assertSafeTarget(target.installRoot, target.providerRoot, options.installRoot !== undefined);
+    const remove = prepareIntegrationRemoval({
+      target,
+      global: Boolean(options.global),
+      dureHome: dureHomeOf(options),
+      timeoutMs: options.sharedStateLockTimeoutMs,
+    });
+    return { target, remove };
+  });
+  return () => {
+    const failed = [];
+    for (const { remove } of removals) {
+      try {
+        remove();
+      } catch (error) {
+        failed.push(error.message);
+      }
+    }
+    if (failed.length > 0) throw new Error(failed.join(". "));
+    return removals.map(({ target }) => target);
   };
 }
 
