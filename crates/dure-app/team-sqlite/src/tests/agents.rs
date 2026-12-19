@@ -2,11 +2,14 @@
 //! (#2651), asked of the in-memory host and of this store alike.
 
 use dure_team::conversation::{Delivery, Visibility};
-use dure_team::host::{Acting, Caller, Command, HostFacts, Reply, Settlement};
-use dure_team::id::{AgentRef, ClientId, DeliveryId, HomeId, PrincipalId, ResourceId};
+use dure_team::host::{Acting, Caller, Change, Command, HostFacts, Reply, Settlement};
+use dure_team::id::{
+    AgentRef, ClientId, DeliveryId, HomeId, PrincipalId, PrincipalKind, ResourceId,
+};
 use dure_team::policy::{Attested, Context, PolicyFacts};
+use dure_team::principal::{PrincipalFacts, Standing};
 
-use super::support::{Both, NOW, look};
+use super::support::{Both, NOW, look, stored};
 
 fn home() -> HomeId {
     HomeId::new("home-mina").expect("a home id")
@@ -101,6 +104,21 @@ async fn agree(both: &Both, agents: &[(&PrincipalId, &str)]) -> Vec<Delivery> {
     pending
 }
 
+/// The text each delivery still keeps a copy of, as both say it.
+async fn bodies(both: &Both, ids: &[DeliveryId]) -> Vec<Option<String>> {
+    let remembered: Vec<Option<String>> = ids
+        .iter()
+        .map(|id| HostFacts::delivery(&both.memory, id).map(|it| it.body))
+        .collect();
+    let ids = ids.to_vec();
+    let stored = look(&both.store, move |facts| {
+        let bodies = ids.iter().map(|id| facts.delivery(id).map(|it| it.body));
+        bodies.collect::<Vec<_>>()
+    });
+    assert_eq!(stored.await.expect("looked"), remembered);
+    remembered
+}
+
 /// The store keeps who its agents are, where they run, who manages them, and
 /// what is on its way to them, and says so as the in-memory host does: also
 /// once the file is opened again.
@@ -158,6 +176,11 @@ async fn a_personal_workspace_keeps_its_agents_and_their_deliveries() {
     };
     assert!(both.run(&local(&mina), &settle).await.is_ok());
     assert_eq!(agree(&both, &agents).await.len(), 1);
+    // Settled, it keeps no copy of the text; the one on its way still does.
+    let ids: Vec<DeliveryId> = pending.iter().map(|it| it.id.clone()).collect();
+    let [taken, waiting] = <[_; 2]>::try_from(bodies(&both, &ids).await).expect("two");
+    assert_eq!(taken, Some(String::new()));
+    assert!(waiting.is_some_and(|text| !text.is_empty()));
 
     both.reopen().await;
     assert_eq!(agree(&both, &agents).await.len(), 1);
@@ -170,16 +193,97 @@ async fn a_personal_workspace_keeps_its_agents_and_their_deliveries() {
         signed: None,
     };
     assert_eq!(both.run(&local(&mina), &delete).await, Ok(Reply::Done));
-    let ids: Vec<DeliveryId> = pending.iter().map(|it| it.id.clone()).collect();
-    let remembered: Vec<Option<String>> = ids
-        .iter()
-        .map(|id| HostFacts::delivery(&both.memory, id).map(|it| it.body))
-        .collect();
-    assert_eq!(remembered, [Some(String::new()), Some(String::new())]);
-    let stored = look(&both.store, move |facts| {
-        let bodies = ids.iter().map(|id| facts.delivery(id).map(|it| it.body));
-        bodies.collect::<Vec<_>>()
-    });
-    assert_eq!(stored.await.expect("looked"), remembered);
+    let gone = [Some(String::new()), Some(String::new())];
+    assert_eq!(bodies(&both, &ids).await, gone);
     assert_eq!(agree(&both, &agents).await.len(), 1);
+}
+
+/// One agent stands once in a workspace: the rules find the principal it has
+/// before they make one, and the file takes no second one for it, which one
+/// mention would wake twice.
+#[tokio::test]
+async fn an_agent_has_one_principal_in_the_file_too() {
+    let (mut both, mina) = Both::personal().await;
+    let lead = register(&mut both, &mina, "lead").await;
+    assert_eq!(register(&mut both, &mina, "lead").await, lead);
+    let again = |id: &str| Change::AddAgent {
+        id: PrincipalId::new(id).expect("a principal id"),
+        facts: PrincipalFacts {
+            scope: PolicyFacts::principal(&both.memory, &lead)
+                .expect("the lead")
+                .scope,
+            kind: PrincipalKind::known(PrincipalKind::AGENT),
+            standing: Standing::Active,
+            owner: Some(mina.clone()),
+            expires_at_ms: None,
+        },
+        home: home(),
+        agent: agent("lead"),
+    };
+    let refused = stored(&both.store, vec![again("prn-lead-again")]).await;
+    assert!(refused.is_err(), "{refused:?}");
+    let found = look(&both.store, {
+        let mina = mina.clone();
+        move |facts| facts.agent_principal(&mina, &home(), &agent("lead"))
+    });
+    assert_eq!(found.await.expect("looked"), Some(lead));
+    // Another agent of the same home is one of its own.
+    assert!(
+        stored(
+            &both.store,
+            vec![Change::AddAgent {
+                agent: agent("reviewer"),
+                ..again("prn-reviewer")
+            }]
+        )
+        .await
+        .is_ok()
+    );
+}
+
+/// A file a build before this kept: its settled deliveries' copies of the
+/// text go when it is opened, and its agents are found as they were.
+#[tokio::test]
+async fn deliveries_settled_before_lose_their_text_when_the_file_opens() {
+    let (mut both, mina) = Both::personal().await;
+    let create = Command::CreateChannel {
+        name: "notes".to_string(),
+        visibility: Visibility::Open,
+        client_id: ClientId::new("c-notes").expect("a client id"),
+    };
+    let Ok(Reply::Conversation { id: notes }) = both.run(&local(&mina), &create).await else {
+        panic!("notes is made");
+    };
+    let lead = register(&mut both, &mina, "lead").await;
+    let seat = Command::SeatAgent {
+        conversation: notes.clone(),
+        agent: lead.clone(),
+        with_managers: false,
+    };
+    assert_eq!(both.run(&local(&mina), &seat).await, Ok(Reply::Done));
+    let asked = post(&notes, None, "look at the build", &[&lead]);
+    assert!(both.run(&local(&mina), &asked).await.is_ok());
+    let [pending] = <[_; 1]>::try_from(agree(&both, &[(&lead, "lead")]).await).expect("one");
+    let settle = Command::Settle {
+        delivery: pending.id.clone(),
+        settlement: Settlement::Taken,
+    };
+    assert!(both.run(&local(&mina), &settle).await.is_ok());
+
+    // As the version before left it: the text kept, the index not unique.
+    both.reopen_altered(
+        "UPDATE delivery SET body = 'look at the build';
+         DROP INDEX agent_at_home;
+         CREATE INDEX agent_at_home ON agent (home, agent, principal);
+         PRAGMA user_version = 10;",
+    )
+    .await;
+    let kept = look(&both.store, {
+        let id = pending.id.clone();
+        move |facts| facts.delivery(&id).map(|it| (it.body, it.state))
+    });
+    let (text, state) = kept.await.expect("looked").expect("the delivery");
+    assert_eq!(text, "");
+    assert_eq!(state, dure_team::conversation::DeliveryState::Taken);
+    assert_eq!(register(&mut both, &mina, "lead").await, lead);
 }

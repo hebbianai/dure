@@ -622,7 +622,9 @@ impl MemoryHost {
                 Change::SettleDelivery { id, state } => {
                     let settled = self.deliveries.iter_mut().find(|it| it.id == id);
                     if let Some(delivery) = settled {
+                        // Sent no more: its copy of the text serves nobody.
                         delivery.state = state;
+                        delivery.body.clear();
                     }
                 }
                 Change::SetNotifications {

@@ -827,13 +827,14 @@ fn a_message_deleted_before_it_was_delivered_is_not_delivered() {
             (changed, DeliveryState::Taken)
         ]
     );
-    // The host keeps no copy of the deleted text either.
+    // The host keeps no copy of the deleted text either, nor of the text it
+    // sent on: once settled, a delivery is sent no more.
     let kept: Vec<(u64, &str)> = world
         .host
         .deliveries()
         .map(|delivery| (delivery.seq, delivery.body.as_str()))
         .collect();
-    assert_eq!(kept, [(gone, ""), (changed, "lead, look at ths")]);
+    assert_eq!(kept, [(gone, ""), (changed, "")]);
 }
 
 /// Taking an agent out takes everything it has there, also a seat that ran

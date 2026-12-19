@@ -36,8 +36,11 @@ statements! {
                                body, state, created_at_ms)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)";
     /// A delivery the rules settle is one they read; one that is not there
-    /// is left so, as the in-memory host leaves it.
-    SETTLE_DELIVERY = "UPDATE delivery SET state = ?2 WHERE id = ?1";
+    /// is left so, as the in-memory host leaves it. Settled, it is sent no
+    /// more, and its copy of the message's text serves nobody: it goes, as
+    /// a delete takes it. The row stays as the record a turn it started
+    /// acts by.
+    SETTLE_DELIVERY = "UPDATE delivery SET state = ?2, body = '' WHERE id = ?1";
     /// The copies of a deleted message's text.
     FORGET_TEXT = "UPDATE delivery SET body = '' WHERE conversation = ?1 AND seq = ?2";
     DELIVERY = delivery_where!("id = ?1");
