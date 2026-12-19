@@ -236,7 +236,7 @@ fn gemini_and_qwen_fresh_and_exact_resume_share_the_published_native_hook() {
             );
         }
         let missing = NativeAgentProviders::new(
-            BTreeSet::new(),
+            test_structured_sessions([]),
             Arc::new(StaticProviderRuntimeIntegrationSource {
                 integrations: BTreeMap::new(),
             }),
@@ -300,7 +300,7 @@ fn openclaude_launches_carry_its_activity_reporter_when_published() {
     }
     // Activity reporting is optional: without it the provider still starts.
     let unpublished = NativeAgentProviders::new(
-        BTreeSet::new(),
+        test_structured_sessions([]),
         Arc::new(StaticProviderRuntimeIntegrationSource {
             integrations: BTreeMap::new(),
         }),
@@ -330,7 +330,7 @@ fn opencode_family_terminal_launches_carry_their_activity_reporter_when_publishe
     ] {
         let provider = ProviderIdV1::new(provider).unwrap();
         let published = NativeAgentProviders::new(
-            BTreeSet::new(),
+            test_structured_sessions([]),
             Arc::new(StaticProviderRuntimeIntegrationSource {
                 integrations: BTreeMap::from([(
                     provider.clone(),
@@ -358,7 +358,7 @@ fn opencode_family_terminal_launches_carry_their_activity_reporter_when_publishe
         );
         // Activity reporting is optional: without it the provider still starts.
         let unpublished = NativeAgentProviders::new(
-            BTreeSet::new(),
+            test_structured_sessions([]),
             Arc::new(StaticProviderRuntimeIntegrationSource {
                 integrations: BTreeMap::new(),
             }),
@@ -396,7 +396,7 @@ fn native_wrapper_preserves_pinned_executable_and_exact_resume_recipe() {
         "codex",
         "/fixture/pinned-codex",
         Arc::new(NativeWrapperIntegration),
-        false,
+        test_structured_sessions([]),
     );
     let codex = ProviderIdV1::new("codex").unwrap();
     let plan = provider
@@ -458,7 +458,7 @@ fn session_launch_reads_the_runtime_integration_once_for_both_commands() {
         "codex",
         "/fixture/selected-codex",
         integration.clone(),
-        false,
+        test_structured_sessions([]),
     );
     let plan = provider
         .session_launch_plan(AgentProviderSessionLaunchRequestV1 {
@@ -519,7 +519,8 @@ fn launch_only_provider_does_not_inherit_a_recipe_from_its_id() {
     register_provider(
         &mut registry,
         LaunchOnlyProvider(
-            NativeAgentProviders::new(BTreeSet::new(), test_integration_source()).descriptor,
+            NativeAgentProviders::new(test_structured_sessions([]), test_integration_source())
+                .descriptor,
         ),
     );
     let plan = registry
@@ -880,7 +881,7 @@ fn claude_with_managed_hooks(
         Arc::new(PublishedClaudeSettings(
             managed.to_string_lossy().into_owned(),
         )),
-        false,
+        test_structured_sessions([]),
     );
     (provider, managed, hooks)
 }
@@ -1087,7 +1088,7 @@ fn a_provider_missing_under_its_launcher_is_refused_before_admission() {
             "codex",
             executable,
             Arc::new(ChannelLauncher(launcher.to_str().unwrap().into())),
-            false,
+            test_structured_sessions([]),
         );
         let launch =
             provider.launch_plan(&codex, &ProviderPermissionModeV1::Default, None, None, None);

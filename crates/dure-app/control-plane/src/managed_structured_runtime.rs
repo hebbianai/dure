@@ -158,9 +158,7 @@ where
         &self,
         request: StructuredProviderOpenRequestV1,
     ) -> Result<AgentInteractionBindingV1, Error> {
-        if !self.configuration.supports_new_sessions() {
-            return Err(self.configuration.unavailable_error());
-        }
+        self.configuration.new_session_availability()?;
         validate_request(&request)?;
         let agent = self
             .store
@@ -255,9 +253,7 @@ where
         provider_state_environment: ProviderStateEnvironment,
         workspace: Option<&dure_app::WorkspaceRecordV1>,
     ) -> Result<AgentInteractionBindingV1, Error> {
-        if !self.configuration.supports_new_sessions() {
-            return Err(self.configuration.unavailable_error());
-        }
+        self.configuration.new_session_availability()?;
         validate_replacement_request(self.configuration.provider.kind.id(), &request, transition)
             .map_err(Error::without_target)?;
         let prepared_credential = prepared_provider_credential_from_environment(

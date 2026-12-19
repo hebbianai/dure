@@ -759,7 +759,6 @@ pub async fn prepare_with_agent_conversation_runtimes(
         }
         Arc::new(registry)
     };
-    let structured_providers = structured_runtimes.providers();
     // On a host without a Dure app, the backend publishes the providers'
     // terminal integrations itself. Chat Runs and every route work without
     // them; `dure doctor` names the check a failed publication leaves unmet
@@ -781,7 +780,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
     }
     let agent_providers = Arc::new(provider_extension::local_agent_provider_registry(
         &options.home,
-        structured_providers,
+        Arc::clone(&structured_runtimes) as Arc<dyn provider_extension::StructuredSessionSource>,
     ));
     let profile_dialing = crate::client_link::profile_dialing(&hmux_identity.executable_path);
     let state = Arc::new(ServiceState {
