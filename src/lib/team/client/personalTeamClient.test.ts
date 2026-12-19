@@ -157,7 +157,7 @@ describe("the personal workspace's client", () => {
 		expect(await mine.tryAgain("org-mine", "c-1")).toBeNull();
 		for (const refused of [
 			await mine.signAgain("org-mine"),
-			await mine.tryAllAgain("org-mine"),
+			await mine.tryAllAgain("org-mine", []),
 			await mine.takeDown("org-mine", { conversation: "cnv-ops", seq: 1, target: { author: "prn-me", clientId: "c-1" } }),
 		])
 			expect(refused).toEqual({ refused: { reason: "unsupported" } });
