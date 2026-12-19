@@ -7,14 +7,12 @@ import {
 import { PROFILE_SSH_OPTIONS } from "./backend-ssh-options.mjs";
 import { exchangeSshStdio } from "./backend-ssh-stdio.mjs";
 import { MAX_ACCEPTED_BACKEND_CAPABILITIES_V1 } from "./backend-capabilities.mjs";
-import { normalizeBackgroundWork } from "./background-work-summary.mjs";
 import {
   BackendTransportError,
-  parseWaitsForPrevious,
+  integrationRefusalDetails,
+  remoteRefusalDetails,
   validTransportToken as validToken,
-  waitsForPreviousSentence,
 } from "./backend-transport-error.mjs";
-import { sharingRefusalSentence } from "./contracts/conversation-sharing-refusal.mjs";
 import { record } from "./contracts/wire-validation.mjs";
 import { randomUUID } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
@@ -104,24 +102,6 @@ function assertOnlyKeys(value, allowed) {
   for (const key of Object.keys(value)) {
     if (!allowed.has(key)) fail("backend_transport_malformed_response");
   }
-}
-
-// The managed integration document, relative to the execution host's Dure home.
-const INTEGRATION_FILE =
-  /^(?:channels\/[a-z0-9-]{1,64}\/)?managed-provider-integrations-v1\.json$/;
-
-export function validIntegrationFile(value) {
-  return typeof value === "string" && INTEGRATION_FILE.test(value);
-}
-
-/** A refused managed integration names its unmet requirement and document. */
-function integrationRefusalDetails(details) {
-  return {
-    ...(validToken(details?.requirement) ? { requirement: details.requirement } : {}),
-    ...(validIntegrationFile(details?.integrationFile)
-      ? { integrationFile: details.integrationFile }
-      : {}),
-  };
 }
 
 function validGeneration(value) {
@@ -440,26 +420,7 @@ export function parseBackendTransportResponse(
     if (disposition !== undefined && !validOperationDisposition(disposition)) {
       fail("backend_transport_malformed_response");
     }
-    const remoteMessage = sharingRefusalSentence(response.error);
-    const backgroundWork = normalizeBackgroundWork(
-      response.error.details?.backgroundWork,
-    );
-    const waits = parseWaitsForPrevious(response.error.details?.waitsForPrevious);
-    const details = {
-      code: response.error.code,
-      ...(waits ? { waitsForPrevious: waits, nextStep: waitsForPreviousSentence(profile, waits) } : {}),
-      ...(disposition ? { disposition } : {}),
-      ...(validToken(response.error.details?.reasonCode)
-        ? { reasonCode: response.error.details.reasonCode }
-        : {}),
-      ...integrationRefusalDetails(response.error.details),
-      ...(remoteMessage ? { remoteMessage } : {}),
-      ...(backgroundWork ? { backgroundWork } : {}),
-      // The profile a consent refused for another of its backend's is on through.
-      ...(validToken(response.error.details?.throughProfileId)
-        ? { throughProfileId: response.error.details.throughProfileId }
-        : {}),
-    };
+    const details = remoteRefusalDetails(profile, response.error);
     if (details.code === "backend_operation_unsupported") {
       failBackendLacks(profile, "backend_transport_remote_error", details);
     }
