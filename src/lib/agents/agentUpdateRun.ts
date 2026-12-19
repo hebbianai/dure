@@ -5,10 +5,6 @@ import {
 	isPending,
 	updateOrder,
 } from "@/lib/agents/agentUpdate";
-import {
-	clearMaintenanceLaneInterval,
-	setMaintenanceLaneInterval,
-} from "@/lib/scheduling/maintenanceLaneInterval";
 
 // The one "Update agents" run of this window (#2694). It takes the agents one
 // at a time, each with one guarded backend request, and goes on while the
@@ -17,7 +13,8 @@ import {
 // after a minute. An agent found not running, or not known yet after its
 // restart, stops the run there. The run looks at it again on its Host's
 // reports and every few seconds, and goes on once it runs, or when the
-// person goes on without it.
+// person goes on without it. One it went on without is still looked at when
+// its Host reports a change, so it reads as updated once started elsewhere.
 
 export interface AgentUpdateRow extends AgentUpdateCandidate {
 	state: AgentUpdateRowState;
@@ -51,6 +48,8 @@ export interface AgentUpdateDependencies {
 	focused(): ReadonlySet<string>;
 	/** Calls `wake` on every Host report; returns the unsubscribe. */
 	watchHosts(wake: () => void): () => void;
+	/** Calls `wake` every few seconds; returns the stop. */
+	tick(wake: () => void): () => void;
 	now(): number;
 }
 
@@ -61,7 +60,6 @@ export const AGENT_UPDATE_RETRY_MS = 60_000;
 /** How long the agent the run stops at waits before it is looked at again
  * although its Host reported nothing new. */
 export const AGENT_UPDATE_CHECK_MS = 10_000;
-const RETRY_TICK_MS = 15_000;
 
 const IDLE: AgentUpdateRunState = {
 	rows: [],
@@ -75,13 +73,16 @@ let dependencies: AgentUpdateDependencies | undefined;
 const listeners = new Set<() => void>();
 /** When each held-back agent was refused, and its Host's revision then. */
 const heldBack = new Map<string, { at: number; revision?: string }>();
-/** When the agent the run stops at was last looked at. */
-let lastCheck: { agentId: string; at: number; revision?: string } | undefined;
+/** When each agent that holds was last looked at, and its Host's revision
+ * then. */
+const lastLook = new Map<string, { at: number; revision?: string }>();
+/** Agents the person went on without: the run doesn't stop at them again. */
+const wentOn = new Set<string>();
 /** "Start again" asked for these; the run takes them before anything else. */
 const startAgainRequests = new Set<string>();
 let driving = false;
 let stopWatching: (() => void) | undefined;
-let retryTimer: ReturnType<typeof setInterval> | undefined;
+let stopTicking: (() => void) | undefined;
 
 const errorText = (error: unknown) =>
 	error instanceof Error ? error.message : String(error);
@@ -105,7 +106,8 @@ function setRow(agentId: string, rowState: AgentUpdateRowState): void {
 	});
 }
 
-/** Records how a row ended; one that holds the run stops it there. */
+/** Records how a row ended. One that holds stops the run there, unless the
+ * person went on without it. */
 function settleRow(
 	deps: AgentUpdateDependencies,
 	agentId: string,
@@ -113,15 +115,18 @@ function settleRow(
 ): void {
 	setRow(agentId, outcome);
 	if (holdsRun(outcome)) {
-		lastCheck = {
-			agentId,
+		lastLook.set(agentId, {
 			at: deps.now(),
 			revision: deps.host(agentId).revision,
-		};
-		setState({ ...state, stoppedAt: agentId });
-	} else if (state.stoppedAt === agentId) {
-		setState({ ...state, stoppedAt: null });
+		});
+		if (state.stoppedAt === null && !wentOn.has(agentId)) {
+			setState({ ...state, stoppedAt: agentId });
+		}
+		return;
 	}
+	lastLook.delete(agentId);
+	wentOn.delete(agentId);
+	if (state.stoppedAt === agentId) setState({ ...state, stoppedAt: null });
 }
 
 /** The run's next agent: one never asked, or one held back that may have
@@ -150,57 +155,62 @@ function nextAgent(deps: AgentUpdateDependencies): AgentUpdateRow | undefined {
 	return state.rows.find((row) => row.agentId === first);
 }
 
-/** Looks again at the agent the run stops at, once its Host moved on or a
- * while passed. It started elsewhere, as with Resume in its pane, or turned
- * out to run: the run goes on. */
-async function lookAgain(
-	deps: AgentUpdateDependencies,
-	agentId: string,
-): Promise<void> {
-	const row = state.rows.find((candidate) => candidate.agentId === agentId);
-	if (!row || !holdsRun(row.state)) {
-		setState({ ...state, stoppedAt: null });
-		return;
+/** Looks again at each agent that holds once its Host moved on, and at the
+ * one the run stops at or not known yet also after a while. It started
+ * elsewhere, as with Resume in its pane, or turned out to run: the row says
+ * so, and a run stopped there goes on. "Start again" comes first. */
+async function lookAgain(deps: AgentUpdateDependencies): Promise<void> {
+	for (const row of state.rows) {
+		if (startAgainRequests.size > 0) return;
+		const looked = row.state;
+		if (!holdsRun(looked)) continue;
+		const { agentId } = row;
+		const revision = deps.host(agentId).revision;
+		const now = deps.now();
+		const last = lastLook.get(agentId);
+		const timed =
+			(looked.kind === "checking" || state.stoppedAt === agentId) &&
+			now - (last?.at ?? Number.NEGATIVE_INFINITY) >= AGENT_UPDATE_CHECK_MS;
+		if (last && last.revision === revision && !timed) continue;
+		lastLook.set(agentId, { at: now, revision });
+		const outcome = await deps
+			.check(
+				agentId,
+				looked.kind === "checking" ? looked.sourceRevision : null,
+				looked.kind === "checking" ? looked.message : "",
+			)
+			.catch(() => looked);
+		const current = state.rows.find((one) => one.agentId === agentId);
+		// "Start again" came first.
+		if (current?.state !== looked || startAgainRequests.has(agentId)) continue;
+		// A red row stays red until a look says something sure.
+		if (looked.kind === "start_failed" && outcome.kind === "checking") continue;
+		settleRow(deps, agentId, outcome);
 	}
-	const revision = deps.host(agentId).revision;
-	const now = deps.now();
-	if (
-		lastCheck?.agentId === agentId &&
-		lastCheck.revision === revision &&
-		now - lastCheck.at < AGENT_UPDATE_CHECK_MS
-	)
-		return;
-	lastCheck = { agentId, at: now, revision };
-	const looked = row.state;
-	const outcome = await deps
-		.check(
-			agentId,
-			looked.kind === "checking" ? looked.sourceRevision : null,
-			looked.kind === "checking" ? looked.message : "",
-		)
-		.catch(() => looked);
-	// "Start again" or "Go on without it" came first.
-	if (state.stoppedAt !== agentId || startAgainRequests.has(agentId)) return;
-	settleRow(deps, agentId, outcome);
 }
 
+/** Watches the Hosts while some agent waits, holds or is asked to start
+ * again, and ticks while one of them is due without a Host report: not for
+ * an agent the person went on without alone. */
 function settle(deps: AgentUpdateDependencies): void {
-	const waiting =
+	const timed =
 		state.stoppedAt !== null ||
 		startAgainRequests.size > 0 ||
-		state.rows.some((row) => isPending(row.state));
-	if (waiting && !stopWatching) {
-		stopWatching = deps.watchHosts(() => void drive());
-		retryTimer = setMaintenanceLaneInterval(
-			() => void drive(),
-			RETRY_TICK_MS,
-			"agent-update",
+		state.rows.some(
+			(row) => isPending(row.state) || row.state.kind === "checking",
 		);
-	} else if (!waiting) {
-		stopWatching?.();
+	const watched = timed || state.rows.some((row) => holdsRun(row.state));
+	if (watched && !stopWatching) {
+		stopWatching = deps.watchHosts(() => void drive());
+	} else if (!watched && stopWatching) {
+		stopWatching();
 		stopWatching = undefined;
-		if (retryTimer !== undefined) clearMaintenanceLaneInterval(retryTimer);
-		retryTimer = undefined;
+	}
+	if (timed && !stopTicking) {
+		stopTicking = deps.tick(() => void drive());
+	} else if (!timed && stopTicking) {
+		stopTicking();
+		stopTicking = undefined;
 	}
 }
 
@@ -220,19 +230,12 @@ async function drive(): Promise<void> {
 						(): AgentUpdateRowState => ({ kind: "start_failed", cause: null }),
 					);
 				startAgainRequests.delete(again);
-				if (state.stoppedAt === again || !holdsRun(outcome)) {
-					settleRow(deps, again, outcome);
-				} else {
-					setRow(again, outcome);
-				}
+				settleRow(deps, again, outcome);
 				continue;
 			}
-			if (state.stoppedAt !== null) {
-				const stoppedAt = state.stoppedAt;
-				await lookAgain(deps, stoppedAt);
-				if (state.stoppedAt === stoppedAt) break;
-				continue;
-			}
+			await lookAgain(deps);
+			if (startAgainRequests.size > 0) continue;
+			if (state.stoppedAt !== null) break;
 			const next = nextAgent(deps);
 			if (next === undefined) break;
 			const { agentId } = next;
@@ -297,6 +300,7 @@ export function startAgentAgain(agentId: string): void {
 export function goOnWithoutAgent(): void {
 	const stopped = state.rows.find((row) => row.agentId === state.stoppedAt);
 	if (stopped?.state.kind !== "start_failed") return;
+	wentOn.add(stopped.agentId);
 	setState({ ...state, stoppedAt: null });
 	void drive();
 }
@@ -343,13 +347,14 @@ export function subscribeAgentUpdateRun(listener: () => void): () => void {
 export function resetAgentUpdateRunForTest(): void {
 	stopWatching?.();
 	stopWatching = undefined;
-	if (retryTimer !== undefined) clearMaintenanceLaneInterval(retryTimer);
-	retryTimer = undefined;
+	stopTicking?.();
+	stopTicking = undefined;
 	state = IDLE;
 	dependencies = undefined;
 	heldBack.clear();
 	startAgainRequests.clear();
-	lastCheck = undefined;
+	lastLook.clear();
+	wentOn.clear();
 	driving = false;
 	listeners.clear();
 }

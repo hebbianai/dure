@@ -138,6 +138,21 @@ describe("olderLocalAgents", () => {
 });
 
 describe("restingState", () => {
+	it("waits for a change the person queued before what the Host reports", () => {
+		const resting = runtime();
+
+		expect(
+			restingState(resting, { pendingCredentialSwitch: {} as never }),
+		).toMatchObject({ reason: "account_switch_pending" });
+		expect(
+			restingState(resting, { pendingChatHandover: {} as never }),
+		).toMatchObject({ reason: "chat_move_pending" });
+		expect(restingState(resting, {})).toEqual({
+			kind: "ready",
+			scheduled: false,
+		});
+	});
+
 	it("reads the Host's report as the backend's admission does", () => {
 		expect(restingState(undefined)).toEqual({
 			kind: "ready",

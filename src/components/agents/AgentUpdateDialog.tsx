@@ -43,6 +43,9 @@ function AgentUpdateListRow({
 	stoppedHere: boolean;
 }) {
 	const failed = row.state.kind === "start_failed";
+	// Dure can't restart it at all: Start again would do nothing.
+	const startable =
+		row.state.kind === "start_failed" && row.state.cause !== "cannot_restart";
 	const item = useRef<HTMLLIElement>(null);
 	// In a long list, the agent the run stopped at may be out of sight.
 	useEffect(() => {
@@ -88,7 +91,7 @@ function AgentUpdateListRow({
 					})}
 				</span>
 			</button>
-			{failed ? (
+			{startable ? (
 				<Button
 					type="button"
 					size="sm"
@@ -117,7 +120,8 @@ export function AgentUpdateDialog() {
 		rows.find((row) => row.agentId === run.stoppedAt)?.state.kind ===
 		"start_failed";
 	// Waiting agents are updated when they rest, but not while the run stops.
-	const waits = !stopped && rows.some((row) => row.state.kind === "waiting");
+	const waits =
+		run.stoppedAt === null && rows.some((row) => row.state.kind === "waiting");
 	return (
 		<Dialog open onOpenChange={(open) => !open && closeAgentUpdate()}>
 			<DialogContent className="sm:max-w-lg">

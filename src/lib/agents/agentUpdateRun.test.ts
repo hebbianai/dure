@@ -50,6 +50,7 @@ function fakeBackend(
 		{ revision?: string; resting: AgentUpdateRowState }
 	> = {};
 	let wakeHosts: (() => void) | undefined;
+	let wakeTick: (() => void) | undefined;
 	let now = 1_000;
 	let inFlight = 0;
 	const calls: string[] = [];
@@ -77,6 +78,12 @@ function fakeBackend(
 				wakeHosts = undefined;
 			};
 		},
+		tick: (wake) => {
+			wakeTick = wake;
+			return () => {
+				wakeTick = undefined;
+			};
+		},
 		now: () => now,
 	};
 	return {
@@ -88,6 +95,8 @@ function fakeBackend(
 		},
 		hostReport: () => wakeHosts?.(),
 		watching: () => wakeHosts !== undefined,
+		tick: () => wakeTick?.(),
+		ticking: () => wakeTick !== undefined,
 	};
 }
 
@@ -212,6 +221,100 @@ describe("the Update agents run", () => {
 		expect(backend.deps.startAgain).toHaveBeenCalledWith("a");
 		expect(states()).toEqual({ a: "start_failed", b: "updated" });
 		expect(getAgentUpdateRun().stoppedAt).toBeNull();
+	});
+
+	it("keeps looking at an agent it went on without that Dure can't see yet after Start again", async () => {
+		const CHECKING: AgentUpdateRowState = {
+			kind: "checking",
+			sourceRevision: null,
+			message: "",
+		};
+		const backend = fakeBackend(
+			{ a: [NOT_STARTED] },
+			{ a: [{ kind: "updated" }] },
+		);
+		vi.mocked(backend.deps.startAgain).mockResolvedValueOnce(CHECKING);
+		startAgentUpdate([candidate("a"), candidate("b")], backend.deps);
+		await settled();
+		goOnWithoutAgent();
+		await settled();
+		startAgentAgain("a");
+		await settled();
+		expect(states()).toEqual({ a: "checking", b: "updated" });
+		// Not a stop: the person went on without it.
+		expect(getAgentUpdateRun().stoppedAt).toBeNull();
+		expect(isAgentUpdateRunning()).toBe(true);
+		// Its Host may report nothing new: the run ticks until it is known.
+		expect(backend.ticking()).toBe(true);
+
+		backend.advance(AGENT_UPDATE_CHECK_MS);
+		backend.tick();
+		await settled();
+		expect(states()).toEqual({ a: "updated", b: "updated" });
+		expect(isAgentUpdateRunning()).toBe(false);
+		expect(backend.watching()).toBe(false);
+		expect(backend.ticking()).toBe(false);
+	});
+
+	it("reads an agent it went on without as updated once its Host shows it started elsewhere", async () => {
+		const backend = fakeBackend(
+			{ a: [NOT_STARTED] },
+			{ a: [{ kind: "updated" }] },
+		);
+		startAgentUpdate([candidate("a"), candidate("b")], backend.deps);
+		await settled();
+		goOnWithoutAgent();
+		await settled();
+		expect(backend.watching()).toBe(true);
+		expect(backend.ticking()).toBe(false);
+
+		// A while alone doesn't look at it again.
+		backend.advance(AGENT_UPDATE_CHECK_MS * 3);
+		backend.hostReport();
+		await settled();
+		expect(backend.calls).toEqual(["a", "b"]);
+
+		backend.hosts.a = { revision: "2", resting: READY };
+		backend.hostReport();
+		await settled();
+		expect(backend.calls).toEqual(["a", "b", "check a"]);
+		expect(states()).toEqual({ a: "updated", b: "updated" });
+		expect(backend.watching()).toBe(false);
+	});
+
+	it("keeps a red row red when a look can't tell", async () => {
+		const backend = fakeBackend(
+			{ a: [NOT_STARTED] },
+			{ a: [{ kind: "checking", sourceRevision: null, message: "" }] },
+		);
+		startAgentUpdate([candidate("a")], backend.deps);
+		await settled();
+
+		backend.hosts.a = { revision: "2", resting: READY };
+		backend.hostReport();
+		await settled();
+		expect(backend.calls).toEqual(["a", "check a"]);
+		expect(getAgentUpdateRun().rows[0]?.state).toEqual(NOT_STARTED);
+		expect(getAgentUpdateRun().stoppedAt).toBe("a");
+	});
+
+	it("takes Start again at once when it comes during a look", async () => {
+		let answer: (state: AgentUpdateRowState) => void = () => {};
+		const backend = fakeBackend({ a: [NOT_STARTED] });
+		vi.mocked(backend.deps.check).mockImplementationOnce(
+			() => new Promise((resolve) => (answer = resolve)),
+		);
+		startAgentUpdate([candidate("a"), candidate("b")], backend.deps);
+		await settled();
+		backend.hosts.a = { revision: "2", resting: READY };
+		backend.hostReport();
+		await settled();
+
+		startAgentAgain("a");
+		answer(NOT_STARTED);
+		await settled();
+		expect(backend.deps.startAgain).toHaveBeenCalledWith("a");
+		expect(states()).toEqual({ a: "updated", b: "updated" });
 	});
 
 	it("goes on once the agent it stopped at was started elsewhere", async () => {

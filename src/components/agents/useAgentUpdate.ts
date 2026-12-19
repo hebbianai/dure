@@ -52,13 +52,12 @@ function useRestingRows(
 	return useMemo(
 		() =>
 			older.map((candidate) => {
-				const sessionId = agents.find(
-					(agent) => agent.id === candidate.agentId,
-				)?.sessionId;
+				const agent = agents.find((one) => one.id === candidate.agentId);
 				return {
 					...candidate,
 					state: restingState(
-						sessionId === undefined ? undefined : runtimes[sessionId],
+						agent === undefined ? undefined : runtimes[agent.sessionId],
+						agent,
 					),
 				};
 			}),

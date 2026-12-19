@@ -33,6 +33,7 @@ vi.mock("@/lib/agents/agentUpdateBackend", () => ({
 		}),
 		focused: () => new Set<string>(),
 		watchHosts: () => () => {},
+		tick: () => () => {},
 		now: () => 0,
 	},
 }));
@@ -261,6 +262,33 @@ describe("Update agents", () => {
 		expect(
 			screen.queryByRole("button", { name: t("agents.update.goOn") }),
 		).toBeNull();
+	});
+
+	it("offers no Start again for an agent Dure can't restart", async () => {
+		seed(["Builder", "Reviewer"]);
+		vi.mocked(agentUpdateBackend.update).mockResolvedValueOnce({
+			kind: "start_failed",
+			cause: "cannot_restart",
+		});
+		renderCorner();
+		fireEvent.click(
+			await screen.findByRole("button", { name: t("agents.update.open") }),
+		);
+		fireEvent.click(
+			screen.getByRole("button", {
+				name: t("agents.update.startMany", { count: 2 }),
+			}),
+		);
+
+		expect(
+			await screen.findByText(t("agents.update.cannotRestart")),
+		).toBeTruthy();
+		expect(
+			screen.queryByRole("button", { name: t("agents.update.startAgain") }),
+		).toBeNull();
+		expect(
+			screen.getByRole("button", { name: t("agents.update.goOn") }),
+		).toBeTruthy();
 	});
 
 	it("goes on without the agent it stopped at, which stays listed with Start again", async () => {

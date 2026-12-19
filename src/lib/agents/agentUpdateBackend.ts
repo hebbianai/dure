@@ -2,6 +2,7 @@ import {
 	type AgentUpdateCandidate,
 	type AgentUpdateRowState,
 	afterRestart,
+	queuedChange,
 	refusedForNow,
 	restingState,
 } from "@/lib/agents/agentUpdate";
@@ -18,6 +19,10 @@ import {
 } from "@/lib/ipc/dureAgentRuntime";
 import { agentPaneLocations } from "@/lib/workspace/layout/agentPaneLocations";
 import { mountedDockviewEntries } from "@/lib/workspace/dock/dockRegistry";
+import {
+	clearMaintenanceLaneInterval,
+	setMaintenanceLaneInterval,
+} from "@/lib/scheduling/maintenanceLaneInterval";
 import { useStore } from "@/store";
 import { wakeManagedRuntime } from "../../../cli/lib/managed-runtime-recovery.mjs";
 
@@ -91,6 +96,8 @@ async function update({
 	// that one started on the installed build.
 	const agent = useStore.getState().agents.find((one) => one.id === agentId);
 	if (agent && agent.sessionId !== sessionId) return { kind: "updated" };
+	const queued = queuedChange(agent);
+	if (queued) return queued;
 	const client = runtimeClient(agentId);
 	if (!client) return CANNOT_RESTART;
 	const source = await client.inspect(agentId);
@@ -155,14 +162,12 @@ async function startAgain(agentId: string): Promise<AgentUpdateRowState> {
 
 function host(agentId: string) {
 	const state = useStore.getState();
-	const sessionId = state.agents.find(
-		(agent) => agent.id === agentId,
-	)?.sessionId;
+	const agent = state.agents.find((one) => one.id === agentId);
 	const runtime =
-		sessionId === undefined
+		agent === undefined
 			? undefined
-			: state.sessionAgentRuntimeState[sessionId];
-	return { revision: runtime?.revision, resting: restingState(runtime) };
+			: state.sessionAgentRuntimeState[agent.sessionId];
+	return { revision: runtime?.revision, resting: restingState(runtime, agent) };
 }
 
 /** Agents shown in the active pane of a Space this window has mounted. */
@@ -188,6 +193,14 @@ function watchHosts(wake: () => void): () => void {
 	});
 }
 
+/** Shorter than the waits it serves, so each comes due on time. */
+const TICK_MS = 5_000;
+
+function tick(wake: () => void): () => void {
+	const timer = setMaintenanceLaneInterval(wake, TICK_MS, "agent-update");
+	return () => clearMaintenanceLaneInterval(timer);
+}
+
 export const agentUpdateBackend: AgentUpdateDependencies = {
 	update,
 	check,
@@ -195,5 +208,6 @@ export const agentUpdateBackend: AgentUpdateDependencies = {
 	host,
 	focused,
 	watchHosts,
+	tick,
 	now: Date.now,
 };

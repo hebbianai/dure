@@ -17,7 +17,13 @@ const WAIT_TEXT: Record<AgentUpdateWaitReason, string> = {
 	agent_state_unavailable: "agents.update.state.starting",
 	agent_provider_limit: "agents.update.state.usageLimit",
 	scheduled_beside_unknown: "agents.update.state.unknownWork",
+	account_switch_pending: "agents.update.state.accountSwitch",
+	chat_move_pending: "agents.update.state.chatMove",
 };
+
+/** A backend's message as a sentence inside one of ours. */
+const sentence = (message: string) =>
+	/[.!?。！？]$/u.test(message) ? message : `${message}.`;
 
 /** Why a stopped agent isn't running, in the words its pane uses. */
 function stoppedText(cause: AgentUpdateStopCause, to: string): string {
@@ -49,10 +55,12 @@ export function agentUpdateRowText(
 		case "waiting":
 			return state.reason ? t(WAIT_TEXT[state.reason]) : state.message;
 		case "refused":
-			return t("agents.update.state.refused", {
-				message: state.message,
-				version: versions.from,
-			});
+			return state.message
+				? t("agents.update.state.refused", {
+						message: sentence(state.message),
+						version: versions.from,
+					})
+				: t("agents.update.state.notUpdated", { version: versions.from });
 		case "start_failed":
 			return stoppedText(state.cause, versions.to);
 		case "checking":

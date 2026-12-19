@@ -31,7 +31,12 @@ export type AgentUpdateWaitReason =
 	| "agent_provider_limit"
 	/** Not a backend code: the refusal names scheduled work, and the Host is
 	 * too old to say whether anything else runs beside it. */
-	| "scheduled_beside_unknown";
+	| "scheduled_beside_unknown"
+	/** Not backend codes: the person queued an account switch or a move to
+	 * Chat for when the agent rests. That restarts it on the installed
+	 * release itself, and a restart first would undo it. */
+	| "account_switch_pending"
+	| "chat_move_pending";
 
 const WAIT_REASONS: ReadonlySet<string> = new Set<AgentUpdateWaitReason>([
 	"agent_working",
@@ -137,12 +142,28 @@ function waiting(reason: AgentUpdateWaitReason): AgentUpdateRowState {
 	return { kind: "waiting", reason, message: "" };
 }
 
-/** What a row says before the backend has answered for it: the Host's own
- * report, read as the backend's admission reads it. Only the backend decides;
- * an unobserved agent reads as ready and its refusal corrects it. */
+/** A change the person queued for when `agent` rests, which the update
+ * waits for; null when there is none. */
+export function queuedChange(
+	agent:
+		| Pick<Agent, "pendingCredentialSwitch" | "pendingChatHandover">
+		| undefined,
+): AgentUpdateRowState | null {
+	if (agent?.pendingCredentialSwitch) return waiting("account_switch_pending");
+	if (agent?.pendingChatHandover) return waiting("chat_move_pending");
+	return null;
+}
+
+/** What a row says before the backend has answered for it: a change queued
+ * for `agent`, else its Host's own report, read as the backend's admission
+ * reads it. Only the backend decides; an unobserved agent reads as ready and
+ * its refusal corrects it. */
 export function restingState(
 	runtime: HmuxAgentRuntimeState | undefined,
+	agent?: Pick<Agent, "pendingCredentialSwitch" | "pendingChatHandover">,
 ): AgentUpdateRowState {
+	const queued = queuedChange(agent);
+	if (queued) return queued;
 	if (runtime?.lifecycle === "starting") return waiting("agent_starting");
 	if (
 		runtime?.attention === "input_required" ||

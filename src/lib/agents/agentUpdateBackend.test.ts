@@ -172,6 +172,40 @@ describe("an agent's restart", () => {
 		});
 	});
 
+	it("waits for an account switch or a move to Chat the person queued", async () => {
+		useStore.setState({
+			agents: [
+				managedAgentFixture({
+					id: AGENT,
+					sessionId: "session-1",
+					pendingCredentialSwitch: {} as never,
+				}),
+			],
+		});
+		await expect(update(candidate)).resolves.toEqual({
+			kind: "waiting",
+			reason: "account_switch_pending",
+			message: "",
+		});
+		expect(agentUpdateBackend.host(AGENT).resting).toMatchObject({
+			reason: "account_switch_pending",
+		});
+
+		useStore.setState({
+			agents: [
+				managedAgentFixture({
+					id: AGENT,
+					sessionId: "session-1",
+					pendingChatHandover: {} as never,
+				}),
+			],
+		});
+		await expect(update(candidate)).resolves.toMatchObject({
+			reason: "chat_move_pending",
+		});
+		expect(mocks.inspect).not.toHaveBeenCalled();
+	});
+
 	it("doesn't restart an agent that moved to a new session since it was counted", async () => {
 		useStore.setState({
 			agents: [managedAgentFixture({ id: AGENT, sessionId: "session-2" })],

@@ -18,6 +18,29 @@ describe("Update agents texts", () => {
 		);
 	});
 
+	it("ends the backend's words as a sentence, and says plainly when there are none", () => {
+		expect(
+			agentUpdateRowText(
+				{ kind: "refused", message: "request timed out" },
+				versions,
+			),
+		).toBe(
+			t("agents.update.state.refused", {
+				message: "request timed out.",
+				version: "0.2.142",
+			}),
+		);
+		expect(agentUpdateRowText({ kind: "refused", message: "" }, versions)).toBe(
+			t("agents.update.state.notUpdated", { version: "0.2.142" }),
+		);
+		expect(
+			agentUpdateRowText(
+				{ kind: "waiting", reason: "account_switch_pending", message: "" },
+				versions,
+			),
+		).toBe(t("agents.update.state.accountSwitch"));
+	});
+
 	it("says why a stopped agent isn't running, in its pane's words", () => {
 		const stopped = t("agents.update.state.startFailed", {
 			version: "0.2.150",
