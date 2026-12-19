@@ -227,6 +227,7 @@ export function createPersonalTeamClient(
 			let stopped = false;
 			let running = false;
 			let cursor: string | undefined;
+			let gapBefore = false;
 			let timer: ReturnType<typeof setTimeout> | undefined;
 			let wait = restartMs;
 			/** Asked again after a while, longer each time until it answers. */
@@ -259,10 +260,16 @@ export function createPersonalTeamClient(
 					cursor = undefined;
 					return later();
 				}
-				wait = restartMs;
 				cursor = page.cursor;
 				const watched: TeamWatched = page.watched;
 				if (watched.gap || watched.events.length > 0) onWatched(watched);
+				// A first watch, or one that was away, starts with a gap. A host
+				// that answers one again and again is asked only after a while,
+				// longer each time, as after a failure.
+				const again = watched.gap && gapBefore;
+				gapBefore = watched.gap;
+				if (again) return later();
+				if (!watched.gap) wait = restartMs;
 				void next();
 			};
 			const stopSeeing = options.onVisible?.(() => void next()) ?? (() => {});
