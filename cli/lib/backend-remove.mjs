@@ -81,7 +81,10 @@ const MESSAGES = Object.freeze({
   backend_remove_team_hosted: "that backend hosts a team, whose members would lose it",
   backend_remove_update_first:
     "the Dure release there is too old to be removed safely. Update it with dure backend update, then look again",
-  backend_remove_agents_running: "agents are running there, or may be. Stop them first",
+  // Those that the app runs there over SSH, without the backend, are counted
+  // too: they share one folder of sessions with the backend's.
+  backend_remove_agents_running:
+    "agents are running there, or may be. Stop them first, also those the app runs there over SSH",
 });
 
 export class BackendRemoveError extends Error {
@@ -505,7 +508,7 @@ export function formatBackendRemovalPlan({ profileId, destination, refusal, cont
           ]
         : []),
       "your projects, worktrees and branches, and everything the agents wrote",
-      "Hmux, and the agents and terminals the app runs there through it, without the backend",
+      "Hmux, and the terminals the app runs there through it over SSH, without the backend",
       ...(keeps.otherCommands.length > 0
         ? [`commands that aren't this install's: ${keeps.otherCommands.join(", ")}`]
         : []),
