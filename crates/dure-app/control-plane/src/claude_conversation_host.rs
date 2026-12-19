@@ -283,6 +283,11 @@ impl ClaudeConversationHostErrorV1 {
         &self.attach_effect
     }
 
+    /// The host has no room for Claude's chat runtime; `detail` has the numbers.
+    pub fn is_without_room(&self) -> bool {
+        self.reason == "bind_remote_runtime_provision_no_room"
+    }
+
     pub fn is_source_busy(&self) -> bool {
         self.kind == ClaudeConversationHostFailureKindV1::SourceBusy
     }

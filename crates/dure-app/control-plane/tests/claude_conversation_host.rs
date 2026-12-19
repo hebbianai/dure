@@ -231,6 +231,7 @@ async fn a_query_that_ends_by_itself_leaves_input_to_a_relaunch() {
         .expect_err("the fixture refuses this chat");
     assert_eq!(refused.reason(), "bind_remote_runtime_provision_no_room");
     assert_eq!(refused.detail(), Some("No room here."));
+    assert!(refused.is_without_room());
     let mut notifications = service.subscribe();
     let api = AgentConversationApi::new(Arc::clone(&service), Arc::clone(&registry));
     let response = api
