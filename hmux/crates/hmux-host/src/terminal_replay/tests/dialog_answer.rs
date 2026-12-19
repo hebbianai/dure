@@ -1,3 +1,4 @@
+use super::super::provider_prompt::REPORT_DELAY;
 use super::*;
 use crate::local_protocol::{AgentStartupGate, AgentStateReportCausality, ProgramStatusState};
 
@@ -403,7 +404,9 @@ fn a_dialog_answer_keeps_an_earlier_unread_prompt_waiting() {
 }
 
 /// An answer the program goes on working from may have started a turn, so
-/// it still waits; a provider report or the program's rest ends the wait.
+/// it still waits; a provider report or the program's rest ends the wait,
+/// and so does the time in which a turn it began is reported, counted from
+/// the dialog's close (#2705).
 #[test]
 fn a_dialog_answer_waits_while_the_program_works_from_it() {
     let (mut replay, _) = turn_ended();
@@ -413,6 +416,26 @@ fn a_dialog_answer_waits_while_the_program_works_from_it() {
     assert!(replay.has_pending_controller_input());
     assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
     replay.ingest_output(DONE).unwrap();
+    assert_eq!(admission(&replay), AgentPromptAdmission::Eligible);
+
+    let (mut replay, _) = turn_ended();
+    replay.ingest_output(DIALOG_OPEN).unwrap();
+    answer_in_terminal(&mut replay);
+    // The dialog stands: its answer waits, however long.
+    replay
+        .expire_agent_runtime_state(Instant::now() + 2 * REPORT_DELAY)
+        .unwrap();
+    assert!(replay.has_pending_controller_input());
+    let left = Instant::now();
+    replay.ingest_output_at(WORKING, left).unwrap();
+    replay
+        .expire_agent_runtime_state(left + REPORT_DELAY - Duration::from_millis(1))
+        .unwrap();
+    assert!(replay.has_pending_controller_input());
+    replay
+        .expire_agent_runtime_state(left + REPORT_DELAY)
+        .unwrap();
+    assert!(!replay.has_pending_controller_input());
     assert_eq!(admission(&replay), AgentPromptAdmission::Eligible);
 
     let (mut replay, now) = turn_ended();
@@ -425,13 +448,18 @@ fn a_dialog_answer_waits_while_the_program_works_from_it() {
 }
 
 /// A record the program clears says nothing about where it stopped, so it
-/// does not end the wait; only a report of rest does.
+/// does not end the wait, nor start the time in which a turn begun from the
+/// dialog is reported; only a report of rest ends it.
 #[test]
 fn a_cleared_program_status_is_not_rest() {
-    let (mut replay, _) = turn_ended();
+    let (mut replay, now) = turn_ended();
     replay.ingest_output(DIALOG_OPEN).unwrap();
     answer_in_terminal(&mut replay);
     replay.ingest_output(b"\x1b]7501;state=clear\x07").unwrap();
+    assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
+    replay
+        .expire_agent_runtime_state(now + 2 * REPORT_DELAY)
+        .unwrap();
     assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
     for rest in [
         b"\x1b]7501;state=idle\x07".as_slice(),
