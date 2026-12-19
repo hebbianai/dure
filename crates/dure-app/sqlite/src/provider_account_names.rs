@@ -13,6 +13,9 @@ use crate::SqliteDomainStore;
 use crate::error::map_sqlx;
 use crate::provider_credential_profiles::profile_on;
 
+/// What `--account` takes for the provider's own login.
+const DEFAULT_ACCOUNT: &str = "default";
+
 pub(crate) const CREATE_NAMES: &str = r#"
 CREATE TABLE IF NOT EXISTS provider_credential_profile_names (
     provider_id TEXT NOT NULL,
@@ -57,7 +60,8 @@ impl SqliteDomainStore {
     }
 
     /// Names the login registered under `reference_id`, any of its IDs. A
-    /// name another login of the provider has, in any case, is refused.
+    /// name another login of the provider has, in any case, is refused, and
+    /// so is one that already selects something else for `--account`.
     pub async fn rename_provider_account(
         &self,
         provider_id: &ProviderIdV1,
@@ -71,6 +75,33 @@ impl SqliteDomainStore {
             return Ok(ProviderAccountRenameV1::Unregistered);
         };
         let directory = registration.profile_directory_name.as_str();
+        // `--account` takes an ID, an alias or a folder name before a name,
+        // and `default` for the provider's own login: such a name would
+        // select another login, or none for this one.
+        if name.key() == DEFAULT_ACCOUNT {
+            return Ok(ProviderAccountRenameV1::Taken);
+        }
+        let selects_another: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM provider_credential_profiles \
+            WHERE provider_id = ?1 AND profile_directory_name <> ?2 \
+              AND (lower(reference_id) = ?3 OR lower(profile_directory_name) = ?3) \
+            UNION ALL \
+            SELECT 1 FROM provider_credential_profile_aliases a \
+            JOIN provider_credential_profiles p \
+              ON p.provider_id = a.provider_id AND p.reference_id = a.canonical_reference_id \
+            WHERE a.provider_id = ?1 AND p.profile_directory_name <> ?2 \
+              AND lower(a.reference_id) = ?3 \
+            LIMIT 1",
+        )
+        .bind(provider_id.as_str())
+        .bind(directory)
+        .bind(name.key())
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(|error| map_sqlx(OPERATION, error))?;
+        if selects_another.is_some() {
+            return Ok(ProviderAccountRenameV1::Taken);
+        }
         let holder: Option<String> = sqlx::query_scalar(
             "SELECT profile_directory_name FROM provider_credential_profile_names \
             WHERE provider_id = ?1 AND name_key = ?2",

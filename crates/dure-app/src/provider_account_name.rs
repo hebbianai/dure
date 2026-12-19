@@ -60,7 +60,9 @@ pub enum ProviderAccountRenameV1 {
     Renamed(ProviderAccountNameV1),
     /// No login of the provider is registered under the ID.
     Unregistered,
-    /// Another login of the provider has the name.
+    /// Another login of the provider has the name, or the name already
+    /// selects something else for `--account`: `default` (the provider's own
+    /// login) in any case, or another login's ID, alias or folder name.
     Taken,
 }
 

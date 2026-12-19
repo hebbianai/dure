@@ -150,6 +150,97 @@ async fn two_logins_of_one_provider_never_share_a_name() {
     );
 }
 
+/// Names Claude's login registered under `reference_id`.
+async fn rename(
+    store: &SqliteDomainStore,
+    reference_id: &str,
+    text: &str,
+) -> ProviderAccountRenameV1 {
+    store
+        .rename_provider_account(&provider("claude"), reference_id, &name(text))
+        .await
+        .unwrap()
+}
+
+// `--account` takes `default`, then IDs, aliases and folder names, before
+// names: a name that selects something else is taken.
+
+#[tokio::test]
+async fn default_names_no_login() {
+    let root = TempDir::new().unwrap();
+    let store = store(&root).await;
+    for text in ["default", "Default", " DEFAULT "] {
+        assert_eq!(
+            rename(&store, "acc-work", text).await,
+            ProviderAccountRenameV1::Taken,
+            "{text}"
+        );
+    }
+    assert!(
+        store
+            .provider_account_names(&provider("claude"))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn another_login_id_names_no_login() {
+    let root = TempDir::new().unwrap();
+    let store = store(&root).await;
+    for text in ["acc-home", "ACC-HOME"] {
+        assert_eq!(
+            rename(&store, "acc-work", text).await,
+            ProviderAccountRenameV1::Taken,
+            "{text}"
+        );
+    }
+    // Its own ID and another provider's login's ID select nothing else.
+    assert_eq!(
+        rename(&store, "acc-home", "acc-home").await,
+        ProviderAccountRenameV1::Renamed(named("claude-home", "acc-home"))
+    );
+    assert_eq!(
+        rename(&store, "acc-work", "acc-codex").await,
+        ProviderAccountRenameV1::Renamed(named("claude-work", "acc-codex"))
+    );
+}
+
+#[tokio::test]
+async fn another_login_alias_names_no_login() {
+    let root = TempDir::new().unwrap();
+    let store = store(&root).await;
+    for text in ["acc-work-laptop", "Acc-Work-Laptop"] {
+        assert_eq!(
+            rename(&store, "acc-home", text).await,
+            ProviderAccountRenameV1::Taken,
+            "{text}"
+        );
+    }
+    assert_eq!(
+        rename(&store, "acc-work", "acc-work-laptop").await,
+        ProviderAccountRenameV1::Renamed(named("claude-work", "acc-work-laptop"))
+    );
+}
+
+#[tokio::test]
+async fn another_login_folder_names_no_login() {
+    let root = TempDir::new().unwrap();
+    let store = store(&root).await;
+    for text in ["claude-work", "Claude-Work"] {
+        assert_eq!(
+            rename(&store, "acc-home", text).await,
+            ProviderAccountRenameV1::Taken,
+            "{text}"
+        );
+    }
+    assert_eq!(
+        rename(&store, "acc-work-laptop", "claude-work").await,
+        ProviderAccountRenameV1::Renamed(named("claude-work", "claude-work"))
+    );
+}
+
 #[tokio::test]
 async fn an_unregistered_id_names_nothing_and_a_removed_login_loses_its_name() {
     let root = TempDir::new().unwrap();

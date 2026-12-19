@@ -861,6 +861,9 @@ async fn a_login_keeps_the_name_a_person_gave_it_for_every_client() {
             "provider_credential_profile_unregistered",
         ),
         ("home", "   ", "provider_credential_profile_name_invalid"),
+        // A name `--account` already takes for something else.
+        ("home", "Default", "provider_credential_profile_name_taken"),
+        ("home", "work", "provider_credential_profile_name_taken"),
     ] {
         let refused = rename(reference_id, name).await;
         assert_eq!(refused["error"]["code"], code, "{refused}");
