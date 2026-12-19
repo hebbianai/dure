@@ -1,4 +1,5 @@
-// The ACTIVITY column of a listed Session.
+// The ACTIVITY and HELD columns of a listed Session.
+import { formatDuration } from "./hub-run-records.mjs";
 import { isSignedOut, sessionAgentState } from "./session-runtime-projection.mjs";
 
 /** A provider that needs input or approval is not merely waiting: the Host's
@@ -15,4 +16,13 @@ export function activityColumn(session) {
     return state.turnFailure ? `${state.attention}:${state.turnFailure}` : state.attention;
   }
   return state.backgroundWork ? "waiting+background" : state.activity;
+}
+
+// Messages unsent input holds back, and for how long, measured against the
+// same observation as IDLE. An agent with held messages is not idle.
+export function heldColumn(session) {
+  const held = session.heldPrompts;
+  return held
+    ? `${held.count} for ${formatDuration(session.liveness.observedAtMs - held.sinceMs)}`
+    : "-";
 }

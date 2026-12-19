@@ -1031,6 +1031,7 @@ impl ChatBackend for Reaching {
         _: Value,
         _: Duration,
         _: Option<dure_app::AgentInputOriginV1>,
+        _: dure_phone_hub::permission::Asks<'_>,
     ) -> Result<Value, BackendFailure> {
         self.0.lock().unwrap().push(profile_id.to_string());
         Err(BackendFailure {
@@ -1144,7 +1145,9 @@ async fn turning_the_hub_off_does_not_wait_for_a_silent_screen() {
     let link = Arc::clone(&service.hosting.lock().await.as_ref().unwrap().screen.link);
     let asked = tokio::task::spawn_blocking(move || {
         let deadline = std::time::Instant::now() + Duration::from_secs(16);
-        let mut stream = link.open("probe", deadline).expect("a stream");
+        let mut stream = link
+            .open("probe", deadline, dure_phone_hub::permission::Asks::Reads)
+            .expect("a stream");
         let _ = std::io::Read::read(&mut stream, &mut [0]);
     });
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -1440,7 +1443,7 @@ impl screen_link::screen::Answers for ChangeLists {
 
     fn answer(&self, _: &str, stream: std::os::unix::net::UnixStream) {
         let asked = self.0.lock().unwrap().clone();
-        screen_link::screen::answer_round_trip(stream, |question, _| {
+        screen_link::screen::answer_round_trip(stream, |question, _, _| {
             let _ = asked.send(question);
             dure_hub_protocol::HubGitStatusResult::refused("from the desktop's screen")
         });

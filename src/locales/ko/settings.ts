@@ -763,6 +763,8 @@ export const settings: Record<string, string> = {
 	"settings.accounts.separationUnsupported": "이 제공업체는 계정 분리를 지원하지 않아 이 기기의 시스템 로그인을 그대로 사용합니다.",
 	"settings.accounts.separationNeedsPosix": "{label} 계정은 아직 macOS와 Linux에서만 쓸 수 있어, 이 기기의 시스템 로그인을 그대로 사용합니다.",
 	"settings.accounts.rename": "이름 변경",
+	"settings.accounts.nameTaken": "이미 같은 이름의 {provider} 계정이 있습니다: {name}",
+	"settings.accounts.renameFailed": "계정은 이전 이름을 유지합니다. Dure 백엔드가 새 이름을 저장하지 못했습니다. 다시 시도하세요.",
 	"settings.appearance.scheme.import.duplicateId": "이미 사용 중인 id입니다: {id}. JSON의 id를 바꿔 다시 시도해주세요.",
 	"settings.notifications.status.alreadyHandled": "이미 처리한 알림 이벤트입니다.",
 	"settings.providers.capability.resume": "이어서 하기",

@@ -257,6 +257,59 @@ fn failed_checks(previous: &Value) -> Vec<&str> {
         .collect()
 }
 
+// The removal of this computer's backend tells it to stop, and it hung: nothing
+// takes its place, so only its own record leads here.
+#[test]
+fn a_hung_backend_that_a_removal_told_to_stop_can_be_ended() {
+    let _fixture = process_fixture_lock();
+    let home = Home::new("dure-hung-removal-");
+    let owner = home.boot();
+    let mut paused = PausedBackend::pause(owner.process_id);
+    let record = home.root().join("backend/removal.json");
+    let descriptor = fs::metadata(home.root().join("backend/control-plane.json")).unwrap();
+    let file = format!("{}:{}", descriptor.ino(), descriptor.ctime());
+    let told = |generation: &str, descriptor: &str| {
+        let removal = json!({
+            "schemaVersion": 1,
+            "generation": generation,
+            "descriptor": descriptor,
+            "stopped": false
+        });
+        fs::write(&record, removal.to_string()).unwrap();
+        fs::set_permissions(&record, fs::Permissions::from_mode(0o600)).unwrap();
+    };
+    assert_eq!(home.previous()["state"], "none");
+    // The record of an earlier backend's removal says nothing of this one.
+    told(&format!("local-v1-{}", "0".repeat(32)), &file);
+    assert_eq!(home.previous()["state"], "none");
+    // Nor that of an earlier process at the same generation.
+    told(&owner.generation, "1:1");
+    assert_eq!(home.previous()["state"], "none");
+
+    told(&owner.generation, &file);
+    let shown = home.previous();
+    assert_eq!(shown["state"], "hung", "{shown}");
+    assert_eq!(shown["processId"], owner.process_id);
+    let (status, refused) = home.end_previous("linux-proc-start-v2:0:1");
+    assert_eq!((status, &refused["reason"]), (Some(1), &json!("changed")));
+    assert!(paused.runs());
+
+    let (status, ended) = home.end_previous(shown["process"].as_str().unwrap());
+    assert_eq!(
+        (status, &ended["outcome"]),
+        (Some(0), &json!("ended")),
+        "{ended}"
+    );
+    // Its lock is free a moment before the process is gone.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !exited(owner.process_id) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(exited(owner.process_id), "the hung backend still runs");
+    paused.ended = true;
+    assert_eq!(home.previous()["state"], "none");
+}
+
 // Before the switch: the owner hung, so nothing is switched, and the only way
 // on is to end exactly the process that was shown, while it doesn't answer.
 // The app's activation retries all the while.

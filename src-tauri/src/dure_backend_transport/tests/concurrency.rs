@@ -252,3 +252,107 @@ async fn a_replaced_backend_is_asked_once_per_request() {
     assert_eq!(error.code, BACKEND_REPLACED_CODE);
     assert_eq!(std::fs::read_to_string(&calls).unwrap(), "call\n");
 }
+
+#[tokio::test]
+async fn a_request_nobody_wants_any_more_is_not_handed_to_the_backend() {
+    let temporary = tempfile::Builder::new()
+        .prefix("dure-unwanted-request-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = temporary.path();
+    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut profile = local_profile(&root.join("backend.sock"));
+    // It keeps what it is handed.
+    let calls = root.join("handed");
+    let gateway = root.join("gateway");
+    write_owner_file(
+        &gateway,
+        format!("#!/bin/sh\nread line || exit 0\necho \"$line\" >> {calls:?}\n").as_bytes(),
+        true,
+    );
+    let config = through_gateway(root, &mut profile, gateway);
+    write_catalog(root, profile);
+    let state = DureBackendTransportState {
+        config,
+        ..DureBackendTransportState::default()
+    };
+
+    let error = state
+        .request_while(
+            root,
+            &selected_route("local"),
+            "client_view.authority.read",
+            json!({ "schemaVersion": 1 }),
+            None,
+            Some(&|| false),
+        )
+        .await
+        .unwrap_err();
+    state.close().await;
+
+    assert_eq!(error.code, "backend_transport_not_wanted");
+    assert!(!calls.exists(), "the backend got it");
+}
+
+/// A connection over SSH takes what it is handed before it has signed in. A request
+/// that is given up then goes with the connection, and reaches no backend.
+#[tokio::test]
+async fn a_request_given_up_while_its_connection_signs_in_goes_with_it() {
+    let temporary = tempfile::Builder::new()
+        .prefix("dure-unwanted-request-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = temporary.path();
+    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut profile = local_profile(&root.join("backend.sock"));
+    // It keeps what it is handed.
+    let calls = root.join("handed");
+    let gateway = root.join("gateway");
+    write_owner_file(
+        &gateway,
+        format!("#!/bin/sh\nsleep 3\nread line || exit 0\necho \"$line\" >> {calls:?}\n")
+            .as_bytes(),
+        true,
+    );
+    let config = through_gateway(root, &mut profile, gateway);
+    write_catalog(root, profile);
+    let state = DureBackendTransportState {
+        config,
+        ..DureBackendTransportState::default()
+    };
+
+    let began = std::time::Instant::now();
+    let error = state
+        .request_while(
+            root,
+            &selected_route("local"),
+            "client_view.authority.read",
+            json!({ "schemaVersion": 1 }),
+            None,
+            Some(&move || began.elapsed() < Duration::from_millis(300)),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "backend_transport_not_wanted");
+    // It would have signed in by then.
+    tokio::time::sleep(Duration::from_millis(3_200)).await;
+
+    // One that was given up before it was handed over leaves no connection behind that
+    // only looks as if it had signed in.
+    let error = state
+        .request_while(
+            root,
+            &selected_route("local"),
+            "client_view.authority.read",
+            json!({ "schemaVersion": 1 }),
+            None,
+            Some(&|| false),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "backend_transport_not_wanted");
+    let connection = state.connection_cell("local").unwrap();
+    assert!(connection.lock().await.is_none());
+    state.close().await;
+    assert!(!calls.exists(), "the backend got it");
+}

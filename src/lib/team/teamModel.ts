@@ -189,6 +189,9 @@ export interface TeamAgent extends PrincipalCommon {
 	 * setting (design 9.6). Owner only for an agent that skips permission
 	 * prompts. */
 	mentionableBy?: "members" | "owner" | "nobody";
+	/** Its id on this computer's backend, where that backend hosts the
+	 * personal workspace it is in (#2651). */
+	agentId?: string;
 }
 
 export type TeamPrincipal = TeamPerson | TeamAgent;
@@ -296,8 +299,10 @@ export interface TeamMessage {
 	/** How this app checked it: a person signed it, or it is an agent's,
 	 * which only the host vouches for, or the host says it was removed (an
 	 * owner's take-down), its word unverified: nothing of it is shown, no one
-	 * is named, and nothing is done to it. Absent where nothing was checked. */
-	shownAs?: "signed" | "agent" | "removed";
+	 * is named, and nothing is done to it. `local` is the person's own in
+	 * their personal workspace, whose host is this computer's backend and
+	 * where nobody signs (#2651). Absent where nothing was checked. */
+	shownAs?: "signed" | "agent" | "removed" | "local";
 	reactions?: readonly TeamReaction[];
 	attachments?: readonly TeamAttachment[];
 	notDelivered?: readonly TeamNotDelivered[];
@@ -415,6 +420,14 @@ export type TeamOutcome<Taken extends object = object> =
 	| ({ taken: true; notice?: TeamNotice } & Taken)
 	| { taken: false; notice: TeamNotice };
 
+/** What a change tells beside that it was taken: the conversation it
+ * opened, whom a post did not reach, or an agent's principal. */
+export interface TeamChangeTaken {
+	conversation?: ConversationId;
+	notDelivered?: readonly TeamNotDelivered[];
+	principal?: PrincipalId;
+}
+
 /** A new channel as the core's `CreateChannel` command takes it. The
  * client id makes a retry name the same channel. */
 interface TeamChannelDraft {
@@ -465,6 +478,11 @@ export interface TeamChannelsActions {
 		organization: OrganizationId,
 		channel: TeamChannelDraft,
 	): Promise<TeamOutcome<{ conversation: ConversationKey }>>;
+	/** Brings these agents of this computer's backend, by their ids there,
+	 * into a channel of the personal workspace (#2651), each into the
+	 * workspace first. Elsewhere it is refused as unsupported; a source with
+	 * no personal workspace may leave it out. */
+	addAgents?(conversation: ConversationKey, agents: readonly string[]): Promise<TeamOutcome>;
 	/** The direct conversation with `principal`, opened if there is none. */
 	openDirectMessage(
 		organization: OrganizationId,

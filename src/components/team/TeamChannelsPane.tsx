@@ -172,7 +172,11 @@ function StartDirectMessage({
 						<TeamAvatar principal={principal} size={16} />
 						<span className="min-w-0 flex-1 truncate">{principal.name}</span>
 						<span className="shrink-0 text-meta text-muted-foreground">
-							{teamPrincipalLine(snapshot, principal)}
+							{teamPrincipalLine(
+								snapshot,
+								principal,
+								snapshot.organizations.find((each) => each.id === organization),
+							)}
 						</span>
 					</DropdownMenuItem>
 				))}
@@ -380,29 +384,33 @@ export function TeamChannelsPane({
 							)}
 							{rows(channels)}
 						</ConversationSection>
-						<ConversationSection
-							label={t("team.sidebar.directMessages")}
-							action={
-								may.openDirectMessage && (
-									<StartDirectMessage
-										organization={organization.id}
-										onRefused={(notice) => setDmNotice(organization.id, notice)}
-										onOpened={(conversation, here) => {
-											if (!here) return;
-											setDmNotice(organization.id, undefined);
-											select(conversation);
-										}}
-									/>
-								)
-							}
-						>
-							{dmNotice && (
-								<div className="px-2 pb-1">
-									<TeamInlineNotice notice={dmNotice} />
-								</div>
-							)}
-							{rows(dms)}
-						</ConversationSection>
+						{/* In the personal workspace, while it has none: nothing goes
+						    there yet (#2651). */}
+						{!(organization.personal && dms.length === 0 && !dmNotice) && (
+							<ConversationSection
+								label={t("team.sidebar.directMessages")}
+								action={
+									may.openDirectMessage && (
+										<StartDirectMessage
+											organization={organization.id}
+											onRefused={(notice) => setDmNotice(organization.id, notice)}
+											onOpened={(conversation, here) => {
+												if (!here) return;
+												setDmNotice(organization.id, undefined);
+												select(conversation);
+											}}
+										/>
+									)
+								}
+							>
+								{dmNotice && (
+									<div className="px-2 pb-1">
+										<TeamInlineNotice notice={dmNotice} />
+									</div>
+								)}
+								{rows(dms)}
+							</ConversationSection>
+						)}
 					</div>
 				)}
 			</SidebarScrollArea>

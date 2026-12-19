@@ -337,6 +337,26 @@ pub(crate) fn route_session_files(
     paths: Vec<String>,
     opts: Option<super::ssh::SshOptions>,
 ) -> Result<Vec<String>, String> {
+    route_while(
+        session_id,
+        workspace_id,
+        terminal_epoch,
+        paths,
+        opts,
+        &|| Ok(()),
+    )
+}
+
+/// [`route_session_files`], asking `go_on` right before the Host is told to hand the
+/// files on, which may copy them to yet another machine.
+fn route_while(
+    session_id: String,
+    workspace_id: String,
+    terminal_epoch: String,
+    paths: Vec<String>,
+    opts: Option<super::ssh::SshOptions>,
+    go_on: &dyn Fn() -> Result<(), String>,
+) -> Result<Vec<String>, String> {
     if paths.is_empty()
         || paths.len() > MAX_DROPPED_FILES
         || paths
@@ -372,6 +392,7 @@ pub(crate) fn route_session_files(
             shell_words::quote(&session_id), shell_words::quote(&workspace_id), shell_words::quote(&terminal_epoch),
             shell_words::quote(&serde_json::to_string(&paths).map_err(|e| e.to_string())?),
         );
+        go_on()?;
         let result = super::ssh::exec_once_with_timeout(
             &opts,
             &command,
@@ -484,7 +505,7 @@ pub(crate) fn ssh_upload_files_to_temp_directory(
 /// terminal for that session is: uploaded to a fresh private directory on the
 /// box, then routed to the session's process for `terminal_epoch`. A box
 /// whose `hmux` cannot route files keeps it unrouted, where it was uploaded,
-/// as before.
+/// as before. `may_write` is asked right before each of the two.
 pub(crate) fn paste_on_remote_box(
     opts: super::ssh::SshOptions,
     file_name: &str,
@@ -492,18 +513,25 @@ pub(crate) fn paste_on_remote_box(
     session_id: &str,
     workspace_id: &str,
     terminal_epoch: &str,
+    may_write: impl Fn() -> bool,
 ) -> Result<String, String> {
+    let still_paired = || {
+        may_write()
+            .then_some(())
+            .ok_or_else(|| "session_file_phone_removed".to_string())
+    };
     let file = DecodedDroppedFile {
         data,
         file_name: file_name.to_string(),
     };
-    let uploaded = upload_to_temp_directory(&opts, std::slice::from_ref(&file))?;
-    let routed = route_session_files(
+    let uploaded = upload_while(&opts, std::slice::from_ref(&file), &still_paired)?;
+    let routed = route_while(
         session_id.to_string(),
         workspace_id.to_string(),
         terminal_epoch.to_string(),
         uploaded.clone(),
         Some(opts),
+        &still_paired,
     );
     let paths = match routed {
         Err(error) if error.starts_with("session_file_remote_update_required") => uploaded,
@@ -521,8 +549,20 @@ fn upload_to_temp_directory(
     opts: &super::ssh::SshOptions,
     decoded: &[DecodedDroppedFile],
 ) -> Result<Vec<String>, String> {
+    upload_while(opts, decoded, &|| Ok(()))
+}
+
+/// [`upload_to_temp_directory`], asking `go_on` before it connects and again before it
+/// writes anything there.
+fn upload_while(
+    opts: &super::ssh::SshOptions,
+    decoded: &[DecodedDroppedFile],
+    go_on: &dyn Fn() -> Result<(), String>,
+) -> Result<Vec<String>, String> {
     validate_publish_file_names(decoded)?;
+    go_on()?;
     let session = super::ssh::acquire(opts)?;
+    go_on()?;
     let created = super::ssh::exec_on(&session, &remote_drop_directory_command())?;
     if created.code != 0 {
         return Err(format!(

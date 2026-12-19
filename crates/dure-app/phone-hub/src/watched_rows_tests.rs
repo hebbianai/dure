@@ -1115,7 +1115,7 @@ impl RemoteBoxes for TheRemoteBox {
         &self,
         _: &RemoteHost,
         _: bool,
-        _: &crate::host::StillAsked,
+        _: &crate::permission::PhonePermission,
     ) -> Result<RemoteGateway, String> {
         unreachable!("no phone attaches")
     }

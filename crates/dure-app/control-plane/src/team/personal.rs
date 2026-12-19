@@ -15,24 +15,27 @@
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use dure_team::conversation::DeliveryState;
+use dure_team::frame::Cursor;
 use dure_team::home::{
     AgentSettings, Held, HomeAgent, HomeFacts, HomeRefusal, InboxRef, Turn, act, for_person,
     outgoing,
 };
 use dure_team::host::{
-    Acting, Answer, Caller, Command, Deliver, Host, HostFacts, IdSource, PERSONAL_FEATURES, Query,
-    Refusal, Reply, Route, Served, found_personal, serve_command, serve_query,
+    Acting, Answer, Caller, Change, Command, Deliver, Host, HostFacts, IdSource, PERSONAL_FEATURES,
+    Query, Refusal, Reply, Route, Served, found_personal, serve_command, serve_query,
 };
 use dure_team::id::{AgentRef, HomeId, OrgId, PrincipalId};
 use dure_team::policy::{Attested, Context};
 use dure_team::principal::OrganizationKind;
-use dure_team_sqlite::{HomeRecords, Ports, StoreError, TeamStore};
+use dure_team_sqlite::{HomeRecords, Ports, StoreError, Stored, TeamStore};
 
 use super::cursor::{CursorKey, SealedCursors};
 use super::home::{Audited, NotKept, TeamHome};
 use super::ports::{Clock, HostKeys};
+use super::watch::Wake;
 use crate::ControlPlaneError;
 use crate::phone_hub::HostLock;
 
@@ -44,6 +47,9 @@ const NAME: &str = "Personal";
 pub(crate) struct PersonalWorkspace {
     home: TeamHome,
     clock: Clock,
+    /// What wakes its watchers: it rises each time the workspace logs
+    /// something, whoever asked for it.
+    wake: Arc<Wake>,
     /// One step at a time: opening, founding, turning off and closing.
     state: tokio::sync::Mutex<Kept>,
 }
@@ -65,6 +71,7 @@ pub(crate) struct Opened {
     pub(crate) person: PrincipalId,
     store: TeamStore,
     clock: Clock,
+    wake: Arc<Wake>,
 }
 
 /// Why the workspace could not be reached.
@@ -121,6 +128,7 @@ impl PersonalWorkspace {
         Self {
             home,
             clock,
+            wake: Arc::default(),
             state: tokio::sync::Mutex::new(if on { Kept::On(None) } else { Kept::Off }),
         }
     }
@@ -201,6 +209,7 @@ impl PersonalWorkspace {
                         person,
                         store,
                         clock: Arc::clone(&self.clock),
+                        wake: Arc::clone(&self.wake),
                     }),
                     Err(error) => {
                         let _ = store.close().await;
@@ -255,6 +264,7 @@ impl PersonalWorkspace {
                     person,
                     store,
                     clock: Arc::clone(&self.clock),
+                    wake: Arc::clone(&self.wake),
                 })
             }
             // Made a moment ago, and nothing has it open.
@@ -270,9 +280,10 @@ impl PersonalWorkspace {
     }
 
     /// What its store is given. Nobody reaches it over the relay, so it has
-    /// no route, and nobody watches it from another device yet. Its watch
-    /// cursors are sealed with a key of its own place, made when it is first
-    /// opened: nothing is written for a person who never turns it on.
+    /// no route. Its watch cursors are sealed with a key of its own place,
+    /// made when it is first opened: nothing is written for a person who
+    /// never turns it on. Whatever it logs wakes whoever watches, from this
+    /// computer: its windows ([`Opened::watch`]).
     fn ports(&self) -> Ports {
         let cursors = self.home.cursor_key().map_or_else(
             |error| {
@@ -281,8 +292,18 @@ impl PersonalWorkspace {
             },
             |key| CursorKey::of(&key),
         );
+        let wake = Arc::clone(&self.wake);
+        let stored = move |stored: Stored| {
+            if stored
+                .changes
+                .iter()
+                .any(|change| matches!(change, Change::Log { .. }))
+            {
+                wake.rise();
+            }
+        };
         Ports {
-            stored: Box::new(|_| {}),
+            stored: Box::new(stored),
             keys: Box::new(HostKeys),
             cursors: Box::new(SealedCursors(Arc::new(cursors))),
             route: Route {
@@ -416,6 +437,46 @@ impl Opened {
         })
     }
 
+    /// What the person may see of what the workspace logged after `cursor`,
+    /// as [`Query::Watch`] answers it. With nothing to tell yet, it waits for
+    /// something to be logged, up to `wait`, and then asks again: a window
+    /// asks once more as soon as it is answered, so it hears of a change at
+    /// once and asks little while nothing happens.
+    pub(crate) async fn watch(
+        &self,
+        home: &HomeId,
+        cursor: Option<Cursor>,
+        limit: usize,
+        wait: Duration,
+    ) -> Result<Decided<Answer>, PersonalError> {
+        let until = Instant::now() + wait;
+        loop {
+            // Read before asking, so that what is logged while the page is
+            // read wakes the wait below.
+            let seen = self.wake.count();
+            let query = Query::Watch {
+                cursor: cursor.clone(),
+                limit,
+            };
+            let who = Who::Person {
+                present: BTreeSet::new(),
+            };
+            let asked = self.ask(home, who, query).await?;
+            let quiet = matches!(
+                &asked,
+                Decided::Done(Answer::Watched(watched)) if !watched.gap && watched.events.is_empty()
+            );
+            let left = until.saturating_duration_since(Instant::now());
+            if !quiet || left.is_zero() {
+                return Ok(asked);
+            }
+            let wake = Arc::clone(&self.wake);
+            tokio::task::spawn_blocking(move || wake.wait_past(seen, left))
+                .await
+                .map_err(|_| PersonalError::Unavailable("its watch stopped".to_string()))?;
+        }
+    }
+
     /// The agent of this backend that a principal of the workspace is, if
     /// one is.
     pub(crate) async fn agent_of(
@@ -427,6 +488,40 @@ impl Opened {
         self.look(move |facts| {
             let (at, agent) = facts.agent_home(&principal)?;
             (at == home).then_some(agent)
+        })
+        .await
+    }
+
+    /// Which of `agents` of this backend are in the workspace, and which of
+    /// `principals` are agents of this backend: each pair once, by the agent
+    /// of this backend and its principal there.
+    pub(crate) async fn agents(
+        &self,
+        home: &HomeId,
+        agents: Vec<AgentRef>,
+        principals: Vec<PrincipalId>,
+    ) -> Result<Vec<(AgentRef, PrincipalId)>, PersonalError> {
+        let (person, home) = (self.person.clone(), home.clone());
+        self.look(move |facts| {
+            let mut found = BTreeSet::new();
+            for agent in agents {
+                // One agent stands once here, for whoever owns it: it is
+                // the person's only when they own it.
+                let principal = facts.agent_principal(&home, &agent).filter(|principal| {
+                    facts.principal(principal).and_then(|found| found.owner) == Some(person.clone())
+                });
+                if let Some(principal) = principal {
+                    found.insert((agent, principal));
+                }
+            }
+            for principal in principals {
+                if let Some((at, agent)) = facts.agent_home(&principal)
+                    && at == home
+                {
+                    found.insert((agent, principal));
+                }
+            }
+            found.into_iter().collect()
         })
         .await
     }

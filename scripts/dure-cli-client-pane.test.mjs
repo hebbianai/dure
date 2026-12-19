@@ -1275,6 +1275,20 @@ describe("Dure connected-client pane CLI", () => {
     expect(unmarked.message).not.toContain("local API listener");
   });
 
+  // An agent on a server has no app beside it (#2713).
+  it.each([
+    ["in front", ["--window"]],
+    ["in a pane", ["--space-id", "space-a"]],
+  ])("tells an agent without an app here to link the file it wanted to show %s", async (_where, placement) => {
+    const result = await runCli(["client", "pane", "open", "file", "/srv/report.csv", ...placement, "--json"],
+      isolatedHome().environment);
+    expect(result.code).toBe(2);
+    const { error } = JSON.parse(result.stderr);
+    expect(error.code).toBe("client_unavailable");
+    expect(error.message).toContain("link the file in your answer instead");
+    expect(error.message).not.toContain("inspect the original delivery");
+  });
+
   it("documents the connected-client boundary without loading app state", async () => {
     const fixture = isolatedHome();
 

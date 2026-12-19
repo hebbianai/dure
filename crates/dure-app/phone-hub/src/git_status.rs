@@ -12,6 +12,7 @@
 //! 저장소인지 아는 것은 화면의 몫이다.
 
 use super::roundtrip::{Deliver, deliver_or};
+use crate::permission::PhonePermission;
 use dure_hub_protocol::HubGitStatusResult;
 use serde::Serialize;
 
@@ -89,8 +90,12 @@ pub type GitStatusSink = dyn Deliver<GitStatusRequest, HubGitStatusResult>;
 
 /// Hand the request to the screen, which alone knows the session's worktree,
 /// whether it reads or writes.
-pub fn answer(sink: Option<&GitStatusSink>, request: GitStatusRequest) -> HubGitStatusResult {
-    deliver_or(sink, request, |request| {
+pub fn answer(
+    sink: Option<&GitStatusSink>,
+    request: GitStatusRequest,
+    permission: &PhonePermission,
+) -> HubGitStatusResult {
+    deliver_or(sink, request, permission, |request| {
         HubGitStatusResult::refused(request.intent.unavailable())
     })
 }

@@ -67,6 +67,23 @@ export function targetFor({ provider, adapter, homeDirectory, global, installRoo
   };
 }
 
+/** An install only ever writes into, and takes away, a folder of its own. */
+export function assertSafeTarget(targetPath, providerRoot, explicitRoot) {
+  const resolvedTarget = path.resolve(targetPath);
+  const resolvedProvider = path.resolve(providerRoot);
+  if (
+    resolvedTarget === path.parse(resolvedTarget).root ||
+    resolvedTarget === resolvedProvider ||
+    (!explicitRoot && !resolvedTarget.startsWith(`${resolvedProvider}${path.sep}`)) ||
+    (explicitRoot && resolvedTarget.split(path.sep).filter(Boolean).length < 3)
+  ) {
+    throw new Error(`integration install root must stay below provider root: ${resolvedTarget}`);
+  }
+}
+
+/** The Dure home whose accounts hold copies of the settings. */
+export const dureHomeOf = (options) => options.dureHome ?? path.join(options.homeDirectory, ".dure");
+
 /** The providers an install without `--provider` covers, or that one. */
 export const orchestrationIntegrationProviders = (provider) =>
   selectedProviders(provider).map(([name]) => name);

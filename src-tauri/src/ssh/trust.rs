@@ -237,15 +237,20 @@ pub(crate) enum AskAnswer {
 }
 
 /// Who answers a card, and what the answer must still match.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub(crate) enum Answerer<'a> {
     /// The main window's card.
     Card,
     /// The person's own paired phone. The ask must still be the one it
     /// showed: under `name`, since `since`, and accepted in one press. The
+    /// phone must still be paired (`may_write`) when the answer is written. The
     /// Windows build has no phone hub.
     #[cfg_attr(windows, allow(dead_code))]
-    Phone { name: &'a str, since: &'a str },
+    Phone {
+        name: &'a str,
+        since: &'a str,
+        may_write: &'a dyn Fn() -> bool,
+    },
 }
 
 /// What became of a fingerprint given on the command line.
@@ -755,6 +760,14 @@ impl KeyQuestion {
 }
 
 impl Answerer<'_> {
+    /// Whether the answer may still be written.
+    fn may_write(&self) -> bool {
+        match self {
+            Self::Card => true,
+            Self::Phone { may_write, .. } => may_write(),
+        }
+    }
+
     /// How an answer's advice names the Host. A phone is told the
     /// known_hosts name it showed, never the SSH config alias or the address
     /// the main window keeps.
@@ -798,9 +811,16 @@ impl Local {
         if !accept {
             let exact = match answerer {
                 Answerer::Card => None,
-                Answerer::Phone { name, since } => Some((name, since)),
+                Answerer::Phone { name, since, .. } => Some((name, since)),
             };
-            return match keys.lock().and_then(|locked| locked.decline(host_id, fingerprint, exact)) {
+            let decline = |locked: Locked<'_>| {
+                // Waiting for the lock takes as long as whoever holds it.
+                if !answerer.may_write() {
+                    return Ok(false);
+                }
+                locked.decline(host_id, fingerprint, exact)
+            };
+            return match keys.lock().and_then(decline) {
                 Ok(true) => AskAnswer::Declined,
                 Ok(false) => AskAnswer::Stale,
                 Err(failure) => {
@@ -853,6 +873,9 @@ fn accept_asked(
     answerer: Answerer<'_>,
 ) -> Result<AskAnswer, String> {
     let name = located.known_host.entry.clone();
+    if !answerer.may_write() {
+        return Ok(AskAnswer::Stale);
+    }
     // A phone names the ask it showed: the Host is looked up under that name
     // still, and the ask is the same one.
     if matches!(answerer, Answerer::Phone { name: shown, .. } if shown != name) {
@@ -922,6 +945,10 @@ fn accept_asked(
             })
         }
     };
+    // Reading the key back and the Host's files took a moment.
+    if !answerer.may_write() {
+        return Ok(AskAnswer::Stale);
+    }
     // Kept as trusted first, so a failure from here on errs closed.
     locked.keep(&mut record, &name, Said::Trusted(&[fingerprint.to_string()]))?;
     let before = locked.add_line(&line)?;

@@ -9,6 +9,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { acquireAccountOverlayLock, holdingClaudeSharedState } from "./account-overlay-lock.mjs";
+import { CHECKPOINT_HOOK_COMMAND, HOOK_PROVIDERS } from "./checkpoint-hook.mjs";
 import { CODEX_MARK, withoutCodexBlock } from "./codex-dure-server.mjs";
 import { keepSettingsCopy, SETTINGS_COPY } from "./kept-settings-copy.mjs";
 import {
@@ -20,7 +21,7 @@ import {
   removeClaudeServer,
   removeHooks,
 } from "./orchestration-integration-entries.mjs";
-import { RECEIPT, selectedProviders, targetFor } from "./orchestration-integration-target.mjs";
+import { assertSafeTarget, dureHomeOf, RECEIPT, selectedProviders, targetFor } from "./orchestration-integration-target.mjs";
 
 /** Between a payload's name and the process that set it aside to delete it. */
 const SET_ASIDE = ".remove-";
@@ -42,7 +43,7 @@ const NAMED_FILES = 3;
  * The person's own settings go first, together with the payload or not at all.
  * The accounts' copies follow, when no launch can copy the entries there again.
  */
-export function prepareIntegrationRemoval({ target, global, dureHome, timeoutMs }) {
+function prepareIntegrationRemoval({ target, global, dureHome, timeoutMs }) {
   const payload = installedPayload(target, installRootPaths(target));
   // Also where its record says the install was, before the home was renamed.
   const installRoots = [...new Set([...installRootPaths(target), ...(payload ? [payload.receipt.installRoot] : [])])];
@@ -64,6 +65,57 @@ export function prepareIntegrationRemoval({ target, global, dureHome, timeoutMs 
     if (everywhere && target.adapter.nativeConfig === "claude-json") holdingClaudeSharedState({ dureHome, timeoutMs }, remove);
     else remove();
     for (const left of setAsidePayloads(target)) fs.rmSync(left, { recursive: true, force: true });
+  };
+}
+
+/** Checks the uninstall of every provider in `options` and changes nothing:
+ * throws when one can't be done whole. Returns the uninstall, which answers
+ * with the targets it took Dure out of. */
+export function prepareIntegrationUninstall(options) {
+  const removals = selectedProviders(options.provider).map(([provider, adapter]) => {
+    const target = targetFor({ ...options, provider, adapter });
+    assertSafeTarget(target.installRoot, target.providerRoot, options.installRoot !== undefined);
+    const remove = prepareIntegrationRemoval({
+      target,
+      global: Boolean(options.global),
+      dureHome: dureHomeOf(options),
+      timeoutMs: options.sharedStateLockTimeoutMs,
+    });
+    return { target, remove };
+  });
+  return () => {
+    const failed = [];
+    for (const { remove } of removals) {
+      try {
+        remove();
+      } catch (error) {
+        failed.push(error.message);
+      }
+    }
+    if (failed.length > 0) throw new Error(failed.join(". "));
+    return removals.map(({ target }) => target);
+  };
+}
+
+/** The same for the SessionStart hook an older CLI's `dure hooks install`
+ * registered in the person's own settings: checks each file that names it, and
+ * returns what takes it out. */
+export function prepareCheckpointHookRemoval({ homeDirectory }) {
+  const files = HOOK_PROVIDERS.map(({ directory, file }) => path.join(homeDirectory, directory, file));
+  const edit = (content) =>
+    editJson(content, (settings) => removeHooks(settings, (command) => command === CHECKPOINT_HOOK_COMMAND));
+  for (const file of files) {
+    try {
+      readEntries(file, edit);
+    } catch (error) {
+      throw new Error(`nothing was removed: Dure's hook can't be taken out of ${file} (${error.message})`);
+    }
+  }
+  return () => {
+    for (const file of files) {
+      replaceEntries(file, edit);
+      removeUnfinished(file);
+    }
   };
 }
 
@@ -336,7 +388,7 @@ function readEntries(file, edit) {
   const found = fs.statSync(file, { throwIfNoEntry: false });
   if (!found?.isFile()) return null;
   const before = contentOf(file);
-  if (!before || ![MCP_NAME, LIFECYCLE_SCRIPT, CODEX_MARK].some((name) => before.includes(name))) return null;
+  if (!before || ![MCP_NAME, LIFECYCLE_SCRIPT, CODEX_MARK, CHECKPOINT_HOOK_COMMAND].some((name) => before.includes(name))) return null;
   const content = before.toString("utf8");
   if (!Buffer.from(content).equals(before)) throw new Error("it is not UTF-8 text");
   const next = edit(content);
