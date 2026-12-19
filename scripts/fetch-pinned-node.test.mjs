@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -80,7 +80,7 @@ async function fetchNode(answer, { cached = false, blocked = false, seconds = 30
 }
 const serve = ({ file, response }) => response.end(file === archive ? packed : checksums);
 
-describe("fetching the pinned Node ahead of setup-node", () => {
+describe("fetching the pinned Node ahead of setup-node", { timeout: 60_000 }, () => {
   it("puts Node where setup-node looks for it", async () => {
     const run = await fetchNode(serve);
     expect(run, run.output).toMatchObject({ status: 0, ready: true, left: [], requests: ["SHASUMS256.txt", archive] });
@@ -98,10 +98,11 @@ describe("fetching the pinned Node ahead of setup-node", () => {
       request.response.write(packed.subarray(0, 10));
     }, { seconds: 4 });
     expect(run, run.output).toMatchObject({ status: 0, ready: true, left: [], requests: ["SHASUMS256.txt", archive, archive] });
-  }, 60_000);
+  });
 
   it.each([
-    ["never answers", () => {}, "could not be downloaded", { seconds: 1 }],
+    ["never answers", () => {}, "the checksums could not be downloaded", { seconds: 1 }],
+    ["sends the checksums but not the file", (request) => request.file !== archive && serve(request), `${archive} could not be downloaded`, { seconds: 2 }],
     ["has another file under the name", ({ file, response }) => response.end(file === archive ? "something else" : checksums), "does not match its checksum"],
     ["lists no checksum for it", ({ file, response }) => response.end(file === archive ? packed : "\n"), "does not match its checksum"],
   ])("leaves the download to setup-node when the server %s", async (_, answer, reason, options) => {
@@ -109,7 +110,12 @@ describe("fetching the pinned Node ahead of setup-node", () => {
     expect(run, run.output).toMatchObject({ status: 0, ready: false, marked: false, left: [] });
     expect(run.output).toContain("::warning::");
     expect(run.output).toContain(reason);
-  }, 60_000);
+  });
+
+  it("leaves it to setup-node when the runner names no folder for it", () => {
+    const { status, stdout } = spawnSync("bash", [script], { cwd: root, env: { PATH: process.env.PATH }, encoding: "utf8" });
+    expect({ status, stdout }).toEqual({ status: 0, stdout: "::warning::Node was not fetched ahead of setup-node: RUNNER_OS is not set\n" });
+  });
 
   it("leaves it to setup-node when the copy can't be installed", async () => {
     const run = await fetchNode(serve, { blocked: true });
