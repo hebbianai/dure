@@ -196,7 +196,8 @@ export function nativeAgentChatRest({
 }
 
 /** What a closed composer says, and what it offers when one action opens
- * it: a Host older than the capability is rehosted on the current build.
+ * it: an agent whose Host predates the capability moves to the installed
+ * Dure, as the strip offers.
  * An unconfirmed send says so itself, in its alert. */
 interface ComposerReasonPresentation {
 	readonly remedy?: "rehost";

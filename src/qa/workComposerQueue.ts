@@ -143,19 +143,13 @@ function paneConversation() {
 }
 
 /** The composer's strip while it waits on a Host from before the update:
- * its text, and a rehost button if it showed one. */
+ * its text, and the button the strip offers, whatever it says. */
 function composerParts(root: HTMLElement) {
 	const composer = root.querySelector<HTMLFormElement>('form[data-slot="chat-composer"]');
-	const actions = new Set([
-		t("workspace.rehost.action"),
-		t("workspace.rehost.progress"),
-	]);
 	return {
 		text: composer?.textContent ?? "",
 		send: composer?.querySelector<HTMLButtonElement>('button[type="submit"]'),
-		rehost: [...(composer?.querySelectorAll("button") ?? [])].find((button) =>
-			actions.has(button.textContent ?? ""),
-		),
+		stripAction: composer?.querySelector('[data-slot="alert"] button') ?? null,
 		alert: composer?.querySelector('[role="alert"]')?.textContent ?? null,
 	};
 }
@@ -661,8 +655,8 @@ async function run(report: Report) {
 
 	// The same turn on a Host started before the update: Send waits, and the
 	// composer says why and names Refresh, in the Work detail and in the
-	// pane's Conversation view. The Host runs the installed build, so there
-	// is no update to offer, and a local agent has no rehost.
+	// pane's Conversation view. The Host runs the installed build, so the
+	// strip offers no update, and a local agent has no other button there.
 	const metadataKey = hmuxSessionMetadataKey(
 		binding.workspaceId,
 		binding.sessionId,
@@ -684,7 +678,7 @@ async function run(report: Report) {
 		Boolean(
 			parts?.text.includes(hostOutdated) &&
 				parts.text.includes(t("agents.update.refreshNow")) &&
-				!parts.rehost &&
+				!parts.stripAction &&
 				parts.send?.disabled === true,
 		);
 	const workParts = () =>

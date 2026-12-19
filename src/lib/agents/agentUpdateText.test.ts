@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { AgentUpdateWaitReason } from "@/lib/agents/agentUpdate";
 import type { AgentUpdateRow } from "@/lib/agents/agentUpdateRun";
 import {
 	agentUpdatePaneText,
@@ -11,27 +12,41 @@ import { t } from "@/lib/i18n";
 const versions = { from: "0.2.142", to: "0.2.150" };
 
 describe("Update agents texts", () => {
-	it("says in a pane why its agent was not updated, and names Refresh where it waits", () => {
-		expect(agentUpdatePaneText({ kind: "updated" }, versions)).toBeNull();
-		expect(
-			agentUpdatePaneText(
-				{ kind: "waiting", reason: "agent_working", message: "" },
-				versions,
-			),
-		).toBe(
-			`${t("agents.update.state.working")}. ${t("agents.update.refreshNow")}`,
+	it("says in a pane where the run has its agent, and names Refresh only where it is a way past", () => {
+		const waits = (reason: AgentUpdateWaitReason | null, message = "") =>
+			agentUpdatePaneText({ kind: "waiting", reason, message }, versions);
+		const sentence = (text: string) =>
+			/[.!?。！？]$/u.test(text) ? text : `${text}.`;
+		// Refresh restarts it now and stops the work it waits for.
+		expect(waits("agent_working")).toBe(
+			`${sentence(t("agents.update.state.working"))} ${t("agents.update.refreshNow")}`,
 		);
-		// A reason this client does not know is the backend's own sentence.
+		expect(waits("agent_background_work")).toBe(
+			`${sentence(t("agents.update.state.backgroundWork"))} ${t("agents.update.refreshNow")}`,
+		);
+		// Refresh is no way past the others: it would not send the unsent
+		// text, lift a limit, or do what the person queued.
+		for (const reason of [
+			"controller_input_pending",
+			"agent_provider_limit",
+			"account_switch_pending",
+			"chat_move_pending",
+		] as const) {
+			expect(waits(reason)).toBe(
+				agentUpdateRowText({ kind: "waiting", reason, message: "" }, versions),
+			);
+		}
+		// A reason this client does not know is the backend's own words.
+		expect(waits(null, "Busy elsewhere")).toBe("Busy elsewhere");
 		expect(
-			agentUpdatePaneText(
-				{ kind: "waiting", reason: null, message: "Busy elsewhere" },
-				versions,
-			),
-		).toBe(`Busy elsewhere. ${t("agents.update.refreshNow")}`);
-		// It did not wait: Refresh would not change why it stopped.
+			agentUpdatePaneText({ kind: "updating" }, versions),
+		).toBe(t("agents.update.state.updating"));
+		// One the run could not ask keeps running on its release.
 		expect(
-			agentUpdatePaneText({ kind: "start_failed", cause: null }, versions),
-		).toBe(t("agents.update.state.startFailed", { version: "0.2.150" }));
+			agentUpdatePaneText({ kind: "refused", message: "offline" }, versions),
+		).toBe(
+			t("agents.update.state.refused", { message: "offline.", version: "0.2.142" }),
+		);
 	});
 
 	it("names the version each failure leaves the agent on", () => {
