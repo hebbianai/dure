@@ -502,7 +502,13 @@ impl HomeFacts for Home<'_> {
     }
 
     fn principal_of(&self, agent: &AgentRef) -> Option<PrincipalId> {
-        self.facts.agent_principal(self.person, self.home, agent)
+        // The core lets one agent stand once, and only for its owner here.
+        let principal = self.facts.agent_principal(self.home, agent)?;
+        let owner = self
+            .facts
+            .principal(&principal)
+            .and_then(|facts| facts.owner);
+        (owner.as_ref() == Some(self.person)).then_some(principal)
     }
 
     fn agent_of(&self, organization: &OrgId, principal: &PrincipalId) -> Option<AgentRef> {

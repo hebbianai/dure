@@ -71,10 +71,8 @@ async fn agree(both: &Both, agents: &[(&PrincipalId, &str)]) -> Vec<Delivery> {
     let pending = HostFacts::pending_deliveries(&both.memory, &home(), 10);
     for (principal, name) in agents {
         let (principal, name) = ((*principal).clone(), agent(name));
-        let owner = PolicyFacts::principal(&both.memory, &principal).and_then(|it| it.owner);
-        let owner = owner.expect("an agent has its owner");
         let expected = (
-            HostFacts::agent_principal(&both.memory, &owner, &home(), &name),
+            HostFacts::agent_principal(&both.memory, &home(), &name),
             HostFacts::agent_home(&both.memory, &principal),
             HostFacts::managers(&both.memory, &principal),
             HostFacts::queued(&both.memory, &principal, 10),
@@ -82,7 +80,7 @@ async fn agree(both: &Both, agents: &[(&PrincipalId, &str)]) -> Vec<Delivery> {
         );
         let seen = look(&both.store, move |facts| {
             (
-                facts.agent_principal(&owner, &home(), &name),
+                facts.agent_principal(&home(), &name),
                 facts.agent_home(&principal),
                 facts.managers(&principal),
                 facts.queued(&principal, 10),
@@ -206,39 +204,30 @@ async fn an_agent_has_one_principal_in_the_file_too() {
     let (mut both, mina) = Both::personal().await;
     let lead = register(&mut both, &mina, "lead").await;
     assert_eq!(register(&mut both, &mina, "lead").await, lead);
-    let again = |id: &str| Change::AddAgent {
+    let scope = PolicyFacts::principal(&both.memory, &lead)
+        .expect("the lead")
+        .scope;
+    let added = |id: &str, name: &str| Change::AddAgent {
         id: PrincipalId::new(id).expect("a principal id"),
         facts: PrincipalFacts {
-            scope: PolicyFacts::principal(&both.memory, &lead)
-                .expect("the lead")
-                .scope,
-            kind: PrincipalKind::known(PrincipalKind::AGENT),
+            scope: scope.clone(),
+            kind: PrincipalKind::new(PrincipalKind::AGENT).expect("a kind"),
             standing: Standing::Active,
             owner: Some(mina.clone()),
             expires_at_ms: None,
         },
         home: home(),
-        agent: agent("lead"),
+        agent: agent(name),
     };
-    let refused = stored(&both.store, vec![again("prn-lead-again")]).await;
+    let refused = stored(&both.store, vec![added("prn-lead-again", "lead")]).await;
     assert!(refused.is_err(), "{refused:?}");
-    let found = look(&both.store, {
-        let mina = mina.clone();
-        move |facts| facts.agent_principal(&mina, &home(), &agent("lead"))
+    let found = look(&both.store, |facts| {
+        facts.agent_principal(&home(), &agent("lead"))
     });
-    assert_eq!(found.await.expect("looked"), Some(lead));
+    assert_eq!(found.await.expect("looked"), Some(lead.clone()));
     // Another agent of the same home is one of its own.
-    assert!(
-        stored(
-            &both.store,
-            vec![Change::AddAgent {
-                agent: agent("reviewer"),
-                ..again("prn-reviewer")
-            }]
-        )
-        .await
-        .is_ok()
-    );
+    let other = stored(&both.store, vec![added("prn-reviewer", "reviewer")]).await;
+    assert!(other.is_ok(), "{other:?}");
 }
 
 /// A file a build before this kept: its settled deliveries' copies of the

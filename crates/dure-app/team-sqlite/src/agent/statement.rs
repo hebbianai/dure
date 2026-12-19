@@ -16,12 +16,9 @@ macro_rules! delivery_where {
 
 statements! {
     ADD_AGENT = "INSERT INTO agent (principal, home, agent) VALUES (?1, ?2, ?3)";
-    /// The principal an owner's agent has: the first by id, as the rules
-    /// make one only where there is none.
-    AGENT_PRINCIPAL =
-        "SELECT agent.principal FROM agent JOIN principal ON principal.id = agent.principal
-         WHERE agent.home = ?1 AND agent.agent = ?2 AND principal.owner = ?3
-         ORDER BY agent.principal LIMIT 1";
+    /// The principal an agent has, whoever owns it: one at most, by the
+    /// unique `agent_at_home`.
+    AGENT_PRINCIPAL = "SELECT principal FROM agent WHERE home = ?1 AND agent = ?2";
     AGENT_HOME = "SELECT home, agent FROM agent WHERE principal = ?1";
     /// The person an agent, as a resource, belongs to.
     OWNER = "SELECT principal.owner FROM agent JOIN principal ON principal.id = agent.principal

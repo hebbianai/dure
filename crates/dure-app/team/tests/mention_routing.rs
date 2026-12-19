@@ -811,7 +811,7 @@ fn a_message_deleted_before_it_was_delivered_is_not_delivered() {
     world.run("prn-theo", edit).expect("changed");
     // What was deleted is no longer anyone's to read, the agent included:
     // its delivery is closed and nothing of it is sent. What was changed
-    // goes as it was made: a delivery is the record of what was sent on.
+    // goes as it was made: a delivery sends on the text it was made with.
     let inbox = world.link("prn-mina").deliver(NOW);
     let texts: Vec<&str> = inbox.iter().map(|item| item.body.as_str()).collect();
     assert_eq!(texts, ["lead, look at ths"]);
