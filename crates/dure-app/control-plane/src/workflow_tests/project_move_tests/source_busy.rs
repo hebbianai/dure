@@ -90,6 +90,9 @@ fn busy_cases() -> Vec<(Value, bool, &'static str)> {
             true,
             "controller_input_pending",
         ),
+        // Unsent text beside an idle prompt: a stop would lose it, so the
+        // switch says so instead of retaining the source unsaid (#2694).
+        (json!({}), true, "controller_input_pending"),
         (json!({"lifecycle": "starting"}), false, "agent_starting"),
     ]
 }
@@ -164,7 +167,6 @@ async fn account_switch_busy_refusal_names_the_host_evidence_and_changes_nothing
 #[tokio::test]
 async fn project_move_preview_names_why_a_live_source_is_not_idle() {
     let mut cases = busy_cases();
-    cases.push((json!({}), true, "controller_input_pending"));
     cases.push((only_scheduled(), false, "agent_background_work"));
     for (runtime, pending, expected) in cases {
         let (_root, _destination, mut state, launcher) = setup(Vec::new()).await;
