@@ -853,6 +853,28 @@ describe("Dure backend profile transport", () => {
     });
   });
 
+  it.each([
+    ["account_conversations_conflict", "conversation 1111 is in both places, so nothing was changed", true],
+    ["account_conversation_missing", "its files are not there", true],
+    ["account_switch_shares_conversations", "nobody agreed to that yet", true],
+    ["account_conversations_io", "read /Users/name/private: denied", false],
+    ["account_conversations_io", "read ~\\private: denied", false],
+    ["revision_conflict", "private backend diagnostic", false],
+    ["other_account_conversations_io", "private backend diagnostic", false],
+  ])("shows the backend's own sentence for a sharing refusal without a path: %s, %s", async (code, message, shown) => {
+    const profile = localProfile();
+    const response = responseFor(profile, "request-sharing", {
+      kind: "dure.backend.error", error: { code, message, details: { disposition: "terminal" } } });
+    delete response.result;
+    const error = await expectErrorCode(() => Promise.resolve(
+      parseBackendTransportResponse(Buffer.from(JSON.stringify(response)), {
+        nowMs: 1_000, profile, requestId: "request-sharing",
+      }),
+    ), "backend_transport_remote_error");
+    expect(backendTransportErrorReport(error, profile).error).toEqual({ code: "backend_transport_remote_error",
+      message: shown ? message : "the backend rejected the request", remoteCode: code, disposition: "terminal" });
+  });
+
   it.each(["dispatch_completed", "private /Users/name/path", "secret\nvalue", "x".repeat(129)])(
     "only exposes bounded semantic backend reason codes: %s",
     async (reasonCode) => {

@@ -13,6 +13,9 @@ mod claude_permission_mode;
 pub mod claude_settings;
 mod claude_shapes;
 mod claude_shared_state;
+mod conversation_files;
+mod conversation_projects;
+pub mod conversation_sharing;
 
 /// Where a provider records the folders a person trusted at its prompt,
 /// relative to its profile folder or home, and how to read that record.
@@ -570,7 +573,9 @@ pub fn create_account_profile_directory_at_app_root(
             )?;
             prepare_claude_overlay(platform_home, &account_directory, None)?;
         }
-        _ => {}
+        _ => {
+            conversation_sharing::share_new_account(provider, platform_home, &account_directory);
+        }
     }
     Ok(account_directory)
 }
@@ -2236,6 +2241,7 @@ fn prepare_provider_profile_directory(
             .require_private_login(account_directory)
             .map_err(|refusal| typed_error(refusal.code(), refusal.message()))?;
     }
+    conversation_sharing::prepare_launch(provider, home, account_directory);
     match provider {
         "codex" => prepare_codex_overlay(home, account_directory, None, codex_notify_command),
         "claude" => prepare_claude_overlay(home, account_directory, None),
@@ -2793,8 +2799,21 @@ command = "/unchanged/server"
                 .unwrap();
         let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&profile), 0o700);
-        // Nothing of the person's own agy state is touched or created.
-        assert!(!home.join(".gemini").exists());
+        // Of the person's own agy state, only the conversation folders this
+        // account links are made where they were missing.
+        let shared = home.canonicalize().unwrap().join(".gemini/antigravity-cli");
+        let mut made: Vec<_> = std::fs::read_dir(&shared)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        made.sort();
+        assert_eq!(made, ["annotations", "brain", "conversations", "presence"]);
+        for name in made {
+            assert_eq!(
+                std::fs::read_link(profile.join(".gemini/antigravity-cli").join(&name)).unwrap(),
+                shared.join(&name)
+            );
+        }
         let launch = || {
             prepare_provider_profile_launch(
                 "antigravity",

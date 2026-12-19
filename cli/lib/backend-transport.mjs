@@ -12,6 +12,7 @@ import {
   BackendTransportError,
   validTransportToken as validToken,
 } from "./backend-transport-error.mjs";
+import { sharingRefusalSentence } from "./contracts/conversation-sharing-refusal.mjs";
 import { record } from "./contracts/wire-validation.mjs";
 import { randomUUID } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
@@ -437,6 +438,7 @@ export function parseBackendTransportResponse(
     if (disposition !== undefined && !validOperationDisposition(disposition)) {
       fail("backend_transport_malformed_response");
     }
+    const remoteMessage = sharingRefusalSentence(response.error);
     const backgroundWork = normalizeBackgroundWork(
       response.error.details?.backgroundWork,
     );
@@ -447,6 +449,7 @@ export function parseBackendTransportResponse(
         ? { reasonCode: response.error.details.reasonCode }
         : {}),
       ...integrationRefusalDetails(response.error.details),
+      ...(remoteMessage ? { remoteMessage } : {}),
       ...(backgroundWork ? { backgroundWork } : {}),
       // The profile a consent refused for another of its backend's is on through.
       ...(validToken(response.error.details?.throughProfileId)
@@ -874,7 +877,7 @@ export function backendTransportErrorReport(error, profile) {
       : null,
     error: {
       code: typed.code,
-      message: typed.message,
+      message: typed.details?.remoteMessage ?? typed.message,
       ...(typed.details?.capability
         ? { capability: typed.details.capability }
         : {}),

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { refuseSharingByAgent } from "./account-conversation-sharing.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { scheduledUntold } from "./background-work-summary.mjs";
@@ -29,7 +30,7 @@ export const RUNTIME_HELP = `Usage:
   dure runtime get <agent-id> [--backend ID] [--json]
   dure runtime switch <agent-id> chat|terminal [--backend ID] [--json]
     [--idempotency-key KEY] [--deadline-ms MS] [--expected-revision N]
-    [--expected-operation-id ID] [--only-if-ended]
+    [--expected-operation-id ID] [--only-if-ended] [--share-conversations]
     [--account ACCOUNT_ID|default [--credential-generation ID]]
   dure runtime hibernate <agent-id> --expected-revision N [--backend ID] [--json]
   dure runtime wake <agent-id> --operation-id ID --expected-revision N
@@ -66,6 +67,10 @@ both values to resume in the source folder, including after response loss.
 If an older backend refuses this fence, update that backend; do not drop the flag.
 With --only-if-ended, a source that still runs is refused and left running, also
 when it is idle.
+--share-conversations agrees that an Antigravity account shares its conversations
+with the others, which the first switch that keeps one needs. Without it such a
+switch is refused before anything stops; runs switch-account previews what changes.
+It is for a person to give: inside an agent's session it is refused.
 An explicit --account changes credentials through that same transition. A named
 account requires its exact --credential-generation; default requires none.
 Both account selections require --expected-revision. A local Terminal switch
@@ -130,6 +135,9 @@ export async function collectAgentRuntimeCommand({
   account,
   credentialGeneration,
   onlyIfEnded = false,
+  shareConversations = false,
+  // Whether the caller asked `refuseSharingByAgent` already.
+  agreementChecked = false, environment, loadRegistry,
   requestBackend = performBackendProfileRequest,
   observeNativeTarget,
 }) {
@@ -169,7 +177,7 @@ export async function collectAgentRuntimeCommand({
       (action !== "switch" || !isDureDomainIdV1(expectedOperationId) ||
         !Number.isSafeInteger(expectedRevision) || expectedRevision < 1)) ||
     (account !== undefined && !accountSwitch) ||
-    (onlyIfEnded && action !== "switch") ||
+    ((onlyIfEnded || shareConversations) && action !== "switch") ||
     (accountSwitch && (!isDureDomainIdV1(account) || !Number.isSafeInteger(expectedRevision) || expectedRevision < 1 ||
       (account === "default" ? credentialGeneration !== undefined : !isDureDomainIdV1(credentialGeneration)))) ||
     (!accountSwitch && credentialGeneration !== undefined) ||
@@ -179,6 +187,9 @@ export async function collectAgentRuntimeCommand({
   ) {
     return failure({ code: "runtime_command_invalid", message: RUNTIME_HELP });
   }
+  const byAgent = shareConversations && !agreementChecked
+    ? await refuseSharingByAgent({ environment, loadRegistry }) : null;
+  if (byAgent) return failure(byAgent);
   const backend = await resolveBackend();
   if (!backend?.profile || backend.error) {
     return failure(backendRequestFailure(backend?.error, backend?.profile));
@@ -201,6 +212,7 @@ export async function collectAgentRuntimeCommand({
               expectedSourceRevision: expectedRevision,
               expectedOperationId,
               onlyIfEnded,
+              shareConversations,
               ...(accountSwitch ? { targetExecutionProfile } : {}),
             })
           : idleBody ?? lifecycleBody ?? (idle ? { schemaVersion: 1 } : { schemaVersion: 1, agentId }),
