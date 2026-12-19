@@ -226,6 +226,14 @@ pub(crate) async fn advance(
     if recovery.map_err(Stalled::settled)?.owns() {
         return Ok(wake_at_ms);
     }
+    // A provider that ended in the middle of a turn took no ending with it,
+    // so the turn read as running until the person wrote again. Runtime
+    // recovery relaunches the conversation as it does for input that waits:
+    // the relaunch closes that turn as cut off, keeping what it received,
+    // and the next message finds a provider (#2583).
+    if turn_left_without_provider(state, &binding).await? {
+        agent_runtime_recovery::request_stable(state, agent_id).await;
+    }
     match goal {
         Some(goal) => agent_goal::advance(state, goal)
             .await
@@ -370,6 +378,36 @@ async fn run_inner(state: Arc<ServiceState>) -> Result<(), &'static str> {
             }
         }
     }
+}
+
+/// Whether a turn is running in the conversation while no provider takes it:
+/// the conversation's runtime left the registry, as a provider whose
+/// connection ended does.
+async fn turn_left_without_provider(
+    state: &ServiceState,
+    binding: &dure_app::AgentInteractionBindingV1,
+) -> Result<bool, Stalled> {
+    if !matches!(
+        state.agent_conversation_runtimes.resolve(binding),
+        Err(AgentConversationApiErrorV1::RuntimeUnavailable)
+    ) {
+        return Ok(false);
+    }
+    let read = state
+        .store
+        .read_agent_timeline(&dure_app::AgentTimelineReadRequestV1 {
+            schema_version: dure_app::AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            interaction_session_id: binding.interaction_session_id.clone(),
+            direction: dure_app::AgentTimelineReadDirectionV1::Tail,
+            cursor: None,
+            limit: 1,
+        })
+        .await
+        .map_err(|_| Stalled::owed("agent_conversation_store_failed"))?;
+    Ok(matches!(
+        read,
+        dure_app::AgentTimelineReadV1::Page { page } if page.active_turn.is_some()
+    ))
 }
 
 /// Stops the Host pass when the loop that consumes its wakes ends.

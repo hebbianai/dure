@@ -565,6 +565,7 @@ async fn replace_runtime_on(
         "replace_agent_interaction_runtime",
     )
     .await?;
+    keep_streamed_text_on(connection, &current, replacement.replaced_at_ms).await?;
     converge_open_turns_on(connection, &current, replacement.replaced_at_ms).await?;
     sqlx::query(
         r#"
@@ -2126,6 +2127,62 @@ async fn append_text_on(
     Ok(true)
 }
 
+/// The row a streamed text becomes once it is finished.
+fn finished_text(live: AgentTimelineLiveTextV1, finished_at_ms: i64) -> AgentTimelineItemDraftV1 {
+    let body = match live.kind {
+        AgentTimelineTextKindV1::Assistant => AgentTimelineItemBodyV1::Message {
+            role: AgentTimelineMessageRoleV1::Assistant,
+            markdown: live.text,
+        },
+        AgentTimelineTextKindV1::Reasoning => {
+            AgentTimelineItemBodyV1::Reasoning { text: live.text }
+        }
+        AgentTimelineTextKindV1::ToolInput => AgentTimelineItemBodyV1::ToolInput {
+            json_text: live.text,
+        },
+    };
+    AgentTimelineItemDraftV1 {
+        item_id: live.item_id,
+        turn_id: live.turn_id,
+        client_message_id: live.client_message_id,
+        provider_message_id: Some(live.provider_message_id),
+        body,
+        created_at_ms: finished_at_ms,
+    }
+}
+
+/// Keeps what a replaced runtime had streamed without finishing it: its
+/// answer and reasoning become their rows, as at the provider's own end,
+/// before the replacement closes the turns they belong to (#2583). Tool input
+/// cut off midway says nothing whole and goes with the rest of the stream.
+async fn keep_streamed_text_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    finished_at_ms: i64,
+) -> Result<(), DomainStoreErrorV1> {
+    let rows = sqlx::query(
+        r#"
+        SELECT stream_id, item_id, kind, text_value, turn_id, client_message_id,
+               provider_message_id, updated_at_ms
+        FROM agent_timeline_live_text
+        WHERE interaction_session_id = ?1
+        ORDER BY stream_id
+        "#,
+    )
+    .bind(binding.interaction_session_id.as_str())
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("keep_agent_timeline_live_text", error))?;
+    for row in rows {
+        let live = live_text_from_row(row)?;
+        if matches!(live.kind, AgentTimelineTextKindV1::ToolInput) {
+            continue;
+        }
+        append_item_on(connection, binding, &finished_text(live, finished_at_ms)).await?;
+    }
+    Ok(())
+}
+
 async fn finish_text_on(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
@@ -2152,31 +2209,8 @@ async fn finish_text_on(
     let mut timeline_changed = false;
     for row in rows {
         let live = live_text_from_row(row)?;
-        let body = match live.kind {
-            AgentTimelineTextKindV1::Assistant => AgentTimelineItemBodyV1::Message {
-                role: AgentTimelineMessageRoleV1::Assistant,
-                markdown: live.text,
-            },
-            AgentTimelineTextKindV1::Reasoning => {
-                AgentTimelineItemBodyV1::Reasoning { text: live.text }
-            }
-            AgentTimelineTextKindV1::ToolInput => AgentTimelineItemBodyV1::ToolInput {
-                json_text: live.text,
-            },
-        };
-        timeline_changed |= append_item_on(
-            connection,
-            binding,
-            &AgentTimelineItemDraftV1 {
-                item_id: live.item_id,
-                turn_id: live.turn_id,
-                client_message_id: live.client_message_id,
-                provider_message_id: Some(live.provider_message_id),
-                body,
-                created_at_ms: finished_at_ms,
-            },
-        )
-        .await?;
+        timeline_changed |=
+            append_item_on(connection, binding, &finished_text(live, finished_at_ms)).await?;
     }
     sqlx::query(
         r#"
