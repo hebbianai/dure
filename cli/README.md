@@ -366,7 +366,7 @@ Setting up or stopping the service leaves a running backend and its agents alone
 and a service you disable stays disabled. Run the install again after an update to move the host to the
 new release. The host downloads the Claude chat runtime (about 290 MiB) when its first
 Claude chat starts, not at install; `dure doctor` there says so when its home has no
-room for it. Where Claude chats ran before, an update fetches the new one ahead, and
+room for it. A host that already has one gets the new one during an update, and
 `dure backend prepare` on the host does it by hand.
 
 Add `--register-backend` to make a new repository usable by `dure run` and

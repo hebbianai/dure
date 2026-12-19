@@ -250,11 +250,12 @@ export async function runBackendRemoveCommand(opts, context) {
   });
 }
 
-/** `dure backend prepare [--if-used]`: download what this host's Claude chats
- * need ahead of the next one; with --if-used, only where one ran before. */
+/** `dure backend prepare [--if-present]`: download what this host's Claude
+ * chats need ahead of the next one; with --if-present, only where an earlier
+ * version of it is. */
 export async function runBackendPrepareCommand(opts, { cliScriptPath, fail }) {
   const flags = opts.rest.slice(1);
-  if (flags.some((flag) => flag !== "--if-used") || flags.length > 1 || opts.backendSpecified) {
+  if (flags.some((flag) => flag !== "--if-present") || flags.length > 1 || opts.backendSpecified) {
     fail(`Usage: ${backendUsage("prepare")}`);
   }
   const { claudeChatRuntimeDependency, prepareClaudeChatRuntime } = await import(
@@ -262,7 +263,7 @@ export async function runBackendPrepareCommand(opts, { cliScriptPath, fail }) {
   );
   const dependencies = [
     claudeChatRuntimeDependency(
-      await prepareClaudeChatRuntime({ cliScriptPath, onlyIfUsed: flags.length === 1 }),
+      await prepareClaudeChatRuntime({ cliScriptPath, onlyIfPresent: flags.length === 1 }),
     ),
   ];
   process.stdout.write(

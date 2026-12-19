@@ -560,8 +560,8 @@ describe("the host scripts under a real shell", () => {
 
     expect(readFileSync(join(home, "releases-arguments"), "utf8")).toBe("backend releases prune --yes --json\n");
     expect(steps.get("releases")).toHaveLength(1);
-    // An install never fetches it for a host that ran no Claude chat yet.
-    expect(readFileSync(join(home, "prepare-arguments"), "utf8")).toBe("backend prepare --if-used --json\n");
+    // An install never fetches it for a host that has none yet.
+    expect(readFileSync(join(home, "prepare-arguments"), "utf8")).toBe("backend prepare --if-present --json\n");
     expect(hostReleaseCleanup(steps)).toMatchObject({ removed: [{ version: "0.2.1", bytes: 7 }], unknown: null });
   });
 

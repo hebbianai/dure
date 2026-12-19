@@ -11,8 +11,8 @@ import { appHome } from "./backend-profiles.mjs";
 // <DURE_HOME>/runtimes/claude-code, about 290 MiB. The backend's Claude host
 // downloads it when the first Claude chat starts, so a host that never runs one
 // never holds it. A host can also download it ahead of time with the payload's
-// own driver code: `dure backend update` does where Claude chats ran before, so
-// the first one after an update doesn't wait for it.
+// own driver code: an update does where an earlier one is, so the first Claude
+// chat after it doesn't wait for the download.
 
 const RUNTIME_ROOT = ["runtimes", "claude-code"];
 const NOT_PROVISIONED = new Set(["artifact_unavailable", "root_unavailable"]);
@@ -21,8 +21,8 @@ function driverModule(payload, name) {
   return import(pathToFileURL(join(dirname(payload.hostEntrypoint), name)).href);
 }
 
-/** Whether a Claude chat ran on this host: an earlier runtime is still there. */
-function hasEarlierRuntime(runtimeRoot) {
+/** Whether this host has any version of the runtime, such as an earlier one. */
+function hasRuntime(runtimeRoot) {
   try {
     return readdirSync(runtimeRoot).some((name) => name.startsWith("sdk-"));
   } catch {
@@ -83,14 +83,14 @@ export async function inspectClaudeChatRuntime({ cliScriptPath, environment = pr
 }
 
 /** Download and install the pinned runtime now, then report its state; with
- * `onlyIfUsed`, only where Claude chats ran before. A failed download keeps its
+ * `onlyIfPresent`, only where any version of it is there. A failed download keeps its
  * reason; the next Claude chat tries again. */
 export async function prepareClaudeChatRuntime({
   cliScriptPath,
   environment = process.env,
-  onlyIfUsed = false,
+  onlyIfPresent = false,
 }) {
-  if (onlyIfUsed && !hasEarlierRuntime(join(appHome(environment), ...RUNTIME_ROOT))) {
+  if (onlyIfPresent && !hasRuntime(join(appHome(environment), ...RUNTIME_ROOT))) {
     return inspectClaudeChatRuntime({ cliScriptPath, environment });
   }
   let attempt = null;

@@ -137,18 +137,18 @@ describe("Claude chat runtime readiness", () => {
     expect(claudeChatRuntimeDependency(runtime).ok).toBe(true);
   });
 
-  it("downloads only where a Claude chat ran before, when asked to", async () => {
+  it("downloads only where an earlier one is, when asked to", async () => {
     const options = payload("download");
     const runtimes = path.join(options.environment.DURE_HOME, "runtimes", "claude-code");
     fs.mkdirSync(runtimes, { recursive: true, mode: 0o700 });
 
-    expect(await prepareClaudeChatRuntime({ ...options, onlyIfUsed: true })).toMatchObject({
+    expect(await prepareClaudeChatRuntime({ ...options, onlyIfPresent: true })).toMatchObject({
       state: "not_provisioned",
     });
     expect(fs.readdirSync(runtimes)).toEqual([]);
 
     fs.mkdirSync(path.join(runtimes, "sdk-0.3.100"), { mode: 0o700 });
-    expect(await prepareClaudeChatRuntime({ ...options, onlyIfUsed: true })).toMatchObject({ state: "current" });
+    expect(await prepareClaudeChatRuntime({ ...options, onlyIfPresent: true })).toMatchObject({ state: "current" });
   });
 
   it("downloads it with the payload's own driver, after which the check passes", async () => {

@@ -383,8 +383,8 @@ export function hostLingering(stdout) {
 }
 
 /** After run `token`'s profile is pinned: its backup goes, then the start at
- * boot, the releases nothing uses any more, the Claude chat runtime where one
- * ran before, which the freed room helps, then what is missing. The release
+ * boot, the releases nothing uses any more, the new Claude chat runtime where an
+ * earlier one is, which the freed room helps, then what is missing. The release
  * just installed removes the others, by its own rules. */
 export function hostReadinessScript(token) {
   return `# dure-backend-install readiness
@@ -395,7 +395,7 @@ ${BOOT_SERVICE_SCRIPT}
 echo "${STEP_MARKER}releases"
 "$HOME/.local/bin/dure" backend releases prune --yes --json </dev/null 2>&1 9>&-
 echo "${STEP_MARKER}prepare"
-"$HOME/.local/bin/dure" backend prepare --if-used --json </dev/null 2>&1 9>&-
+"$HOME/.local/bin/dure" backend prepare --if-present --json </dev/null 2>&1 9>&-
 echo "${STEP_MARKER}check"
 "$HOME/.local/bin/dure" doctor --json </dev/null 2>&1 9>&-
 exit 0

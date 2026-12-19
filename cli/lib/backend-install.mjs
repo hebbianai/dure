@@ -68,8 +68,8 @@ import {
 //    that fails, or the backend now running is not this build, put them back.
 // 5. Pin the profile; only then have the host move its approved integrations to
 //    this release and remove the releases nothing uses any more, set it up to
-//    start the backend when it boots, fetch the Claude chat runtime if Claude
-//    chats ran there before (otherwise the first one fetches it) and ask its
+//    start the backend when it boots, fetch the new Claude chat runtime if an
+//    earlier one is there (otherwise the first Claude chat does) and ask its
 //    `dure doctor` what is not ready yet. None of it can fail the install.
 //
 // One computer at a time: the host holds a lock while it installs. A release
