@@ -1,0 +1,91 @@
+import { describe, expect, it } from "vitest";
+
+import { HostBackendUnavailableError } from "@/lib/agents/hostBackendFailure";
+import { t } from "@/lib/i18n";
+import { backendIsGoneHere, quickDispatchFailureCode, quickDispatchFailureMessage } from "./quickDispatchFailure";
+
+const refused = (detail: unknown, errorCode = "claude_conversation_runtime_no_room") =>
+	Object.assign(new Error("The agent could not start — step failed (code). Try again."), {
+		code: "agent_run_stage_failed",
+		details: { errorCode, detail },
+	});
+const ROOM = "Claude's chat runtime needs 308 MB in this host's home, and 205 MB is free.";
+
+describe("what a person reads about a start that failed", () => {
+	it("is the numbers alone for a home without room, with the computer's name", () => {
+		expect(quickDispatchFailureMessage(refused(ROOM), null)).toBe(
+			t("agents.quickDispatch.claudeRoomHere", { needed: "308", free: "205" }),
+		);
+		expect(quickDispatchFailureMessage(refused(ROOM), "build-box")).toBe(
+			t("agents.quickDispatch.claudeRoom", { needed: "308", free: "205", host: "build-box" }),
+		);
+	});
+
+	it("is the backend's own line where that says it in other words", () => {
+		const full = "Claude's chat runtime needs 308 MB in this host's home, and it is full.";
+
+		expect(quickDispatchFailureMessage(refused(full), "build-box")).toBe(full);
+		expect(quickDispatchFailureMessage(refused(undefined), null)).toMatch(/^The agent could not start/);
+	});
+
+	it("names the computer that gave no answer, to the start or to what became of it", () => {
+		const lost = (code: string, details = {}) => Object.assign(new Error("Request failed."), { code, details });
+		for (const cause of [
+			lost("backend_transport_unavailable"),
+			lost("agent_run_outcome_unknown", { applyCode: "backend_transport_eof", statusCode: "backend_transport_unavailable" }),
+		]) {
+			expect(quickDispatchFailureMessage(cause, "build-box")).toBe(
+				t("agents.hostBackend.unreachable", { host: "build-box" }),
+			);
+			expect(quickDispatchFailureMessage(cause, null)).toBe(t("agents.quickDispatch.unreachableHere"));
+		}
+		for (const code of ["agent_run_transport_failed", "backend_transport_queue_timeout", "agent_run_outcome_unknown"]) {
+			expect(quickDispatchFailureMessage(lost(code), "build-box")).toBe("Request failed.");
+		}
+	});
+
+	it("says that this computer's backend isn't there, wherever the agent was to start", () => {
+		const failed = (code: string, details = {}) => Object.assign(new Error("in English"), { code, details });
+		for (const none of [
+			failed("backend_transport_profile_unavailable"),
+			failed("backend_reconcile_failed"),
+			failed("agent_run_outcome_unknown", {
+				applyCode: "backend_transport_unavailable",
+				statusCode: "backend_transport_recovery_timeout",
+			}),
+		]) {
+			for (const host of [null, "build-box"]) {
+				expect(quickDispatchFailureMessage(none, host)).toBe(t("agents.quickDispatch.unreachableHere"));
+			}
+			expect(backendIsGoneHere(none)).toBe(true);
+		}
+		// It came back before the question, so the start is worth another try.
+		expect(
+			backendIsGoneHere(
+				failed("agent_run_outcome_unknown", {
+					applyCode: "backend_transport_recovery_timeout",
+					statusCode: "backend_transport_eof",
+				}),
+			),
+		).toBe(false);
+	});
+
+	it("keeps what a server's own failure says, with the way out", () => {
+		const gone = new HostBackendUnavailableError({ name: "build-box" }, "gone", { code: "backend_transport_ssh_failed" });
+
+		expect(quickDispatchFailureMessage(gone, "build-box")).toBe(t("agents.hostBackend.gone", { host: "build-box" }));
+	});
+
+	it("is the failure's own message otherwise", () => {
+		expect(quickDispatchFailureMessage(refused(ROOM, "claude_conversation_host_attach_failed"), null)).toMatch(
+			/^The agent could not start/,
+		);
+		expect(quickDispatchFailureMessage("boom", null)).toBe("boom");
+	});
+
+	it("takes the most specific code", () => {
+		expect(quickDispatchFailureCode(refused(ROOM))).toBe("claude_conversation_runtime_no_room");
+		expect(quickDispatchFailureCode(Object.assign(new Error("x"), { code: "lost" }))).toBe("lost");
+		expect(quickDispatchFailureCode(new Error("x"))).toBe("quick_dispatch_failed");
+	});
+});

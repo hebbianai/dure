@@ -6,6 +6,7 @@ import {
 	sameAgentRuntimeFence,
 } from "@/lib/agents/chat/agentConversationContract";
 import { presentLifecycleRow } from "@/lib/agents/chat/lifecycleRowPresentation";
+import { currentSkippedHooksRow } from "@/lib/agents/chat/skippedHooks";
 import { summarizedPrompt } from "../../../../cli/lib/contracts/conversation-summary.mjs";
 import {
 	isTurnFailureCauseRow,
@@ -428,11 +429,24 @@ function isTurnContent(row: AgentTimelineRowV1): boolean {
 	}
 }
 
+/** `row` as a notice of its own, outside any turn. */
+function standaloneBlocks(
+	row: AgentTimelineRowV1,
+): AgentChatStandaloneRowBlock[] {
+	return foldToolSnapshots([row]).map((projected) => ({
+		kind: "row",
+		key: `standalone:${projected.key}`,
+		row: projected,
+		partial: false,
+	}));
+}
+
 /** Projects the canonical flat timeline into presentation-only turn blocks.
  * Providers are still free to omit turn IDs from assistant/tool events: the
  * conversation contract permits one active turn, so unkeyed rows between its
- * durable start and terminal lifecycle belong to that turn. Unknown provider
- * evidence remains durable but is intentionally absent from the transcript. */
+ * durable start and terminal lifecycle belong to that turn. Provider evidence
+ * remains durable but is intentionally absent from the transcript, except for
+ * the hooks that don't run now (`currentSkippedHooksRow`). */
 export function projectAgentChatTranscript(
 	rows: readonly AgentTimelineRowV1[],
 ): AgentChatTranscriptBlock[] {
@@ -457,8 +471,15 @@ export function projectAgentChatTranscript(
 
 	// The /compact a summary holds shows as that summary's row.
 	const summarized = summarizedPrompt(rows);
+	const skippedHooks = currentSkippedHooksRow(rows);
 	for (const row of rows) {
 		const body = row.item.body;
+		// Codex may say which hooks it skips while its first turn runs: that row
+		// stands before the turn, and never splits it.
+		if (row === skippedHooks) {
+			blocks.push(...standaloneBlocks(row));
+			continue;
+		}
 		if (body.type === "provider_evidence" || summarized(row.item)) continue;
 
 		if (body.type === "lifecycle" && body.state === "turn_started") {
@@ -528,18 +549,11 @@ export function projectAgentChatTranscript(
 			partialRows.push(row);
 		} else {
 			flushPartialRows();
-			const [projected] = foldToolSnapshots([row]);
 			if (
-				projected &&
-				(body.type !== "lifecycle" ||
-					presentLifecycleRow(body.state, body.detail).kind !== "hidden")
+				body.type !== "lifecycle" ||
+				presentLifecycleRow(body.state, body.detail).kind !== "hidden"
 			) {
-				blocks.push({
-					kind: "row",
-					key: `standalone:${projected.key}`,
-					row: projected,
-					partial: false,
-				});
+				blocks.push(...standaloneBlocks(row));
 			}
 			partialAnchor = timelineRevision(row);
 		}

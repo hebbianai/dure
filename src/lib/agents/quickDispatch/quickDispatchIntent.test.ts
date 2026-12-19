@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	beginQuickDispatchIntent,
 	canRetryQuickDispatchFailure,
@@ -8,6 +8,7 @@ import {
 	newQuickDispatchIntentId,
 	pinQuickDispatchIntentResolution,
 	readQuickDispatchIntents,
+	reopenQuickDispatchIntent,
 } from "@/lib/agents/quickDispatch/quickDispatchIntent";
 
 const input = {
@@ -355,6 +356,51 @@ describe("quick-dispatch intent journal", () => {
 					resolvedBaseSha: "b".repeat(40),
 					resolvedSetupCommand: null,
 				})).rejects.toThrow();
+		});
+	});
+
+	describe("a start that failed", () => {
+		it("is kept with words the journal takes, whatever the failure said", async () => {
+			for (const [said, kept] of [
+				["a\u0000b\u001b[31mred\r\nnext", "ab[31mred\nnext"],
+				["\uD55C".repeat(5_000), "\uD55C".repeat(1_000)],
+				["", "agent_spawn_failed"],
+			]) {
+				const { intentId } = await beginQuickDispatchIntent(input);
+				await failQuickDispatchIntent(intentId, { code: "agent_spawn_failed", message: said, atMs: 1 });
+				const stored = readQuickDispatchIntents().find((one) => one.intentId === intentId);
+				expect(stored).toMatchObject({ state: "failed", failure: { message: kept } });
+			}
+			const { intentId } = await beginQuickDispatchIntent(input);
+			await failQuickDispatchIntent(intentId, { code: "\u0000", message: "why", atMs: 1 });
+			const stored = readQuickDispatchIntents().find((one) => one.intentId === intentId);
+			expect(stored?.failure?.code).toBe("quick_dispatch_failed");
+		});
+
+		it("is under way again from the moment it is tried again, with the same request", async () => {
+			vi.spyOn(Date, "now").mockReturnValue(1_000);
+			const intent = await beginQuickDispatchIntent(input);
+			await failQuickDispatchIntent(intent.intentId, { code: "x", message: "why", atMs: 2_000 });
+			vi.spyOn(Date, "now").mockReturnValue(90_000);
+
+			const again = await reopenQuickDispatchIntent(intent.intentId);
+
+			expect(again).toEqual({ ...intent, createdAtMs: 90_000 });
+			expect(readQuickDispatchIntents()).toEqual([again]);
+			vi.spyOn(Date, "now").mockReturnValue(95_000);
+			expect(await reopenQuickDispatchIntent(intent.intentId)).toEqual(again);
+			vi.restoreAllMocks();
+		});
+
+		it("is forgotten before a start under way, when the journal is full", async () => {
+			const ids: string[] = [];
+			for (let index = 0; index < 16; index++) ids.push((await beginQuickDispatchIntent(input)).intentId);
+			await failQuickDispatchIntent(ids[3], { code: "x", message: "why", atMs: 1 });
+
+			ids.push((await beginQuickDispatchIntent(input)).intentId);
+			expect(readQuickDispatchIntents().map(({ intentId }) => intentId)).toEqual(ids.filter((_, index) => index !== 3));
+			ids.push((await beginQuickDispatchIntent(input)).intentId);
+			expect(readQuickDispatchIntents().map(({ intentId }) => intentId)).toEqual(ids.filter((_, index) => index !== 3 && index !== 0));
 		});
 	});
 

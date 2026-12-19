@@ -1,5 +1,7 @@
 export const terminal: Record<string, string> = {
 	"terminal.chrome.scrollToBottom": "滚动到底部",
+	"terminal.chrome.contentReduced":
+		"屏幕内容过多，无法完整显示，因此缺少部分颜色和链接。终端仍在运行。",
 	"terminal.chrome.smallerThanPane":
 		"此窗格超出了该会话能够显示的大小，因此终端显示得较小。终端仍在运行，重新启动会话后会填满窗格。",
 	"terminal.find.label": "在终端中查找",

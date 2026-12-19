@@ -1,6 +1,6 @@
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { Check, Copy } from "lucide-react";
-import { Fragment } from "react";
+import { WholeWords } from "@/components/ui/whole-words";
 import { useCopyFeedback } from "@/components/common/useCopyFeedback";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
@@ -52,15 +52,4 @@ export function CopyableCommand({
 			</span>
 		</button>
 	);
-}
-
-/** `text` wrapped only at its spaces: a browser also breaks after a hyphen,
- *  which would split an option from its dash. */
-function WholeWords({ text }: { text: string }) {
-	return text.split(" ").map((word, index) => (
-		<Fragment key={index}>
-			{index > 0 && " "}
-			<span className="inline-block max-w-full">{word}</span>
-		</Fragment>
-	));
 }

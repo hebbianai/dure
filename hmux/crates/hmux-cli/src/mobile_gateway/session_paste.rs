@@ -21,7 +21,7 @@
 //!   replaced since is a changed identity, never a neighbour's terminal.
 //! - **Who may paste** is the gateway's role. A paste writes a file, so only
 //!   a controller pastes, the role a writable pairing grants and that types
-//!   into the same terminal. The forced-command refusal that guards
+//!   into the same terminal. The `Caller` refusal that guards
 //!   `write_session_input` would refuse every paired phone, so it is not
 //!   applied.
 //! - **No path or name** comes from the phone. This box names the file by

@@ -8,8 +8,9 @@ use crate::host::remote_box_tests::{
     rows_of, sessions_reaching,
 };
 use crate::host::{
-    ChatAgents, LOCAL_PROFILE, ListedBox, ListedChats, RemoteBoxes as _, RemoteGateway,
+    ChatAgents, LOCAL_PROFILE, ListedBox, ListedChats, RemoteBoxes as _, RemoteGateway, StillAsked,
 };
+use crate::layout::RemoteHost;
 use crate::layout::{ChatAgent, LayoutState, SidebarLayout};
 use crate::screen_link::chats::{self, ChatsByProfile};
 use crate::screen_link::remote_boxes::{ScreenBoxes, answer_attach};
@@ -295,7 +296,10 @@ fn a_box_the_screen_cannot_open_or_without_a_screen_is_refused_with_the_reason()
     let layout = sessions(&hub).layout;
     let refusal = |host_id: &str| {
         let host = layout.remote_host(host_id).unwrap();
-        boxes.gateway(&host, true).err().expect("refused")
+        boxes
+            .gateway(&host, true, &StillAsked::always())
+            .err()
+            .expect("refused")
     };
     assert_eq!(refusal(REMOTE_BOX), NO_SCREEN);
     let (desktop, _reached) = desktop();
@@ -716,4 +720,233 @@ fn with_no_screen_a_servers_paste_asks_for_dure_open() {
             "Open Dure on Laptop to paste into this server's terminal, then paste again"
         )
     );
+}
+
+/// The way to each box as the hub knows it now, and the boxes it was asked to
+/// reach itself.
+#[derive(Default)]
+struct OwnWay {
+    port: Mutex<Option<u16>>,
+    asked: Mutex<Vec<(String, Option<u16>)>>,
+    fails: std::sync::atomic::AtomicBool,
+}
+
+impl crate::own_boxes::KnownBoxes for OwnWay {
+    fn access(&self, box_id: &str) -> Option<crate::box_access::BoxAccess> {
+        let port = (*self.port.lock().unwrap())?;
+        Some(crate::box_access::BoxAccess {
+            id: box_id.to_string(),
+            login: crate::box_access::BoxLogin::Auto(crate::box_access::BoxAddress {
+                host: "build.test".into(),
+                port,
+                user: "dev".into(),
+                key_path: None,
+                ssh_config_alias: None,
+                known_hosts_name: None,
+                route_digest: None,
+            }),
+        })
+    }
+}
+
+impl crate::host::RemoteBoxes for OwnWay {
+    fn catalog(&self, host: &RemoteHost, _within: Duration) -> Result<ListedBox, String> {
+        let port = host.ssh.as_ref().map(|ssh| ssh.port);
+        self.asked.lock().unwrap().push((host.id.clone(), port));
+        if self.fails.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("it is gone".into());
+        }
+        rows_of(REMOTE_BOX).map(ListedBox::from)
+    }
+
+    fn gateway(
+        &self,
+        host: &RemoteHost,
+        _writable: bool,
+        _: &crate::host::StillAsked,
+    ) -> Result<RemoteGateway, String> {
+        Err(format!("the hub's own way to {}", host.id))
+    }
+}
+
+/// With a screen, the screen answers for a box. Without one the hub reaches it
+/// itself, by what it knows of the box at that moment.
+#[test]
+fn the_hub_reaches_a_box_itself_only_without_a_screen() {
+    use crate::host::RemoteBoxes as _;
+    let hub = Hub::hosting();
+    let way = Arc::new(OwnWay::default());
+    let boxes = crate::screen_link::remote_boxes::HubBoxes::reaching(
+        ScreenBoxes::new(Arc::clone(&hub.link)),
+        Arc::clone(&way) as _,
+        Arc::clone(&way) as _,
+        Arc::default(),
+    );
+    let host = RemoteHost {
+        id: REMOTE_BOX.into(),
+        name: "Build box".into(),
+        ssh: None,
+    };
+    let listed = || {
+        boxes
+            .catalog(&host, Duration::from_secs(5))
+            .map(|it| it.rows.len())
+    };
+    let asked = || std::mem::take(&mut *way.asked.lock().unwrap());
+    let at = |port| (REMOTE_BOX.to_string(), port);
+
+    *way.port.lock().unwrap() = Some(22);
+    assert!(listed().is_ok());
+    assert_eq!(asked(), [at(Some(22))]);
+    // A box that moved is asked anew, never read from where it was.
+    *way.port.lock().unwrap() = Some(2222);
+    assert!(listed().is_ok());
+    assert_eq!(asked(), [at(Some(2222))]);
+    let own = boxes
+        .gateway(&host, false, &StillAsked::always())
+        .err()
+        .unwrap();
+    assert_eq!(own, format!("the hub's own way to {REMOTE_BOX}"));
+
+    let (desktop, _reached) = desktop();
+    let (_screen, _) = hub.attach(desktop);
+    assert!(listed().is_ok());
+    assert_eq!(asked(), [], "the screen answered");
+}
+
+/// A box that answers only once it is let go, and a terminal there that ends only
+/// by its interrupt.
+struct Asleep {
+    wakes: Mutex<std::sync::mpsc::Receiver<()>>,
+    asked: std::sync::mpsc::Sender<()>,
+    opens: std::sync::atomic::AtomicBool,
+}
+
+struct Ends(std::sync::mpsc::Sender<()>);
+
+impl hmux_client::transport::TransportInterrupt for Ends {
+    fn interrupt(&self) {
+        let _ = self.0.send(());
+    }
+}
+
+impl crate::host::RemoteBoxes for Asleep {
+    fn catalog(&self, _host: &RemoteHost, _within: Duration) -> Result<ListedBox, String> {
+        let _ = self.asked.send(());
+        let _ = self.wakes.lock().unwrap().recv();
+        Err("it woke".into())
+    }
+
+    fn gateway(
+        &self,
+        host: &RemoteHost,
+        _writable: bool,
+        _: &crate::host::StillAsked,
+    ) -> Result<RemoteGateway, String> {
+        if self.opens.load(std::sync::atomic::Ordering::Relaxed) {
+            let (ours, _theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+            let open = RemoteGateway::over(ours, ()).unwrap();
+            let interrupt = Arc::new(Ends(self.asked.clone()));
+            return Ok(RemoteGateway { interrupt, ..open });
+        }
+        self.catalog(host, Duration::ZERO).map(|_| unreachable!())
+    }
+}
+
+/// Stopping the hub waits for no box: it ends a list and a dial that wait for one,
+/// and a terminal that is open, and begins none until it is over.
+#[test]
+fn stopping_the_hub_waits_for_no_box() {
+    use crate::host::RemoteBoxes as _;
+    let hub = Hub::hosting();
+    let (wake, wakes) = std::sync::mpsc::channel();
+    let (asked, was_asked) = std::sync::mpsc::channel();
+    let asleep = Arc::new(Asleep {
+        wakes: Mutex::new(wakes),
+        asked,
+        opens: false.into(),
+    });
+    let reach = Arc::<crate::own_boxes::OwnReach>::default();
+    let boxes = Arc::new(crate::screen_link::remote_boxes::HubBoxes::reaching(
+        ScreenBoxes::new(Arc::clone(&hub.link)),
+        Arc::new(OwnWay::default()),
+        Arc::clone(&asleep) as _,
+        Arc::clone(&reach),
+    ));
+    let host = |id: &str| RemoteHost {
+        id: id.into(),
+        name: "Build box".into(),
+        ssh: None,
+    };
+    let long = Duration::from_secs(600);
+    let listing = {
+        let (boxes, host) = (Arc::clone(&boxes), host("a"));
+        std::thread::spawn(move || boxes.catalog(&host, long).err())
+    };
+    was_asked.recv().unwrap();
+    let dialing = {
+        let (boxes, host) = (Arc::clone(&boxes), host("b"));
+        std::thread::spawn(move || boxes.gateway(&host, true, &StillAsked::always()).err())
+    };
+    was_asked.recv_timeout(Duration::from_millis(200)).ok();
+    let held = reach.hold();
+    let stopping = Some("The computer's phone connection is stopping".to_string());
+    assert_eq!(listing.join().unwrap(), stopping);
+    assert_eq!(dialing.join().unwrap(), stopping);
+    assert_eq!(boxes.catalog(&host("a"), long).err(), stopping);
+    drop(held);
+    drop(wake);
+
+    while was_asked.try_recv().is_ok() {}
+    asleep
+        .opens
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let open = boxes
+        .gateway(&host("c"), true, &StillAsked::always())
+        .unwrap();
+    assert!(was_asked.try_recv().is_err(), "it goes on");
+    reach.close();
+    was_asked
+        .recv_timeout(Duration::from_secs(5))
+        .expect("interrupted");
+    drop(open);
+    assert_eq!(
+        boxes.gateway(&host("c"), true, &StillAsked::always()).err(),
+        stopping
+    );
+}
+
+/// What a box said before the app came is not shown once the app is gone again.
+#[test]
+fn an_answer_from_before_the_screen_is_forgotten() {
+    use crate::host::RemoteBoxes as _;
+    let hub = Hub::hosting();
+    let way = Arc::new(OwnWay::default());
+    *way.port.lock().unwrap() = Some(22);
+    let boxes = crate::screen_link::remote_boxes::HubBoxes::reaching(
+        ScreenBoxes::new(Arc::clone(&hub.link)),
+        Arc::clone(&way) as _,
+        Arc::clone(&way) as _,
+        Arc::default(),
+    );
+    let host = RemoteHost {
+        id: REMOTE_BOX.into(),
+        name: "Build box".into(),
+        ssh: None,
+    };
+    let list = || {
+        boxes
+            .catalog(&host, Duration::from_secs(5))
+            .map(|it| it.rows.len())
+    };
+    assert!(list().unwrap() > 0);
+    let (desktop, _reached) = desktop();
+    let (screen, _) = hub.attach(desktop);
+    assert!(list().is_ok());
+    drop(screen);
+    while hub.link.attached() {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    way.fails.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(list().is_err(), "the box is asked anew");
 }

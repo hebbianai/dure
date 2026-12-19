@@ -13,6 +13,9 @@ use crate::{build_prune, ssh_route_stdio, standalone_create_operation};
 pub(crate) const CLI_CAPABILITIES: &[&str] = &[
     "pairing_v1",
     "pairing_revoke_inventory_v1",
+    // `mobile-gateway --login`: our own programs ask for this before they say
+    // who opened the gateway.
+    hmux_client::gateway_invocation::LOGIN_CAPABILITY,
     #[cfg(unix)]
     "managed_interactive_attach_v1",
     #[cfg(unix)]
@@ -127,6 +130,7 @@ mod tests {
         const EVERY_PLATFORM: &[&str] = &[
             "pairing_v1",
             "pairing_revoke_inventory_v1",
+            "mobile_gateway_login_v1",
             "managed_screen_read_v1",
             "bounded_screen_read_v1",
             "session_liveness_v1",
