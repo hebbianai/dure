@@ -1323,7 +1323,7 @@ describe("TranscriptContents", () => {
 		}
 	});
 
-	it("pauses elapsed presentation while its retained workspace is inactive", () => {
+	it("pauses elapsed time while the workspace is inactive or the window is hidden", () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(95_000);
 		const roleStore = new TerminalPresentationRoleStore();
@@ -1389,6 +1389,20 @@ describe("TranscriptContents", () => {
 				vi.advanceTimersByTime(1_000);
 			});
 			expect(view.getByText("1m 31s")).toBeTruthy();
+			const visibility = vi.spyOn(document, "visibilityState", "get");
+			visibility.mockReturnValue("hidden");
+			act(() => {
+				document.dispatchEvent(new Event("visibilitychange"));
+			});
+			expect(vi.getTimerCount()).toBe(0);
+			act(() => vi.advanceTimersByTime(3_000));
+			expect(view.getByText("1m 31s")).toBeTruthy();
+			visibility.mockReturnValue("visible");
+			act(() => {
+				document.dispatchEvent(new Event("visibilitychange"));
+			});
+			expect(view.getByText("1m 34s")).toBeTruthy();
+			expect(vi.getTimerCount()).toBe(1);
 		} finally {
 			view?.unmount();
 			vi.useRealTimers();
