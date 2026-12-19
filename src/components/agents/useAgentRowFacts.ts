@@ -15,7 +15,7 @@ import {
 } from "@/components/agents/useAgentRelations";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { agentAccountName } from "@/lib/agents/agentLaunchCredential";
-import { agentManagerBackendProfileId } from "@/lib/agents/agentManagerLinkSync";
+import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
 import type { AgentRowFacts } from "@/lib/agents/agentRowModel";
 import { agentTitle } from "@/lib/agents/agentTitle";
 import { pendingApproval } from "@/lib/agents/approvalRequest";

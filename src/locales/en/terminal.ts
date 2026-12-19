@@ -3,6 +3,8 @@ import type { EnglishTranslationDictionary } from "@/lib/settings/englishTransla
 /** Terminal, command, and usage copy. */
 export const terminalEnglishTranslations = {
 	"terminal.chrome.scrollToBottom": "Scroll to bottom",
+	"terminal.chrome.smallerThanPane":
+		"This pane is larger than this session can show, so the terminal is drawn smaller. The terminal is still running, and fills the pane once the session is started again.",
 	"terminal.find.label": "Find in terminal",
 	"terminal.find.placeholder": "Find",
 	"terminal.find.older": "Older match",

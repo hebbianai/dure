@@ -18,6 +18,15 @@ CREATE TABLE IF NOT EXISTS agent_mutes (
 "#;
 
 impl SqliteDomainStore {
+    /// Every Agent anybody set this for, by Agent.
+    pub async fn agent_mutes(&self) -> Result<Vec<AgentMuteV1>, DomainStoreErrorV1> {
+        rows(
+            sqlx::query("SELECT agent_id, muted FROM agent_mutes ORDER BY agent_id")
+                .fetch_all(&self.pool)
+                .await,
+        )
+    }
+
     /// Those of `agent_ids` that anybody set this for, by Agent.
     pub async fn agent_mutes_of(
         &self,
@@ -36,20 +45,7 @@ impl SqliteDomainStore {
             }
         }
         query.push(") ORDER BY agent_id");
-        let rows = query
-            .build()
-            .fetch_all(&self.pool)
-            .await
-            .map_err(|error| map_sqlx("read_agent_mutes", error))?;
-        rows.iter()
-            .map(|row| {
-                Ok(AgentMuteV1 {
-                    agent_id: AgentIdV1::new(row.get::<String, _>("agent_id"))
-                        .map_err(|error| corrupt_identifier("muted agent", error))?,
-                    muted: row.get("muted"),
-                })
-            })
-            .collect()
+        rows(query.build().fetch_all(&self.pool).await)
     }
 
     /// Sets `mute`. An `initial` one, which a client kept from
@@ -110,6 +106,21 @@ impl SqliteDomainStore {
             changed,
         })
     }
+}
+
+fn rows(
+    read: Result<Vec<sqlx::sqlite::SqliteRow>, sqlx::Error>,
+) -> Result<Vec<AgentMuteV1>, DomainStoreErrorV1> {
+    read.map_err(|error| map_sqlx("read_agent_mutes", error))?
+        .iter()
+        .map(|row| {
+            Ok(AgentMuteV1 {
+                agent_id: AgentIdV1::new(row.get::<String, _>("agent_id"))
+                    .map_err(|error| corrupt_identifier("muted agent", error))?,
+                muted: row.get("muted"),
+            })
+        })
+        .collect()
 }
 
 /// Deletes the row of the Agent whose runtime close `operation_id` is, in the

@@ -406,6 +406,8 @@ describe("persisted app field convergence policies", () => {
 				managerChoice: { agentId: "agent-lead" },
 				nameSupplied: true,
 				suggestedName: "Fix the login",
+				notificationsMuted: true,
+				muteHeld: false,
 			} satisfies Partial<Agent>;
 			const recorded: Agent = { ...before, ...facts };
 			const successor = rehosted(before);
@@ -440,6 +442,35 @@ describe("persisted app field convergence policies", () => {
 		expect(merged.agents).toEqual([expected]);
 	});
 });
+
+// #2247: the window that tells the backend of a mute records what the backend
+// holds, while the person goes on in another window.
+it.each(["session-a", "session-rehosted"])(
+	"keeps a mute lifted in one window while another records the mute as held (%s)",
+	(sessionId) => {
+		const muted: Agent = {
+			...agent("agent-w", "project-a", "session-a"),
+			notificationsMuted: true,
+			muteHeld: false,
+		};
+		const { notificationsMuted: _lifted, ...lifted } = muted;
+		const recorded: Agent = { ...muted, sessionId, muteHeld: true };
+		const base = appState({ agents: [muted] });
+		for (const [local, remote] of [
+			[lifted, recorded],
+			[recorded, lifted],
+		]) {
+			const merged = convergePersistedAppState(
+				base,
+				{ ...base, agents: [local] },
+				{ ...base, agents: [remote] },
+			);
+			// The two differ, so the lift still goes out.
+			expect(merged.agents[0].notificationsMuted).toBeUndefined();
+			expect(merged.agents[0].muteHeld).toBe(true);
+		}
+	},
+);
 
 describe("serialized layout convergence", () => {
 	it.each(["placement-first", "semantic-first"] as const)(
