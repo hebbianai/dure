@@ -24,7 +24,7 @@ type HostAlertChoicesSink = (
 ) => Promise<void>;
 
 /** The choices as the person set them now, for the Agents on `profileId`. */
-function currentChoices(profileId: string): HostAlertChoices {
+export function hostAlertChoices(profileId: string): HostAlertChoices {
 	return {
 		...currentHubAlertRules(),
 		muted: useStore
@@ -59,7 +59,7 @@ function hostTeller(profileId: string, send: HostAlertChoicesSink): HostTeller {
 		retry = undefined;
 		try {
 			while (!stopped) {
-				const choices = currentChoices(profileId);
+				const choices = hostAlertChoices(profileId);
 				const next = JSON.stringify(choices);
 				if (next === told) return;
 				// Its answer may be lost after the Host took it: until one comes,

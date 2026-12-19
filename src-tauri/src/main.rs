@@ -18,6 +18,8 @@ mod dropped_files;
 #[cfg(windows)]
 mod durable_window_exit;
 #[cfg(windows)]
+mod durable_writes;
+#[cfg(windows)]
 mod files;
 #[cfg(windows)]
 #[allow(

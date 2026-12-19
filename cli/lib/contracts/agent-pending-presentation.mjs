@@ -1,6 +1,39 @@
 const record = (value) => value !== null && typeof value === "object" && !Array.isArray(value) ? value : undefined;
 const nonEmptyText = (value) => typeof value === "string" && value.trim() ? value : undefined;
 
+const positive = (value) => Number.isSafeInteger(value) && value > 0 ? value : 0;
+
+/** The files a request changes, as the backend lists them: it decides what is
+ * outside the working folder. All empty when nobody can tell them, as with a
+ * backend that predates the list; undefined when the request changes no file. */
+function parsePendingPermissionFiles(request, presentation) {
+  const files = { outside: [], inside: [], moreOutside: positive(presentation?.moreFilesOutside), moreInside: positive(presentation?.moreFilesInside) };
+  if (!Array.isArray(presentation?.files)) return record(request?.providerRequest)?.method === "item/fileChange/requestApproval" ? files : undefined;
+  for (const value of presentation.files) {
+    const file = record(value);
+    const path = nonEmptyText(file?.path);
+    // One that cannot be read is one nobody could place.
+    if (!path) { files.moreOutside += 1; continue; }
+    const places = ["target", "movedTo", "movedToTarget"].flatMap((field) => nonEmptyText(file[field]) ? [[field, file[field]]] : []);
+    files[file.outsideWorkspace === true ? "outside" : "inside"].push({
+      path, change: ["add", "delete"].includes(file.change) ? file.change : "update", ...Object.fromEntries(places),
+    });
+  }
+  return files;
+}
+
+const fileLines = (files, more) => [...files.flatMap(({ path, target, movedTo, movedToTarget }) => [path,
+  ...(target ? [`  actual location: ${target}`] : []), ...(movedTo ? [`  new location: ${movedTo}`] : []),
+  ...(movedToTarget ? [`  actual new location: ${movedToTarget}`] : [])]), ...(more > 0 ? [`and ${more} more`] : [])];
+
+/** The files a request changes, as plain English text for Slack and the CLI. */
+export function permissionFilesText({ outside, inside, moreOutside, moreInside }) {
+  const parts = [];
+  if (outside.length + moreOutside > 0) parts.push(["Files outside the working folder:", ...fileLines(outside, moreOutside)]);
+  if (inside.length + moreInside > 0) parts.push(["Files in the working folder:", ...fileLines(inside, moreInside)]);
+  return parts.length > 0 ? parts.map((lines) => lines.join("\n")).join("\n\n") : "Dure could not tell which files this changes.";
+}
+
 export function parsePendingPermissionPresentation(payload) {
   const request = record(payload);
   const presentation = record(request?.presentation);
@@ -8,10 +41,16 @@ export function parsePendingPermissionPresentation(payload) {
   const description = nonEmptyText(presentation?.description);
   const blockedPath = nonEmptyText(presentation?.blockedPath);
   const decisionReason = nonEmptyText(presentation?.decisionReason);
+  const files = parsePendingPermissionFiles(request, presentation);
+  // A reader of this presentation shows the files too, so a change outside the
+  // working folder is whole here as well, once the backend lists it.
+  const whole = files && !Array.isArray(presentation?.files) ? false
+    : presentation?.whole === true || presentation?.wholeWithFiles === true;
   return {
     ...(title ? { title } : {}), ...(description ? { description } : {}),
     ...(blockedPath ? { blockedPath } : {}), ...(decisionReason ? { decisionReason } : {}),
-    ...(presentation?.whole === true ? { whole: true } : {}),
+    ...(files ? { files } : {}),
+    ...(whole ? { whole: true } : {}),
     ...(presentation?.allowScope === "turn" ? { allowScope: "turn" } : {}),
   };
 }

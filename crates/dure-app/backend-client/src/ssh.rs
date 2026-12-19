@@ -44,6 +44,11 @@ pub(crate) const PROFILE_SSH_OPTIONS: &[&str] = &[
     "ServerAliveCountMax=3",
 ];
 
+/// How many seconds longer `ssh` waits for a server it reaches through a route
+/// than the route does itself. A route nothing comes through then ends first,
+/// and says at which jump host it stopped. The CLI waits as much longer.
+const ROUTE_REPORT_SECONDS: u64 = 1;
+
 /// The argv that reaches `selected`'s backend at the address, port and
 /// account it was saved with, through `proxy_command` where its profile
 /// follows an SSH config alias ([`crate::ssh_route::RouteCommand`]). The
@@ -72,14 +77,13 @@ pub fn ssh_arguments(
     for option in PROFILE_SSH_OPTIONS {
         arguments.extend(["-o".into(), (*option).into()]);
     }
+    let connect_timeout = effective_connect_timeout_ms(&selected.profile)
+        .div_ceil(1_000)
+        .max(1)
+        + proxy_command.map_or(0, |_| ROUTE_REPORT_SECONDS);
     arguments.extend([
         "-o".into(),
-        format!(
-            "ConnectTimeout={}",
-            effective_connect_timeout_ms(&selected.profile)
-                .div_ceil(1_000)
-                .max(1)
-        ),
+        format!("ConnectTimeout={connect_timeout}"),
         "-o".into(),
         format!("UserKnownHostsFile={}", known_hosts_file.display()),
     ]);

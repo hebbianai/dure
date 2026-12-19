@@ -18,6 +18,10 @@
 // pins no host key must be pinned again by a person, from a key they accept
 // (#2232).
 
+import {
+	type FailedJumpHost,
+	parseFailedJumpHost,
+} from "@/lib/ipc/dureBackendJumpHost";
 import { linkedHostId } from "@/lib/ipc/dureBackendProfiles";
 import { isBackendReleaseVersion } from "@/lib/ipc/dureBackendRelease";
 import {
@@ -47,9 +51,15 @@ export type BackendStatus = Pick<ObservedBackend, "remote"> & {
 		readonly release: string;
 		readonly atMs: number;
 	};
-} & (
-		/** `gone`: the server answered, and has no Dure backend any more. */
-		| { readonly kind: "checking" | "unreachable" | "gone" }
+} & /** `gone`: the server answered, and has no Dure backend any more. */
+	(
+		| { readonly kind: "checking" | "gone" }
+		| {
+				readonly kind: "unreachable";
+				/** The jump host that stopped the way there, when one did
+				 * (#2458). */
+				readonly jumpHost?: FailedJumpHost;
+		  }
 		| {
 				readonly kind: "replaced";
 				/** Why it was not pinned again by itself; absent while that is
@@ -104,8 +114,10 @@ export function backendStatus(
 			updatedElsewhere: { release: followed.toRelease, atMs: followed.atMs },
 		}),
 	};
-	if (observation.state === "unreachable")
-		return { ...base, kind: "unreachable" };
+	if (observation.state === "unreachable") {
+		const { jumpHost } = observation;
+		return { ...base, kind: "unreachable", ...(jumpHost && { jumpHost }) };
+	}
 	const version = observation.state === "reported" ? observation.version : null;
 	if (version !== null && !isNewerVersion(appVersion, version))
 		return { ...base, kind: "current", version };
@@ -226,8 +238,12 @@ function parseStatus(value: unknown): BackendStatus | undefined {
 	};
 	switch (entry.kind) {
 		case "checking":
-		case "unreachable":
-			return { ...base, kind: entry.kind };
+			return { ...base, kind: "checking" };
+		case "unreachable": {
+			if (entry.jumpHost === undefined) return { ...base, kind: "unreachable" };
+			const jumpHost = parseFailedJumpHost(entry.jumpHost);
+			return jumpHost && { ...base, kind: "unreachable", jumpHost };
+		}
 		case "gone":
 			return updatedElsewhere ? undefined : { ...base, kind: "gone" };
 		case "replaced": {
