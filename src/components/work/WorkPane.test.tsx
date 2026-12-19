@@ -218,11 +218,11 @@ describe("Work list", () => {
 
 	it("says at its top which agents are starting, each until it has its row", async () => {
 		localStorage.clear();
-		const request = { promptText: "Say hello", attachmentPaths: [], projectId: "p-app", providerId: "codex" as const, accountId: null, model: null, effort: null, typedName: null };
+		const request = { promptText: "Say hello", attachmentPaths: [], projectId: "p-app", providerId: "codex" as const, accountId: null, model: null, effort: null, typedName: null, useWorktree: false };
 		const remoteTarget = { hostId: "h1", path: "/srv", host: "10.0.0.1", port: 22, user: "dev", registrationGeneration: null, sshConfigAlias: null };
 		useStore.setState({ sshHosts: [{ id: "h1", name: "build-box", host: "10.0.0.1", port: 22, user: "dev", auth: "auto" }] });
 		render(<WorkPane />);
-		const says = (text: string) => document.body.textContent?.includes(text) ?? false;
+		const lines = () => [...document.querySelectorAll('[data-slot="work-list"] > p')].map((line) => line.textContent);
 		const here = t("work.list.starting");
 		const there = t("work.list.startingOn", { host: "build-box" });
 
@@ -230,7 +230,7 @@ describe("Work list", () => {
 			await beginQuickDispatchIntent(request),
 			await beginQuickDispatchIntent({ ...request, remoteTarget }),
 		]);
-		expect([says(here), says(there)]).toEqual([true, true]);
+		expect(lines()).toEqual([here, there]);
 		// With other agents in the list too, whose rows stay.
 		expect(screen.getByRole("region", { name: "app" })).toBeTruthy();
 
@@ -238,10 +238,10 @@ describe("Work list", () => {
 		await act(() => pinQuickDispatchIntentResolution(local.intentId, resolution));
 		const row = useStore.getState().agents[0];
 		act(() => useStore.setState({ agents: [...useStore.getState().agents, { ...row, id: "new", name: "solo-run", projectId: "p-app" }] }));
-		expect([says(here), says(there)]).toEqual([false, true]);
+		expect(lines()).toEqual([there]);
 
 		await act(() => completeQuickDispatchIntent(remote.intentId));
-		expect(says(there)).toBe(false);
+		expect(lines()).toEqual([]);
 	});
 
 	it("lists each project's top level, each lead open to what it manages while that works, and what needs a person at any depth with its path", () => {
