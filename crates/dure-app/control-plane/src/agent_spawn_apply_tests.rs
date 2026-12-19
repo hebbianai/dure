@@ -3227,6 +3227,18 @@ fn a_refused_account_login_names_its_check() {
         crate::BackendDispatchError::from(error).code,
         "provider_account_login_exposed"
     );
+    // As the backend reports it, with the account in front of the check.
+    let unwritable = "credential_overlay_unwritable: write the new file: No space left on device";
+    let unwritable_account = ProviderCredentialLaunchFailureV1 {
+        error: ProviderCredentialProfileErrorV1::Unavailable,
+        detail: Some(format!(
+            "codex account codex-work could not be prepared for launch: {unwritable}"
+        )),
+    };
+    assert_eq!(
+        super::spawn_preparation_error(&unwritable_account),
+        unwritable
+    );
     let other = ProviderCredentialLaunchFailureV1 {
         error: ProviderCredentialProfileErrorV1::Unavailable,
         detail: Some(

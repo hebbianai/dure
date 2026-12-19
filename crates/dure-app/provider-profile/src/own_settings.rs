@@ -197,6 +197,43 @@ impl Rules {
         )
     }
 
+    /// Whether the account's content has every limit it would get. In doubt it
+    /// has not.
+    pub(super) fn has_every_limit<D: Document>(
+        &self,
+        home: &[u8],
+        account: &[u8],
+        last: Option<&Value>,
+    ) -> bool {
+        let read = |content| D::read(std::str::from_utf8(content).ok()?);
+        read(home)
+            .zip(read(account))
+            .is_some_and(|(home, account)| {
+                let merged = self.merge(&home, &account, last);
+                self.limits_in(&mut Vec::new(), &merged)
+                    == self.limits_in(&mut Vec::new(), &account)
+            })
+    }
+
+    /// Every limit in `value` with its place.
+    fn limits_in<'a, D: Document>(
+        &self,
+        place: &mut Vec<String>,
+        value: &'a D,
+    ) -> Vec<(Vec<String>, &'a D)> {
+        if self.limit(place).is_some() {
+            return vec![(place.clone(), value)];
+        }
+        let mut limits = Vec::new();
+        for (name, value) in value.entries().unwrap_or_default() {
+            place.push(name.clone());
+            limits.extend(self.limits_in(place, value));
+            place.pop();
+        }
+        limits.sort_by(|(one, _), (other, _)| one.cmp(other));
+        limits
+    }
+
     /// What the account gets. `last` is the home at the last launch, when that
     /// is known.
     pub(super) fn merge<D: Document>(&self, home: &D, account: &D, last: Option<&Value>) -> D {

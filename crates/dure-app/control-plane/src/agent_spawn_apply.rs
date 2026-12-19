@@ -65,17 +65,19 @@ pub(crate) struct AgentSpawnExecution<'a> {
 pub(crate) type ProviderStatePreparationFuture<'a> =
     Pin<Box<dyn Future<Output = Result<ProviderStateEnvironment, String>> + Send + 'a>>;
 
-/// A refused launch preparation as a spawn's error: the account check that
-/// refused the login of an account that keeps it in its folder, which says
-/// what to do, or else the credential error's code as before.
+/// A refused launch preparation as a spawn's error: a check a person can do
+/// something about, with what to do, or else the credential error's code. Those
+/// are the login of an account that keeps it in its folder, and settings files
+/// that can't be written.
 fn spawn_preparation_error(
     failure: &crate::provider_credential_profile::ProviderCredentialLaunchFailureV1,
 ) -> String {
-    failure
-        .detail
-        .as_deref()
-        .filter(|detail| detail.starts_with("provider_account_login_"))
-        .map_or_else(|| failure.error.code().to_string(), str::to_string)
+    let detail = failure.detail.as_deref().unwrap_or_default();
+    ["provider_account_login_", "credential_overlay_unwritable: "]
+        .iter()
+        // The account may stand in front of the check.
+        .find_map(|check| detail.find(check).map(|at| detail[at..].to_string()))
+        .unwrap_or_else(|| failure.error.code().to_string())
 }
 
 pub(crate) type WorkspaceTrustFuture<'a> =
