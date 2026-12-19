@@ -11,10 +11,12 @@ const AGENTS = {
   terminal: { agentId: "agent-terminal", interactionProfile: "native_cli", sessionId: "session-terminal" },
 };
 const WORK = { kind: "credential_reference", reference_id: "work", credential_generation: "generation-1" };
-const LIMIT = "Its last turn stopped at its provider's limit, and the switch does not send it again.";
-const TEXT = "Your last turn failed before it finished; continue where you left off.";
+const NOT_RESENT = "and the switch does not send its last turn again.";
+const LIMIT = `This Agent stopped at its provider's limit, ${NOT_RESENT}`;
+const TEXT = "You were stopped before you could go on; continue any work you have not finished.";
 /** The command that continues `agentId`'s work, as a person runs it. */
-const continueLine = (agentId, options = "") => `After the switch, continue it with: dure send ${options}${agentId} '${TEXT}'`;
+const continueLine = (agentId, backendId = "local") =>
+  `After the switch, continue it with: dure send --backend ${backendId} ${agentId} '${TEXT}'`;
 /** How a Terminal's Host reports a turn that failed for `reason`. */
 const failedState = (reason) => ({ attention: "error", attention_id: "error-1", turn_failure: reason });
 
@@ -58,7 +60,7 @@ describe("an account switch after a failed turn", () => {
   it.each(Object.keys(AGENTS))("says that a %s agent's last turn is not sent again, and how to continue it", async (mode) => {
     const f = worker(mode, "rate_limit");
     const { agentId } = AGENTS[mode];
-    const lastTurnFailure = { reason: "rate_limit", continueWith: ["send", agentId, TEXT] };
+    const lastTurnFailure = { reason: "rate_limit", continueWith: ["send", "--backend", "local", agentId, TEXT] };
     for (const [confirmRestart, state] of [[false, "preview"], [true, "completed"]]) {
       const report = await f.switchAccount({ confirmRestart });
       expect(report).toMatchObject({ ok: true, accountSwitch: { state, lastTurnFailure } });
@@ -70,14 +72,14 @@ describe("an account switch after a failed turn", () => {
 
   it.each([
     ["usage_limit", "stopped at its provider's limit"],
-    ["authentication_failed", "failed at sign-in"],
+    ["authentication_failed", "stopped at its sign-in"],
     ["context_window_exceeded", "ran out of context"],
-    ["provider_error", "failed on a provider error"],
+    ["provider_error", "stopped on a provider error"],
     ["runtime_replaced", "was cut off when its session was replaced"],
-    ["a_later_reason", "failed"],
+    ["a_later_reason", "stopped on an error"],
   ])("names %s in words", async (reason, words) => {
     const text = formatRunsCommand(await worker("chat", reason).switchAccount({ confirmRestart: true }));
-    expect(text).toContain(`Its last turn ${words}, and the switch does not send it again.`);
+    expect(text).toContain(`This Agent ${words}, ${NOT_RESENT}`);
   });
 
   it("suggests no message for a turn that ran out of context, which fails the same way on any account", async () => {
@@ -88,13 +90,14 @@ describe("an account switch after a failed turn", () => {
 
   it.each([
     ["stopped at its sign-in", { attention: "input_required", attention_id: "gate-1", startup_gate: "login" },
-      "authentication_failed", "failed at sign-in"],
-    ["on an error without a reason", { attention: "error", attention_id: "error-1" }, null, "failed"],
+      "authentication_failed", "stopped at its sign-in"],
+    ["on an error without a reason", { attention: "error", attention_id: "error-1" }, null, "stopped on an error"],
   ])("reads a terminal agent's failure from a Host that shows it %s", async (_case, state, reason, words) => {
     const f = worker("terminal", "failed", { hostState: () => state });
     const report = await f.switchAccount({ confirmRestart: true });
-    expect(report.accountSwitch.lastTurnFailure).toEqual({ reason, continueWith: ["send", "agent-terminal", TEXT] });
-    expect(formatRunsCommand(report)).toContain(`Its last turn ${words}, and the switch does not send it again.`);
+    expect(report.accountSwitch.lastTurnFailure).toEqual({ reason,
+      continueWith: ["send", "--backend", "local", "agent-terminal", TEXT] });
+    expect(formatRunsCommand(report)).toContain(`This Agent ${words}, ${NOT_RESENT}`);
   });
 
   it("names the Agent by its ID, which no other Agent shares, when the app lists it under another name", async () => {
@@ -110,7 +113,7 @@ describe("an account switch after a failed turn", () => {
     const f = worker("chat", "usage_limit");
     const vm = { ...f.backend, profile: { ...f.backend.profile, id: "vm", transport: { kind: "ssh" } } };
     const text = formatRunsCommand(await f.switchAccount({ confirmRestart: true }, { resolveBackend: async () => vm }));
-    expect(text).toContain(continueLine("agent-chat", "--backend vm "));
+    expect(text).toContain(continueLine("agent-chat", "vm"));
   });
 
   it("says to continue only after the switch while the switch still waits for the old session", async () => {
@@ -141,7 +144,7 @@ describe("an account switch after a failed turn", () => {
     const report = await worker(mode, null).switchAccount({ confirmRestart: true });
     expect(report.accountSwitch.state).toBe("completed");
     expect(report.accountSwitch).not.toHaveProperty("lastTurnFailure");
-    expect(formatRunsCommand(report)).not.toContain("Its last turn");
+    expect(formatRunsCommand(report)).not.toContain(NOT_RESENT);
   });
 
   it.each([
@@ -184,7 +187,7 @@ describe("an account switch after a failed turn", () => {
     for (const [f, confirmRestart, state] of [[busy, true, "refused"], [parked, true, "exited"], [sameAccount, false, "unchanged"]]) {
       const report = await f.switchAccount({ confirmRestart });
       expect(report.accountSwitch.state).toBe(state);
-      expect(formatRunsCommand(report)).not.toContain("Its last turn");
+      expect(formatRunsCommand(report)).not.toContain(NOT_RESENT);
     }
   });
 });

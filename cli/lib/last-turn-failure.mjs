@@ -1,8 +1,7 @@
-import { APP_BACKEND_ID } from "./app-control-location.mjs";
 import { conversationRequest, inspectConversation, readConversationTail } from "./chat-input.mjs";
 import { agentRuntimeTerminalSession } from "./contracts/agent-runtime.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
-import { sessionAgentState, settledTurnFailure } from "./session-runtime-projection.mjs";
+import { sessionAgentState, settledStopReason } from "./session-runtime-projection.mjs";
 import { collectSessionQuery } from "./session-query.mjs";
 
 // The last turn of an Agent, when it failed. A command that restarts an
@@ -28,32 +27,34 @@ async function terminalFailure({ observation, ...request }) {
   const session = agentRuntimeTerminalSession(observation);
   if (!session) return undefined;
   const shown = await collectSessionQuery({ action: "show", ...session, ...request });
-  return settledTurnFailure(shown.session && sessionAgentState(shown.session));
+  return settledStopReason(shown.session && sessionAgentState(shown.session));
 }
 
 const READ_FAILURE = { structured_protocol: chatFailure, native_cli: terminalFailure };
 
-/** How a turn ended, by the reason its provider's adapter recorded. Claude
- * reports its 5-hour, weekly and per-model limits as rate_limit. */
-const ENDED = new Map([
+/** Where an Agent stopped, by the reason its provider's adapter recorded.
+ * Claude reports its 5-hour, weekly and per-model limits as rate_limit. */
+const STOPPED = new Map([
   ["usage_limit", "stopped at its provider's limit"],
   ["rate_limit", "stopped at its provider's limit"],
-  ["authentication_failed", "failed at sign-in"],
+  ["authentication_failed", "stopped at its sign-in"],
   ["context_window_exceeded", "ran out of context"],
-  ["provider_error", "failed on a provider error"],
+  ["provider_error", "stopped on a provider error"],
   ["runtime_replaced", "was cut off when its session was replaced"],
 ]);
 
-/** The conversation still has the failed turn's prompt, so this is enough. */
-const CONTINUE_TEXT = "Your last turn failed before it finished; continue where you left off.";
+/** The conversation still has the prompt of a turn that failed, so this is
+ * enough. It also holds for an Agent stopped at its sign-in with no turn cut
+ * off (settledStopReason). */
+const CONTINUE_TEXT = "You were stopped before you could go on; continue any work you have not finished.";
 
 /** The command that continues the Agent's work. It takes the Agent's ID: a
  * name can select another Agent once a backend is named, and a Session ID
- * ends with the switch. A conversation that is full fails the same way again,
- * so there is no command for it. */
-const continueWith = (reason, agentId, { profile }) => reason === "context_window_exceeded" ? {} : {
-  continueWith: ["send", ...(profile.id === APP_BACKEND_ID ? [] : ["--backend", profile.id]), agentId, CONTINUE_TEXT],
-};
+ * ends with the switch. The backend it names takes the message without the
+ * app. A conversation that is full fails the same way again, so there is no
+ * command for it. */
+const continueWith = (reason, agentId, { profile }) => reason === "context_window_exceeded" ? {} :
+  { continueWith: ["send", "--backend", profile.id, agentId, CONTINUE_TEXT] };
 
 /** How the last turn of the Agent that `observation` shows failed, read in the
  * mode it runs in or was stopped in: `{ reason, continueWith }`, with a null
@@ -75,7 +76,7 @@ export async function readLastTurnFailure({ agentId, interactionProfile, observa
  * before the switch, while it waits and after it. Empty without a failure. */
 export function formatTurnNotResent(failure) {
   return failure ? [
-    `Its last turn ${ENDED.get(failure.reason) ?? "failed"}, and the switch does not send it again.`,
+    `This Agent ${STOPPED.get(failure.reason) ?? "stopped on an error"}, and the switch does not send its last turn again.`,
     ...(failure.continueWith ? [`After the switch, continue it with: ${dureCommandLine(failure.continueWith)}`] : []),
   ] : [];
 }

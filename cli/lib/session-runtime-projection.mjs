@@ -88,11 +88,11 @@ export function isSignedOut(state) {
   return state?.startupGate === "login";
 }
 
-/** Why the provider's last turn failed, when it settled on a failure nobody
- * has answered, as the backend reads the same facts: the reason its adapter
- * reported, the sign-in it is stopped at, or null for an error without a
- * reason. Undefined when the last turn did not fail. */
-export function settledTurnFailure(state) {
+/** Why the provider stopped and goes on only once someone acts, as the backend
+ * reads the same facts: the reason its adapter gave for the turn that failed,
+ * null for an error without one, or the sign-in it is stopped at, where Codex
+ * can stop before any turn. Undefined when it did not stop that way. */
+export function settledStopReason(state) {
   if (isSignedOut(state)) return "authentication_failed";
   return state?.lifecycle === "running" && state.activity === "waiting" && state.attention === "error"
     ? state.turnFailure ?? null
