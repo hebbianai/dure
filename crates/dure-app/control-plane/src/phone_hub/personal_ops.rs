@@ -25,7 +25,6 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::{PhoneHubService, switch_not_kept};
-use crate::agent_runtime_session_lookup::session_owners;
 use crate::caller_agent_claim::CallerAgentClaimV1;
 use crate::team::{Decided, Opened, PersonalError, PersonalWorkspace, Who};
 use crate::{BackendDispatchError, ServiceState};
@@ -172,11 +171,13 @@ async fn failed(workspace: &PersonalWorkspace, error: PersonalError) -> BackendD
 
 /// Who a request speaks as: the agent its process says it runs as, or
 /// `None` for the person. A request that names no agent is the person's,
-/// and so is one from a terminal no agent is bound to, the person's own
+/// and so is one from a terminal no agent ever ran in, the person's own
 /// shell: the local socket checks the user only, so either could leave the
 /// claim out (#2651's design, "One limit"). Any other claim must name an
 /// agent this backend runs, and is refused, never taken as the person's: a
-/// Session two agents are bound to, or one the store can't say of, too.
+/// Session an agent left (a process it left there still names it), one two
+/// agents are bound to, or one the store can't say of, too. So an agent's
+/// post never passes as the person's, past the agents' limits.
 async fn speaker(
     state: &ServiceState,
     claim: Option<&CallerAgentClaimV1>,
@@ -190,16 +191,19 @@ async fn speaker(
     this_backends(state, claim).await.map(Some)
 }
 
-/// Whether a claim names only a Session, and the store says no agent's
-/// binding names it.
+/// Whether a claim names only a Session, and the store says no agent was
+/// ever bound to it: its history holds each Session an agent's binding
+/// named, the current one too.
 async fn unbound_terminal(state: &ServiceState, claim: &CallerAgentClaimV1) -> bool {
     let (None, Some(session)) = (&claim.agent_id, &claim.session) else {
         return false;
     };
     claim.is_valid()
-        && session_owners(state, &session.session_id, Some(&session.workspace_id), 1)
+        && state
+            .store
+            .recorded_session_agents(std::slice::from_ref(session))
             .await
-            .is_some_and(|owners| owners.is_empty())
+            .is_ok_and(|agents| agents.is_empty())
 }
 
 /// The agent a request's process says it runs as, when this backend runs
