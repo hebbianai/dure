@@ -1,5 +1,6 @@
 import {
 	type ComponentProps,
+	memo,
 	type ReactNode,
 	useCallback,
 	useEffect,
@@ -24,6 +25,7 @@ import {
 import { PanelStatus } from "@/components/common/PanelStatus";
 import { LoadingRow } from "@/components/common/StatusBlocks";
 import { Button } from "@/components/ui/button";
+import { useWorkspaceVisible } from "@/components/workspace/useWorkspaceVisible";
 import type {
 	AgentChatLiveText,
 	AgentChatSessionView,
@@ -77,6 +79,7 @@ export function AgentChatTranscript({
 	attachmentTarget?: ChatAttachmentTarget;
 	children?: ReactNode;
 }) {
+	const visible = useWorkspaceVisible();
 	const readyReported = useRef(false);
 	const storePage = session.page;
 	const anchors = useMemo(
@@ -202,6 +205,7 @@ export function AgentChatTranscript({
 				<ProviderHistoryGapContext.Provider value={gaps}>
 					<ChatAttachmentTargetContext.Provider value={attachmentTarget}>
 						<LiveTranscript
+							visible={visible}
 							page={page}
 							liveText={session.liveText}
 							active={Boolean(session.activeTurn)}
@@ -226,17 +230,29 @@ export function AgentChatTranscript({
 	);
 }
 
-/** The rows with the text the running turn is still writing. Only this draws
- * again for a streamed word. */
-function LiveTranscript({
-	page,
-	liveText,
-	...props
-}: Omit<ComponentProps<typeof TranscriptContents>, "page"> & {
-	page: NonNullable<AgentChatSessionView["page"]>;
-	liveText: AgentChatLiveText;
-}) {
-	const text = useSyncExternalStore(liveText.subscribe, liveText.read);
-	const live = useMemo(() => ({ ...page, liveText: [...text] }), [page, text]);
-	return <TranscriptContents {...props} page={live} />;
-}
+const subscribeWhileHidden = () => () => {};
+
+/** Keep the mounted list and its scroll position while covered. The session
+ * keeps advancing both committed rows and live text. On reveal, read both
+ * together before the list measures its new tail. */
+const LiveTranscript = memo(
+	function LiveTranscript({
+		visible,
+		page,
+		liveText,
+		...props
+	}: Omit<ComponentProps<typeof TranscriptContents>, "page"> & {
+		visible: boolean;
+		page: NonNullable<AgentChatSessionView["page"]>;
+		liveText: AgentChatLiveText;
+	}) {
+		const text = useSyncExternalStore(
+			visible ? liveText.subscribe : subscribeWhileHidden,
+			liveText.read,
+		);
+		const live = useMemo(() => ({ ...page, liveText: [...text] }), [page, text]);
+		return <TranscriptContents {...props} page={live} />;
+	},
+	(previous, next) =>
+		!previous.visible && !next.visible && previous.liveText === next.liveText,
+);
