@@ -885,12 +885,17 @@ describe("Work detail", () => {
 			);
 			expect(model()?.disabled).toBe(true);
 
-			// Without its pane in this window, the agent has none here.
+			// Without its pane in this window, their place offers that pane.
 			act(() => {
 				disposed = true;
 				publication.dispose();
 			});
 			expect(model()).toBeNull();
+			expect(
+				within(conversation).queryByRole("button", {
+					name: t("agents.chat.launchInPane"),
+				}),
+			).toBeTruthy();
 		} finally {
 			if (!disposed) publication.dispose();
 		}
@@ -909,9 +914,10 @@ describe("Work detail", () => {
 			within(conversation).queryByRole("combobox", {
 				name: t("agents.chat.modelLabel"),
 			});
+		// Its name is the words it shows.
 		const way = () =>
 			within(conversation).queryByRole("button", {
-				name: t("agents.chat.launchInPaneOpen"),
+				name: t("agents.chat.launchInPane"),
 			});
 		expect(model()).toBeNull();
 		expect(way()?.closest("form")).toBe(
@@ -945,21 +951,41 @@ describe("Work detail", () => {
 				name: t("work.conversation.label"),
 			});
 			await within(conversation).findByText("Fix the flaky test");
-			const model = within(conversation).getByRole("combobox", {
-				name: t("agents.chat.modelLabel"),
-			});
-			expect(model.textContent).toContain("GPT-5.5");
-			expect(
+			const model = () =>
+				within(conversation).queryByRole("combobox", {
+					name: t("agents.chat.modelLabel"),
+				});
+			const way = () =>
 				within(conversation).queryByRole("button", {
-					name: t("agents.chat.launchInPaneOpen"),
-				}),
-			).toBeNull();
-			chooseSelectValue(model, "gpt-5.5-mini");
+					name: t("agents.chat.launchInPane"),
+				});
+			expect(model()?.textContent).toContain("GPT-5.5");
+			expect(way()).toBeNull();
+			chooseSelectValue(model() as HTMLElement, "gpt-5.5-mini");
 			expect(pane.run).toHaveBeenCalledWith({
 				kind: "select",
 				field: "model",
 				value: "gpt-5.5-mini",
 			});
+
+			// Given to another agent, the pane its record names is not this
+			// agent's: its pills are not offered here, the way to its pane is.
+			act(() =>
+				useStore.setState({
+					layouts: {
+						"space-a": {
+							panels: {
+								"pane-d": {
+									contentComponent: "agent",
+									params: { agentRef: { agentId: "a" } },
+								},
+							},
+						},
+					},
+				}),
+			);
+			expect(model()).toBeNull();
+			expect(way()).toBeTruthy();
 		} finally {
 			act(() => publication.dispose());
 			useHiddenPanes.setState({ hidden: {} });

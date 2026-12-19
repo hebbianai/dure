@@ -36,7 +36,6 @@ import {
 } from "@/lib/agents/nativeConversationView";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { t } from "@/lib/i18n";
-import { useHiddenPanes } from "@/lib/workspace/pane/hiddenPanesStore";
 import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
 import type { Agent } from "@/types";
 
@@ -52,11 +51,15 @@ import type { Agent } from "@/types";
 export function WorkConversation({
 	agent,
 	paneId,
+	launchPaneId = paneId,
 	onOpenLargeWindow,
 }: {
 	agent: Agent;
 	/** The agent's pane in a Space of this window; absent when it has none. */
 	paneId?: string;
+	/** The agent's pane whose launch pills the composer offers: `paneId`, or
+	 * a hidden pane, which stays mounted and keeps publishing them. */
+	launchPaneId?: string;
 	/** Absent when the agent has no large window. */
 	onOpenLargeWindow?: () => void;
 }) {
@@ -73,6 +76,7 @@ export function WorkConversation({
 				<WorkNativeConversation
 					agent={agent}
 					paneId={paneId}
+					launchPaneId={launchPaneId}
 					onOpenLargeWindow={onOpenLargeWindow}
 				/>
 			)}
@@ -135,10 +139,12 @@ function WorkChatConversation({
 function WorkNativeConversation({
 	agent,
 	paneId,
+	launchPaneId,
 	onOpenLargeWindow,
 }: {
 	agent: Agent;
 	paneId?: string;
+	launchPaneId?: string;
 	onOpenLargeWindow?: () => void;
 }) {
 	// The Host's runtime and display state, as the pane's own Conversation
@@ -153,10 +159,8 @@ function WorkNativeConversation({
 	);
 	const record = nativeConversationRecord(agent, runtime, state);
 	// The model, effort and permissions of the pane that owns the agent's
-	// runtime, while that pane is in this window: every pick runs there. A
-	// hidden pane is no pane to reveal, but it stays mounted and publishes.
-	const hiddenPaneId = useHiddenPanes((store) => store.hidden[agent.id]?.paneId);
-	const launchSelection = useAgentPaneLaunchSelection(paneId ?? hiddenPaneId);
+	// runtime, while that pane is in this window: every pick runs there.
+	const launchSelection = useAgentPaneLaunchSelection(launchPaneId);
 	// A signed-out provider takes no prompt: the composer's place says what
 	// holds it, in the words its phone card uses.
 	const held =
