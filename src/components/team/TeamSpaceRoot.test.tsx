@@ -215,6 +215,8 @@ describe("the team space root", () => {
 		vi.resetModules();
 		const { TeamSpaceRoot: Fresh, useChannelsTabShown: shown } = await import("@/components/team/TeamSpaceRoot");
 		const { useOptionalTeamChannels } = await import("@/components/team/TeamChannelsContext");
+		// The store the fresh root leaves the tab in.
+		const { useWindowSidebarStore: sidebar } = await import("@/lib/sidebar/windowSidebarStore");
 		mocks.invoke.mockReset();
 		mocks.invoke.mockImplementation(
 			async (command: string, args?: { operation?: string; body?: Record<string, unknown> }) => {
@@ -233,7 +235,7 @@ describe("the team space root", () => {
 				}
 			},
 		);
-		useWindowSidebarStore.getState().setTab("channels");
+		sidebar.getState().setTab("channels");
 		function Probe() {
 			const organizations = useOptionalTeamChannels()?.snapshot.organizations ?? [];
 			return (
@@ -250,6 +252,42 @@ describe("the team space root", () => {
 		await vi.waitFor(() => expect(screen.getByText("channels shown:org-mine")).toBeTruthy());
 		await new Promise((resolve) => setTimeout(resolve, 20));
 		expect(mocks.invoke.mock.calls.filter(([command]) => String(command).startsWith("plugin:team|"))).toEqual([]);
-		expect(useWindowSidebarStore.getState().tab).toBe("channels");
+		expect(sidebar.getState().tab).toBe("channels");
+	});
+
+	it("shows no Channels while the personal workspace is on and could not be opened", async () => {
+		vi.resetModules();
+		const { TeamSpaceRoot: Fresh, useChannelsTabShown: shown } = await import("@/components/team/TeamSpaceRoot");
+		const { useOptionalTeamChannels } = await import("@/components/team/TeamChannelsContext");
+		// The store the fresh root leaves the tab in.
+		const { useWindowSidebarStore: sidebar } = await import("@/lib/sidebar/windowSidebarStore");
+		mocks.invoke.mockReset();
+		mocks.invoke.mockImplementation(async (command: string, args?: { operation?: string }) => {
+			if (command === "hub_team_space") return { link: false, hosted: 0 };
+			if (command !== "hub_personal") return undefined;
+			// On, and its store could not open it: no workspace named.
+			if (args?.operation === "status") return { schemaVersion: 1, personal: { on: true } };
+			throw { code: "team_unreachable" };
+		});
+		sidebar.getState().setTab("channels");
+		function Probe() {
+			return (
+				<p>
+					{shown() ? "channels shown" : "no channels"}:{useOptionalTeamChannels() ? "source" : "none"}
+				</p>
+			);
+		}
+		render(
+			<Fresh>
+				<Probe />
+			</Fresh>,
+		);
+		await vi.waitFor(() =>
+			expect(mocks.invoke.mock.calls.some(([command]) => command === "hub_personal")).toBe(true),
+		);
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		// The tab would open a view with nothing under it.
+		expect(screen.getByText("no channels:none")).toBeTruthy();
+		expect(sidebar.getState().tab).toBe("spaces");
 	});
 });

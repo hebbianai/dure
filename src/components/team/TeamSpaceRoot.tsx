@@ -100,9 +100,11 @@ export function TeamSpaceRoot({ children }: { children: ReactNode }) {
 	useEffect(() => personalSpace.start(), []);
 	const link = space?.link === true;
 	const paused = space?.offered === true && !link;
-	const personalOn = personal?.on === true;
+	// Open, not only on: while it is on and could not be opened, or until the
+	// backend's word that it is, the Channels view has no client to show it.
+	const personalOpen = personal?.workspace !== undefined;
 	// Known not to be there. Not known yet, the stored tab is left as it is.
-	const none = space !== undefined && !link && !paused && personal !== undefined && !personalOn;
+	const none = space !== undefined && !link && !paused && personal !== undefined && !personalOpen;
 	useEffect(() => {
 		if (none) leaveChannels();
 	}, [none]);
@@ -139,7 +141,7 @@ export function TeamSpaceRoot({ children }: { children: ReactNode }) {
 						offered={space?.offered === true}
 						link={link}
 						hosted={space?.hosted ?? 0}
-						personal={personalOn}
+						personal={personalOpen}
 					>
 						{children}
 					</Shown>
