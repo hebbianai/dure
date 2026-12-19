@@ -64,7 +64,7 @@ Every smoke through the app runner builds it.
 | Terminal and Hmux runtime | `pnpm hmux:test`, `pnpm test:hmux-managed-input` | Apple silicon | |
 | | `pnpm test:hmux-client-environment` | macOS or Linux | Rust |
 | | `pnpm test:hmux-legacy-kill`, `pnpm test:hmux-upgrade`, `pnpm test:hmux-legacy-restore` | macOS; Linux untested | Rust; python3 for the first |
-| Sessions, managed agents, recovery | `pnpm test:hmux-resume-all`, `pnpm test:hmux-run-rehost`, `pnpm test:hmux-native-close`, `pnpm test:hmux-conversation-resume`, `pnpm test:hmux-runtime-transition`, `pnpm test:hmux-native-account-recovery` | Apple silicon | nothing more: a scripted stand-in plays the provider |
+| Sessions, managed agents, recovery | `pnpm test:hmux-resume-all`, `pnpm test:hmux-run-rehost`, `pnpm test:hmux-native-close`, `pnpm test:hmux-conversation-resume`, `pnpm test:hmux-runtime-transition`, `pnpm test:hmux-native-account-recovery`, `pnpm test:hmux-shared-conversations` | Apple silicon | nothing more: a scripted stand-in plays the provider |
 | | `pnpm test:hmux-create-runtime-compatibility`, `pnpm test:hmux-managed-create-timing` | Apple silicon | |
 | | `pnpm test:hmux-retired-routing` | macOS; Linux untested | Rust |
 | | `pnpm test:hmux-recovery-admission`, `pnpm test:hmux-managed-successor-adoption`, `pnpm test:hmux-agent-removal`, `pnpm test:hmux-managed-rehost-sync`, `pnpm test:app-e2e` | Apple silicon, app runner | nothing more: a fake or stub provider is included |

@@ -65,6 +65,8 @@ export interface RuntimeTransitionIntent<ExecutionProfile = unknown> {
   readonly expectedSourceRevision?: number;
   readonly expectedOperationId?: string;
   readonly sourceStopPolicy?: RuntimeSourceStopPolicy;
+  /** The person agreed that the accounts share their conversations. */
+  readonly shareConversations?: true;
   readonly targetExecutionProfile?: ExecutionProfile;
   readonly targetLaunchSelection?: RuntimeLaunchSelectionTarget;
 }

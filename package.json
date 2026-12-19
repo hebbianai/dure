@@ -177,6 +177,7 @@
     "test:hmux-graph": "node scripts/run-hmux-tests.mjs -- node scripts/qa/hmux-control-plane-smoke.mjs workflow_graph_uses_real_hmux",
     "test:hmux-schedule": "node scripts/run-hmux-tests.mjs -- node scripts/qa/hmux-control-plane-smoke.mjs schedule_run_uses_real_hmux",
     "test:hmux-runtime-transition": "node scripts/run-hmux-tests.mjs -- node scripts/qa/hmux-control-plane-smoke.mjs runtime_transition_uses_real_hmux",
+    "test:hmux-shared-conversations": "node scripts/run-hmux-tests.mjs -- node scripts/qa/hmux-control-plane-smoke.mjs native_shared_conversation_tests::",
     "test:hmux-native-close": "node scripts/run-hmux-tests.mjs -- node scripts/qa/hmux-control-plane-smoke.mjs native_close_",
     "test:hmux-unanswering-source": "node scripts/run-hmux-tests.mjs -- node scripts/qa/hmux-control-plane-smoke.mjs native_unanswering_source_tests::",
     "test:hmux-pi": "node scripts/run-hmux-tests.mjs -- node scripts/qa/pi-provider-conformance.mjs",

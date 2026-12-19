@@ -345,8 +345,7 @@ pub use primary_checkout_guidance::{
 };
 pub use provider_account_invocation::{
     ANTIGRAVITY_ACCOUNT_INVOCATION_V1, ProviderAccountInvocationV1, ProviderAccountLoginRefusalV1,
-    provider_account_invocation_v1, provider_keeps_conversations_on_account_v1,
-    quota_group_providers_v1,
+    provider_account_invocation_v1, quota_group_providers_v1,
 };
 pub use provider_credential_profile::{
     AppSelectedAccountV1, AppSelectedAccountsV1, PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1,

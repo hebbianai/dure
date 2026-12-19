@@ -16,6 +16,9 @@ use dure_app::{
 use hmux_client::ProviderStateEnvironment;
 use serde::Deserialize;
 
+#[path = "provider_account_conversations.rs"]
+mod account_conversations;
+pub(crate) use account_conversations::SharingRefusalV1;
 #[path = "provider_credential_profile_marker.rs"]
 mod marker;
 
@@ -88,6 +91,20 @@ impl PreparedProviderCredentialLaunchV1 {
 }
 
 pub(crate) trait ProviderCredentialProfileLaunchPreparer: Send + Sync {
+    /// The home folder whose provider state this backend's launches use.
+    fn platform_home(&self) -> Option<&Path> {
+        None
+    }
+
+    /// How many process sessions run the provider on the account `folder`.
+    fn sessions_on(
+        &self,
+        _provider_id: &ProviderIdV1,
+        _folder: &Path,
+    ) -> Result<usize, ProviderCredentialLaunchFailureV1> {
+        Ok(0)
+    }
+
     /// Read the provider's recorded trust decision for `workspace` from the
     /// selected profile directory, or the platform home without one. It
     /// observes the decision and never answers the prompt.
@@ -232,6 +249,18 @@ impl NativeProviderCredentialProfileLaunchPreparer {
 }
 
 impl ProviderCredentialProfileLaunchPreparer for NativeProviderCredentialProfileLaunchPreparer {
+    fn platform_home(&self) -> Option<&Path> {
+        self.platform_home.as_deref()
+    }
+
+    fn sessions_on(
+        &self,
+        provider_id: &ProviderIdV1,
+        folder: &Path,
+    ) -> Result<usize, ProviderCredentialLaunchFailureV1> {
+        account_conversations::provider_sessions_on(provider_id, folder)
+    }
+
     fn workspace_trusted(
         &self,
         provider_id: &ProviderIdV1,
@@ -708,6 +737,22 @@ impl ProviderCredentialLaunchFailureV1 {
             error: ProviderCredentialProfileErrorV1::Unavailable,
             detail: Some(detail),
         }
+    }
+
+    /// The failed check's own code, or the failure's when it names none.
+    pub(crate) fn check_code(&self) -> &str {
+        self.detail
+            .as_deref()
+            .and_then(|check| check.split(':').next())
+            .unwrap_or_else(|| self.error.code())
+    }
+
+    /// What the failed check says to a person, when it says it.
+    pub(crate) fn check_message(&self) -> Option<&str> {
+        self.detail
+            .as_deref()?
+            .split_once(": ")
+            .map(|(_, message)| message)
     }
 
     fn for_account(mut self, provider_id: &ProviderIdV1, reference_id: &str) -> Self {
