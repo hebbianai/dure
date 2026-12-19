@@ -381,7 +381,11 @@ async fn what_this_version_stored_reads_back() {
     both.reopen_altered(STORED_TURNS).await;
     let read = both.store.serve_home(|_, records, _| {
         let turns = ["idle", "claimed", "running"].map(|name| records.turn(&agent(name)));
-        let answer = Ok((turns, records.held(&agent("claimed")), records.busy(10)));
+        let answer = Ok((
+            turns,
+            records.held(&agent("claimed")),
+            records.busy(None, 10),
+        ));
         let nothing = Served {
             answer,
             changes: Vec::new(),

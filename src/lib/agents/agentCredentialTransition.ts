@@ -1,5 +1,15 @@
+import { readAccountsToShare } from "@/lib/agents/accountConversationSharing";
+import {
+	accountSwitchFailure,
+	sharingNotAgreed,
+	unqueuedSwitchFailure,
+} from "@/lib/agents/accountSwitchFailure";
 import { switchAgentRuntimeCredential } from "@/lib/agents/agentRuntimeTransitionAction";
-import { supportsStructuredChat } from "@/lib/agents/providers";
+import {
+	managedCredentialSwitchIdentityBlock,
+	switchesWithoutBackend,
+} from "@/lib/agents/freshCredentialSwitch";
+import { supportsBackendRuntime } from "@/lib/agents/providers";
 import {
 	DureAgentRuntimeSourceActiveError,
 	type DureAgentRuntimeTransitionResultV1,
@@ -24,10 +34,14 @@ export function requestAgentCredentialTransition({
 	agentId,
 	targetCredentialId,
 	sourcePanelId,
+	shareConversations,
 }: {
 	agentId: string;
 	targetCredentialId: string | null;
 	sourcePanelId: string;
+	/** The person agreed that accounts share their conversations for this
+	 * switch (`accountConversationSharing`). */
+	shareConversations?: true;
 }): Promise<AgentCredentialTransitionResult> {
 	return withManagedCredentialSwitchTransition(agentId, async () => {
 		const agent = useStore
@@ -36,32 +50,42 @@ export function requestAgentCredentialTransition({
 		if (!agent) {
 			throw new Error("client_agent_runtime_transition_unavailable");
 		}
-		const binding = agent.runtimeBinding;
-		const nativeSsh =
-			agent.interactionProfile === undefined &&
-			binding?.runtime === "hmux_managed_v1" &&
-			binding.source === "ssh" &&
-			binding.backendProfileId === undefined;
-		if (supportsStructuredChat(agent.provider) && !nativeSsh) {
+		if (
+			supportsBackendRuntime(agent.provider) &&
+			!switchesWithoutBackend(agent)
+		) {
+			// Asked before anything is sent or queued, for every surface: a
+			// switch that waits for a turn can't ask the person later.
+			if (
+				!shareConversations &&
+				(await readAccountsToShare(agent, targetCredentialId)).length > 0
+			) {
+				throw sharingNotAgreed();
+			}
 			let result: Awaited<ReturnType<typeof switchAgentRuntimeCredential>>;
 			try {
 				result = await switchAgentRuntimeCredential(
 					agentId,
 					targetCredentialId,
+					{ shareConversations },
 				);
 			} catch (error) {
-				if (!(error instanceof DureAgentRuntimeSourceActiveError)) throw error;
+				if (!(error instanceof DureAgentRuntimeSourceActiveError)) {
+					throw await accountSwitchFailure(agentId, targetCredentialId, error);
+				}
 				if (error.expectedSourceRevision !== undefined) {
 					const scheduled = await scheduleBusyAgentCredentialSwitch(
 						agentId,
 						targetCredentialId,
 						sourcePanelId,
 						error.expectedSourceRevision,
+						undefined,
+						shareConversations,
 					);
 					if (scheduled) return scheduled;
 				}
 				// Selecting an account never authorizes interrupting active work.
-				throw error;
+				throw unqueuedSwitchFailure(error);
 			}
 			return {
 				kind: "completed",
@@ -71,6 +95,15 @@ export function requestAgentCredentialTransition({
 		}
 		if (agent.runtimeBinding?.runtime !== "hmux_managed_v1") {
 			throw new Error("client_agent_runtime_transition_unavailable");
+		}
+		const block = managedCredentialSwitchIdentityBlock(
+			agent,
+			useStore.getState().sessionAgentRuntimeState[
+				agent.runtimeBinding.sessionId
+			],
+		);
+		if (block?.code === "account_switch_conversation_stays") {
+			throw new Error(block.reason);
 		}
 		return requestManagedCredentialSwitch(
 			agentId,

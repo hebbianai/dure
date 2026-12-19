@@ -112,6 +112,7 @@ export function NativeAgentPanel({
   switchCredential: (
     agentId: string,
     targetCredentialId: string | null,
+    options?: { shareConversations?: true },
   ) => Promise<AgentCredentialTransitionResult>;
   switchToStructuredChat: (
     agentId: string,
@@ -483,10 +484,11 @@ export function NativeAgentPanel({
     }
   };
 
-  const responseViewDisabled =
-    runtimeTransitioning ||
-    structuredAttachRecoveryVisible ||
-    staleManagedRecoveryVisible;
+  // The toolbar's View and the response view read the same two locks, so
+  // both agree on what the pane presents, and the launch pills sit in one.
+  const conversationViewDisabled =
+    structuredAttachRecoveryVisible || staleManagedRecoveryVisible;
+  const responseViewDisabled = runtimeTransitioning || conversationViewDisabled;
   const viewPort = localNativeAgentViewPort(
     agent.id,
     (sourceStopPolicy, expectedSourceRevision) =>
@@ -501,8 +503,11 @@ export function NativeAgentPanel({
   /** Credential 변경은 확인된 conversation id를 명시적으로 유지한다.
    * managed Host만 실행 중인 provider 프로세스를 교체할 수 있다 —
    * legacy PTY/SSH migration 경로는 2026-08-16 은퇴했다. */
-  const switchAccount = async (accountId: string | null) => {
-    const result = await switchCredential(agent.id, accountId);
+  const switchAccount = async (
+    accountId: string | null,
+    options?: { shareConversations?: true },
+  ) => {
+    const result = await switchCredential(agent.id, accountId, options);
     setActiveConvId(result.conversationId);
   };
 
@@ -576,8 +581,7 @@ export function NativeAgentPanel({
             surface: "pane",
             transitioning: runtimeTransitioning,
             setTransitioning: setResuming,
-            conversationViewDisabled:
-              structuredAttachRecoveryVisible || staleManagedRecoveryVisible,
+            conversationViewDisabled,
             presentFork: (forkedAgent) =>
               presentForkInAgentPanelDesktop(
                 { desktopId: paneDesktopId, panelId: paneId },
@@ -639,6 +643,7 @@ export function NativeAgentPanel({
               disabled={responseViewDisabled}
               shown={paneVisible}
               paneId={paneId}
+              launchSelection={launchControls}
               setView={viewPort.setView}
             >
               <TerminalView

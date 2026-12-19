@@ -1,4 +1,4 @@
-import { validIntegrationFile } from "./backend-transport.mjs";
+import { validIntegrationFile } from "./backend-transport-error.mjs";
 import { spawnSync } from "./program-launch.mjs";
 
 // Native terminal launches read the Dure-managed integration document. A

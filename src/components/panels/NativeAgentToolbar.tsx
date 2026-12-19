@@ -6,12 +6,11 @@ import {
 	type AgentAccountPort,
 	useAgentAccountSwitch,
 } from "@/components/agents/useAgentAccountSwitch";
-import { AgentLaunchSelectionSurfaceControls } from "@/components/agents/AgentLaunchSelectionControls";
 import { AgentProjectMove } from "@/components/agents/AgentProjectMove";
 import { AgentViewControl } from "@/components/agents/AgentViewControl";
+import { NativeAgentLaunchControls } from "@/components/agents/NativeAgentLaunchControls";
 import {
 	AgentToolbarSurfaceProvider,
-	useAgentLaunchControlsPresentation,
 	useAgentToolbarControls,
 	useAgentToolbarGroupPresentation,
 } from "@/components/agents/useAgentToolbarControls";
@@ -56,7 +55,8 @@ export interface NativeAgentToolbarRuntime {
 	readonly view: NativeAgentViewPort;
 	readonly projectMove: AgentProjectMovePort;
 	/** The launch pills: the pane's own, or its source pane's in a large
-	 * window. Absent while there is nothing to present. */
+	 * window. Absent while there is nothing to present. The toolbar shows
+	 * them over the terminal; the Conversation's composer, in their place. */
 	readonly launchSelection?: AgentLaunchSelectionSurface;
 	/** Pane-only until AGENT_TOOLBAR_CONTROLS offers it on the large window. */
 	readonly history?: Omit<
@@ -93,9 +93,6 @@ function NativeAgentToolbarControls({
 	const runtimeOwnerKey = agentRuntimePresentationOwnerKey(agent);
 	const { project, agentRuntimeState } = useNativeAgentToolbarState(agent);
 	const toolbarControls = useAgentToolbarControls();
-	const launchControlsPresentation = useAgentLaunchControlsPresentation(
-		runtime.launchSelection?.presentation,
-	);
 	const windowActionsPresentation = useAgentToolbarGroupPresentation(
 		WINDOW_ACTION_CONTROL_IDS,
 	);
@@ -141,13 +138,15 @@ function NativeAgentToolbarControls({
 						"account",
 						<AgentCredentialSwitcher {...account.switcher} />,
 					)}
-				{backendManaged && runtime.launchSelection && (
-					<AgentLaunchSelectionSurfaceControls
-						surface={runtime.launchSelection}
-						busy={transitioning || !!agent.pendingCredentialSwitch}
-						presentation={launchControlsPresentation}
-					/>
-				)}
+				{backendManaged &&
+					runtime.launchSelection &&
+					presentedView === "terminal" && (
+						<NativeAgentLaunchControls
+							agent={agent}
+							surface={runtime.launchSelection}
+							transitioning={transitioning}
+						/>
+					)}
 				{(structuredRuntimeActionsAvailable || conversationView.offered) &&
 					toolbarControls.visible("view-switch", {
 						mustShow: !!agent.pendingChatHandover,

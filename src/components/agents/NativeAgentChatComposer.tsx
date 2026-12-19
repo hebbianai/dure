@@ -9,6 +9,7 @@ import {
 	ChatComposerShell,
 } from "@/components/agents/chat/ChatComposerShell";
 import { useAgentChatDraft } from "@/components/agents/chat/useAgentChatDraft";
+import { NativeAgentLaunchControls } from "@/components/agents/NativeAgentLaunchControls";
 import { NativeAgentRehostNotice } from "@/components/agents/NativeAgentRehostNotice";
 import { StartCurrentBackend } from "@/components/agents/StartCurrentBackend";
 import type { NativeAgentChatState } from "@/components/agents/useNativeAgentChatState";
@@ -18,6 +19,7 @@ import { useStartCurrentBackend } from "@/components/agents/useStartCurrentBacke
 import { Button } from "@/components/ui/button";
 import { TextShimmer } from "@/components/ui/text-shimmer";
 import { ToolbarControl } from "@/components/ui/toolbar-control";
+import type { AgentLaunchSelectionSurface } from "@/lib/agents/agentLaunchSelectionSurface";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { approvalUnshown, pendingApproval } from "@/lib/agents/approvalRequest";
 import type { AgentChatDraft } from "@/lib/agents/chat/agentChatDraftStoreSlice";
@@ -89,7 +91,9 @@ import type { Agent } from "@/types";
  * and files dropped in attach as in every chat composer
  * (usePromptAttachments); a send saves them where the session's program
  * reads them, as a paste into its terminal does, and the prompt references
- * them (nativeAgentPromptText). The caller
+ * them (nativeAgentPromptText). The launch pills of the pane that owns the
+ * agent's launch selection sit in its control row, as in every chat
+ * composer. The caller
  * owns the runtime-owned state (`chat`), so a sent prompt outlives this
  * composer; the draft lives in the shared chat draft store. */
 export function NativeAgentChatComposer({
@@ -99,6 +103,7 @@ export function NativeAgentChatComposer({
 	chat,
 	notices,
 	paneId,
+	launchSelection,
 	onContinueInTerminal,
 }: {
 	agent: Agent;
@@ -111,6 +116,12 @@ export function NativeAgentChatComposer({
 	/** The pane that presents this agent in this window, through which the
 	 * composer can rehost it; absent where it has none. */
 	paneId?: string;
+	/** The launch selection of the pane that owns the agent's runtime, which
+	 * runs its commands; absent where none is offered. The view gives way to
+	 * the terminal while a runtime transition it knows of runs, so the pills
+	 * here lock only for a pending account switch. A busy owner refuses a pick
+	 * it can't run, as it does from the toolbar. */
+	launchSelection?: AgentLaunchSelectionSurface;
 	/** Shows the terminal itself, for what the conversation cannot answer;
 	 * absent where no terminal can be shown from here. */
 	onContinueInTerminal?: () => void;
@@ -495,6 +506,12 @@ export function NativeAgentChatComposer({
 			}}
 			controls={
 				<>
+					{launchSelection && (
+						<NativeAgentLaunchControls
+							agent={agent}
+							surface={launchSelection}
+						/>
+					)}
 					{onContinueInTerminal && !answersInTerminal && (
 						<ToolbarControl
 							label={t("agents.finalResponse.continueInTerminal")}
@@ -512,7 +529,10 @@ export function NativeAgentChatComposer({
 								composer.kind === "disabled" &&
 								composer.reason === "sending"
 							}
-							className="min-w-0 flex-1 truncate pl-1 text-[0.85em] text-muted-foreground"
+							// A state is read whole: it keeps its one-line width, so
+							// where the pills leave too little room for all of it,
+							// it takes the next line and wraps only there.
+							className="min-w-0 flex-auto break-words pl-1 text-[0.85em] text-muted-foreground"
 						>
 							{reason.text}
 						</TextShimmer>

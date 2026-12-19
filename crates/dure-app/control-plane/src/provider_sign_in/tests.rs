@@ -629,8 +629,7 @@ async fn a_sign_in_folder_is_made_as_the_app_makes_it_and_prepared_as_a_launch()
         .prepare_sign_in_directory(&codex, &name(&codex, "codex-work"))
         .unwrap();
 
-    // A folder the provider's own files would be links in, holding the
-    // session's own copy instead, is refused with what was found.
+    // A provider can leave an empty directory in place of a shared link.
     let claude = provider("claude");
     profiles
         .prepare_sign_in_directory(&claude, &name(&claude, "claude-work"))
@@ -644,6 +643,15 @@ async fn a_sign_in_folder_is_made_as_the_app_makes_it_and_prepared_as_a_launch()
     );
     fs::remove_file(&shared).unwrap();
     fs::create_dir(&shared).unwrap();
+    profiles
+        .prepare_sign_in_directory(&claude, &name(&claude, "claude-work"))
+        .unwrap();
+    assert_eq!(fs::read_link(&shared).unwrap(), home.join(".claude/agents"));
+
+    // Private data at the same location still blocks preparation.
+    fs::remove_file(&shared).unwrap();
+    fs::create_dir(&shared).unwrap();
+    fs::write(shared.join("own"), b"keep").unwrap();
     let refused = profiles
         .prepare_sign_in_directory(&claude, &name(&claude, "claude-work"))
         .unwrap_err();
@@ -654,6 +662,7 @@ async fn a_sign_in_folder_is_made_as_the_app_makes_it_and_prepared_as_a_launch()
     let check = refused.detail.unwrap();
     assert!(check.starts_with("credential_"), "{check}");
     assert!(!check.contains('/'), "{check}");
+    assert_eq!(fs::read(shared.join("own")).unwrap(), b"keep");
 }
 
 #[tokio::test]

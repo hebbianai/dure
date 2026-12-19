@@ -8,7 +8,7 @@ const { get, listProfiles, appHome, rename } = vi.hoisted(() => ({
 	appHome: vi.fn(),
 	rename: vi.fn(),
 }));
-vi.mock("@/lib/ipc/dureProviderCredentialProfile", () => ({
+vi.mock("@/lib/ipc/dureAccountNames", () => ({
 	renameDureProviderCredentialProfile: rename,
 }));
 vi.mock("@/lib/ipc/dureBackendProfiles", () => ({
@@ -100,10 +100,11 @@ it("takes the names the backend keeps, and hands an unnamed login its account's 
 		"Home",
 	]);
 	expect(rename).toHaveBeenCalledTimes(1);
-	expect(rename).toHaveBeenCalledWith(
-		{ providerId: "claude", referenceId: "acc-home", name: "Home" },
-		{ profileId: "local" },
-	);
+	expect(rename).toHaveBeenCalledWith({
+		providerId: "claude",
+		referenceId: "acc-home",
+		name: "Home",
+	});
 });
 
 it("keeps a rename made while the registry was read", async () => {
