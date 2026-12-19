@@ -741,8 +741,11 @@ export function AccountsPage({
 														]
 															.filter(Boolean)
 															.join(" ")}
+														wholeQuestion={accountInRecovery(a, registry)}
 														confirmLabel={t(
-															"settings.accounts.removeConfirmLabel",
+															removing.has(a.id)
+																? "common.removing"
+																: "settings.accounts.removeConfirmLabel",
 														)}
 														busy={removing.has(a.id)}
 														onConfirm={() => {

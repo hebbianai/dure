@@ -824,7 +824,8 @@ describe("AccountsPage account rows", () => {
 			await screen.findByRole("menuitem", { name: t("settings.accounts.removeFromApp") }),
 		);
 		const question = `${t("settings.accounts.removeConfirm", { name: "Office" })} ${t("settings.accounts.removeLeavesRecovery")}`;
-		expect(await screen.findByText(question)).toBeTruthy();
+		// With the added sentence the question no longer fits two lines, so it shows whole.
+		expect((await screen.findByText(question)).className).not.toContain("line-clamp");
 		expect(forgetAccountNameMock).not.toHaveBeenCalled();
 		fireEvent.click(
 			await screen.findByRole("button", { name: t("settings.accounts.removeConfirmLabel") }),
@@ -840,9 +841,9 @@ describe("AccountsPage account rows", () => {
 		recoveryPut.mockReturnValue(new Promise((resolve) => (written = resolve)));
 		render(<AccountsPage onClose={() => {}} />);
 		await confirmRemoval();
-		// The row waits for the backend: neither confirmed twice nor dismissed.
+		// The row waits for the backend and says so: neither confirmed twice nor dismissed.
 		const remove = screen.getByRole("button", {
-			name: t("settings.accounts.removeConfirmLabel"),
+			name: t("common.removing"),
 		}) as HTMLButtonElement;
 		expect(remove.disabled).toBe(true);
 		fireEvent.keyDown(remove, { key: "Escape" });
@@ -876,8 +877,9 @@ describe("AccountsPage account rows", () => {
 			await screen.findByRole("menuitem", { name: t("settings.accounts.removeFromApp") }),
 		);
 		expect(
-			await screen.findByText(t("settings.accounts.removeConfirm", { name: "Office" })),
-		).toBeTruthy();
+			(await screen.findByText(t("settings.accounts.removeConfirm", { name: "Office" })))
+				.className,
+		).toContain("line-clamp-2");
 	});
 
 	it("keeps an account whose place in automatic recovery couldn't be given up, and says why (#2659)", async () => {
