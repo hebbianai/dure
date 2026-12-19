@@ -56,6 +56,18 @@ fn key_answered_dialog_provider() -> String {
     )
 }
 
+/// Reports `status` once `$1.open` appears and reads prompts throughout, as
+/// an agent does whose turn ended with something left to review.
+fn reporting_prompt_provider(status: &str) -> String {
+    format!(
+        "stty -echo; \
+         while [ ! -e \"$1.open\" ]; do sleep 0.02; done; \
+         printf 'TURN_ENDED{status}\\r\\n'; \
+         while IFS= read -r prompt; do printf '%s\\n' \"$prompt\" >> \"$1\"; \
+         printf 'AGENT_PROMPT_CONSUMED:%s\\r\\n' \"$prompt\"; done"
+    )
+}
+
 /// A runtime that hands each test hook's marker path to the Host it starts.
 fn hooked_runtime(
     directory: &std::path::Path,
@@ -257,6 +269,53 @@ fn a_key_that_answers_the_dialog_is_no_unsent_draft() {
         "after the answer\n"
     );
     fixture.stop("key-answer");
+}
+
+/// Antigravity reports an artifact left to review as `blocked`, though the
+/// agent is at its prompt (#2652). Once its hook names the turn's end, a
+/// prompt to its conversation is admitted. Without that, or from another
+/// program, the same words hold it back.
+#[test]
+fn a_review_left_open_holds_no_prompt_back_once_its_turn_asks_for_nothing() {
+    for (name, app, names_turn, admitted) in [
+        ("open-review", "antigravity", true, true),
+        ("untold-review", "antigravity", false, false),
+        ("other-review", "fixture", true, false),
+    ] {
+        let status =
+            format!("\\033]7501;state=blocked:kind=permission:app={app}:msg=QXBwcm92ZSBwbGFu\\007");
+        let fixture =
+            UnixAgentPromptFixture::with_provider_script(name, &reporting_prompt_provider(&status));
+        fixture.report_waiting(name);
+        let expected = ProviderConversationIdentitySeed::new("codex", name).unwrap();
+        fs::write(fixture.marker("open"), b"").unwrap();
+        wait_for_screen_text(fixture.created.session(), &["TURN_ENDED"]);
+        if names_turn {
+            fixture.report_identified_completion(name, "turn-1");
+            // An identified completion settles before the agent is idle.
+            thread::sleep(Duration::from_millis(500));
+        }
+
+        let mut surface = fixture.surface();
+        let outcome = surface.send_existing_idle_agent_prompt_confirmed(
+            "the next turn".into(),
+            &expected,
+            Duration::from_secs(3),
+        );
+        surface.detach().unwrap();
+        if admitted {
+            outcome.expect("a review of a turn that asks for nothing holds no prompt back");
+            wait_for_screen_text(
+                fixture.created.session(),
+                &["AGENT_PROMPT_CONSUMED:the next turn"],
+            );
+        } else {
+            let refused = outcome.expect_err("a dialog must refuse the prompt");
+            assert_eq!(refused.code(), "hmux_agent_prompt_runtime_changed");
+            assert_eq!(refused.delivery_state(), "not_written");
+        }
+        fixture.stop(name);
+    }
 }
 
 /// The program closed its dialog and reported rest, but the Host's output
