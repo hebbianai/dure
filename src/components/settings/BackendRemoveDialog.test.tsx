@@ -15,7 +15,7 @@ import { t } from "@/lib/i18n";
 import type {
 	BackendRemovalPlan,
 	BackendRemovalPlanRead,
-} from "@/lib/platform/backendRemoval";
+} from "@/lib/ipc/dureBackendRemoval";
 
 afterEach(cleanup);
 
@@ -52,9 +52,13 @@ const read = (
 		uncommitted: [],
 		unread: [],
 	},
+	more: Partial<BackendRemovalPlan> = {},
 ): BackendRemovalPlanRead => ({
 	kind: "plan",
 	plan: {
+		token: code ? null : "t-1",
+		continues: false,
+		linked: [],
 		refusal: code ? { code, message: "the CLI's own sentence" } : null,
 		app:
 			code === "backend_remove_app_installed"
@@ -63,13 +67,18 @@ const read = (
 		stops: { agents: [], schedules: [], phones: [], teams: [], ...stops },
 		removes: {
 			releases: [{ name: "r", bytes: 1024 * 1024 * 5 }],
+			leftovers: [],
 			chatRuntime: null,
 		},
 		keeps: { worktrees, data: { path: PATH } },
+		...more,
 	},
 });
 
-function open(answers: BackendRemovalPlanRead[], onUpdate?: () => void) {
+function open(
+	answers: BackendRemovalPlanRead[],
+	onUpdate: () => void = () => {},
+) {
 	const spies = {
 		remove: vi.fn(),
 		forget: vi.fn(),
@@ -84,6 +93,7 @@ function open(answers: BackendRemovalPlanRead[], onUpdate?: () => void) {
 		<BackendRemoveDialog
 			name="build-box"
 			profileId="build"
+			hostId="ssh-1"
 			version="0.2.118"
 			removal={{ readPlan, remove: spies.remove, forget: spies.forget }}
 			agentName={(id) => (id === "s-login" ? "Fix the login flow" : undefined)}
@@ -110,21 +120,19 @@ describe("the dialog that removes a backend", () => {
 		expect(stays?.closest("details")).toBeNull();
 		expect(screen.queryByRole("checkbox")).toBeNull();
 		fireEvent.click(button(CONFIRM));
-		expect(remove).toHaveBeenCalledExactlyOnceWith("build", {
-			stopAgents: false,
-		});
+		expect(remove).toHaveBeenCalledExactlyOnceWith(
+			{ profileId: "build", hostId: "ssh-1" },
+			"t-1",
+		);
 		expect(onClose).toHaveBeenCalledOnce();
 	});
 
-	it("names the running agents, and waits for a tick of its own before it stops them", async () => {
-		const { remove } = open([
+	it("names the running agents to stop first, removes nothing, and looks again", async () => {
+		const { remove, readPlan } = open([
 			read({ agents }, "backend_remove_agents_running"),
+			read(),
 		]);
-		const tick = (await screen.findByRole("checkbox", {
-			name: t("settings.backends.remove.stopAgents", { count: 3 }),
-		})) as HTMLInputElement;
-		expect(tick.checked).toBe(false);
-		expect(button(CONFIRM).disabled).toBe(true);
+		await screen.findByText(t("settings.backends.remove.refused.agents"));
 		const rows = screen.getAllByRole("listitem").map((row) => row.textContent);
 		// This app's name for an agent comes before the one it got there.
 		expect(rows[0]).toContain("Fix the login flow");
@@ -134,13 +142,21 @@ describe("the dialog that removes a backend", () => {
 		expect(rows[1]).toContain("API review");
 		expect(rows[2]).toContain("Codex");
 		expect(rows[2]).toContain(t("settings.backends.remove.agents.maybe"));
-		fireEvent.click(button(CONFIRM));
+		expect(screen.queryByRole("button", { name: t(CONFIRM) })).toBeNull();
+		fireEvent.click(button("settings.backends.remove.tryAgain"));
+		await waitFor(() => expect(button(CONFIRM).disabled).toBe(false));
+		expect(readPlan).toHaveBeenCalledTimes(2);
 		expect(remove).not.toHaveBeenCalled();
-		fireEvent.click(tick);
-		fireEvent.click(button(CONFIRM));
-		expect(remove).toHaveBeenCalledExactlyOnceWith("build", {
-			stopAgents: true,
-		});
+	});
+
+	it("finishes a removal that stopped halfway, and says that nothing more is lost", async () => {
+		const { remove } = open([read({}, undefined, null, { continues: true })]);
+		await screen.findByText(t("settings.backends.remove.continues"));
+		expect(
+			screen.queryByText(t("settings.backends.remove.lose.label")),
+		).toBeNull();
+		fireEvent.click(button("settings.backends.remove.confirmRest"));
+		expect(remove).toHaveBeenCalledOnce();
 	});
 
 	const kept = () =>
@@ -215,14 +231,48 @@ describe("the dialog that removes a backend", () => {
 		expect(button("common.close").disabled).toBe(false);
 	});
 
-	it("offers the update first where the server needs one", async () => {
+	it.each([
+		["backend_remove_update_first", "update"],
+		["backend_remove_backend_silent", "silent"],
+		["backend_remove_release_broken", "broken"],
+	])("offers the update that gets past %s", async (code, why) => {
 		const onUpdate = vi.fn();
-		open([read({}, "backend_remove_update_first")], onUpdate);
+		open([read({}, code)], onUpdate);
 		await screen.findByText(
-			t("settings.backends.remove.refused.update", { version: "0.2.118" }),
+			t(`settings.backends.remove.refused.${why}`, { version: "0.2.118" }),
 		);
 		fireEvent.click(button("common.update"));
 		expect(onUpdate).toHaveBeenCalledOnce();
+	});
+
+	it("names the command that shows a backend that hangs, and the link in the way", async () => {
+		open([read({}, "backend_remove_hung")]);
+		await screen.findByText(t("settings.backends.remove.refused.hung"));
+		expect(screen.getByRole("dialog").textContent).toContain(
+			"dure backend previous",
+		);
+		cleanup();
+		open([
+			read({}, "backend_remove_folder_linked", undefined, {
+				linked: ["~/.claude"],
+			}),
+		]);
+		await waitFor(() =>
+			expect(screen.getByRole("dialog").textContent).toContain(
+				t("settings.backends.remove.refused.linked", { folder: "~/.claude" }),
+			),
+		);
+	});
+
+	it("offers to forget one that is gone from its server", async () => {
+		const { forget } = open([read({}, "backend_remove_nothing_there")]);
+		await waitFor(() =>
+			expect(screen.getByRole("dialog").textContent).toContain(
+				t("settings.backends.forget.gone", { host: "build-box" }),
+			),
+		);
+		fireEvent.click(button("settings.backends.forget.confirm"));
+		expect(forget).toHaveBeenCalledExactlyOnceWith("build");
 	});
 });
 

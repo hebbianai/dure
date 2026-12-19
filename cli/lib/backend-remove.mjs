@@ -352,6 +352,8 @@ export function planBackendRemoval({ profileId }, { environment = process.env, .
       continues,
       /** Where the Dure app keeps its data in that account, if it is there. */
       app: facts.app && { dataFolder: facts.app.replace(/^~/, facts.home) },
+      /** The folders on the way to Dure's files that are links. */
+      linked: facts.linked,
       stops,
       removes: {
         releases: facts.releases,

@@ -689,7 +689,11 @@ struct ReportError {
 }
 
 fn known_stage(progress: Progress, name: &str) -> Option<&'static str> {
-    progress.stages.iter().find(|stage| **stage == name).copied()
+    progress
+        .stages
+        .iter()
+        .find(|stage| **stage == name)
+        .copied()
 }
 
 fn exited(action: BackendAction, status: Option<ExitStatus>) -> BackendUpdateError {
@@ -720,6 +724,17 @@ fn answer(
         || (action.done_on_refusal() && status.code() == Some(1) && report.refusal.is_some());
     if report.kind == done && report.error.is_none() && finished {
         return Ok(report);
+    }
+    // The server can't be removed any more as the person was shown: the CLI
+    // answers with its plan of now, and has changed nothing.
+    if action == BackendAction::RemoveBackend
+        && report.kind == BackendAction::RemovalPlan.reports().1
+        && status.code() == Some(1)
+    {
+        return Err(report
+            .refusal
+            .filter(|refusal| valid_token(&refusal.code))
+            .map_or_else(exited, |refusal| cli_refusal(action, refusal)));
     }
     match report.error {
         Some(error)

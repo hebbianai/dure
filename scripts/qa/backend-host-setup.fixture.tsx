@@ -26,8 +26,11 @@
 // gives them: `remove` has the rows that offer it, one that can't be reached
 // and one that is gone; `remove-agents`, `remove-quiet`, `remove-reading`,
 // `remove-unreachable`, `remove-team`, `remove-app` and `remove-update` answer
-// the dialog that Remove backend… opens on build-box; `remove-stages` has
-// removals under way, stopped halfway and done; `remove-worktrees` has many
+// the dialog that Remove backend… opens on build-box, and so do
+// `remove-silent`, `remove-hung`, `remove-broken`, `remove-linked`,
+// `remove-foreign`, and `remove-rest` after a removal that stopped halfway;
+// `remove-stages` has removals under way, stopped halfway and done, and
+// `remove-ended` the other ways one ends; `remove-worktrees` has many
 // worktrees with uncommitted work, and in `remove-unlooked` nobody could look
 // for any; `agents-gone` is the Work list
 // with agents on a backend that is gone and on one that can't be reached.
@@ -46,10 +49,12 @@ import {
 } from "@/lib/platform/backendActions";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import type { BackendFailedCheck } from "@/lib/platform/backendReleaseWatch";
+import type {
+	BackendRemovalPlan,
+	BackendRemovalPlanRead,
+} from "@/lib/ipc/dureBackendRemoval";
 import {
 	type BackendRemoval,
-	type BackendRemovalPlan,
-	type BackendRemovalPlanRead,
 	type BackendRemovalRun,
 	useBackendRemovalStore,
 } from "@/lib/platform/backendRemoval";
@@ -238,10 +243,15 @@ const plan = (changes: {
 	refusal?: BackendRemovalPlan["refusal"];
 	stops?: Partial<BackendRemovalPlan["stops"]>;
 	worktrees?: BackendRemovalPlan["keeps"]["worktrees"];
+	linked?: readonly string[];
+	continues?: boolean;
 }): BackendRemovalPlanRead => ({
 	kind: "plan",
 	plan: {
+		token: changes.refusal ? null : "mxtvhe6w-e1075ac5d0b2b6fe",
 		refusal: changes.refusal ?? null,
+		continues: changes.continues === true,
+		linked: changes.linked ?? [],
 		app:
 			changes.refusal?.code === "backend_remove_app_installed"
 				? { dataFolder: "/home/dure/.local/share/io.hebbian.ade" }
@@ -249,6 +259,7 @@ const plan = (changes: {
 		stops: { agents: [], schedules: [], phones: [], teams: [], ...changes.stops },
 		removes: {
 			releases: [{ name: `${VERSION}+9f2c41d07ab3e815`, bytes: 279_969_792 }],
+			leftovers: [],
 			chatRuntime: { bytes: 304_087_040 },
 		},
 		keeps: {
@@ -265,6 +276,8 @@ const REMOVAL_AGENTS = [
 	{ sessionId: "s-search", provider: "codex", cwd: "/home/dure/work/shop/.worktrees/search-index", name: null, stateKnown: true },
 	{ sessionId: "s-elsewhere", provider: "codex", cwd: "/home/dure/work/api", name: "Review the API", stateKnown: false },
 ];
+const refused = (code: string, message: string) =>
+	plan({ refusal: { code, message } });
 const PLANS: Record<string, BackendRemovalPlanRead> = {
 	"remove-agents": plan({
 		refusal: { code: "backend_remove_agents_running", message: "agents are running there, or may be. Stop them first" },
@@ -274,6 +287,21 @@ const PLANS: Record<string, BackendRemovalPlanRead> = {
 			phones: ["Mina's iPhone", "Studio iPad"],
 		},
 	}),
+	"remove-phones": plan({
+		stops: {
+			schedules: ["nightly-tests", "dependency-check"],
+			phones: ["Mina's iPhone", "Studio iPad"],
+		},
+	}),
+	"remove-rest": plan({ continues: true, worktrees: null }),
+	"remove-silent": refused("backend_remove_backend_silent", "its backend doesn't answer, so agents may be running there that can't be listed"),
+	"remove-hung": refused("backend_remove_hung", "an earlier removal told its backend to stop, and it still runs without answering"),
+	"remove-broken": refused("backend_remove_release_broken", "an earlier removal stopped halfway, and the Dure release that has to go on with it is missing there or broken"),
+	"remove-linked": plan({
+		refusal: { code: "backend_remove_folder_linked", message: "a folder on the way to Dure's files is a link there, and Dure deletes nothing behind one (~/.claude, ~/.codex)" },
+		linked: ["~/.claude", "~/.codex"],
+	}),
+	"remove-foreign": refused("backend_remove_not_installed", "a backend answers there, but dure backend install didn't put it there"),
 	"remove-quiet": plan({ worktrees: { uncommitted: [], unread: [] } }),
 	"remove-worktrees": plan({
 		worktrees: {
@@ -587,7 +615,7 @@ function seed() {
 				}),
 			),
 		});
-		const stages = scene === "remove-stages";
+		const stages = scene === "remove-stages" || scene === "remove-ended";
 		useBackendCompatibilityStore.setState({
 			backends: [
 				backend("build-box", build, {
@@ -600,20 +628,51 @@ function seed() {
 			],
 		});
 		if (stages) {
-			const runs: Record<string, BackendRemovalRun> = {
-				"build-box": { phase: "running", stage: "backend" },
-				"gpu-rig": {
-					phase: "stopped",
-					stage: "files",
-					detail: "that server can't be reached (ssh: connect to host gpu.example.test port 22: Connection reset by peer)",
-				},
-				"ci-runner": {
-					phase: "stopped",
-					stage: "settings",
-					detail: "Dure's integration can't be taken out of /home/dure/.codex/config.toml (line 12 is not valid TOML)",
-				},
-				[hostRunKey(lab.id)]: { phase: "done", keptPath: "/home/dure/.dure" },
-			};
+			const done = {
+				phase: "done",
+				hostId: lab.id,
+				keptPath: "/home/dure/.dure",
+				untoldPhones: ["Mina's iPhone"],
+				keptReleases: ["0.2.118"],
+			} as const;
+			const runs: Record<string, BackendRemovalRun> =
+				scene === "remove-ended"
+					? {
+							"build-box": { phase: "refused", why: "changed", detail: "" },
+							"gpu-rig": { phase: "refused", why: "older", detail: "" },
+							"ci-runner": {
+								phase: "stopped",
+								stage: null,
+								lost: [],
+								detail: "ssh exited with status 255",
+							},
+							"lab-server": { ...done, untoldPhones: [], keptReleases: [] },
+						}
+					: {
+							"build-box": { phase: "running", stage: "backend" },
+							"gpu-rig": {
+								phase: "stopped",
+								stage: "phones",
+								lost: [
+									{ what: "service", command: "dure backend update gpu-rig", there: false },
+									{
+										what: "settings",
+										command: "dure integration install --global --approve-global-config",
+										there: true,
+									},
+									{ what: "phones", command: null, there: false },
+								],
+								detail:
+									"the removal stopped before it was through, and can be run again: it goes on from what is left (ssh: connect to host gpu.example.test port 22: Connection reset by peer)",
+							},
+							"ci-runner": {
+								phase: "stopped",
+								stage: "files",
+								lost: [],
+								detail: "these couldn't be deleted: /home/dure/.cache/dure-backend (EACCES)",
+							},
+							"lab-server": done,
+						};
 			useBackendRemovalStore.setState({ runs });
 		}
 	}
@@ -636,7 +695,7 @@ async function render() {
 				className="bg-sidebar text-sidebar-foreground"
 				style={{ width: 300, height: 640, display: "flex" }}
 			>
-				<SshPane onRemoveBackend={() => {}} />
+				<SshPane />
 			</aside>
 		) : scene === "agents-gone" ? (
 			<aside
@@ -656,7 +715,7 @@ async function render() {
 				style={{ width: WIDTH, margin: "24px auto", padding: "0 24px" }}
 				data-fixture-scene={scene}
 			>
-				<BackendsPage onClose={() => {}} removal={removes ? REMOVAL : undefined} />
+				<BackendsPage onClose={() => {}} removal={REMOVAL} />
 			</main>
 		),
 	);

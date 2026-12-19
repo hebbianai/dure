@@ -676,6 +676,15 @@ fn a_backends_removal_reports_its_steps_and_how_far_it_got() {
         ]
     );
 
+    // An agent started since the person looked: the CLI's plan of now says so.
+    let now = REMOVAL_PLAN.replace(
+        r#""refusal":null"#,
+        r#""refusal":{"code":"backend_remove_agents_running","message":"agents run"}"#,
+    );
+    let error = run(&now, 1).1.unwrap_err();
+    assert_eq!(error.code, "backend_remove_agents_running");
+    assert_eq!(error.removal.unwrap().step, None);
+
     // Refused before its first step: nothing has changed there.
     let refused = r#"{"schemaVersion":1,"apiVersion":"dure.backend-remove/v1","kind":"dure.backend.remove.error","error":{"code":"backend_remove_refused","message":"no","reason":"backend_remove_older_in_way"}}"#;
     let removal = run(refused, 2).1.unwrap_err().removal.unwrap();

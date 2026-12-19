@@ -1,0 +1,274 @@
+// Removing a backend from its server (#2245), as the app's own channel CLI does
+// it: `dure backend remove <ID> --json` reads what that would stop, delete and
+// leave, and changes nothing; the same with `--plan <TOKEN>` carries exactly
+// that out, telling each step as it begins. The CLI owns the plan and its
+// refusals. What it couldn't read is null there, never empty, and an answer in
+// another shape is no plan.
+
+import { Channel, invoke } from "@tauri-apps/api/core";
+import { asRecord as record } from "@/lib/payloadGuards";
+
+/** A removal's steps, in the order they run. */
+const BACKEND_REMOVAL_STAGES = [
+	"settings",
+	"service",
+	"phones",
+	"backend",
+	"files",
+] as const;
+export type BackendRemovalStage = (typeof BACKEND_REMOVAL_STAGES)[number];
+
+export interface RemovalAgent {
+	readonly sessionId: string;
+	readonly provider: string;
+	readonly cwd: string | null;
+	/** The name its Run gave it there, when it has one and the server said it. */
+	readonly name: string | null;
+	/** Whether it is known to run; one that may still run counts as running. */
+	readonly stateKnown: boolean;
+}
+
+interface SizedRelease {
+	readonly name: string;
+	readonly bytes: number | null;
+}
+
+/** The parts of the plan's report the app shows. */
+export interface BackendRemovalPlan {
+	/** Stands for exactly this plan; none while it can't be carried out. */
+	readonly token: string | null;
+	readonly refusal: { readonly code: string; readonly message: string } | null;
+	/** An earlier removal stopped halfway, and this one finishes it. */
+	readonly continues: boolean;
+	/** Where the Dure app keeps its data in that account, if it is there. */
+	readonly app: { readonly dataFolder: string } | null;
+	/** The folders on the way to Dure's files that are links. */
+	readonly linked: readonly string[];
+	readonly stops: {
+		readonly agents: readonly RemovalAgent[] | null;
+		readonly schedules: readonly string[] | null;
+		readonly phones: readonly string[] | null;
+		readonly teams: readonly string[] | null;
+	};
+	readonly removes: {
+		readonly releases: readonly SizedRelease[];
+		/** What an earlier cleanup of releases left there. */
+		readonly leftovers: readonly SizedRelease[];
+		readonly chatRuntime: { readonly bytes: number | null } | null;
+	};
+	readonly keeps: {
+		/** By folder; null when the server's worktrees couldn't be looked through. */
+		readonly worktrees: {
+			readonly uncommitted: readonly string[];
+			/** Git couldn't read these, or the time for the look was over. */
+			readonly unread: readonly string[];
+		} | null;
+		readonly data: { readonly path: string } | null;
+	};
+}
+
+/** How reading the plan ended. */
+export type BackendRemovalPlanRead =
+	| { readonly kind: "plan"; readonly plan: BackendRemovalPlan }
+	/** The server gave no connection, so nothing there can be removed. */
+	| { readonly kind: "unreachable"; readonly message: string }
+	| { readonly kind: "unread"; readonly message: string };
+
+/** One thing a backend that a removal left running has lost, with the command
+ * that brings it back. `there` is one to run on the server. */
+export interface RemovalLoss {
+	readonly what: "service" | "settings" | "phones";
+	readonly command: string | null;
+	readonly there: boolean;
+}
+
+export type BackendRemovalOutcome =
+	| {
+			readonly kind: "done";
+			/** Where sign-ins and history stay on the server. */
+			readonly keptPath: string | null;
+			/** The phones that haven't heard yet that they are cut off. */
+			readonly untoldPhones: readonly string[];
+			/** The releases that stay, as something there still uses them. */
+			readonly keptReleases: readonly string[];
+	  }
+	| {
+			readonly kind: "failed";
+			readonly code: string;
+			/** The server's own code for why, when it gave one. */
+			readonly reason: string | null;
+			/** The CLI's English sentence, for the details. */
+			readonly message: string;
+			/** The last step it began; null when none is known to have begun. */
+			readonly step: BackendRemovalStage | null;
+			readonly lost: readonly RemovalLoss[];
+	  };
+
+const text = (value: unknown) => (typeof value === "string" ? value : null);
+
+/** The list `read` makes of `value`, or null when it isn't one, or one of its
+ * entries can't be read. */
+function listOfAll<T>(
+	value: unknown,
+	read: (entry: unknown) => T | null,
+): readonly T[] | null {
+	if (!Array.isArray(value)) return null;
+	const entries = value.map(read);
+	return entries.every((entry): entry is T & {} => entry !== null)
+		? entries
+		: null;
+}
+const texts = (value: unknown) => listOfAll(value, text);
+
+const bytes = (value: unknown) =>
+	typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+		? value
+		: null;
+
+const release = (value: unknown): SizedRelease | null => {
+	const name = text(record(value)?.name);
+	return name === null ? null : { name, bytes: bytes(record(value)?.bytes) };
+};
+
+function agent(value: unknown): RemovalAgent | null {
+	const entry = record(value);
+	const sessionId = text(entry?.sessionId);
+	const provider = text(entry?.provider);
+	if (sessionId === null || provider === null) return null;
+	return {
+		sessionId,
+		provider,
+		cwd: text(entry?.cwd),
+		name: text(entry?.name),
+		stateKnown: entry?.stateKnown === true,
+	};
+}
+
+/** The plan in the CLI's report, or null for any other shape. */
+export function backendRemovalPlanOf(
+	value: unknown,
+): BackendRemovalPlan | null {
+	const report = record(value);
+	const stops = record(report?.stops);
+	const removes = record(report?.removes);
+	const keeps = record(report?.keeps);
+	const refusal = record(report?.refusal);
+	const releases = listOfAll(removes?.releases, release);
+	const leftovers = listOfAll(removes?.leftovers, release);
+	if (
+		report?.kind !== "dure.backend.remove.plan" ||
+		!stops ||
+		!keeps ||
+		!releases ||
+		!leftovers ||
+		(report.refusal !== null && text(refusal?.code) === null)
+	)
+		return null;
+	const worktrees = record(keeps.worktrees);
+	const uncommitted = texts(worktrees?.uncommitted);
+	const unread = texts(worktrees?.unread);
+	const dataFolder = text(record(report.app)?.dataFolder);
+	const kept = text(record(keeps.data)?.path);
+	const runtime = record(removes?.chatRuntime);
+	return {
+		token: text(report.token),
+		refusal: refusal
+			? { code: text(refusal.code) ?? "", message: text(refusal.message) ?? "" }
+			: null,
+		continues: text(report.continues) !== null,
+		app: dataFolder === null ? null : { dataFolder },
+		linked: texts(report.linked) ?? [],
+		stops: {
+			agents: listOfAll(stops.agents, agent),
+			schedules: texts(stops.schedules),
+			phones: texts(stops.phones),
+			teams: texts(stops.teams),
+		},
+		removes: {
+			releases,
+			leftovers,
+			chatRuntime: runtime ? { bytes: bytes(runtime.bytes) } : null,
+		},
+		keeps: {
+			worktrees: uncommitted && unread ? { uncommitted, unread } : null,
+			data: kept === null ? null : { path: kept },
+		},
+	};
+}
+
+const messageOf = (error: unknown) =>
+	text(record(error)?.message) ?? String(error);
+
+/** What removing the backend that profile `profileId` reaches would stop,
+ * delete and leave. Changes nothing. Full app windows only. */
+export async function readDureBackendRemovalPlan(
+	profileId: string,
+): Promise<BackendRemovalPlanRead> {
+	try {
+		const answer = await invoke("dure_backend_removal_plan", { profileId });
+		const plan = backendRemovalPlanOf(answer);
+		return plan ? { kind: "plan", plan } : { kind: "unread", message: "" };
+	} catch (error) {
+		return {
+			kind:
+				record(error)?.code === "backend_remove_ssh_failed"
+					? "unreachable"
+					: "unread",
+			message: messageOf(error),
+		};
+	}
+}
+
+const stageOf = (value: unknown) =>
+	BACKEND_REMOVAL_STAGES.find((stage) => stage === value) ?? null;
+
+const LOSSES = ["service", "settings", "phones"] as const;
+function loss(value: unknown): RemovalLoss | null {
+	const entry = record(value);
+	const what = LOSSES.find((known) => known === entry?.what);
+	return what
+		? { what, command: text(entry?.command), there: entry?.there === true }
+		: null;
+}
+
+/** Takes the backend that profile `profileId` reaches off its server, as the
+ * plan that `token` stands for said, and then its profiles off this computer.
+ * `onStage` hears each step as it begins. Full app windows only. */
+export async function removeDureBackend(
+	profileId: string,
+	token: string,
+	onStage: (stage: BackendRemovalStage) => void,
+): Promise<BackendRemovalOutcome> {
+	const channel = new Channel<unknown>();
+	channel.onmessage = (value) => {
+		const stage = stageOf(record(value)?.stage);
+		if (stage) onStage(stage);
+	};
+	try {
+		const report = record(
+			await invoke("dure_backend_remove", {
+				profileId,
+				token,
+				onStage: channel,
+			}),
+		);
+		const keeps = record(report?.keeps);
+		return {
+			kind: "done",
+			keptPath: text(keeps?.data),
+			untoldPhones: texts(report?.untoldPhones) ?? [],
+			keptReleases:
+				listOfAll(keeps?.releases, (entry) => text(record(entry)?.name)) ?? [],
+		};
+	} catch (error) {
+		const removal = record(record(error)?.removal);
+		return {
+			kind: "failed",
+			code: text(record(error)?.code) ?? "",
+			reason: text(removal?.reason),
+			message: messageOf(error),
+			step: stageOf(removal?.step),
+			lost: listOfAll(removal?.lost, loss) ?? [],
+		};
+	}
+}

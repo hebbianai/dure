@@ -13,15 +13,25 @@ import { setLang } from "@/lib/i18n";
 import {
 	checkDureBackendSetup,
 	pinDureBackendAgain,
+	removeDureBackendProfile,
 	repinDureBackend,
 	setupDureBackend,
 	updateDureBackend,
 } from "@/lib/ipc/dureBackendActions";
 import {
+	type BackendRemovalOutcome,
+	type BackendRemovalPlan,
+	type BackendRemovalStage,
+	readDureBackendRemovalPlan,
+	removeDureBackend,
+} from "@/lib/ipc/dureBackendRemoval";
+import {
+	askBackendRemoval,
 	askBackendSetup,
 	useBackendActionStore,
 } from "@/lib/platform/backendActions";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
+import { useBackendRemovalStore } from "@/lib/platform/backendRemoval";
 import type { BackendStatus } from "@/lib/platform/backendStatus";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
 import { useStore } from "@/store";
@@ -39,6 +49,11 @@ vi.mock("@/lib/ipc/dureBackendActions", () => ({
 	updateDureBackend: vi.fn(),
 	repinDureBackend: vi.fn(),
 	pinDureBackendAgain: vi.fn(),
+	removeDureBackendProfile: vi.fn(async () => ({ kind: "done", version: null })),
+}));
+vi.mock("@/lib/ipc/dureBackendRemoval", () => ({
+	readDureBackendRemovalPlan: vi.fn(),
+	removeDureBackend: vi.fn(),
 }));
 vi.mock("@/lib/ssh/sshHostTrust", () => ({
 	askOnSshKeyCard: vi.fn(),
@@ -121,6 +136,7 @@ afterEach(() => {
 	vi.clearAllMocks();
 	useBackendCompatibilityStore.setState({ compatibility: null, backends: [] });
 	useBackendActionStore.setState({ runs: {}, stopsAtLogout: {} });
+	useBackendRemovalStore.setState({ runs: {} });
 	useStore.setState({ sshHosts: [] });
 });
 
@@ -244,11 +260,20 @@ describe("BackendsPage", () => {
 			Array.from(row("staging")?.querySelectorAll("button") ?? [], (button) =>
 				button.textContent?.trim(),
 			),
-		).toEqual(["How to pin it again"]);
+		).toEqual([
+			"Try again",
+			"How to pin it again",
+			"Remove backend…",
+			"Forget it on this computer…",
+		]);
 		expect(row("lab")?.textContent).toContain(
 			"A new backend runs on its host now",
 		);
-		expect(row("ci")?.querySelector("button")).toBeNull();
+		expect(
+			Array.from(row("ci")?.querySelectorAll("button") ?? [], (button) =>
+				button.textContent?.trim(),
+			),
+		).toEqual(["Remove backend…"]);
 		// Not linked to a Host: the line and how to pin it again, no button.
 		expect(row("keys")?.textContent).toContain(
 			"Dure no longer trusts a key for this server, so this backend won't connect.",
@@ -257,7 +282,7 @@ describe("BackendsPage", () => {
 			Array.from(row("keys")?.querySelectorAll("button") ?? [], (button) =>
 				button.textContent?.trim(),
 			),
-		).toEqual(["How to pin it again"]);
+		).toEqual(["How to pin it again", "Forget it on this computer…"]);
 		fireEvent.click(
 			within(row("keys") as HTMLElement).getByRole("button", {
 				name: "How to pin it again",
@@ -504,7 +529,7 @@ describe("BackendsPage", () => {
 			row("lab")?.querySelectorAll("button") ?? [],
 			(button) => button.textContent?.trim(),
 		);
-		expect(labButtons).toEqual(["How to add it again"]);
+		expect(labButtons).toEqual(["How to add it again", "Remove backend…"]);
 		fireEvent.click(
 			screen.getByRole("button", { name: "How to add it again" }),
 		);
@@ -730,15 +755,17 @@ describe("BackendsPage with SSH Hosts", () => {
 		);
 
 		expect(hostRow("ssh-build")?.textContent).toBe(
-			"Build boxNo backend there any moreSet up…The server answers, but Dure isn't installed on it. Set it up again to use it here.",
+			"Build boxNo backend there any moreSet up…The server answers, but Dure isn't installed on it. Set it up again to use it here.Forget it on this computer…",
 		);
 		expect(row("build")).toBeNull();
 		// A profile of no Host here says the same, with the steps instead.
 		expect(row("stray")?.textContent).toContain("No backend there any more");
 		expect(row("stray")?.textContent).not.toContain("essages");
 		expect(
-			within(row("stray") as HTMLElement).getAllByRole("button"),
-		).toHaveLength(1);
+			within(row("stray") as HTMLElement)
+				.getAllByRole("button")
+				.map((button) => button.textContent),
+		).toEqual(["How to set one up", "Forget it on this computer…"]);
 
 		fireEvent.click(screen.getByRole("button", { name: "Set up…" }));
 		expect(checkDureBackendSetup).toHaveBeenCalledWith("ssh-build", "build");
@@ -1075,6 +1102,170 @@ describe("BackendsPage with SSH Hosts", () => {
 			"Set up a Dure backend on GPU?",
 		);
 		expect(checkDureBackendSetup).toHaveBeenCalledWith("ssh-gpu", "gpu");
+	});
+
+	describe("removing a backend", () => {
+		const PLAN: BackendRemovalPlan = {
+			token: "t-1",
+			refusal: null,
+			continues: false,
+			app: null,
+			linked: [],
+			stops: { agents: [], schedules: [], phones: [], teams: [] },
+			removes: { releases: [], leftovers: [], chatRuntime: null },
+			keeps: {
+				worktrees: { uncommitted: [], unread: [] },
+				data: { path: "/home/dure/.dure" },
+			},
+		};
+		const press = async (name: string) => {
+			fireEvent.click(screen.getByRole("button", { name }));
+			await act(async () => {});
+		};
+		/** Confirms the removal of Build box's backend: `say` tells a step, and
+		 * `end` how it ended. */
+		async function removeIt() {
+			vi.mocked(readDureBackendRemovalPlan).mockResolvedValue({
+				kind: "plan",
+				plan: PLAN,
+			});
+			let say: (stage: BackendRemovalStage) => void = () => {};
+			let end: (outcome: BackendRemovalOutcome) => void = () => {};
+			vi.mocked(removeDureBackend).mockImplementation((_id, _token, onStage) => {
+				say = onStage;
+				return new Promise((resolve) => {
+					end = resolve;
+				});
+			});
+			await press("Remove backend…");
+			await press("Remove backend");
+			expect(removeDureBackend).toHaveBeenCalledWith(
+				"build",
+				"t-1",
+				expect.any(Function),
+			);
+			return {
+				say: (stage: BackendRemovalStage) => act(async () => say(stage)),
+				end: (outcome: BackendRemovalOutcome) => act(async () => end(outcome)),
+			};
+		}
+		const failed = (
+			changes: Partial<Extract<BackendRemovalOutcome, { kind: "failed" }>>,
+		): BackendRemovalOutcome => ({
+			kind: "failed",
+			code: "backend_remove_stopped",
+			reason: null,
+			message: "the CLI's own sentence",
+			step: null,
+			lost: [],
+			...changes,
+		});
+
+		it("says each step, and then on its Host's row what stays there and which phone hasn't heard", async () => {
+			await showRead([pinned()], [linked], [build]);
+			const { say, end } = await removeIt();
+			expect(row("build")?.textContent).toContain("Checking that nothing changed there…");
+			await say("phones");
+			expect(row("build")?.textContent).toContain("Telling its phones…");
+			// Nothing else acts on a backend that is going away.
+			expect(within(row("build") as HTMLElement).queryByRole("button")).toBeNull();
+
+			await end({
+				kind: "done",
+				keptPath: "/home/dure/.dure",
+				untoldPhones: ["Pixel"],
+				keptReleases: ["0.2.144"],
+			});
+			catalog.read.mockResolvedValue([]);
+			act(() => useBackendCompatibilityStore.setState({ backends: [] }));
+			await act(async () => {});
+			expect(row("build")).toBeNull();
+			const said = hostRow("ssh-build")?.textContent;
+			expect(said).toContain(
+				"The backend is removed. Sign-ins and history are still in /home/dure/.dure there.",
+			);
+			expect(said).toContain("show it as unreachable until you remove it there: Pixel.");
+			expect(said).toContain("Still in use there, so it stays: Dure 0.2.144.");
+		});
+
+		it("names both ways out of one that stopped halfway: go on, or the commands that bring the backend back", async () => {
+			await showRead([pinned()], [linked], [build]);
+			const { end } = await removeIt();
+			await end(
+				failed({
+					step: "phones",
+					lost: [
+						{ what: "service", command: "dure backend update build", there: false },
+						{ what: "settings", command: "dure integration install --global --approve-global-config", there: true },
+						{ what: "phones", command: null, there: false },
+					],
+				}),
+			);
+			const said = row("build")?.textContent;
+			expect(said).toContain("Stopped halfway. The backend may still be running.");
+			expect(said).toContain("Run this on this computer:dure backend update build");
+			expect(said).toContain(
+				"Run this on the server:dure integration install --global --approve-global-config",
+			);
+			expect(said).toContain("Pair them again.");
+			expect(said).toContain("the CLI's own sentence");
+			await press("Continue removing…");
+			expect(readDureBackendRemovalPlan).toHaveBeenCalledTimes(2);
+		});
+
+		it("leaves the row as it was when nothing was removed, and says why until the next try", async () => {
+			await showRead([pinned()], [linked], [build]);
+			const { end } = await removeIt();
+			await end(
+				failed({
+					code: "backend_remove_refused",
+					reason: "backend_remove_older_in_way",
+				}),
+			);
+			expect(row("build")?.textContent).toContain(
+				"An older backend is still in the way there, so nothing was removed.",
+			);
+			expect(row("build")?.textContent).toContain("dure backend previous");
+			expect(row("build")?.textContent).toContain("Up to date");
+			await press("Remove backend…");
+			expect(row("build")?.textContent).not.toContain("An older backend");
+		});
+
+		it("says it on a row of its own for a backend that served no Host", async () => {
+			await showRead([], [linked], []);
+			const { end } = await removeIt();
+			await end({ kind: "done", keptPath: null, untoldPhones: [], keptReleases: [] });
+			act(() => useBackendCompatibilityStore.setState({ backends: [] }));
+			expect(
+				document.querySelector('[data-backend-removed="build"]')?.textContent,
+			).toContain("Sign-ins and history are still in ~/.dure there.");
+		});
+
+		it("offers both for one that can't be reached, and only to forget one that is gone", async () => {
+			await showRead([pinned()], [{ profileId: "build", remote, kind: "unreachable" }], [build]);
+			const names = () =>
+				Array.from(
+					(row("build") ?? hostRow("ssh-build"))?.querySelectorAll("[data-leave]") ?? [],
+					(element) => element.getAttribute("data-leave"),
+				);
+			expect(names()).toEqual(["remove", "forget"]);
+			await press("Forget it on this computer…");
+			await press("Forget it");
+			expect(removeDureBackendProfile).toHaveBeenCalledExactlyOnceWith("build");
+			cleanup();
+			await showRead([pinned()], [{ profileId: "build", remote, kind: "gone" }], [build]);
+			expect(names()).toEqual(["forget"]);
+		});
+
+		it("opens the question that removing its Host offers first", async () => {
+			vi.mocked(readDureBackendRemovalPlan).mockReturnValue(new Promise(() => {}));
+			askBackendRemoval("ssh-build");
+			await showRead([pinned()], [linked], [build]);
+			expect(screen.getByRole("dialog").textContent).toContain(
+				"Remove the Dure backend from Build box?",
+			);
+			expect(readDureBackendRemovalPlan).toHaveBeenCalledExactlyOnceWith("build");
+		});
 	});
 
 	it("lists no Host in the Windows app", async () => {

@@ -37,6 +37,8 @@ import { RemotePortsDialog } from "@/components/ssh/RemotePortsDialog";
 import { useRemotePortsSupported } from "@/components/ssh/useRemotePorts";
 import { useSshConfigAliasRoutes } from "@/components/ssh/useSshConfigAliasRoutes";
 import { SshHostKeyMark } from "@/components/ssh/SshHostKeyMark";
+import { askBackendRemoval } from "@/lib/platform/backendActions";
+import { openSettingsPage } from "@/lib/settings/settingsBus";
 import { useDureAcceptedKeys } from "@/lib/ssh/dureAcceptedKeys";
 import {
   hostKeyMarkState,
@@ -159,13 +161,7 @@ function GroupRow({
 /** SSH 탭 (Figma 326-10820) — 원격 탐색기: 호스트 목록·터미널 열기.
  *  호스트 관리(추가/편집/제거)는 설정에서 이 탭으로 이동.
  *  등록 호스트 아래에 ~/.ssh/config(+Include)에서 감지한 호스트를 파일별 폴더로 붙인다. */
-export function SshPane({
-  onRemoveBackend,
-}: {
-  /** Asks before removing the backend of a Host. With it, the question about
-   * removing the Host offers that first (#2245). */
-  onRemoveBackend?: (hostId: string) => void;
-}) {
+export function SshPane() {
   const {
     sshHosts,
     projects,
@@ -422,12 +418,13 @@ export function SshPane({
                 // its name's length, so the row grows instead.
                 wholeQuestion={keepsBackend}
                 instead={
-                  keepsBackend && onRemoveBackend
+                  keepsBackend
                     ? {
                         label: t("ssh.removeHost.backendFirst"),
                         onClick: () => {
                           setConfirmingRemoveHost(null);
-                          onRemoveBackend(h.id);
+                          askBackendRemoval(h.id);
+                          openSettingsPage("backends");
                         },
                       }
                     : undefined
