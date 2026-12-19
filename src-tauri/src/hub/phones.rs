@@ -24,7 +24,7 @@ use crate::mobile_pairing::PairingRevokeFailure;
 use dure_hub_protocol::push::{PushId, PushKind};
 use dure_hub_protocol::redemption::KnownAs;
 use dure_phone_hub::app_host::Route;
-use dure_phone_hub::devices::PairedDevice;
+use dure_phone_hub::devices::{PairedDevice, REMOVAL_UNSAVED};
 use dure_phone_hub::pairing::{self, OfferGrant};
 use dure_phone_hub::pairing_codes::{CODE_LIFETIME, Withdrawal};
 use dure_phone_hub::push::{PushEvent, ServiceInUse};
@@ -76,8 +76,8 @@ pub(super) trait PhoneHost: Send + Sync {
         device_id: &str,
     ) -> impl Future<Output = Result<Withdrawal, String>> + Send;
     /// Remove a phone and close its connections, or take back the code drawn
-    /// for it; `false` when there was neither.
-    fn revoke(&self, device_id: &str) -> impl Future<Output = Result<bool, String>> + Send;
+    /// for it. The same when there was neither.
+    fn revoke(&self, device_id: &str) -> impl Future<Output = Result<Cut, String>> + Send;
     fn devices(&self) -> impl Future<Output = Result<Vec<PairedDevice>, String>> + Send;
     /// The certificate its phones pin, by fingerprint. None while it has none.
     fn certificate(&self) -> impl Future<Output = Result<Option<String>, String>> + Send;
@@ -96,6 +96,16 @@ pub(super) trait PhoneHost: Send + Sync {
     /// Whether phones can reach it now: it ends a moment after its last phone,
     /// and pairing one turns it on (#2485).
     fn is_on(&self) -> impl Future<Output = Result<bool, String>> + Send;
+}
+
+/// A phone gets in at a hub no more.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum Cut {
+    Saved,
+    /// While that hub runs. It could not write it down yet, and the next one
+    /// would let the phone in again.
+    Unsaved,
 }
 
 /// What a hub lets one phone in with.
@@ -151,7 +161,7 @@ pub(super) trait SshInvites: Sync {
     /// written down before that.
     fn giving_up(&self, device_id: &str);
     /// It did, and the keys follow by themselves; or the device stays.
-    fn gave_up(&self, device_id: &str, removed: bool);
+    fn gave_up(&self, device_id: &str, removed: Option<Cut>);
 }
 
 /// The two hubs a route can pick, the Hosts' own hubs, and the SSH side every
@@ -262,7 +272,7 @@ pub(super) async fn revoke_device(
     hubs: &impl Hubs,
     route: Route,
     device_id: &str,
-) -> Result<bool, String> {
+) -> Result<Cut, String> {
     on_route!(hubs, route, |host| host.revoke(device_id).await)
 }
 
@@ -546,15 +556,15 @@ async fn remove_abandoned(host: &impl PhoneHost, invites: &impl SshInvites) {
         }
         // Its keys go after that, outside this task: they may take a while.
         invites.giving_up(&device.device_id);
-        let mut removed = host.revoke(&device.device_id).await.map(drop);
+        let mut removed = host.revoke(&device.device_id).await;
         if removed.is_err() {
-            // The answer may be lost.
+            // The answer may be lost. The next try hears whether it is saved.
             let listed = host.devices().await;
             if listed.is_ok_and(|now| now.iter().all(|one| one.device_id != device.device_id)) {
-                removed = Ok(());
+                removed = Ok(Cut::Unsaved);
             }
         }
-        invites.gave_up(&device.device_id, removed.is_ok());
+        invites.gave_up(&device.device_id, removed.as_ref().ok().copied());
         if let Err(error) = removed {
             eprintln!("[hub] Could not remove an abandoned device: {error}");
         }
@@ -688,10 +698,12 @@ impl<R: PhoneHubRequests> PhoneHost for BackendHub<R> {
             .map_err(|error| error.to_string())
     }
 
-    async fn revoke(&self, device_id: &str) -> Result<bool, String> {
-        BackendHub::revoke(self, device_id)
-            .await
-            .map_err(|error| error.to_string())
+    async fn revoke(&self, device_id: &str) -> Result<Cut, String> {
+        match BackendHub::revoke(self, device_id).await {
+            Ok(_) => Ok(Cut::Saved),
+            Err(error) if error.wire_code() == REMOVAL_UNSAVED => Ok(Cut::Unsaved),
+            Err(error) => Err(error.to_string()),
+        }
     }
 
     async fn devices(&self) -> Result<Vec<PairedDevice>, String> {
@@ -822,7 +834,7 @@ impl SshInvites for AppInvites {
         super::commands::giving_up(&self.0, device_id);
     }
 
-    fn gave_up(&self, device_id: &str, removed: bool) {
+    fn gave_up(&self, device_id: &str, removed: Option<Cut>) {
         super::commands::gave_up(&self.0, device_id, removed);
     }
 }

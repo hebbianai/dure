@@ -23,6 +23,9 @@ interface RemovalCopy {
 	readonly attention: boolean;
 	/** Whether asking again can change anything. */
 	readonly retry: boolean;
+	/** Whether the person may stop it. Not before it is saved: until then the
+	 *  tries are what keeps the phone out. */
+	readonly stop: boolean;
 }
 
 export function removalCopy({ label, cut, left, unsure, saved }: Removal): RemovalCopy {
@@ -59,5 +62,6 @@ export function removalCopy({ label, cut, left, unsure, saved }: Removal): Remov
 			: undefined,
 		attention: state !== "asking",
 		retry: tried.length > 0 || unsure !== null,
+		stop: asked && cut && saved,
 	};
 }

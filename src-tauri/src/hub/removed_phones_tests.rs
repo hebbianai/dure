@@ -43,7 +43,7 @@ struct ListeningHub {
     registry: Arc<DeviceRegistry>,
     port: u16,
     fingerprint: String,
-    _home: tempfile::TempDir,
+    home: tempfile::TempDir,
 }
 
 impl ListeningHub {
@@ -60,7 +60,7 @@ impl ListeningHub {
             server,
             registry,
             fingerprint: certificate.fingerprint(),
-            _home: home,
+            home,
         }
     }
 
@@ -80,10 +80,25 @@ impl ListeningHub {
     }
 
     /// Removes the phone as this app's own hub does.
-    async fn cut(&self, device_id: &str) -> Result<bool, String> {
-        let removed = self.registry.revoke(device_id).unwrap();
+    async fn cut(&self, device_id: &str) -> Result<Cut, String> {
+        self.registry.revoke(device_id).unwrap();
         self.server.disconnect_device(device_id);
-        Ok(removed.is_some())
+        Ok(if self.registry.is_saved() {
+            Cut::Saved
+        } else {
+            Cut::Unsaved
+        })
+    }
+
+    /// Keeps the hub from writing its list, or lets it again.
+    fn can_write(&self, can: bool) {
+        let lock = self.home.path().join("hub-devices.lock");
+        if can {
+            std::fs::remove_dir(&lock).unwrap();
+        } else {
+            std::fs::remove_file(&lock).unwrap();
+            std::fs::create_dir(&lock).unwrap();
+        }
     }
 }
 
@@ -164,7 +179,7 @@ impl SshInvites for &Keys {
     fn giving_up(&self, _: &str) {
         unimplemented!("this is what follows")
     }
-    fn gave_up(&self, _: &str, _: bool) {
+    fn gave_up(&self, _: &str, _: Option<Cut>) {
         unimplemented!("this is what follows")
     }
 }
@@ -234,11 +249,11 @@ async fn certificate() -> Result<Option<String>, String> {
     Ok(Some(this_computer()))
 }
 
-async fn cut() -> Result<bool, String> {
-    Ok(true)
+async fn cut() -> Result<Cut, String> {
+    Ok(Cut::Saved)
 }
 
-async fn no_answer() -> Result<bool, String> {
+async fn no_answer() -> Result<Cut, String> {
     Err("The hub did not answer".to_string())
 }
 
@@ -276,13 +291,21 @@ async fn a_removed_phone_is_let_in_no_more_while_a_server_can_t_be_reached() {
 
     let phone = RemovedPhone::new(id, Some("Lost".into()), vec![build_box(true)]);
     let answer = remove(&removed, phone, hub.cut(id)).await;
-    assert_eq!(answer, Ok(true));
+    assert_eq!(answer, Ok(()));
     assert!(!hub.lets_in(&lost), "it is let in");
     assert!(hub.lets_in(&kept));
     assert!(keys.asked().is_empty(), "no server was waited for");
     assert!(named(&removed).is_empty() && removed.listed(known)[0].cut);
 
-    let tried = attempt(&servers, &removed, id, hub.cut(id), certificate()).await;
+    let tried = attempt(
+        &servers,
+        &removed,
+        id,
+        Asks::TheApp,
+        hub.cut(id),
+        certificate(),
+    )
+    .await;
     assert_eq!(tried, Tried::Later);
     assert_eq!(named(&removed), ["Build box", "Key box"]);
     assert!(!hub.lets_in(&lost) && hub.lets_in(&kept));
@@ -294,7 +317,15 @@ async fn a_removed_phone_is_let_in_no_more_while_a_server_can_t_be_reached() {
         Ok(off)
     });
     let servers = Servers::and(&keys, gave_up);
-    let tried = attempt(&servers, &removed, id, hub.cut(id), certificate()).await;
+    let tried = attempt(
+        &servers,
+        &removed,
+        id,
+        Asks::TheApp,
+        hub.cut(id),
+        certificate(),
+    )
+    .await;
     assert_eq!(tried, Tried::Done);
     assert_eq!(removed.ids(), Vec::<String>::new());
 }
@@ -310,9 +341,9 @@ async fn the_rest_is_written_down_before_the_cut() {
         let next = Unwritten::default();
         let written = RemovedPhones::new(in_home(&home), &next);
         assert_eq!(written.get("phone-1"), Some(phone.clone()));
-        Ok(true)
+        Ok(Cut::Saved)
     };
-    assert_eq!(remove(&removed, phone.clone(), cut).await, Ok(true));
+    assert_eq!(remove(&removed, phone.clone(), cut).await, Ok(()));
 }
 
 /// A full disk, or a folder that can't be written to or isn't there: the phone is
@@ -332,9 +363,17 @@ async fn a_phone_is_cut_off_also_when_the_rest_can_t_be_written_down() {
         let servers = Servers::and(&keys, script);
 
         let phone = RemovedPhone::new(id, Some("Lost".into()), vec![build_box(true)]);
-        assert_eq!(remove(&removed, phone, hub.cut(id)).await, Ok(true));
+        assert_eq!(remove(&removed, phone, hub.cut(id)).await, Ok(()));
         assert!(!hub.lets_in(&lost), "it is let in");
-        let tried = attempt(&servers, &removed, id, hub.cut(id), certificate()).await;
+        let tried = attempt(
+            &servers,
+            &removed,
+            id,
+            Asks::TheApp,
+            hub.cut(id),
+            certificate(),
+        )
+        .await;
         assert_eq!(tried, Tried::Soon);
         assert_eq!(named(&removed), ["Build box", "Key box"]);
         assert!(!removed.listed(known)[0].saved);
@@ -352,19 +391,84 @@ async fn a_removal_is_not_done_before_it_is_saved() {
     remove(&removed, lost(vec![]), cut()).await.unwrap();
     let keys = Keys::default();
     let servers = Servers::with(&keys);
-    let tried = attempt(&servers, &removed, "phone-1", cut(), certificate()).await;
+    let tried = attempt(
+        &servers,
+        &removed,
+        "phone-1",
+        Asks::TheApp,
+        cut(),
+        certificate(),
+    )
+    .await;
     assert_eq!(tried, Tried::Soon);
     assert!(named(&removed).is_empty() && !removed.listed(known)[0].saved);
 
     let cuts = std::cell::Cell::new(0);
     let cut = async {
         cuts.set(cuts.get() + 1);
-        Ok(false)
+        Ok(Cut::Saved)
     };
     let removed = RemovedPhones::new(in_home(&home), &unwritten);
-    let tried = attempt(&servers, &removed, "phone-1", cut, certificate()).await;
+    let tried = attempt(
+        &servers,
+        &removed,
+        "phone-1",
+        Asks::TheApp,
+        cut,
+        certificate(),
+    )
+    .await;
     assert_eq!((tried, cuts.get()), (Tried::Done, 1));
     assert_eq!(removed.ids(), Vec::<String>::new());
+}
+
+/// The app's record and the hub's list are two files, maybe on two disks. The hub
+/// refuses the phone from memory, and the next one would let it in again. So the
+/// removal stays open, and can't be stopped, until the hub has saved it. The
+/// servers that were asked are not asked again for that, unless the person does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removal_is_not_done_before_the_hub_has_saved_it() {
+    let hub = ListeningHub::start();
+    let lost = hub.pair("Lost");
+    let id = &lost.device_id;
+    let (home, unwritten) = (tempfile::tempdir().unwrap(), Unwritten::default());
+    let removed = RemovedPhones::new(in_home(&home), &unwritten);
+    let keys = Keys::held_by(&["Key box"]);
+    let servers = Servers::with(&keys);
+    hub.can_write(false);
+
+    let phone = RemovedPhone::new(id, Some("Lost".into()), vec![]);
+    assert_eq!(remove(&removed, phone, hub.cut(id)).await, Ok(()));
+    assert!(!hub.lets_in(&lost), "it is let in");
+    let next = || DeviceRegistry::new(hub.home.path()).load().unwrap().len();
+    assert_eq!(next(), 1, "the next hub would let it in");
+    let on_record = || {
+        let written = std::fs::read_to_string(home.path().join(FILE)).unwrap();
+        written.contains(id.as_str())
+    };
+    for (asks, asked) in [(Asks::TheApp, 1), (Asks::TheApp, 0), (Asks::ThePerson, 1)] {
+        let tried = attempt(&servers, &removed, id, asks, hub.cut(id), certificate()).await;
+        assert_eq!(tried, Tried::Soon);
+        assert_eq!(keys.asked().len(), asked);
+        let listed = removed.listed(known);
+        assert!(listed[0].cut && !listed[0].saved && on_record());
+        assert!(stop(&&keys, &removed, id).await.is_err());
+    }
+
+    hub.can_write(true);
+    let tried = attempt(
+        &servers,
+        &removed,
+        id,
+        Asks::TheApp,
+        hub.cut(id),
+        certificate(),
+    )
+    .await;
+    assert_eq!(tried, Tried::Done);
+    assert!(removed.ids().is_empty() && !on_record());
+    assert_eq!(next(), 0);
+    assert!(!hub.lets_in(&lost));
 }
 
 /// The app stopped after it wrote the removal down and before the cut. The next
@@ -383,7 +487,15 @@ async fn the_next_start_cuts_first() {
     assert_eq!(removed.ids(), std::slice::from_ref(id));
     let keys = Keys::default();
     let servers = Servers::with(&keys);
-    let tried = attempt(&servers, &removed, id, no_answer(), certificate()).await;
+    let tried = attempt(
+        &servers,
+        &removed,
+        id,
+        Asks::TheApp,
+        no_answer(),
+        certificate(),
+    )
+    .await;
     assert_eq!(tried, Tried::Soon);
     assert!(keys.asked().is_empty());
     assert!(!removed.listed(known)[0].cut);
@@ -392,7 +504,7 @@ async fn the_next_start_cuts_first() {
         assert!(keys.asked().is_empty());
         hub.cut(id).await
     };
-    let tried = attempt(&servers, &removed, id, cut, certificate()).await;
+    let tried = attempt(&servers, &removed, id, Asks::TheApp, cut, certificate()).await;
     assert_eq!(tried, Tried::Done);
     assert!(!hub.lets_in(&lost));
     assert_eq!(keys.asked(), [format!("invite {id} forget=false")]);
@@ -410,13 +522,28 @@ async fn an_answer_that_was_lost_loses_nothing_else() {
     let keys = Keys::held_by(&["Key box"]);
     let servers = Servers::with(&keys);
     // It is not on the list any more.
-    let gone = async { Ok(false) };
-    attempt(&servers, &removed, "phone-1", gone, certificate()).await;
+    attempt(
+        &servers,
+        &removed,
+        "phone-1",
+        Asks::TheApp,
+        cut(),
+        certificate(),
+    )
+    .await;
     assert_eq!(named(&removed), ["Key box"]);
     assert!(removed.listed(known)[0].cut);
 
     // From then on its servers need no hub here.
-    let tried = attempt(&servers, &removed, "phone-1", no_answer(), certificate()).await;
+    let tried = attempt(
+        &servers,
+        &removed,
+        "phone-1",
+        Asks::TheApp,
+        no_answer(),
+        certificate(),
+    )
+    .await;
     assert_eq!(tried, Tried::Done);
 }
 
@@ -430,12 +557,26 @@ async fn a_phone_is_cut_off_while_another_one_s_servers_are_asked() {
     let keys = Keys::default();
     let servers = Servers::with(&keys);
     let cuts = std::cell::Cell::new(0);
-    let slow = attempt(&servers, &removed, "phone-1", cut(), std::future::pending());
+    let slow = attempt(
+        &servers,
+        &removed,
+        "phone-1",
+        Asks::TheApp,
+        cut(),
+        std::future::pending(),
+    );
     let second = async {
         cuts.set(1);
-        Ok(true)
+        Ok(Cut::Saved)
     };
-    let other = attempt(&servers, &removed, "phone-2", second, certificate());
+    let other = attempt(
+        &servers,
+        &removed,
+        "phone-2",
+        Asks::TheApp,
+        second,
+        certificate(),
+    );
     let both = async { tokio::join!(slow, other) };
     let waited = tokio::time::timeout(Duration::from_millis(50), both).await;
     assert!(waited.is_err(), "the first one waits for its servers");
@@ -453,7 +594,15 @@ async fn a_second_removal_of_the_same_phone_changes_nothing() {
     let keys = Keys::held_by(&["Key box"]);
     let script = ScriptedBackend::default().then("phone_hub.status", off());
     let servers = Servers::and(&keys, script);
-    attempt(&servers, &removed, "phone-1", cut(), certificate()).await;
+    attempt(
+        &servers,
+        &removed,
+        "phone-1",
+        Asks::TheApp,
+        cut(),
+        certificate(),
+    )
+    .await;
     let before = removed.get("phone-1");
     remove(&removed, RemovedPhone::code("phone-1"), cut())
         .await
@@ -487,6 +636,7 @@ async fn a_late_try_leaves_a_phone_that_was_paired_again_alone() {
                 &Servers::with(&keys),
                 &removed,
                 "phone-1",
+                Asks::TheApp,
                 cut(),
                 certificate(),
             )
@@ -501,7 +651,15 @@ async fn a_late_try_leaves_a_phone_that_was_paired_again_alone() {
             ..Keys::default()
         };
         let servers = Servers::with(&keys);
-        attempt(&servers, &removed, "phone-1", cut(), certificate()).await;
+        attempt(
+            &servers,
+            &removed,
+            "phone-1",
+            Asks::TheApp,
+            cut(),
+            certificate(),
+        )
+        .await;
         assert_eq!(keys.asked(), asked);
     }
 }
@@ -522,6 +680,7 @@ async fn keys_that_can_t_be_looked_for_are_not_taken_for_gone() {
         &Servers::with(&keys),
         &removed,
         "phone-1",
+        Asks::TheApp,
         cut(),
         certificate(),
     )
@@ -537,11 +696,27 @@ async fn keys_that_can_t_be_looked_for_are_not_taken_for_gone() {
     };
     *keys.left.lock().unwrap() = vec![Err("Hmux ended".into())];
     let servers = Servers::with(&keys);
-    let tried = attempt(&servers, &removed, "phone-1", cut(), certificate()).await;
+    let tried = attempt(
+        &servers,
+        &removed,
+        "phone-1",
+        Asks::TheApp,
+        cut(),
+        certificate(),
+    )
+    .await;
     assert_eq!(tried, Tried::Later);
     assert_eq!(keys.asked().len(), 2);
     assert_eq!(unsure(&removed).as_deref(), Some("Hmux ended"));
-    let tried = attempt(&servers, &removed, "phone-1", cut(), certificate()).await;
+    let tried = attempt(
+        &servers,
+        &removed,
+        "phone-1",
+        Asks::TheApp,
+        cut(),
+        certificate(),
+    )
+    .await;
     assert_eq!(tried, Tried::Done);
 }
 
@@ -563,7 +738,15 @@ async fn the_record_is_private_and_small() {
     let phone = RemovedPhone::new(id, Some("Lost".into()), vec![build_box(true)]);
     remove(&removed, phone, hub.cut(id)).await.unwrap();
     let nobody = async { Ok(None) };
-    attempt(&Servers::with(&keys), &removed, id, hub.cut(id), nobody).await;
+    attempt(
+        &Servers::with(&keys),
+        &removed,
+        id,
+        Asks::TheApp,
+        hub.cut(id),
+        nobody,
+    )
+    .await;
 
     let file = home.path().join(FILE);
     let mode = std::fs::metadata(&file).unwrap().permissions().mode();
@@ -608,7 +791,15 @@ async fn a_server_that_is_gone_from_dure_is_named_as_such() {
             ..Servers::and(&keys, script)
         };
         // Set up again it has the same profile, so it is still asked.
-        let tried = attempt(&servers, &removed, "phone-1", cut(), certificate()).await;
+        let tried = attempt(
+            &servers,
+            &removed,
+            "phone-1",
+            Asks::TheApp,
+            cut(),
+            certificate(),
+        )
+        .await;
         assert_eq!(tried, Tried::Later);
         let listed = removed.listed(|profile_id| profile_id != "build");
         let left = listed[0].left.iter();
@@ -642,10 +833,26 @@ async fn a_server_nothing_is_known_of_is_asked_again_quietly() {
             known: known_to_dure,
             ..Servers::and(&keys, script)
         };
-        let answer = attempt(&servers, &removed, "phone-1", cut(), certificate()).await;
+        let answer = attempt(
+            &servers,
+            &removed,
+            "phone-1",
+            Asks::TheApp,
+            cut(),
+            certificate(),
+        )
+        .await;
         assert_eq!(answer, tried);
         assert_eq!(removed.listed(known), []);
-        attempt(&servers, &removed, "phone-1", cut(), certificate()).await;
+        attempt(
+            &servers,
+            &removed,
+            "phone-1",
+            Asks::TheApp,
+            cut(),
+            certificate(),
+        )
+        .await;
         let asked = servers.build_box.operations().len();
         assert_eq!(asked, if known_to_dure { 2 } else { 1 });
     }
@@ -666,7 +873,10 @@ async fn the_servers_are_asked_as_this_computer_or_named() {
             .unwrap();
         let keys = Keys::default();
         let servers = Servers::with(&keys);
-        let answer = attempt(&servers, &removed, "phone-1", cut(), async { computer }).await;
+        let answer = attempt(&servers, &removed, "phone-1", Asks::TheApp, cut(), async {
+            computer
+        })
+        .await;
         assert_eq!(answer, tried);
         assert!(servers.build_box.operations().is_empty());
         let listed = removed.listed(known);
@@ -693,18 +903,42 @@ async fn a_removal_that_was_stopped_stays_stopped() {
     };
     let script = ScriptedBackend::default().then("phone_hub.status", off());
     let under_way = Servers::and(&none, script);
-    attempt(&under_way, &removed, "phone-1", cut(), stopped_meanwhile).await;
+    attempt(
+        &under_way,
+        &removed,
+        "phone-1",
+        Asks::TheApp,
+        cut(),
+        stopped_meanwhile,
+    )
+    .await;
     assert_eq!(removed.ids(), Vec::<String>::new());
 
     remove(&removed, lost(vec![]), cut()).await.unwrap();
-    attempt(&servers, &removed, "phone-1", cut(), certificate()).await;
+    attempt(
+        &servers,
+        &removed,
+        "phone-1",
+        Asks::TheApp,
+        cut(),
+        certificate(),
+    )
+    .await;
     keys.asked();
     stop(&&keys, &removed, "phone-1").await.unwrap();
     assert_eq!(
         keys.asked(),
         ["invite phone-1 forget=true", "older forget=true"]
     );
-    let tried = attempt(&servers, &removed, "phone-1", cut(), certificate()).await;
+    let tried = attempt(
+        &servers,
+        &removed,
+        "phone-1",
+        Asks::TheApp,
+        cut(),
+        certificate(),
+    )
+    .await;
     assert_eq!(tried, Tried::Done);
     assert!(keys.asked().is_empty());
 }
@@ -742,6 +976,7 @@ async fn a_code_no_phone_redeemed_goes_on_as_a_removal() {
                 &Servers::with(&keys),
                 &removed,
                 "phone-1",
+                Asks::TheApp,
                 cut(),
                 certificate(),
             )

@@ -48,8 +48,15 @@ function RemovalItem({ removal, retry, stop }: RemovalRow) {
 	const [busy, setBusy] = useState<"retry" | "stop" | undefined>();
 	const [confirming, setConfirming] = useState(false);
 	const [error, setError] = useState<string | undefined>();
-	const { sentences, servers, more, details, attention, retry: canRetry } =
-		removalCopy(removal);
+	const {
+		sentences,
+		servers,
+		more,
+		details,
+		attention,
+		retry: canRetry,
+		stop: canStop,
+	} = removalCopy(removal);
 	const of = removal.label === null ? "code" : "phone";
 	const name = removal.label ?? t("settings.mobile.removals.code.name");
 	const Icon = removal.label === null ? QrCode : Smartphone;
@@ -88,7 +95,7 @@ function RemovalItem({ removal, retry, stop }: RemovalRow) {
 					</span>
 				)}
 				{error && <ErrorText className="text-xs">{error}</ErrorText>}
-				{details !== undefined && (
+				{(canRetry || canStop) && (
 					<div className="flex flex-wrap gap-2 pt-2">
 						{canRetry && (
 							<Button
@@ -101,15 +108,17 @@ function RemovalItem({ removal, retry, stop }: RemovalRow) {
 								{busy === "retry" ? t("settings.mobile.removals.retrying") : t("common.retry")}
 							</Button>
 						)}
-						<Button
-							variant={canRetry ? "ghost" : "outline"}
-							size="sm"
-							aria-label={`${t("settings.mobile.removals.stopAsk")}: ${name}`}
-							disabled={busy !== undefined}
-							onClick={() => setConfirming(true)}
-						>
-							{t("settings.mobile.removals.stopAsk")}
-						</Button>
+						{canStop && (
+							<Button
+								variant={canRetry ? "ghost" : "outline"}
+								size="sm"
+								aria-label={`${t("settings.mobile.removals.stopAsk")}: ${name}`}
+								disabled={busy !== undefined}
+								onClick={() => setConfirming(true)}
+							>
+								{t("settings.mobile.removals.stopAsk")}
+							</Button>
+						)}
 					</div>
 				)}
 			</div>

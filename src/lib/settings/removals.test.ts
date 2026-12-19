@@ -21,6 +21,18 @@ const said = (over: Partial<Removal>) => {
 };
 
 describe("what a removal says", () => {
+	/** Until the cut is saved the tries are what keeps the phone out, and "It stays
+	 *  removed from this computer" isn't certain. */
+	it("can be stopped only once it is saved here", () => {
+		const stop = (over: Partial<Removal>) => removalCopy(removal(over)).stop;
+		const left = [server("Build box")];
+		expect(stop({ left })).toBe(true);
+		expect(stop({ unsure: "No Hmux" })).toBe(true);
+		expect(stop({ left, saved: false })).toBe(false);
+		expect(stop({ left, cut: false })).toBe(false);
+		expect(stop({})).toBe(false);
+	});
+
 	it("waits for the servers first, with nothing to press", () => {
 		expect(said({})).toEqual({ ids: ["phone.asking"], retry: false });
 		expect(removalCopy(removal())).toMatchObject({ details: undefined, attention: false });

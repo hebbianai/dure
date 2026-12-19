@@ -41,6 +41,10 @@ const DEVICES_VERSION: u16 = 1;
 /// token and be away for days, and removing it then would undo a pairing.
 const FIRST_CONNECTION_WITHIN_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 
+/// What a host answers a removal with that took effect and is not on the disk
+/// yet ([`DeviceRegistry::is_saved`]). Whoever asked for it asks again.
+pub const REMOVAL_UNSAVED: &str = "phone_hub_removal_unsaved";
+
 /// How many removed devices the list remembers, the latest kept.
 ///
 /// A phone removed longer ago than that hears "could not connect", as every
@@ -354,6 +358,14 @@ impl DeviceRegistry {
             }
             Ok(removed)
         })
+    }
+
+    /// Whether every removal made here is on the disk too. The next host would
+    /// let in a device whose removal is not. Each further removal tries again,
+    /// also of a device that is gone.
+    #[must_use]
+    pub fn is_saved(&self) -> bool {
+        self.unsaved().is_empty()
     }
 
     fn remove_saved(
@@ -840,11 +852,12 @@ mod tests {
         );
         assert!(written().contains(&gone.token));
         assert_eq!(registry.revoke(&gone.device_id).unwrap(), None);
+        assert!(!registry.is_saved());
 
         std::fs::remove_dir(&lock).unwrap();
         assert_eq!(registry.revoke(&gone.device_id).unwrap(), None);
         assert!(!written().contains(&gone.token));
-        assert!(registry.unsaved().is_empty());
+        assert!(registry.is_saved());
         let reopened = DeviceRegistry::new(root.path()).snapshot().unwrap();
         assert_eq!(reopened.devices, [kept]);
         assert!(reopened.removed(&gone.token));

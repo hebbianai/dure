@@ -539,7 +539,7 @@ export const hubDeviceRevoke = (
 	deviceId: string,
 	label?: string,
 	servers: AskedServer[] = [],
-) => invoke<boolean>("hub_device_revoke", { deviceId, label, servers });
+) => invoke<void>("hub_device_revoke", { deviceId, label, servers });
 
 /** A phone or a code that is being removed (#2247). */
 export interface Removal {
@@ -554,7 +554,7 @@ export interface Removal {
 	left: { name: string; failure: string; gone: boolean }[];
 	/** Why the app can't say which servers hold its keys. */
 	unsure: string | null;
-	/** False while the app could not write it down. */
+	/** False while the removal here or what is left to do could not be saved. */
 	saved: boolean;
 }
 

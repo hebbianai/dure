@@ -79,6 +79,15 @@ describe("a phone that is still being removed", () => {
 		expect(screen.queryAllByRole("button")).toEqual([]);
 	});
 
+	it("offers only to try again while it is not saved", () => {
+		list({ saved: false });
+		expect(button("common.retry")).not.toBeNull();
+		expect(button("settings.mobile.removals.stopAsk")).toBeNull();
+		expect(screen.getByRole("alert").textContent).toContain(
+			t("settings.mobile.removals.unsaved"),
+		);
+	});
+
 	it("offers only to stop where every server left is gone from Dure", () => {
 		list({ left: [{ name: "Build box", failure: "No profile", gone: true }] });
 		expect(button("common.retry")).toBeNull();

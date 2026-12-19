@@ -134,8 +134,8 @@ impl SshInvites for Invites<'_> {
         self.note(format!("giving up {device_id}"));
     }
 
-    fn gave_up(&self, device_id: &str, removed: bool) {
-        self.note(format!("gave up {device_id} removed={removed}"));
+    fn gave_up(&self, device_id: &str, removed: Option<Cut>) {
+        self.note(format!("gave up {device_id}: {removed:?}"));
     }
 }
 
@@ -301,9 +301,9 @@ async fn drawing_a_code_removes_the_devices_nobody_came_back_for() {
     let with = listed(json!(all));
     let no_answer = || Err(BackendHubError::failed("backend_transport_timeout", "No answer"));
     for (answer, after, removed) in [
-        (REVOKED(), None, true),
-        (no_answer(), Some(without), true),
-        (no_answer(), Some(with.clone()), false),
+        (REVOKED(), None, Some(Cut::Saved)),
+        (no_answer(), Some(without), Some(Cut::Unsaved)),
+        (no_answer(), Some(with.clone()), None),
     ] {
         let mut script = ScriptedBackend::default()
             .then("phone_hub.status", Ok(registered_here()))
@@ -323,7 +323,7 @@ async fn drawing_a_code_removes_the_devices_nobody_came_back_for() {
             .await
             .expect("an offer");
 
-        let gave_up = format!("gave up abandoned removed={removed}");
+        let gave_up = format!("gave up abandoned: {removed:?}");
         let expected = [
             "giving up abandoned",
             &gave_up,
@@ -938,9 +938,9 @@ impl PhoneHost for Named<'_> {
         Ok(serde_json::from_value(json!(answer)).unwrap())
     }
 
-    async fn revoke(&self, device_id: &str) -> Result<bool, String> {
+    async fn revoke(&self, device_id: &str) -> Result<Cut, String> {
         self.log.note(format!("{} revoke {device_id}", self.name))?;
-        Ok(true)
+        Ok(Cut::Saved)
     }
 
     async fn devices(&self) -> Result<Vec<PairedDevice>, String> {
@@ -1007,7 +1007,7 @@ impl SshInvites for &Recorded {
         unimplemented!("no device is too old here")
     }
 
-    fn gave_up(&self, _: &str, _: bool) {
+    fn gave_up(&self, _: &str, _: Option<Cut>) {
         unimplemented!("no device is too old here")
     }
 }
@@ -1202,6 +1202,21 @@ async fn pairing_reaches_the_routes_hub_and_the_servers() {
     );
 }
 
+/// The backend's hub cuts a phone off also when it can't save that, and says so
+/// with an error of its own. Any other is one.
+#[tokio::test]
+async fn a_hub_that_could_not_save_a_removal_has_made_it() {
+    let error = |code: &str| Err(BackendHubError::failed(code, "an error"));
+    for (answer, cut) in [
+        (REVOKED(), Ok(Cut::Saved)),
+        (error(REMOVAL_UNSAVED), Ok(Cut::Unsaved)),
+        (error("phone_hub_storage_failed"), Err("an error".to_string())),
+    ] {
+        let script = ScriptedBackend::default().then("phone_hub.revoke", answer);
+        assert_eq!(PhoneHost::revoke(&hub(&script), "phone-1").await, cut);
+    }
+}
+
 /// A removal ends at the hub that serves the phone, whichever it is, and asks no
 /// server on the way.
 #[tokio::test]
@@ -1211,7 +1226,7 @@ async fn a_phone_is_removed_at_the_routes_hub_alone() {
         (Route::Backend, "backend revoke phone-1"),
     ] {
         let hubs = Recorded::default();
-        assert_eq!(revoke_device(&hubs, route, "phone-1").await, Ok(true));
+        assert_eq!(revoke_device(&hubs, route, "phone-1").await, Ok(Cut::Saved));
         assert_eq!(hubs.log(), [asked], "{route:?}");
     }
 }

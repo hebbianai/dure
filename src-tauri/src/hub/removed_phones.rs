@@ -10,9 +10,10 @@
 //! record: one that can't be written is kept for as long as the app runs, and
 //! the person is told.
 //!
-//! A hub that fails to answer may have removed the phone all the same. So the
-//! record stays until a hub said that the phone is gone here, and everything
-//! else is done.
+//! A hub that fails to answer may have removed the phone all the same, and one
+//! that can't write to its disk refuses the phone only while it runs. So the
+//! record stays until a hub said that the phone is gone here for good, and
+//! everything else is done.
 //!
 //! # A late try
 //!
@@ -23,7 +24,7 @@
 //! The record names servers and devices. Nothing in it opens anything.
 
 use super::kept::Kept;
-use super::phones::{leave_servers, AskedServer, Hubs, SshInvites, SERVERS_LEFT_WITHIN};
+use super::phones::{leave_servers, AskedServer, Cut, Hubs, SshInvites, SERVERS_LEFT_WITHIN};
 use crate::mobile_pairing::PairingRevokeFailure;
 use dure_phone_hub::pairing_codes::Withdrawal;
 use serde::{Deserialize, Serialize};
@@ -47,8 +48,9 @@ pub(super) struct RemovedPhone {
     /// When the person removed it, in Unix milliseconds. A pairing from after
     /// that stays.
     removed_at_ms: u64,
-    /// A hub said that it gets in here no more.
-    cut: bool,
+    /// A hub said that it gets in here no more. None before that.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cut: Option<Cut>,
     /// Its servers were asked once.
     asked: bool,
     /// The servers still to ask whose own hub may hold it.
@@ -110,7 +112,7 @@ pub struct Removal {
     /// Empty until the servers were first asked.
     left: Vec<LeftOn>,
     unsure: Option<String>,
-    /// False while it could not be written down.
+    /// False while this or the cut could not be written down.
     saved: bool,
 }
 
@@ -164,7 +166,10 @@ impl RemovedPhone {
     }
 
     fn is_done(&self) -> bool {
-        self.cut && self.servers.is_empty() && self.left.is_empty() && self.unsure.is_none()
+        self.cut == Some(Cut::Saved)
+            && self.servers.is_empty()
+            && self.left.is_empty()
+            && self.unsure.is_none()
     }
 }
 
@@ -199,9 +204,10 @@ impl<'a> RemovedPhones<'a> {
         let phones = self.all(&unwritten).into_iter();
         phones
             .filter_map(|phone| {
-                let saved = !unwritten.iter().any(|one| one.device_id == phone.device_id);
+                let saved = phone.cut != Some(Cut::Unsaved)
+                    && !unwritten.iter().any(|one| one.device_id == phone.device_id);
                 let first = !phone.asked && phone.label.is_some();
-                let shown = !phone.cut
+                let shown = phone.cut.is_none()
                     || first
                     || !phone.left.is_empty()
                     || phone.unsure.is_some()
@@ -223,7 +229,7 @@ impl<'a> RemovedPhones<'a> {
                     saved,
                     device_id: phone.device_id,
                     label: phone.label,
-                    cut: phone.cut,
+                    cut: phone.cut.is_some(),
                     unsure: phone.unsure,
                 })
             })
@@ -259,8 +265,8 @@ impl<'a> RemovedPhones<'a> {
     }
 
     /// A hub said that the phone gets in here no more.
-    pub(super) fn is_cut(&self, device_id: &str) {
-        self.update(device_id, |phone| phone.cut = true);
+    pub(super) fn is_cut(&self, device_id: &str, cut: Cut) {
+        self.update(device_id, |phone| phone.cut = Some(cut));
     }
 
     fn is_written(&self, device_id: &str) -> bool {
@@ -330,17 +336,17 @@ pub(super) async fn remove<F>(
     removed: &RemovedPhones<'_>,
     phone: RemovedPhone,
     cut: F,
-) -> Result<bool, String>
+) -> Result<(), String>
 where
-    F: Future<Output = Result<bool, String>>,
+    F: Future<Output = Result<Cut, String>>,
 {
     let device_id = phone.device_id.clone();
     removed.begin(phone);
     let answer = cut.await;
-    if answer.is_ok() {
-        removed.is_cut(&device_id);
+    if let Ok(cut) = answer {
+        removed.is_cut(&device_id, cut);
     }
-    answer
+    answer.map(drop)
 }
 
 /// Hand over a code the hub answered for with `outcome`, and return whether
@@ -358,7 +364,8 @@ pub(super) fn settle_code(
     let left = outcome != Withdrawal::Redeemed;
     if left {
         removed.begin(RemovedPhone::code(device_id));
-        removed.is_cut(device_id);
+        // A code is in no list, so there is nothing to save.
+        removed.is_cut(device_id, Cut::Saved);
     }
     // Until this is written down, the open code stands for it at the next start.
     if removed.is_written(device_id) {
@@ -369,6 +376,14 @@ pub(super) fn settle_code(
     left
 }
 
+/// Who wants a try.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Asks {
+    /// It goes on by itself.
+    TheApp,
+    ThePerson,
+}
+
 /// How a try went.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Tried {
@@ -376,7 +391,8 @@ pub(super) enum Tried {
     Done,
     /// A server did not give it up.
     Later,
-    /// It may still get in here, or none of this could be written down.
+    /// It may still get in here, at once or after the hub starts again, or none
+    /// of this could be written down.
     Soon,
 }
 
@@ -387,7 +403,8 @@ pub(super) async fn attempt(
     hubs: &impl Hubs,
     removed: &RemovedPhones<'_>,
     device_id: &str,
-    cut: impl Future<Output = Result<bool, String>>,
+    asks: Asks,
+    cut: impl Future<Output = Result<Cut, String>>,
     computer: impl Future<Output = Result<Option<String>, String>>,
 ) -> Tried {
     let Some(phone) = removed.get(device_id) else {
@@ -395,14 +412,23 @@ pub(super) async fn attempt(
     };
     // Before its turn: another one's servers may take their time.
     match cut.await {
-        Ok(_) => removed.is_cut(device_id),
+        Ok(cut) => removed.is_cut(device_id, cut),
         Err(error) => {
             eprintln!("[hub] Could not ask the phone hub to remove a phone: {error}");
             // It let go of the phone before, and the servers need no hub here.
-            if !phone.cut {
+            if phone.cut.is_none() {
                 return Tried::Soon;
             }
         }
+    }
+    let is_saved = || {
+        let phone = removed.get(device_id);
+        let cut = phone.is_none_or(|phone| phone.cut == Some(Cut::Saved));
+        cut && removed.is_written(device_id)
+    };
+    // Tried within seconds, which no server that was asked already should hear.
+    if phone.asked && asks == Asks::TheApp && !is_saved() {
+        return Tried::Soon;
     }
     static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _turn = ONE_AT_A_TIME.lock().await;
@@ -414,8 +440,7 @@ pub(super) async fn attempt(
     phone.asked = true;
     let done = phone.is_done();
     removed.update(device_id, |before| *before = phone);
-    match (done, removed.is_written(device_id)) {
-        // A cut that went unwritten may be so at the hub too.
+    match (done, is_saved()) {
         (_, false) => Tried::Soon,
         (false, true) => Tried::Later,
         (true, true) => {
@@ -516,7 +541,8 @@ fn shortened(reason: &str) -> String {
 }
 
 /// Stop removing the phone `device_id`. It stays off this computer, and a server
-/// that could not be reached may still let it in.
+/// that could not be reached may still let it in. Not before the hub saved the
+/// cut: these tries are what saves it.
 pub(super) async fn stop(
     invites: &impl SshInvites,
     removed: &RemovedPhones<'_>,
@@ -525,6 +551,9 @@ pub(super) async fn stop(
     let Some(phone) = removed.get(device_id) else {
         return Ok(());
     };
+    if phone.cut != Some(Cut::Saved) {
+        return Err("The phone connection has not saved the removal yet".into());
+    }
     removed.drop(device_id)?;
     let others = phone.pairings.unwrap_or_default();
     for answer in [
