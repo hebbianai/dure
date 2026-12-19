@@ -1,3 +1,4 @@
+import { agentDisplayName, qualifiedAgentName } from "./client-registry.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { comparePackageVersions } from "./package-version.mjs";
 import { namingProjection } from "./session-naming.mjs";
@@ -65,9 +66,8 @@ const isLiveOffInstalled = (session) =>
  * when the row names exactly one Agent with a project. */
 function rehostPreview(agents) {
   const [agent] = agents;
-  const name = agent?.displayName ?? agent?.name;
-  return agents.length === 1 && agent.project && name
-    ? dureCommandLine(["hmux", "rehost", "--name", `${agent.project}/${name}`])
+  return agents.length === 1 && agent.project && agentDisplayName(agent)
+    ? dureCommandLine(["hmux", "rehost", "--name", qualifiedAgentName(agent)])
     : "dure hmux rehost --name <project/agent>";
 }
 

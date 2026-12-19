@@ -166,21 +166,18 @@ async function readInstalledHostBuild({ hmuxCommand, deadlineMs, signal }) {
 }
 
 /** Each row of a Hmux listing of this machine says whether its Host runs
- * the build this Hmux starts new Hosts from (#2694), read once the listing
- * answered, within what is left of its deadline. A refused query runs nothing
- * more, and a listing through a backend leaves it unknown: a backend does not
- * say which build it installs. */
+ * the build that Hmux starts new Hosts from (#2694): the one bundled with the
+ * Dure this command runs from. It is read once the listing answered, within
+ * the query's deadline like each layer here, so a refused query runs nothing
+ * more. A listing through a backend leaves it unknown: a backend does not say
+ * which build it installs. */
 export function withInstalledHostBuild(collect, { read = readInstalledHostBuild } = {}) {
   return async (query) => {
-    const startedAt = Date.now();
     const report = await collect(query);
-    const remainingMs = (query.deadlineMs ?? DEFAULT_SESSION_QUERY_DEADLINE_MS) - (Date.now() - startedAt);
-    if (!ROW_REPORTS.has(report.kind) || report.source?.kind !== "local_hmux" || remainingMs <= 0) {
-      return report;
-    }
+    if (!ROW_REPORTS.has(report.kind) || report.source?.kind !== "local_hmux") return report;
     const installedId = await read({
       hmuxCommand: query.hmuxCommand ?? "hmux",
-      deadlineMs: remainingMs,
+      deadlineMs: query.deadlineMs ?? DEFAULT_SESSION_QUERY_DEADLINE_MS,
       signal: query.signal,
     });
     return mapReportSessions(report, (sessions) => sessions.map((session) => ({

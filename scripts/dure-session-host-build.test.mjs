@@ -104,6 +104,13 @@ describe("the notice for live sessions off the installed build", () => {
     expect(notice).toMatch(/Preview moving an agent: dure hmux rehost --name 'dure\/Weekly review'$/);
   });
 
+  it("names the Agent as a selector resolves it, trimmed", () => {
+    const [notice] = hostBuildNotices([
+      row("0.2.136+f384a6bb3981", { agents: [{ id: "agent-1", name: "worker", displayName: " Worker ", project: "dure" }] }),
+    ]);
+    expect(notice).toMatch(/dure hmux rehost --name dure\/Worker$/);
+  });
+
   it("keeps the placeholder when the Agent has no project to name it by", () => {
     const [notice] = hostBuildNotices([
       row("0.2.136+f384a6bb3981", { agents: [{ id: "agent-1", name: "chat-worker" }] }),
@@ -138,11 +145,10 @@ describe("withInstalledHostBuild", () => {
 
     expect(list.sessions.map((session) => session.hostBuild?.state ?? null)).toEqual(["older", "current", null]);
     expect(show.session.hostBuild).toMatchObject({ installedVersion: "0.2.149", state: "older" });
-    expect(reads.map(({ hmuxCommand }) => hmuxCommand)).toEqual(["/bin/hmux", "hmux"]);
-    // Each read gets what the listing left of its deadline, never more.
-    expect(reads[0].deadlineMs).toBeGreaterThan(0);
-    expect(reads[0].deadlineMs).toBeLessThanOrEqual(900);
-    expect(reads[1].deadlineMs).toBeLessThanOrEqual(2_500);
+    expect(reads).toEqual([
+      { hmuxCommand: "/bin/hmux", deadlineMs: 900, signal: undefined },
+      { hmuxCommand: "hmux", deadlineMs: 2_500, signal: undefined },
+    ]);
   });
 
   const unread = async () => {
@@ -158,14 +164,9 @@ describe("withInstalledHostBuild", () => {
     expect(report.sessions[0].hostBuild.state).toBe("unknown");
   });
 
-  it("runs nothing more for a refused query, or once the deadline has passed", async () => {
+  it("runs nothing more for a refused query", async () => {
     const error = { kind: "dure.sessions.error", source: LOCAL, error: { code: "dure_session_query_invalid" } };
     expect(await withInstalledHostBuild(async () => error, { read: unread })({})).toBe(error);
-    const late = listing(LOCAL, "0.2.136+f384a6bb3981");
-    expect(await withInstalledHostBuild(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      return late;
-    }, { read: unread })({ deadlineMs: 10 })).toBe(late);
   });
 
   it("leaves rows unknown when Hmux cannot say", async () => {

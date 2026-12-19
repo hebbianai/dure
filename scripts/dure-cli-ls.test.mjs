@@ -2028,4 +2028,20 @@ describe("dure ls and dure inspect say which Dure each session's Host runs (#269
     expect(rowOf(table.stdout, "session-1")[host]).toBe("0.2.136");
     expect(table.stdout).not.toContain("live session");
   });
+
+  it("marks this machine's rows in --all-backends when no backend is configured", () => {
+    const root = temporaryRoot();
+    const hmux = installHmuxStub(root, [hmuxSession(1, { host_build_version: OLDER })], {
+      installedBuildId: INSTALLED,
+    });
+
+    const table = runSessionCli(root, hmux, ["ls", "--all-backends"]);
+
+    expect(table.status, `${table.stdout}\n${table.stderr}`).toBe(0);
+    const [header, row, ...notices] = table.stdout.trim().split("\n");
+    expect(row.split("\t")[header.split("\t").indexOf("HOST")]).toBe("0.2.136 (older)");
+    expect(notices).toContainEqual(
+      expect.stringMatching(/^1 live session runs a Host other than the installed Dure 0\.2\.149 \(HOST\)\./),
+    );
+  });
 });
