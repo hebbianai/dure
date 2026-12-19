@@ -14,7 +14,7 @@ use dure_hub_protocol::{
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 use tauri::{ipc::Channel, Manager};
 use tauri_plugin_notification::{Action, ActionType, NotificationExt};
 
@@ -687,16 +687,17 @@ fn tell_held_hosts(
     let Ok(store) = crate::hub_store_path(app) else {
         return;
     };
+    static TURNS: crate::held_hosts::Turns = crate::held_hosts::Turns::new();
+    let place = TURNS.place();
     tauri::async_runtime::spawn_blocking(move || {
-        // One after the other, so the last list a computer hears is the last one.
-        static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-        let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
-        crate::held_hosts::tell_all(
-            &store,
-            || crate::device_reset::mutation_guard(generation),
-            &outcomes,
-            crate::hub_client::dial,
-        );
+        TURNS.take(place, || {
+            crate::held_hosts::tell_all(
+                &store,
+                || crate::device_reset::mutation_guard(generation),
+                &outcomes,
+                crate::hub_client::dial,
+            );
+        });
     });
 }
 

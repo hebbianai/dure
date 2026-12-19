@@ -264,6 +264,7 @@ describe("agent spawn query contract", () => {
       "provider_account_login_exposed\nThe account's sign-in can be read by other users of this computer, so " +
       "Dure won't start the provider with it. Sign the account in again with dure accounts add, or remove it " +
       "with dure accounts remove.");
+    expect(refused("credential_overlay_unwritable")).toContain("Dure couldn't write the account's settings files.");
     expect(refused("provider_credential_profile_unavailable")).toBe("Dure agent spawn unavailable: " +
       "provider_credential_profile_unavailable\nthe backend rejected the request");
   });

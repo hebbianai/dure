@@ -61,9 +61,13 @@ pub fn workspace_trusted(
 }
 #[cfg(test)]
 mod codex_config_tests;
+mod kept_settings;
+#[cfg(test)]
+mod kept_settings_tests;
 mod overlay_topology;
 #[cfg(test)]
 mod refresh_tests;
+mod unrefreshed;
 pub use dure_provider_transcript as transcript;
 
 pub mod background_work;
@@ -77,6 +81,7 @@ mod app_home {
 use dure_app::provider_credential_environment_policy_v1;
 use fs2::FileExt;
 use hmux_runtime_contract::ProviderStateEnvironment;
+use kept_settings::{SettingsFile, SettingsKeeper};
 use overlay_topology::{SharedEntries, SharedEntry};
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
@@ -135,6 +140,9 @@ pub struct OverlayPolicy {
     pub shared_tooling_directories: &'static [&'static str],
     pub append_files: &'static [&'static str],
     pub spawn_sync_files: &'static [&'static str],
+    /// The spawn-synced files a person's changes are saved in, and not the
+    /// provider's caches and markers.
+    settings_files: &'static [SettingsFile],
 }
 
 pub struct PreparedProviderProfileLaunch {
@@ -142,9 +150,16 @@ pub struct PreparedProviderProfileLaunch {
     directory_device: u64,
     directory_inode: u64,
     environment: ProviderStateEnvironment,
+    unrefreshed: Option<Unrefreshed>,
 }
 
 impl PreparedProviderProfileLaunch {
+    /// Set when the account starts with the settings files it had, the first
+    /// time since they were last written.
+    pub fn unrefreshed(&self) -> Option<Unrefreshed> {
+        self.unrefreshed
+    }
+
     pub fn directory(&self) -> &Path {
         &self.directory
     }
@@ -170,6 +185,7 @@ const CODEX_OVERLAY_POLICY: OverlayPolicy = OverlayPolicy {
     shared_tooling_directories: CODEX_SHARED_TOOLING_DIRECTORIES,
     append_files: CODEX_APPEND_FILES,
     spawn_sync_files: CODEX_SPAWN_SYNC_FILES,
+    settings_files: kept_settings::CODEX_FILES,
 };
 const CLAUDE_OVERLAY_POLICY: OverlayPolicy = OverlayPolicy {
     canonical_directory_name: ".claude",
@@ -179,6 +195,7 @@ const CLAUDE_OVERLAY_POLICY: OverlayPolicy = OverlayPolicy {
     shared_tooling_directories: &[],
     append_files: CLAUDE_APPEND_FILES,
     spawn_sync_files: CLAUDE_SPAWN_SYNC_FILES,
+    settings_files: kept_settings::CLAUDE_FILES,
 };
 static OVERLAY_TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 const MAX_TRANSFER_CREDENTIAL_BYTES: u64 = 4 * 1024 * 1024;
@@ -285,6 +302,73 @@ pub fn read_profile_credential_with_codex_notify(
 
 fn typed_error(code: &str, message: impl AsRef<str>) -> String {
     format!("{code}: {}", message.as_ref())
+}
+
+/// A step of writing an account's file that the disk or the folder can refuse:
+/// no room, no permission.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WriteStep {
+    /// Writing the new file beside the old one.
+    Stage,
+    /// Giving the old file a second name until the launch is sure.
+    Backup,
+    /// Keeping the old file for the person.
+    Keep,
+    /// Putting the new file in the old one's place.
+    Publish,
+    /// Making the folder's change last.
+    Sync,
+}
+
+/// Why a managed file was not written.
+#[derive(Debug)]
+enum WriteFailure {
+    /// The disk or the folder refused a step. What was there is still there.
+    Disk {
+        step: WriteStep,
+        error: std::io::Error,
+    },
+    /// Anything else, as a typed error.
+    Refused(String),
+}
+
+impl WriteFailure {
+    fn at(step: WriteStep) -> impl Fn(std::io::Error) -> Self {
+        move |error| Self::Disk { step, error }
+    }
+}
+
+impl From<String> for WriteFailure {
+    fn from(error: String) -> Self {
+        Self::Refused(error)
+    }
+}
+
+impl From<WriteFailure> for String {
+    fn from(failure: WriteFailure) -> Self {
+        match failure {
+            WriteFailure::Refused(error) => error,
+            WriteFailure::Disk { step, error } => {
+                let step = match step {
+                    WriteStep::Stage => "write the new file",
+                    WriteStep::Backup => "back up the old file",
+                    WriteStep::Keep => "keep the old file",
+                    WriteStep::Publish => "replace the old file",
+                    WriteStep::Sync => "sync the folder",
+                };
+                typed_error("credential_overlay_unwritable", format!("{step}: {error}"))
+            }
+        }
+    }
+}
+
+/// An account that starts with the settings files it had, because they could
+/// not be written again.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Unrefreshed {
+    pub step: WriteStep,
+    /// The operating system's error number, when it gave one.
+    pub code: Option<i32>,
 }
 
 fn require_owned_real_directory(path: &Path, label: &str) -> Result<PathBuf, String> {
@@ -929,7 +1013,7 @@ impl Drop for OverlayTransaction {
         }
         for replacement in self.replacements.iter().rev() {
             if replacement.published.is_current() {
-                let _ = std::fs::remove_file(&replacement.published.path);
+                // Renamed over the new file, so the account is never without one.
                 let _ = std::fs::rename(&replacement.backup, &replacement.published.path);
                 let _ = sync_parent_directory(&replacement.published.path);
             } else {
@@ -952,13 +1036,34 @@ impl Drop for OverlayTransaction {
     }
 }
 
+/// The step a test has the disk refuse, as a full one does.
+#[derive(Clone, Copy, Default)]
+struct DiskFault(Option<WriteStep>);
+
+impl DiskFault {
+    fn check(self, step: WriteStep) -> std::io::Result<()> {
+        if self.0 == Some(step) {
+            return Err(std::io::Error::from_raw_os_error(libc::ENOSPC));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 struct FaultInjection {
     fail_after: Option<usize>,
     mutations: usize,
+    disk: DiskFault,
 }
 
 impl FaultInjection {
+    fn after(fail_after: Option<usize>) -> Self {
+        Self {
+            fail_after,
+            ..Self::default()
+        }
+    }
+
     fn after_mutation(&mut self) -> Result<(), String> {
         self.mutations += 1;
         if self.fail_after == Some(self.mutations) {
@@ -989,7 +1094,7 @@ fn unique_sidecar_path(destination: &Path, kind: &str) -> Result<PathBuf, String
     )))
 }
 
-fn sync_parent_directory(path: &Path) -> Result<(), String> {
+fn sync_parent_directory(path: &Path) -> Result<(), WriteFailure> {
     let parent = path.parent().ok_or_else(|| {
         typed_error(
             "credential_overlay_io",
@@ -998,12 +1103,7 @@ fn sync_parent_directory(path: &Path) -> Result<(), String> {
     })?;
     File::open(parent)
         .and_then(|directory| directory.sync_all())
-        .map_err(|error| {
-            typed_error(
-                "credential_overlay_io",
-                format!("sync overlay directory: {error}"),
-            )
-        })
+        .map_err(WriteFailure::at(WriteStep::Sync))
 }
 
 fn canonical_entry_exists(path: &Path) -> Result<bool, String> {
@@ -1092,7 +1192,7 @@ fn ensure_directory_symlink(
                 )
             })?;
             Ok(if target == source {
-                SharedEntry::Unchanged
+                SharedEntry::Shared
             } else {
                 SharedEntry::Blocked("credential_overlay_wrong_target")
             })
@@ -1107,7 +1207,7 @@ fn ensure_directory_symlink(
             transaction.record_created(PublishedPath::observe(destination.to_path_buf())?);
             sync_parent_directory(destination)?;
             fault.after_mutation()?;
-            Ok(SharedEntry::Linked)
+            Ok(SharedEntry::Shared)
         }
         Err(error) => Err(typed_error(
             "credential_overlay_io",
@@ -1167,7 +1267,7 @@ fn ensure_append_hardlink(
         Ok(metadata) if (metadata.dev(), metadata.ino()) != canonical_inode => {
             Ok(SharedEntry::Blocked("credential_overlay_wrong_target"))
         }
-        Ok(_) => Ok(SharedEntry::Unchanged),
+        Ok(_) => Ok(SharedEntry::Shared),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             std::fs::hard_link(source, destination).map_err(|error| {
                 typed_error(
@@ -1178,7 +1278,7 @@ fn ensure_append_hardlink(
             transaction.record_created(PublishedPath::observe(destination.to_path_buf())?);
             sync_parent_directory(destination)?;
             fault.after_mutation()?;
-            Ok(SharedEntry::Linked)
+            Ok(SharedEntry::Shared)
         }
         Err(error) => Err(typed_error(
             "credential_overlay_io",
@@ -1192,7 +1292,8 @@ fn atomic_sync_regular_file(
     destination: &Path,
     transaction: &mut OverlayTransaction,
     fault: &mut FaultInjection,
-) -> Result<bool, String> {
+    keep: impl FnOnce(&Path, &Path) -> Result<(), WriteFailure>,
+) -> Result<bool, WriteFailure> {
     require_canonical_entry(source, false)?;
     let mut source_file = File::open(source).map_err(|error| {
         typed_error(
@@ -1214,7 +1315,7 @@ fn atomic_sync_regular_file(
             format!("rewind canonical spawn state: {error}"),
         )
     })?;
-    atomic_replace_regular_file(
+    atomic_replace_keeping(
         destination,
         transaction,
         fault,
@@ -1232,16 +1333,12 @@ fn atomic_sync_regular_file(
                 }
                 destination_file
                     .write_all(&buffer[..count])
-                    .map_err(|error| {
-                        typed_error(
-                            "credential_overlay_io",
-                            format!("write spawn state temporary: {error}"),
-                        )
-                    })?;
+                    .map_err(WriteFailure::at(WriteStep::Stage))?;
             }
             Ok(())
         },
         || Ok(()),
+        keep,
     )
 }
 
@@ -1311,13 +1408,36 @@ fn atomic_replace_regular_file(
     write_staged: impl FnOnce(&mut File) -> Result<(), String>,
     pre_publish: impl FnOnce() -> Result<(), String>,
 ) -> Result<bool, String> {
+    atomic_replace_keeping(
+        destination,
+        transaction,
+        fault,
+        |file| Ok(write_staged(file)?),
+        pre_publish,
+        |_, _| Ok(()),
+    )
+    .map_err(Into::into)
+}
+
+/// [`atomic_replace_regular_file`], which shows `keep` the file it is about to
+/// replace and the one that takes its place, each under a name of its own.
+/// Nothing is replaced when `keep` fails.
+fn atomic_replace_keeping(
+    destination: &Path,
+    transaction: &mut OverlayTransaction,
+    fault: &mut FaultInjection,
+    write_staged: impl FnOnce(&mut File) -> Result<(), WriteFailure>,
+    pre_publish: impl FnOnce() -> Result<(), String>,
+    keep: impl FnOnce(&Path, &Path) -> Result<(), WriteFailure>,
+) -> Result<bool, WriteFailure> {
     let destination_exists = match std::fs::symlink_metadata(destination) {
         Ok(metadata) => {
             if metadata.file_type().is_symlink() || !metadata.is_file() {
                 return Err(typed_error(
                     "credential_overlay_wrong_type",
                     "managed replacement destination must be a regular file",
-                ));
+                )
+                .into());
             }
             true
         }
@@ -1326,7 +1446,8 @@ fn atomic_replace_regular_file(
             return Err(typed_error(
                 "credential_overlay_io",
                 format!("inspect managed replacement destination: {error}"),
-            ));
+            )
+            .into());
         }
     };
     let temporary = unique_sidecar_path(destination, "new")?;
@@ -1336,20 +1457,14 @@ fn atomic_replace_regular_file(
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(&temporary)
-        .map_err(|error| {
-            typed_error(
-                "credential_overlay_io",
-                format!("create managed replacement temporary: {error}"),
-            )
-        })?;
-    let copy_result = (|| -> Result<(), String> {
+        .map_err(WriteFailure::at(WriteStep::Stage))?;
+    let copy_result = (|| -> Result<(), WriteFailure> {
         write_staged(&mut destination_file)?;
-        destination_file.sync_all().map_err(|error| {
-            typed_error(
-                "credential_overlay_io",
-                format!("sync managed replacement temporary: {error}"),
-            )
-        })
+        fault
+            .disk
+            .check(WriteStep::Stage)
+            .and_then(|()| destination_file.sync_all())
+            .map_err(WriteFailure::at(WriteStep::Stage))
     })();
     if let Err(error) = copy_result {
         let _ = std::fs::remove_file(&temporary);
@@ -1362,40 +1477,45 @@ fn atomic_replace_regular_file(
             return Err(typed_error(
                 "credential_overlay_io",
                 format!("inspect staged managed replacement: {error}"),
-            ));
+            )
+            .into());
         }
     };
     drop(destination_file);
     if let Err(error) = pre_publish() {
         let _ = std::fs::remove_file(&temporary);
-        return Err(error);
+        return Err(error.into());
     }
 
     if destination_exists {
         let backup = unique_sidecar_path(destination, "old")?;
-        if let Err(error) = std::fs::hard_link(destination, &backup) {
+        if let Err(error) = fault
+            .disk
+            .check(WriteStep::Backup)
+            .and_then(|()| std::fs::hard_link(destination, &backup))
+        {
             let _ = std::fs::remove_file(&temporary);
-            return Err(typed_error(
-                "credential_overlay_io",
-                format!("backup prior managed file: {error}"),
-            ));
+            return Err(WriteFailure::at(WriteStep::Backup)(error));
         }
-        if let Err(error) = std::fs::rename(&temporary, destination) {
+        if let Err(error) = keep(&backup, &temporary) {
             let _ = std::fs::remove_file(&temporary);
             let _ = std::fs::remove_file(&backup);
-            return Err(typed_error(
-                "credential_overlay_io",
-                format!("publish managed replacement: {error}"),
-            ));
+            return Err(error);
+        }
+        if let Err(error) = fault
+            .disk
+            .check(WriteStep::Publish)
+            .and_then(|()| std::fs::rename(&temporary, destination))
+        {
+            let _ = std::fs::remove_file(&temporary);
+            let _ = std::fs::remove_file(&backup);
+            return Err(WriteFailure::at(WriteStep::Publish)(error));
         }
         transaction.record_replacement(published, backup);
     } else {
         if let Err(error) = std::fs::rename(&temporary, destination) {
             let _ = std::fs::remove_file(&temporary);
-            return Err(typed_error(
-                "credential_overlay_io",
-                format!("publish managed replacement: {error}"),
-            ));
+            return Err(WriteFailure::at(WriteStep::Publish)(error));
         }
         transaction.record_created(published);
     }
@@ -1404,13 +1524,16 @@ fn atomic_replace_regular_file(
     Ok(true)
 }
 
+/// Prepares an account's folder for a launch. Returns what kept its settings
+/// files as they were, when something did
+/// ([`PreparedProviderProfileLaunch::unrefreshed`]).
 fn prepare_reviewed_overlay(
     home: &Path,
     account_directory: &Path,
     policy: &OverlayPolicy,
-    fail_after: Option<usize>,
+    mut fault: FaultInjection,
     codex_notify_script: Option<&str>,
-) -> Result<Vec<String>, String> {
+) -> Result<Option<Unrefreshed>, String> {
     let account_root = require_owned_real_directory(
         account_directory.parent().ok_or_else(|| {
             typed_error(
@@ -1488,10 +1611,6 @@ fn prepare_reviewed_overlay(
         0o700,
     )?;
     let mut transaction = OverlayTransaction::default();
-    let mut fault = FaultInjection {
-        fail_after,
-        mutations: 0,
-    };
     overlay_topology::reserve_reviewed_sources(&canonical, policy)?;
     let mut shared = SharedEntries::default();
     for name in policy.shared_directories {
@@ -1540,39 +1659,114 @@ fn prepare_reviewed_overlay(
         );
     }
     // A refusal drops the transaction, which unpublishes this call's links.
-    let mut created = shared.into_linked()?;
-    for name in policy.spawn_sync_files {
-        // Codex config is composed once below, before publishing, so canonical
-        // settings cannot erase decisions persisted by the selected account.
-        if policy.canonical_directory_name == ".codex" && *name == "config.toml" {
-            continue;
+    shared.refuse_blocked()?;
+    let unrefreshed = match refresh_spawn_files(
+        home,
+        &canonical,
+        &account_directory,
+        policy,
+        codex_notify_script,
+        &mut fault,
+    ) {
+        Ok(()) => {
+            unrefreshed::clear(&account_directory);
+            None
         }
-        let source = canonical.join(name);
-        if !canonical_entry_exists(&source)? {
-            continue;
+        // The account's own files are as good: the refresh says so.
+        Err(WriteFailure::Disk { step, error }) => {
+            let code = error.raw_os_error();
+            unrefreshed::first(&account_directory).then_some(Unrefreshed { step, code })
         }
-        if atomic_sync_regular_file(
-            &source,
-            &account_directory.join(name),
-            &mut transaction,
-            &mut fault,
-        )? {
-            created.push((*name).to_string());
-        }
-    }
-    if policy.canonical_directory_name == ".codex"
-        && sync_codex_overlay_config(
-            home,
-            &account_directory,
-            codex_notify_script,
-            &mut transaction,
-            &mut fault,
-        )?
-    {
-        created.push("config.toml".to_string());
-    }
+        Err(error) => return Err(error.into()),
+    };
     transaction.commit()?;
-    Ok(created)
+    Ok(unrefreshed)
+}
+
+/// Whether the account can start on the files it has. Each must be a real file
+/// of this user, as a refresh requires. And it must have every settings file
+/// the home has, or it would start without the person's own rules.
+fn starts_as_it_is(canonical: &Path, account_directory: &Path, policy: &OverlayPolicy) -> bool {
+    let exists = |path: &Path| std::fs::symlink_metadata(path).is_ok();
+    policy.spawn_sync_files.iter().all(|name| {
+        let own = account_directory.join(name);
+        if exists(&own) {
+            return require_canonical_entry(&own, false).is_ok();
+        }
+        let is_settings = policy.settings_files.iter().any(|file| file.name == *name);
+        !is_settings || !exists(&canonical.join(name))
+    })
+}
+
+/// Writes the account's spawn-synced files again from the provider's home and
+/// keeps each one a person would lose a setting with. All of it or nothing: a
+/// failure puts back every file as it was. [`WriteFailure::Disk`] means that
+/// the account can start with them all the same: the home's settings are the
+/// ones it got from there the last time, so it misses nothing, no limit either.
+fn refresh_spawn_files(
+    home: &Path,
+    canonical: &Path,
+    account_directory: &Path,
+    policy: &OverlayPolicy,
+    codex_notify_script: Option<&str>,
+    fault: &mut FaultInjection,
+) -> Result<(), WriteFailure> {
+    let mut transaction = OverlayTransaction::default();
+    let mut keeper = SettingsKeeper::open(
+        policy.settings_files,
+        account_directory,
+        canonical,
+        fault.disk,
+    );
+    let is_home_unchanged = keeper.is_home_unchanged();
+    let written = (|| -> Result<(), WriteFailure> {
+        for name in policy.spawn_sync_files {
+            // Codex config is composed once below, before publishing, so canonical
+            // settings cannot erase decisions persisted by the selected account.
+            if policy.canonical_directory_name == ".codex" && *name == "config.toml" {
+                continue;
+            }
+            let source = canonical.join(name);
+            if !canonical_entry_exists(&source)? {
+                continue;
+            }
+            let destination = account_directory.join(name);
+            let keep = |replaced: &Path, next: &Path| keeper.before_replacing(name, replaced, next);
+            atomic_sync_regular_file(&source, &destination, &mut transaction, fault, keep)?;
+        }
+        if policy.canonical_directory_name == ".codex" {
+            sync_codex_overlay_config(
+                home,
+                account_directory,
+                codex_notify_script,
+                &mut transaction,
+                &mut keeper,
+                fault,
+            )?;
+        }
+        Ok(())
+    })();
+    if written.is_ok() {
+        // Every file is in place by now. A backup that can't be removed is a
+        // leftover, not a reason to refuse the launch.
+        let _ = transaction.commit();
+        keeper.finish();
+    } else {
+        drop(transaction);
+        keeper.undo();
+    }
+    written.map_err(|failure| {
+        if matches!(failure, WriteFailure::Refused(_))
+            || (is_home_unchanged && starts_as_it_is(canonical, account_directory, policy))
+        {
+            return failure;
+        }
+        WriteFailure::Refused(format!(
+            "{}. The provider's own settings may have changed since this account last started, \
+             and it can't start without them.",
+            String::from(failure)
+        ))
+    })
 }
 
 fn prepare_codex_overlay(
@@ -1580,12 +1774,12 @@ fn prepare_codex_overlay(
     account_directory: &Path,
     fail_after: Option<usize>,
     notify_script: Option<&str>,
-) -> Result<Vec<String>, String> {
+) -> Result<Option<Unrefreshed>, String> {
     prepare_reviewed_overlay(
         home,
         account_directory,
         &CODEX_OVERLAY_POLICY,
-        fail_after,
+        FaultInjection::after(fail_after),
         notify_script,
     )
 }
@@ -1619,12 +1813,13 @@ fn sync_codex_overlay_config(
     account_directory: &Path,
     notify_script: Option<&str>,
     transaction: &mut OverlayTransaction,
+    keeper: &mut SettingsKeeper,
     fault: &mut FaultInjection,
-) -> Result<bool, String> {
+) -> Result<bool, WriteFailure> {
     let path = account_directory.join("config.toml");
     let canonical_path = home.join(".codex/config.toml");
-    let canonical = read_codex_config(&canonical_path)?;
-    let previous = read_codex_config(&path)?;
+    let canonical = read_settings_file(&canonical_path)?;
+    let previous = read_settings_file(&path)?;
     let current = previous
         .as_ref()
         .map_or(&[][..], |(content, _)| content.as_slice());
@@ -1679,21 +1874,22 @@ fn sync_codex_overlay_config(
         validate_sources()?;
         return Ok(false);
     }
-    atomic_replace_regular_file(
+    atomic_replace_keeping(
         &path,
         transaction,
         fault,
         |file| {
             file.write_all(if unchanged { current } else { &next })
-                .map_err(|error| typed_error("credential_overlay_io", error.to_string()))
+                .map_err(WriteFailure::at(WriteStep::Stage))
         },
         validate_sources,
+        |replaced, next| keeper.before_replacing("config.toml", replaced, next),
     )
 }
 
 /// Read only an owned regular file; pin its generation across composition so a
 /// provider's concurrent approval write is not silently replaced by stale data.
-fn read_codex_config(path: &Path) -> Result<Option<(Vec<u8>, FileGeneration)>, String> {
+fn read_settings_file(path: &Path) -> Result<Option<(Vec<u8>, FileGeneration)>, String> {
     if !canonical_entry_exists(path)? {
         return Ok(None);
     }
@@ -1709,13 +1905,20 @@ fn read_codex_config(path: &Path) -> Result<Option<(Vec<u8>, FileGeneration)>, S
     if !metadata.is_file() || metadata.uid() != unsafe { libc::geteuid() } {
         return Err(typed_error(
             "credential_overlay_source_untrusted",
-            "Codex config must be an owned regular file",
+            "settings must be an owned regular file",
         ));
     }
     let mut content = Vec::new();
     file.read_to_end(&mut content)
         .map_err(|error| typed_error("credential_overlay_io", error.to_string()))?;
     Ok(Some((content, FileGeneration::from(&metadata))))
+}
+
+/// Whether an entry of Codex's `notify` is the program Dure puts there.
+fn is_managed_notify(entry: &str) -> bool {
+    Path::new(entry)
+        .file_name()
+        .is_some_and(|name| name == dure_app::CODEX_NOTIFY_SCRIPT_FILE_V1)
 }
 
 /// 순수 합성 — None은 "쓰지 않는다"(비파괴 우선): 파싱 불가하거나 의미 있는
@@ -1773,7 +1976,7 @@ fn composed_codex_overlay_config(
                 .map(|chain| {
                     chain
                         .into_iter()
-                        .filter(|item| !item.ends_with("/managed-codex-notify.sh"))
+                        .filter(|item| !is_managed_notify(item))
                         .collect()
                 }),
             Some(_) => None,
@@ -1841,10 +2044,9 @@ pub fn codex_overlay_wiring(home: &Path, account_directory: &Path) -> CodexOverl
         .get("notify")
         .and_then(toml::Value::as_array)
         .is_some_and(|items| {
-            items.iter().any(|item| {
-                item.as_str()
-                    .is_some_and(|entry| entry.ends_with("/managed-codex-notify.sh"))
-            })
+            items
+                .iter()
+                .any(|item| item.as_str().is_some_and(is_managed_notify))
         });
     let pairs = codex_trust_rekey_pairs(home, account_directory);
     // 재키잉이 추가할 항목이 없으면 현행이다(파싱은 위에서 이미 성공했으므로
@@ -1860,16 +2062,16 @@ fn prepare_claude_overlay(
     home: &Path,
     account_directory: &Path,
     fail_after: Option<usize>,
-) -> Result<Vec<String>, String> {
-    let created = prepare_reviewed_overlay(
+) -> Result<Option<Unrefreshed>, String> {
+    let prepared = prepare_reviewed_overlay(
         home,
         account_directory,
         &CLAUDE_OVERLAY_POLICY,
-        fail_after,
+        FaultInjection::after(fail_after),
         None,
     )?;
     converge_optional_claude_state(home, account_directory.parent(), Some(account_directory));
-    Ok(created)
+    Ok(prepared)
 }
 
 fn converge_default_claude_state(home: &Path, account_root: &Path) {
@@ -1946,7 +2148,8 @@ pub fn prepare_managed_provider_profile_with_codex_notify(
         );
         return provider_default_state_environment(provider);
     };
-    prepare_provider_profile_directory(
+    // The app has no log of its own yet, so here nobody hears of it.
+    let _ = prepare_provider_profile_directory(
         provider,
         Path::new(home),
         &account_directory,
@@ -1956,12 +2159,13 @@ pub fn prepare_managed_provider_profile_with_codex_notify(
 }
 
 /// Converge one already-authorized provider profile immediately before exec.
+/// Returns what kept its settings files as they were, when something did.
 fn prepare_provider_profile_directory(
     provider: &str,
     home: &Path,
     account_directory: &Path,
     codex_notify_command: Option<&str>,
-) -> Result<Vec<String>, String> {
+) -> Result<Option<Unrefreshed>, String> {
     // A provider that keeps the account's login in its folder starts only
     // while no other user can read that login.
     if let Some(invocation) = dure_app::provider_account_invocation_v1(provider) {
@@ -1973,7 +2177,7 @@ fn prepare_provider_profile_directory(
     match provider {
         "codex" => prepare_codex_overlay(home, account_directory, None, codex_notify_command),
         "claude" => prepare_claude_overlay(home, account_directory, None),
-        _ => Ok(Vec::new()),
+        _ => Ok(None),
     }
 }
 
@@ -2006,7 +2210,8 @@ pub fn prepare_provider_profile_launch(
             format!("inspect profile directory: {error}"),
         )
     })?;
-    prepare_provider_profile_directory(provider, platform_home, &before, codex_notify_command)?;
+    let unrefreshed =
+        prepare_provider_profile_directory(provider, platform_home, &before, codex_notify_command)?;
     let after = require_owned_real_directory(account_directory, "profile directory")?;
     let after_metadata = std::fs::symlink_metadata(&after).map_err(|error| {
         typed_error(
@@ -2032,25 +2237,16 @@ pub fn prepare_provider_profile_launch(
         directory_device: after_metadata.dev(),
         directory_inode: after_metadata.ino(),
         environment,
+        unrefreshed,
     })
 }
 
-/// Compatibility command used by legacy PTY launches. Managed Hosts call
-/// `prepare_managed_provider_profile` in the backend immediately before spawn.
-pub fn ensure_overlay(
-    provider: &str,
-    home: &str,
-    account_dir: &str,
-) -> Result<Vec<String>, String> {
-    ensure_overlay_with_codex_notify(provider, home, account_dir, None)
-}
-
-pub fn ensure_overlay_with_codex_notify(
+fn ensure_overlay_with_codex_notify(
     provider: &str,
     home: &str,
     account_dir: &str,
     codex_notify_command: Option<&str>,
-) -> Result<Vec<String>, String> {
+) -> Result<(), String> {
     let account_directory = resolve_account_directory(
         provider,
         home,
@@ -2064,7 +2260,8 @@ pub fn ensure_overlay_with_codex_notify(
             Path::new(home),
             &account_directory,
             codex_notify_command,
-        ),
+        )
+        .map(drop),
         _ => Err(format!("unsupported overlay provider: {provider}")),
     }
 }
@@ -2074,7 +2271,7 @@ fn prepare_codex_overlay_for_test(
     home: &Path,
     account_directory: &Path,
     fail_after: Option<usize>,
-) -> Result<Vec<String>, String> {
+) -> Result<Option<Unrefreshed>, String> {
     prepare_codex_overlay(home, account_directory, fail_after, None)
 }
 
@@ -2090,10 +2287,13 @@ fn sync_codex_overlay_config_for_test(
         account,
         notify,
         &mut transaction,
-        &mut FaultInjection {
-            fail_after: None,
-            mutations: 0,
-        },
+        &mut SettingsKeeper::open(
+            kept_settings::CODEX_FILES,
+            account,
+            &home.join(".codex"),
+            DiskFault::default(),
+        ),
+        &mut FaultInjection::default(),
     )?;
     transaction.commit()
 }

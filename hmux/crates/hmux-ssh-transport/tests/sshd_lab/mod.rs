@@ -54,6 +54,15 @@ pub fn keygen(key_type: &str, path: &Path) {
     assert!(status.success(), "ssh-keygen failed for {}", path.display());
 }
 
+/// Whether the process `pid` is there. How a connection ended is told by the processes
+/// that lived on it: the server words the same end in several ways.
+pub fn is_running(pid: &str) -> bool {
+    let asked = Command::new("sh")
+        .args(["-c", "kill -0 \"$1\" 2>/dev/null", "sh", pid])
+        .status();
+    asked.unwrap().success()
+}
+
 /// A private `sshd` and the client key it accepts.
 pub struct Lab {
     pub directory: tempfile::TempDir,

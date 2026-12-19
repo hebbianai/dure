@@ -22,6 +22,8 @@ pub(crate) use account_conversations::SharingRefusalV1;
 #[path = "provider_credential_profile_marker.rs"]
 mod marker;
 
+use crate::backend_log;
+use crate::backend_log::event::{self, AccountProvider, SystemCode};
 use crate::listed_sign_ins::{ListedSignIn, ListedSignIns};
 use crate::provider_login_observation::{
     CODEX_CREDENTIAL_FILE, ProviderLoginObservationV1, RegisteredLoginObservationV1, StoredLoginV1,
@@ -303,6 +305,15 @@ impl ProviderCredentialProfileLaunchPreparer for NativeProviderCredentialProfile
                     .unwrap_or("provider_profile_prepare_failed")
             );
             ProviderCredentialLaunchFailureV1::unavailable(check)
+        })
+        .inspect(|launch| {
+            if let Some(unrefreshed) = launch.unrefreshed() {
+                backend_log::record(event::account_settings_not_written(
+                    AccountProvider::of(provider_id.as_str()),
+                    unrefreshed.step.into(),
+                    unrefreshed.code.map(SystemCode),
+                ));
+            }
         })
     }
 
@@ -2170,6 +2181,67 @@ mod tests {
                 "{provider} keeps no trust record Dure reads"
             );
         }
+    }
+
+    /// An ACL closes the folder for real: a launch opens the folder's mode
+    /// again, and that leaves the ACL in place.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_account_in_a_closed_folder_starts_with_its_files_and_the_log_says_why() {
+        use super::*;
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let account = home.path().join(".dure/accounts/codex-work");
+        std::fs::create_dir_all(&account).unwrap();
+        std::fs::create_dir(home.path().join(".codex")).unwrap();
+        for folder in [".dure", ".dure/accounts", ".codex"] {
+            let owner_only = std::fs::Permissions::from_mode(0o700);
+            std::fs::set_permissions(home.path().join(folder), owner_only).unwrap();
+        }
+        let shared = home.path().join(".codex/config.toml");
+        std::fs::write(&shared, "model = 'first'\n").unwrap();
+        let preparer = NativeProviderCredentialProfileLaunchPreparer::new(
+            home.path().join(".dure"),
+            Some(home.path().into()),
+        );
+        let codex = ProviderIdV1::new("codex").unwrap();
+        preparer.prepare(&codex, &account).unwrap();
+        std::fs::write(account.join("config.toml"), "model = 'own'\n").unwrap();
+        let _ = backend_log::take_recorded();
+
+        let chmod = |change: &str| {
+            let rule = "everyone deny add_file,add_subdirectory,delete_child";
+            let done = std::process::Command::new("/bin/chmod")
+                .args([change, rule])
+                .arg(&account)
+                .status();
+            assert!(done.unwrap().success());
+        };
+        chmod("+a");
+        let launches = [(); 2].map(|()| preparer.prepare(&codex, &account).is_ok());
+        // With another home the account would miss something.
+        std::fs::write(&shared, "model = 'second'\n").unwrap();
+        let refused = preparer.prepare(&codex, &account).err();
+        chmod("-a");
+        assert_eq!(launches, [true, true]);
+        let reason = refused.unwrap().detail.unwrap();
+        assert!(
+            reason.starts_with("credential_overlay_unwritable: write the new file: ")
+                && reason.contains("may have changed"),
+            "{reason}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(account.join("config.toml")).unwrap(),
+            "model = 'own'\n"
+        );
+        let expected = event::account_settings_not_written(
+            Some(AccountProvider::Codex),
+            dure_provider_profile::WriteStep::Stage.into(),
+            Some(SystemCode(libc::EACCES)),
+        );
+        let recorded = backend_log::take_recorded();
+        assert_eq!(recorded.len(), 1, "said once: {recorded:?}");
+        assert!(recorded[0].repeats(&expected), "{recorded:?}");
     }
 
     #[test]

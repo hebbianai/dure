@@ -3,7 +3,18 @@ const CONTRACT_PREFIXES = Object.freeze([
 	"dure_claude_sdk_host_protocol_",
 	"dure_claude_sdk_host_server_",
 	"dure_claude_agent_sdk_",
+	// Last, for the SDK's and the runtime's own errors: the reason says which.
+	"dure_claude_",
 ]);
+
+const MAX_DETAIL_LENGTH = 512;
+
+/** An error's own one line for a person, or null. */
+export function errorDetail(error) {
+	const detail = error?.detail;
+	if (typeof detail !== "string" || detail === "") return null;
+	return detail.replace(/\p{Cc}+/gu, " ").slice(0, MAX_DETAIL_LENGTH).toWellFormed();
+}
 
 /** One bounded token naming an error: a Dure contract error's own reason, or
  * a sanitized form of any other message. A host reply and the reason a

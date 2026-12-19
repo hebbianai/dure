@@ -1,6 +1,7 @@
 import { emitTo } from "@tauri-apps/api/event";
 import { create } from "zustand";
 import { appCompatibility, type AppCompatibility } from "@/lib/ipc";
+import type { DureBackendProfileSummary } from "@/lib/ipc/dureBackendProfiles";
 import { disposableListener } from "@/lib/platform/disposableListener";
 import { listenWhenReady } from "@/lib/platform/tauriBridge";
 import {
@@ -22,10 +23,13 @@ interface BackendCompatibilityState {
   /** How this computer's backend stands: Chat names it when it is older than
    *  this app (#1736). Null until it is read. */
   localBackend: BackendStatus | null;
+  /** The profiles the last pass found, in catalog order. Only the main window
+   *  has them. */
+  profiles: readonly DureBackendProfileSummary[];
 }
 
 export const useBackendCompatibilityStore = create<BackendCompatibilityState>(
-  () => ({ compatibility: null, backends: [], localBackend: null }),
+  () => ({ compatibility: null, backends: [], localBackend: null, profiles: [] }),
 );
 
 /** How often the watch makes a pass while the window is visible. */
@@ -98,6 +102,7 @@ export function startBackendCompatibilityWatch(
         useBackendCompatibilityStore.setState({
           backends: statusOf("ssh"),
           localBackend: statusOf("local")[0] ?? null,
+          profiles: observed.map(({ profile }) => profile),
         });
     } catch {
       /* 백엔드 무응답 — 다음 주기에 재시도 */

@@ -11,6 +11,28 @@ import type {
 	UpstreamSequence,
 } from "./structuredTerminalViewportTransportContract";
 
+const SIZE_CLOSES = 3;
+const SIZE_CLOSES_MS = 10_000;
+
+/** Ends the recovery of a view that its Host keeps closing for its size. Each
+ * attach makes the terminal smaller only if the Host refuses it too. One that
+ * is let in and closed after its first frames would go on forever, over SSH
+ * with a login each time. The next recovery then reports the Host's refusal,
+ * and the person can still reconnect. */
+export function boundRecoveryOfSizeClose(
+	code: string | undefined,
+	closesRef: MutableRefObject<readonly number[]>,
+	recoveryHighWaterRef: MutableRefObject<AttachmentRecoveryHighWater>,
+	now = performance.now(),
+): void {
+	if (code !== "hmux_terminal_too_large") return;
+	const closes = closesRef.current.filter((at) => now - at < SIZE_CLOSES_MS);
+	closesRef.current = [...closes, now];
+	if (closesRef.current.length >= SIZE_CLOSES) {
+		recoveryHighWaterRef.current = { state: "waiting_for_seed" };
+	}
+}
+
 export function useStructuredTerminalRecoverAttachment({
 	isCurrentAttachment,
 	cancelPendingPresentation,

@@ -116,6 +116,18 @@ impl ClientLinkDestinationV1 {
         (&self.host, self.port, &self.user, &self.endpoint)
     }
 
+    /// [`place`](Self::place), with what of the endpoint outlives an update of
+    /// the backend there.
+    #[must_use]
+    pub fn lasting_place(&self) -> (&str, u16, &str, &str) {
+        let endpoint = match EndpointPlace::of(&self.endpoint) {
+            EndpointPlace::GenerationSocketIn(endpoint) | EndpointPlace::Exactly(endpoint) => {
+                endpoint
+            }
+        };
+        (&self.host, self.port, &self.user, endpoint)
+    }
+
     /// Whether `other` names the same endpoint, or one that another generation
     /// of the same Dure home serves at, wherever each is.
     #[must_use]
@@ -313,8 +325,8 @@ impl ClientLinkRelayEndV1 {
     /// port, user and endpoint. Two profiles of one backend are no pair to
     /// relay between. The backend each expects says nothing here: every
     /// backend names itself the same. One backend under two host names is
-    /// caught when the consent is given, by the generation each profile
-    /// expects.
+    /// caught by the generation each profile expects, when the consent is given
+    /// and each time it is honoured.
     #[must_use]
     pub fn reaches_the_backend_of(&self, other: &Self) -> bool {
         self.destination.place() == other.destination.place()

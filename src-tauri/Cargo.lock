@@ -1616,6 +1616,7 @@ dependencies = [
  "hmux-client",
  "hmux-runtime-contract",
  "hmux-session-protocol",
+ "hmux-ssh-transport",
  "libc",
  "rcgen",
  "ring",
@@ -1670,6 +1671,7 @@ dependencies = [
 name = "dure-provider-profile"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "dure-app",
  "dure-git-checkout",
  "dure-provider-adapter",
@@ -2760,6 +2762,7 @@ name = "hmux-ssh-transport"
 version = "0.2.148"
 dependencies = [
  "base64 0.23.1",
+ "fs2",
  "hmux-client",
  "hmux-runtime-contract",
  "hmux-session-protocol",

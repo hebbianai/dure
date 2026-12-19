@@ -22,6 +22,7 @@ import { chmodSync, lstatSync, readFileSync, readdirSync, realpathSync, renameSy
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { appHome } from "./backend-profiles.mjs";
+import { GLOBAL_COMMANDS } from "./backend-install-host.mjs";
 import { acquireDureCliMutationLock, releaseDureCliMutationLock } from "./dure-cli-mutation-lock.mjs";
 import { ownedVersionMetadata } from "./dure-cli-promotion.mjs";
 import { ReleaseUseUnknownError, readReleaseUses } from "./release-uses.mjs";
@@ -201,8 +202,31 @@ function leftovers({ installRoot }) {
 
 const unused = ({ uses }) => uses.length === 0;
 
-/** `unused` releases split into the ones that are exactly what Dure installed
- * and the ones that are not, which stay. */
+/** The uses that end with the backend on this computer: what the install, the
+ * backend and the integrations put there goes with it, and what runs from a
+ * release there is stopped first. */
+const ENDS_WITH_BACKEND = new Set([
+  "current",
+  "backend_record",
+  "install_backup",
+  "published_file",
+  "provider_settings",
+  "process",
+]);
+
+/** Why a release stays when the backend is removed from this computer, as an
+ * entry of `listInstalledReleases` tells: the uses that go on without a
+ * backend, and whether its files changed. Null when nothing keeps it. */
+export function staysWithoutBackend({ uses, changed = false }) {
+  const left = uses
+    // A link with any other name than Dure's commands have is the person's own.
+    .map(({ use, by }) => ({ use, by: use === "command" ? by.filter((path) => !GLOBAL_COMMANDS.includes(basename(path))) : by }))
+    .filter(({ use, by }) => by.length > 0 && !ENDS_WITH_BACKEND.has(use));
+  return changed || left.length > 0 ? { uses: left, changed } : null;
+}
+
+/** `releases` split into the ones that are exactly what Dure installed and the
+ * ones that are not, which stay. */
 function checkUnchanged(releases) {
   const intact = new Set();
   const changed = [];
@@ -362,15 +386,25 @@ export function removeUnusedReleases(store, { deleteTree: removeTree = deleteTre
   }
 }
 
-/** Every installed release with its size and uses, changing nothing. */
+/** Every installed release with its size, its uses and whether its files
+ * changed, and what earlier cleanups left, changing nothing. */
 export function listInstalledReleases(store, options) {
   const { releases, unrecognized } = survey(store, options);
+  const { intact } = checkUnchanged(releases);
+  const left = leftovers(store);
+  const leftUses = left.length > 0 ? readReleaseUses(store, left, options) : new Map();
   return {
     installRoot: store.installRoot,
     releases: releases.map((release) => ({
       ...release,
       bytes: treeBytes(release.folder),
+      changed: !intact.has(release.id),
     })),
     unrecognized,
+    leftovers: left.map((release) => ({
+      ...release,
+      uses: leftUses.get(release.id),
+      bytes: treeBytes(release.folder),
+    })),
   };
 }

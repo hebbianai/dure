@@ -33,6 +33,7 @@ If you [added a backend](/en/cli-and-automation#add-a-remote-backend) for the SS
 - So do all agents on a host that more than one backend profile reaches, when none of them was set up for that host.
 - If a server is in Dure twice with the same address, port and user, set the backend up for each of the two hosts. Agents then show on the host you started them on. Until a host has its own setup, **New agent** there names what to do and starts nothing.
 - If you change a host's address, port or user in Dure, set its backend up again.
+- Behind a jump host, Dure may sign in to the jump host once more after the app starts. That happens if the server doesn't hold the first of the host keys you trust for it. If your jump host asks you to touch a security key, it then asks twice.
 
 ## Send files to the remote agent
 

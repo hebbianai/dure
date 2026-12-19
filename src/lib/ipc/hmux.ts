@@ -79,6 +79,9 @@ export interface HmuxStructuredTerminalAttachReceipt {
 	selectedCapabilities: string[];
 	/** Tauri adapter command-entry through response construction, in microseconds. */
 	backendCommandUs?: number;
+	/** How many cells the terminal may have for its Host to show it. Absent
+	 * when the Host shows it at any size. */
+	maxCells?: number;
 	session?: HmuxSessionSummary;
 }
 

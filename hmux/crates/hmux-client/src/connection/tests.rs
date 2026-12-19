@@ -10,6 +10,8 @@ use tempfile::TempDir;
 
 mod colocation;
 mod exited_attach;
+#[cfg(all(unix, feature = "terminal-state-stream"))]
+mod terminal_view_fit;
 use colocation::colocated_for;
 
 fn fence() -> SessionFence {
@@ -945,6 +947,7 @@ fn viewport_seed_record() -> terminal_state_protocol::TerminalStateRecord {
                 rows_from_tail: Some(0),
                 input_output_timing: None,
                 find: None,
+                content_reduced: false,
             },
         ))),
     }

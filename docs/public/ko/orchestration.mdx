@@ -29,6 +29,14 @@ dure integration status --global
 
 Codex의 `config.toml`에서는 Dure 자신의 서버만 변경하고 나머지 줄은 그대로 둡니다. 처음 변경하기 전에 그 파일의 사본을 같은 폴더에 `config.toml.before-dure-`와 날짜로 된 이름으로 남깁니다.
 
+항목을 다시 제거하려면 다음을 실행합니다.
+
+```sh
+dure integration uninstall --global --approve-global-config
+```
+
+각 계정이 `~/.dure/accounts`에 가지고 있는 설정 사본에서도 항목을 제거하고, 파일의 나머지 내용은 그대로 둡니다. 항목이 들어 있는 파일을 읽거나 바꿀 수 없으면 아무것도 제거하지 않고 그 파일을 알려 줍니다.
+
 ## 알맞은 상호작용 사용
 
 | 상호작용 | 용도 |

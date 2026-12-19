@@ -8,12 +8,13 @@
 //! says of itself counts.
 
 use super::host_hub::HostHubFailure;
-use crate::dure_backend_transport::OneMachine;
+use crate::dure_backend_transport::{OneMachine, ProvenServer};
 use base64::Engine as _;
 use dure_backend_client::pinned_keys::PinnedKey;
 use dure_backend_client::{ProfileEndpoint, ProfileTransport, SelectedProfile};
 use dure_hub_protocol::fingerprint;
 use dure_hub_protocol::offer::HostMachine;
+use std::collections::BTreeMap;
 
 /// Where a Host's backend runs.
 #[derive(Debug, PartialEq, Eq)]
@@ -67,6 +68,31 @@ impl HostAccount {
             address: host.clone(),
         })
     }
+}
+
+/// Tells this computer's hub the account of each server that proved its host
+/// key to this app, as that changes, for as long as the app runs (#2247).
+pub(super) async fn tell_proven(app: tauri::AppHandle) {
+    use tauri::Manager as _;
+    let mut proven = app
+        .state::<crate::dure_backend_transport::DureBackendTransportState>()
+        .proven_servers();
+    while proven.changed().await.is_ok() {
+        let accounts = accounts_of(&proven.borrow_and_update());
+        let hub = app.state::<super::commands::HubState>();
+        hub.screen.accounts_are(&hub.layout, accounts);
+    }
+}
+
+/// The account of each server in `proven` that has one, by its profile.
+fn accounts_of(proven: &BTreeMap<String, ProvenServer>) -> BTreeMap<String, HostMachine> {
+    proven
+        .iter()
+        .filter_map(|(profile, server)| {
+            let account = HostAccount::of(&server.selected, &server.key).ok()?;
+            Some((profile.clone(), account.machine))
+        })
+        .collect()
 }
 
 #[cfg(test)]
