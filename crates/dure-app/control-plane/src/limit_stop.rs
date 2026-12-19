@@ -8,15 +8,15 @@
 //! together, for whoever tells a person or an agent about the stop.
 
 use dure_app::{
-    AccountRecoveryCauseV1, AgentExecutionProfileV1, AgentIdV1, AgentNativeRecoveryContinuationV1,
-    AgentRecoveryAttemptV1, AgentRecoveryStore as _, AgentRuntimeTransitionStore as _,
-    AgentTimelinePageV1, AgentTimelineStore as _, AgentTurnEffectStateV1, AgentTurnFailureReasonV1,
-    ProviderIdV1, ProviderRecoveryStore as _,
+    AccountRecoveryCauseV1, AgentIdV1, AgentNativeRecoveryContinuationV1, AgentRecoveryAttemptV1,
+    AgentRecoveryStore as _, AgentRuntimeTransitionStore as _, AgentTimelinePageV1,
+    AgentTimelineStore as _, AgentTurnFailureReasonV1, DomainStoreErrorV1, ProviderIdV1,
+    ProviderRecoveryStore as _,
 };
 
 use crate::agent_conversation_outcome::read_tail;
 use crate::hmux_session_inspection::HmuxSessionInspection;
-use crate::{ServiceState, now_ms, utc_minute};
+use crate::{ServiceState, utc_minute};
 
 /// How long recovery gets to say what it does with a new stop. It decides
 /// as soon as it sees one: a chat's at once, a terminal's within a Host pass.
@@ -27,36 +27,43 @@ const MOVES_WITHIN_MS: i64 = 10 * 60 * 1_000;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct LimitStop {
     /// When the limit resets, as the provider named it for the failed turn,
-    /// or this host's usage readings do. `None` when neither says.
+    /// or this host's usage readings do. `None` when neither says, and for
+    /// an Agent that runs on another account now.
     pub(crate) resets_at_ms: Option<i64>,
     pub(crate) recovery: LimitRecovery,
 }
 
-/// What account recovery does about the stop.
+/// What becomes of the stopped Agent.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum LimitRecovery {
-    /// It has not said yet, or it could not be read.
+    /// Recovery has not said yet.
     Undecided,
-    /// It is moving the Agent to another account, or sending its turn again.
+    /// Recovery is moving it to another account, or sending its turn again.
     Underway,
-    /// It continues the Agent on the same account then.
+    /// Recovery continues it on the same account then.
     ContinuesAt(i64),
-    /// It does not continue the Agent.
+    /// Recovery does not continue it.
     LeavesStopped,
+    /// It runs on another account since, where that limit does not hold, and
+    /// waits for work.
+    OnAnotherAccount,
 }
 
 impl LimitStop {
     /// What the Agent did, after its name.
     pub(crate) const PHRASE: &str = "stopped at its provider's limit";
 
-    /// How long the stop is no news yet: until recovery settles it, the
-    /// Agent may go on by itself within moments.
-    pub(crate) fn settles_within_ms(&self) -> Option<i64> {
-        match self.recovery {
-            LimitRecovery::Undecided => Some(DECIDES_WITHIN_MS),
-            LimitRecovery::Underway => Some(MOVES_WITHIN_MS),
-            LimitRecovery::ContinuesAt(_) | LimitRecovery::LeavesStopped => None,
-        }
+    /// Whether the stop, first seen at `since_ms`, is no news yet: until
+    /// recovery settles it, the Agent may go on by itself within moments.
+    pub(crate) fn is_settling(&self, since_ms: i64, now_ms: i64) -> bool {
+        let within = match self.recovery {
+            LimitRecovery::Undecided => DECIDES_WITHIN_MS,
+            LimitRecovery::Underway => MOVES_WITHIN_MS,
+            LimitRecovery::ContinuesAt(_)
+            | LimitRecovery::LeavesStopped
+            | LimitRecovery::OnAnotherAccount => return false,
+        };
+        now_ms.saturating_sub(since_ms) < within
     }
 
     /// The stop in sentences that stand alone.
@@ -75,10 +82,11 @@ impl LimitStop {
                 "{reset} Account recovery continues it by itself at {}.",
                 utc_minute(at)
             ),
-            LimitRecovery::LeavesStopped => {
-                format!(
-                    "{reset} Account recovery does not continue it, and the reset alone does not start it again."
-                )
+            LimitRecovery::LeavesStopped => format!(
+                "{reset} Account recovery does not continue it, and the reset alone does not start it again."
+            ),
+            LimitRecovery::OnAnotherAccount => {
+                "It runs on another account since, and waits for work there.".to_owned()
             }
             LimitRecovery::Undecided | LimitRecovery::Underway => reset,
         }
@@ -92,109 +100,147 @@ pub(crate) async fn limit_stop(
     state: &ServiceState,
     agent_id: &AgentIdV1,
     host: Option<&HmuxSessionInspection>,
-) -> Option<LimitStop> {
+    now_ms: i64,
+) -> Result<Option<LimitStop>, DomainStoreErrorV1> {
     if let Some(host) = host {
-        return terminal_limit_stop(state, agent_id, host).await;
+        return terminal_limit_stop(state, agent_id, host, now_ms).await;
     }
-    let binding = state
-        .store
-        .agent_interaction_for_agent(agent_id)
-        .await
-        .ok()??;
-    let page = read_tail(&state.store, &binding, 1).await.ok()??;
-    chat_limit_stop(state, &page).await
+    let Some(binding) = state.store.agent_interaction_for_agent(agent_id).await? else {
+        return Ok(None);
+    };
+    match read_tail(&state.store, &binding, 1).await? {
+        Some(page) => chat_limit_stop(state, &page, now_ms).await,
+        None => Ok(None),
+    }
 }
 
 /// The limit the last turn of a chat conversation stopped at.
 pub(crate) async fn chat_limit_stop(
     state: &ServiceState,
     page: &AgentTimelinePageV1,
-) -> Option<LimitStop> {
-    let failure = page
+    now_ms: i64,
+) -> Result<Option<LimitStop>, DomainStoreErrorV1> {
+    let Some(failure) = page
         .latest_failure
         .as_ref()
-        .filter(|failure| is_limit(failure.reason))?;
+        .filter(|failure| is_limit(failure.reason))
+    else {
+        return Ok(None);
+    };
     let binding = &page.binding;
-    let attempt = page
+    let recovery = match page
         .recovery
         .as_ref()
-        .filter(|attempt| attempt.failure_item_id == failure.item_id);
-    let recovery = match attempt {
-        Some(attempt) => {
-            // A turn that was not taken is retained for a person.
-            let refused = matches!(
-                attempt.turn_state,
-                Some(AgentTurnEffectStateV1::Failed | AgentTurnEffectStateV1::Uncertain)
-            );
-            attempted(
-                attempt.stopped.is_some() || refused,
-                attempt.turn_state.is_some(),
-                attempt.resume_at_ms,
-            )
-        }
-        None => unattempted(state, &binding.provider_id, failure.created_at_ms).await,
+        .filter(|attempt| attempt.failure_item_id == failure.item_id)
+    {
+        // Sending the turn again starts a newer one, so recovery has not
+        // begun while the failed turn is still the last.
+        Some(attempt) => attempted(attempt.stopped.is_some(), false, attempt.resume_at_ms),
+        None => unattempted(state, &binding.provider_id, failure.created_at_ms).await?,
     };
-    let reported = state
-        .store
-        .reported_limit_reset(binding, failure)
-        .await
-        .ok()
-        .flatten();
-    Some(LimitStop {
-        resets_at_ms: match reported {
-            Some(reported) => Some(reported),
-            None => used_up_until(state, &binding.provider_id, &binding.execution_profile).await,
-        },
+    // The failed turn stays the last one when the conversation moves to
+    // another account, and that account's limit is not known from it.
+    if changed_account(state, &binding.agent_id, failure.created_at_ms).await? {
+        return Ok(Some(LimitStop {
+            resets_at_ms: None,
+            recovery: match recovery {
+                LimitRecovery::Underway => recovery,
+                _ => LimitRecovery::OnAnotherAccount,
+            },
+        }));
+    }
+    let resets_at_ms = match state.store.reported_limit_reset(binding, failure).await? {
+        Some(reported) => Some(reported),
+        None => {
+            state
+                .credential_profiles
+                .observe_used_up_limit_reset(
+                    &binding.provider_id,
+                    &binding.execution_profile,
+                    now_ms,
+                )
+                .await
+        }
+    };
+    Ok(Some(LimitStop {
+        resets_at_ms,
         recovery,
-    })
+    }))
 }
 
-/// The limit a terminal Agent's Host shows its last turn stopped at. A Host
-/// that names no reason counts when recovery found the limit itself, in the
-/// account's usage.
+/// The limit a terminal Agent's Host shows its last turn stopped at, also
+/// with unsent text at its prompt. For an error the Host gives no reason
+/// for, recovery's attempt or the account's usage reading says whether it
+/// was one.
 async fn terminal_limit_stop(
     state: &ServiceState,
     agent_id: &AgentIdV1,
     host: &HmuxSessionInspection,
-) -> Option<LimitStop> {
-    let attention_id = host.attention_id()?;
+    now_ms: i64,
+) -> Result<Option<LimitStop>, DomainStoreErrorV1> {
+    let (Some(shown), Some(selection)) = (
+        host.agent_runtime_state.as_ref(),
+        state.store.agent_runtime_selection(agent_id).await?,
+    ) else {
+        return Ok(None);
+    };
     let attempt = state
         .store
         .agent_recovery_attempts(agent_id)
-        .await
-        .unwrap_or_default()
+        .await?
         .into_iter()
         .rev()
         .find_map(|attempt| match attempt {
             AgentRecoveryAttemptV1::Native(record)
                 if record.native_failure.terminal_epoch == host.terminal_epoch
-                    && record.native_failure.attention_id == attention_id =>
+                    && Some(record.native_failure.attention_id.as_str()) == host.attention_id() =>
             {
                 Some(record)
             }
             _ => None,
         });
-    host.settled_turn_failure()
+    let login = state
+        .credential_profiles
+        .observe_profile_login(&selection.provider_id, &selection.execution_profile, now_ms)
+        .await;
+    let model = selection.model.as_ref().map(|model| model.as_str());
+    let used_up_group = shown
+        .settled_untyped_error()
+        .and_then(|_| login.as_ref()?.used_up_group(model, now_ms));
+    if !shown
+        .turn_failure()
         .or_else(|| Some(attempt.as_ref()?.native_failure.reason))
-        .filter(|reason| is_limit(*reason))?;
-    let selection = state.store.agent_runtime_selection(agent_id).await.ok()??;
+        .or_else(|| {
+            used_up_group
+                .as_ref()
+                .map(|_| AgentTurnFailureReasonV1::UsageLimit)
+        })
+        .is_some_and(is_limit)
+    {
+        return Ok(None);
+    }
     let recovery = match &attempt {
         Some(attempt) => attempted(
             attempt.stopped.is_some(),
             attempt.continuation != AgentNativeRecoveryContinuationV1::NotStarted,
             attempt.resume_at_ms,
         ),
-        None => unattempted(state, &selection.provider_id, now_ms().ok()?).await,
+        None => unattempted(state, &selection.provider_id, now_ms).await?,
     };
-    Some(LimitStop {
-        resets_at_ms: match attempt.and_then(|attempt| attempt.native_failure.limit_resets_at_ms) {
-            Some(reported) => Some(reported),
-            None => {
-                used_up_until(state, &selection.provider_id, &selection.execution_profile).await
-            }
-        },
+    // The reset recovery waits for may be that of a window that is not used
+    // up, so without that wait only a used-up one is named.
+    let awaited = match recovery {
+        LimitRecovery::ContinuesAt(_) => {
+            attempt.and_then(|attempt| attempt.native_failure.limit_resets_at_ms)
+        }
+        _ => None,
+    };
+    Ok(Some(LimitStop {
+        resets_at_ms: awaited
+            .or_else(|| used_up_group.map(|group| group.resets_at_ms))
+            .or_else(|| login?.used_up_until(now_ms)),
         recovery,
-    })
+    }))
 }
 
 fn is_limit(reason: AgentTurnFailureReasonV1) -> bool {
@@ -218,26 +264,64 @@ async fn unattempted(
     state: &ServiceState,
     provider_id: &ProviderIdV1,
     stopped_at_ms: i64,
-) -> LimitRecovery {
-    let covered = match state.store.provider_recovery_policy(provider_id).await {
-        Ok(policy) => policy.is_some_and(|policy| policy.active_at(stopped_at_ms)),
-        Err(_) => true,
-    };
-    if covered {
-        LimitRecovery::Undecided
-    } else {
-        LimitRecovery::LeavesStopped
-    }
+) -> Result<LimitRecovery, DomainStoreErrorV1> {
+    let policy = state.store.provider_recovery_policy(provider_id).await?;
+    Ok(
+        if policy.is_some_and(|policy| policy.active_at(stopped_at_ms)) {
+            LimitRecovery::Undecided
+        } else {
+            LimitRecovery::LeavesStopped
+        },
+    )
 }
 
-/// When this host's usage readings say the login's used-up window resets.
-async fn used_up_until(
+/// Whether the Agent runs on another account than it did at `at_ms`, by the
+/// runtime transitions committed since.
+async fn changed_account(
     state: &ServiceState,
-    provider_id: &ProviderIdV1,
-    profile: &AgentExecutionProfileV1,
-) -> Option<i64> {
-    state
-        .credential_profiles
-        .observe_used_up_limit_reset(provider_id, profile, now_ms().ok()?)
-        .await
+    agent_id: &AgentIdV1,
+    at_ms: i64,
+) -> Result<bool, DomainStoreErrorV1> {
+    let Some(current) = state.store.agent_runtime_selection(agent_id).await? else {
+        return Ok(false);
+    };
+    let mut then = current.clone();
+    while then.updated_at_ms > at_ms {
+        let Some(operation_id) = &then.selected_by_operation_id else {
+            break;
+        };
+        let Some(transition) = state.store.agent_runtime_transition(operation_id).await? else {
+            break;
+        };
+        then = transition.intent.source;
+    }
+    Ok(then.execution_profile.reference_id() != current.execution_profile.reference_id())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stop is news at once when what becomes of it is known, and after a
+    /// while when it is not: recovery that never settles one silences nobody.
+    #[test]
+    fn only_a_stop_recovery_may_still_continue_is_no_news_for_a_while() {
+        for (recovery, within_ms) in [
+            (LimitRecovery::Undecided, DECIDES_WITHIN_MS),
+            (LimitRecovery::Underway, MOVES_WITHIN_MS),
+            (LimitRecovery::ContinuesAt(9_000), 0),
+            (LimitRecovery::LeavesStopped, 0),
+            (LimitRecovery::OnAnotherAccount, 0),
+        ] {
+            let stop = LimitStop {
+                resets_at_ms: None,
+                recovery,
+            };
+            assert_eq!(stop.is_settling(1_000, 1_000), within_ms > 0, "{stop:?}");
+            assert!(!stop.is_settling(1_000, 1_000 + within_ms), "{stop:?}");
+            if within_ms > 0 {
+                assert!(stop.is_settling(1_000, 999 + within_ms), "{stop:?}");
+            }
+        }
+    }
 }

@@ -15,10 +15,10 @@ use dure_app::{
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::ServiceState;
 use crate::agent_conversation_activity::{AgentActivityV1, observe};
 use crate::agent_conversation_outcome::{ConversationAttention, read_tail};
 use crate::limit_stop::chat_limit_stop;
+use crate::{ServiceState, now_ms};
 
 /// The row field that carries it.
 const FIELD: &str = "chatRuntime";
@@ -43,7 +43,8 @@ struct SessionChatRuntimeV1 {
     /// row's Host names it (#2672).
     #[serde(skip_serializing_if = "Option::is_none")]
     turn_failure: Option<&'static str>,
-    /// When the limit that failure stopped at resets, if anything says.
+    /// When the limit that failure stopped at resets, if anything says and
+    /// recovery is not about to continue the Agent.
     #[serde(skip_serializing_if = "Option::is_none")]
     limit_resets_at_ms: Option<i64>,
 }
@@ -88,22 +89,28 @@ async fn chat_runtime(state: &ServiceState, binding: AgentInteractionBindingV1) 
     } else {
         None
     };
-    let (turn_failure, limit) = match &failed {
-        Some(page) => (
-            page.latest_failure
-                .as_ref()
-                .map(|failure| failure.reason.as_token()),
-            chat_limit_stop(state, page).await,
-        ),
-        None => (None, None),
+    let failure = failed
+        .as_ref()
+        .and_then(|page| page.latest_failure.as_ref());
+    let limit_resets_at_ms = match (&failed, failure) {
+        (Some(page), Some(failure)) => {
+            let now = now_ms().ok()?;
+            chat_limit_stop(state, page, now)
+                .await
+                .ok()
+                .flatten()
+                .filter(|stop| !stop.is_settling(failure.created_at_ms, now))
+                .and_then(|stop| stop.resets_at_ms)
+        }
+        _ => None,
     };
     let name = state.store.agent(&binding.agent_id).await.ok().flatten();
     serde_json::to_value(SessionChatRuntimeV1 {
         activity,
         name: name.map(|agent| agent.display_name),
         execution_profile: binding.execution_profile,
-        turn_failure,
-        limit_resets_at_ms: limit.and_then(|limit| limit.resets_at_ms),
+        turn_failure: failure.map(|failure| failure.reason.as_token()),
+        limit_resets_at_ms,
     })
     .ok()
 }

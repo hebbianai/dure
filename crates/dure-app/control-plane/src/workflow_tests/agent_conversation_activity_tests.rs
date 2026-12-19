@@ -495,10 +495,12 @@ async fn a_chat_row_stopped_at_its_providers_limit_says_so_and_when_it_resets() 
         sequence: 0,
     };
     let resets_at_ms = conversation.at_ms() + 60 * 60 * 1_000;
+    // The fixture's turns share one message ID, by which a turn's reset is
+    // found, so the turn that names one comes last.
     for (id, reason, reset, shown_reset) in [
-        ("1", "rate_limit", Some(resets_at_ms), json!(resets_at_ms)),
+        ("1", "provider_error", None, Value::Null),
         ("2", "usage_limit", None, Value::Null),
-        ("3", "provider_error", None, Value::Null),
+        ("3", "rate_limit", Some(resets_at_ms), json!(resets_at_ms)),
     ] {
         let rows = limited_turn(&conversation, id, reason, reset);
         conversation.commit(&state, rows).await;

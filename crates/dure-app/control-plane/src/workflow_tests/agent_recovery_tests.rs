@@ -3,6 +3,7 @@ use crate::agent_conversation::{
     AgentConversationService, AgentProviderCommandFuture, AgentProviderCommands,
 };
 use crate::agent_conversation_api::{AgentConversationApi, AgentConversationRuntimeRegistry};
+use crate::limit_stop::{LimitRecovery, LimitStop, limit_stop};
 use crate::structured_provider_runtime::{
     StructuredProviderOpenRequestV1, StructuredProviderRuntime,
     StructuredProviderRuntimeErrorKindV1, StructuredProviderRuntimeErrorV1,
@@ -513,6 +514,71 @@ async fn reopened_backend_resumes_after_committed_switch_without_launching_again
         .and_then(AgentRecoveryAttemptV1::into_conversation)
         .unwrap();
     assert_eq!(receipt.continuation.unwrap().intent.input, record.input);
+}
+
+/// The failed turn stays a conversation's last one when its agent moves to
+/// another account, where the old account's limit does not hold (#2672). A
+/// move recovery makes still ends in the turn sent again; after anyone
+/// else's, the agent waits for work.
+#[tokio::test]
+async fn an_agent_on_another_account_is_past_the_limit_that_stopped_it() {
+    for by_recovery in [true, false] {
+        let (_root, state, _, agent_id) = recovery_fixture(false).await;
+        let limit = async || {
+            limit_stop(&state, &agent_id, None, now_ms().unwrap())
+                .await
+                .unwrap()
+                .unwrap()
+        };
+        let policy = state
+            .store
+            .provider_recovery_policy(&ProviderIdV1::new("codex").unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        let key = if by_recovery {
+            let attempt = state
+                .store
+                .prepare_agent_recovery(&agent_id, now_ms().unwrap(), None)
+                .await
+                .unwrap()
+                .and_then(AgentRecoveryAttemptV1::into_conversation)
+                .unwrap();
+            assert_eq!(limit().await.recovery, LimitRecovery::Underway);
+            attempt.attempt_id
+        } else {
+            assert_eq!(limit().await.recovery, LimitRecovery::Undecided);
+            "a-person-switches".into()
+        };
+        agent_runtime_transition_apply::apply(
+            &state,
+            &key,
+            agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
+                schema_version: 1,
+                agent_id: agent_id.clone(),
+                target_interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
+                expected_source_revision: Some(1),
+                expected_operation_id: None,
+                source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+                only_if_ended: false,
+                target_execution_profile: Some(policy.accounts[0].execution_profile()),
+                target_launch_selection: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            limit().await,
+            LimitStop {
+                resets_at_ms: None,
+                recovery: if by_recovery {
+                    LimitRecovery::Underway
+                } else {
+                    LimitRecovery::OnAnotherAccount
+                },
+            }
+        );
+    }
 }
 
 #[tokio::test]

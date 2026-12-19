@@ -257,12 +257,50 @@ async fn a_recovery_that_does_not_decide_never_silences_the_stop() {
     assert_eq!(run.told(), 1);
 }
 
+/// Recovery may continue a child while the parent is still kept from
+/// hearing of its stop. A child that works again is no news, even when the
+/// change was not announced before its next reading.
+#[tokio::test]
+async fn a_child_recovery_continued_meanwhile_is_not_said_to_have_failed() {
+    let mut run = LimitedChild::new().await;
+    run.continues_after_a_reset().await;
+    let mut chat = run.in_chat().await;
+    chat.commit(
+        &run.state,
+        limited_turn(&chat, "1", "rate_limit", Some(chat.at_ms() + HOUR_MS)),
+    )
+    .await;
+    run.tick().await;
+    let next_turn = vec![
+        chat.message("user-2", AgentTimelineMessageRoleV1::User, "Go on"),
+        chat.lifecycle("started-2", AgentTimelineLifecycleStateV1::TurnStarted),
+    ];
+    chat.write_unannounced(&run.state, next_turn).await;
+    run.deliveries.minutes_later(1);
+    run.tick().await;
+    assert_eq!(run.told(), 0);
+}
+
 /// A terminal child's Host says why its turn failed, and not when the limit
-/// resets; this machine's usage readings do, where the app wrote them.
+/// resets; this machine's usage readings do, where the app wrote them. Text
+/// someone left at the child's prompt changes neither.
 #[tokio::test]
 async fn a_terminal_child_at_its_limit_names_the_reset_this_machine_read() {
-    for read in [true, false] {
+    for (read, unsent_text) in [(true, false), (true, true), (false, false)] {
         let mut run = LimitedChild::new().await;
+        let home = run.state.descriptor.database_path.parent().unwrap();
+        run.state.credential_profiles = Arc::new(
+            provider_credential_profile::ProviderCredentialProfileRegistry::with_launch_preparer(
+                home.to_path_buf(),
+                Arc::clone(&run.state.store),
+                Arc::new(
+                    provider_credential_profile::NativeProviderCredentialProfileLaunchPreparer::new(
+                        home.to_path_buf(),
+                        Some(home.to_path_buf()),
+                    ),
+                ),
+            ),
+        );
         let authority = run
             .state
             .store
@@ -273,11 +311,10 @@ async fn a_terminal_child_at_its_limit_names_the_reset_this_machine_read() {
         let now_s = now_ms().unwrap() / 1_000;
         let resets_at_s = now_s + 3 * 60 * 60;
         if read {
-            let home = run.state.descriptor.database_path.parent().unwrap();
             fs::write(
                 home.join("codex-usage-snapshots.json"),
                 json!({"schemaVersion": 1, "snapshots": [{
-                    "credentialId": "default", "capturedAt": now_s - 10,
+                    "credentialId": null, "capturedAt": now_s - 10,
                     "attemptedAt": now_s - 10, "error": null,
                     "rateLimits": [{"limitId": "codex", "usedPercent": 100.0,
                         "resetsAt": resets_at_s}]}]})
@@ -300,6 +337,7 @@ async fn a_terminal_child_at_its_limit_names_the_reset_this_machine_read() {
             .join(format!("session-{}.json", authority.binding.session_id));
         let mut host: Value = serde_json::from_str(&fs::read_to_string(&shown).unwrap()).unwrap();
         host["agentRuntimeState"]["turn_failure"] = json!("usage_limit");
+        host["controllerInputPending"] = json!(unsent_text);
         fs::write(&shown, host.to_string()).unwrap();
         run.tick().await;
 

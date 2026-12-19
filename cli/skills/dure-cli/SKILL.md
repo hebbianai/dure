@@ -282,8 +282,9 @@ or `error:rate_limit` in `dure ls` `ACTIVITY` (`agentRuntimeState.turnFailure` i
 weekly and per-model limits as `rate_limit`). For a chat agent that recovery does
 not continue, `CONTINUES` also says when that limit resets (`no, limit resets in
 2d 3h`, `chatRuntime.limitResetsAtMs`), when its provider or this machine's usage
-readings say. Do not send it work before the limit resets: that message starts
-a turn that stops the same way. On current Hosts a `--track` message waits
+readings say. Do not send it work before the limit resets, unless it moved to
+another account since: that message starts a turn that stops the same way. On
+current Hosts a `--track` message waits
 instead while this machine's usage readings show the limit has not reset; its
 wake is held until then and delivered within minutes after the reset, which
 wakes the agent. Without such a message the reset alone does not wake it, so it

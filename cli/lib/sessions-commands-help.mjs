@@ -110,8 +110,10 @@ it. name is the Agent's name as that backend records it, null from backends that
 predate it. turnFailure is why its last turn failed, shown after error: in
 ACTIVITY: the reasons above, authentication_failed, context_window_exceeded or
 runtime_replaced. limitResetsAtMs is when the limit it stopped at resets, as its
-provider or that machine's usage readings say. Both are null while the Agent
-isn't in error, when nothing says and from backends that predate them.`,
+provider or that machine's usage readings say; it is null while recovery may
+still move the Agent and once the Agent runs on another account. Both are null
+while the Agent isn't in error, when nothing says and from backends that predate
+them.`,
     },
     {
       about: ["list", "show"],

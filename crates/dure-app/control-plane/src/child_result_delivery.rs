@@ -332,15 +332,12 @@ impl LinkedChild {
     /// Whether the stop `marker` names is no news yet, since account recovery
     /// may still continue the child by itself.
     fn awaits_recovery(&mut self, marker: &str, stop: &LimitStop, now: i64) -> bool {
-        let Some(within) = stop.settles_within_ms() else {
-            return false;
-        };
         let since = match &self.settling {
             Some((settling, since)) if settling == marker => *since,
             _ => now,
         };
         self.settling = Some((marker.to_owned(), since));
-        now.saturating_sub(since) < within
+        stop.is_settling(since, now)
     }
 
     fn back_off(&mut self, now: i64) {
@@ -698,8 +695,13 @@ async fn deliver_outcome(
     let now = now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?;
     let limit = match observed.outcome {
         ChildOutcomeV1::Error => {
+            // Recovery may continue a chat child while the next try waits for
+            // its runtime, so an error not yet told is read again each time.
+            child.conversation = None;
             let host = child.terminal.as_ref().map(|reading| &reading.inspection);
-            limit_stop(state, &child.agent_id, host).await
+            limit_stop(state, &child.agent_id, host, now)
+                .await
+                .map_err(|_| BackendDispatchError::from("child_result_limit_unavailable"))?
         }
         _ => None,
     };
@@ -1422,11 +1424,13 @@ pub(crate) fn result_message(
         ),
         _ => match limit {
             // Work sent before the reset starts a turn that stops the same way.
-            Some(stop) => {
+            Some(stop) if stop.recovery != LimitRecovery::OnAnotherAccount => {
                 let after_the_reset = match stop.recovery {
-                    LimitRecovery::ContinuesAt(_) => {
-                        "Input sent before then takes over and ends that wait.".to_owned()
-                    }
+                    // A wait that ends early is no new outcome, so the parent
+                    // hears where to see it.
+                    LimitRecovery::ContinuesAt(_) => format!(
+                        "Input sent before then takes over and ends that wait. `dure ls` shows the wait under CONTINUES; if it is gone before then, continue the child with `dure send {name} <text>` once the limit has reset."
+                    ),
                     _ => format!(
                         "Once the limit has reset, continue it with `dure send {name} <text>`."
                     ),
@@ -1436,7 +1440,7 @@ pub(crate) fn result_message(
                     agent_id.as_str()
                 )
             }
-            None => format!(
+            _ => format!(
                 "Read its {record} with `{command} {target}`, or answer it with `dure send {name} <text>`."
             ),
         },
@@ -2037,7 +2041,13 @@ mod tests {
         let (_, body) = message(reset, LimitRecovery::ContinuesAt(1_800_000_120_000));
         assert!(body.contains("Account recovery continues it by itself at 2027-01-15 08:02 UTC."));
         assert!(body.contains("Input sent before then takes over and ends that wait."));
+        assert!(body.contains("`dure ls` shows the wait under CONTINUES"));
         assert!(!body.contains("does not continue it"));
+        // The old account's limit holds nobody back on another one.
+        let (_, body) = message(None, LimitRecovery::OnAnotherAccount);
+        assert!(body.contains("It runs on another account since, and waits for work there.\n"));
+        assert!(body.contains("or answer it with `dure send fix-12 <text>`."));
+        assert!(!body.contains("reset"), "{body}");
         for recovery in [LimitRecovery::Undecided, LimitRecovery::Underway] {
             let (_, body) = message(None, recovery);
             assert!(

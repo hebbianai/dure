@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use super::*;
 use crate::agent_recovery::{self, AgentRecoveryHoldV1};
 use crate::host_pass::tests::{FakeHosts, resting};
+use crate::limit_stop::{LimitRecovery, LimitStop, limit_stop};
 
 const AGY: &str = "antigravity";
 
@@ -208,6 +209,26 @@ impl Agy {
     }
 }
 
+impl Agy {
+    /// The limit `g` is stopped at, as its parent hears of it.
+    async fn limit(&self) -> Option<LimitStop> {
+        let runtime = crate::run_links::child_runtime(self.state(), &self.agent_id)
+            .await
+            .unwrap();
+        let crate::run_links::ChildRuntime::Terminal(selection, authority) = runtime else {
+            panic!("the agent runs in a terminal");
+        };
+        let host =
+            crate::agent_final_response::inspect_terminal(self.state(), &selection, &authority)
+                .await
+                .unwrap()
+                .unwrap();
+        limit_stop(self.state(), &self.agent_id, Some(&host), now_ms().unwrap())
+            .await
+            .unwrap()
+    }
+}
+
 /// What the store holds for each of the Agent's attempts, as written.
 async fn stored_records(state: &ServiceState) -> Vec<Value> {
     let pool = sqlx::SqlitePool::connect_with(
@@ -319,6 +340,38 @@ async fn with_recovery_off_a_groups_limit_is_listed_until_its_episode_ends() {
     agy.show(resting(5));
     assert_eq!(agy.scan(&mut sent).await, NOBODY);
     assert_eq!(agy.waits().await["limitsReached"], json!([]));
+}
+
+/// Whoever tells of the stop reads the same usage as recovery, also before
+/// recovery looked at it, and says what recovery does once it decided. An
+/// error with room left in the model's group is no limit (#2672).
+#[tokio::test]
+async fn a_groups_limit_is_told_with_its_reset_and_what_recovery_does() {
+    let (now_s, resets_s) = now_and_an_hour();
+    let used = |percent| [("Gemini Models", "5h", percent, Some(resets_s))];
+    let stop = |recovery| {
+        Some(LimitStop {
+            resets_at_ms: Some(resets_s * 1000),
+            recovery,
+        })
+    };
+
+    let mut agy = agy("gemini-4-neon").await;
+    agy.show(error_without_a_reason("attention-3"));
+    agy.read_usage(now_s - 60, &used(40.0));
+    assert_eq!(agy.limit().await, None);
+    agy.read_usage(now_s - 30, &used(100.0));
+    assert_eq!(agy.limit().await, stop(LimitRecovery::LeavesStopped));
+
+    agy.recover(false, true).await;
+    assert_eq!(agy.limit().await, stop(LimitRecovery::Undecided));
+    agy.advance().await.unwrap();
+    let attempts = agy.attempts().await;
+    let resume_at_ms = attempts[0].resume_at_ms.unwrap();
+    assert_eq!(
+        agy.limit().await,
+        stop(LimitRecovery::ContinuesAt(resume_at_ms))
+    );
 }
 
 /// Only a model with no family word belongs to no group for good. A model no

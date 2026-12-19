@@ -572,8 +572,8 @@ async fn a_result_left_for_a_computer_says_which_limit_stopped_the_child() {
         binding: move_child_to_chat(&state, &child.plan.agent_id).await,
         sequence: 0,
     };
-    // 1970-01-03 00:00 UTC, two days after the fixture's failure.
-    let rows = limited_turn(&chat, "1", "rate_limit", Some(172_800_000));
+    let resets_at_ms = chat.at_ms() + 48 * 60 * 60 * 1_000;
+    let rows = limited_turn(&chat, "1", "rate_limit", Some(resets_at_ms));
     chat.commit(&state, rows).await;
     child_result_delivery::tick(&state, &mut ChildResultDeliveries::new(&state))
         .await
@@ -584,9 +584,11 @@ async fn a_result_left_for_a_computer_says_which_limit_stopped_the_child() {
             "kind": "child_result",
             "operationId": child.operation_id.as_str(),
             "outcome": "error",
-            "response": "It stopped at its provider's limit. The limit resets at \
-                1970-01-03 00:00 UTC. Account recovery does not continue it, and the reset \
-                alone does not start it again."
+            "response": format!(
+                "It stopped at its provider's limit. The limit resets at {}. Account recovery \
+                 does not continue it, and the reset alone does not start it again.",
+                utc_minute(resets_at_ms)
+            )
         })
     );
 }

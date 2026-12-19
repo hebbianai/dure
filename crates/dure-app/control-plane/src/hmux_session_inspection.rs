@@ -547,10 +547,15 @@ impl AgentRuntimeState {
     }
 
     fn is_untyped_error(&self) -> bool {
+        self.turn_failure().is_none()
+    }
+
+    /// Why the provider's last turn failed, when its reporter named a reason
+    /// this backend knows.
+    pub(crate) fn turn_failure(&self) -> Option<dure_app::AgentTurnFailureReasonV1> {
         self.turn_failure
             .as_deref()
             .and_then(dure_app::AgentTurnFailureReasonV1::from_token)
-            .is_none()
     }
 
     /// Why the provider's turn cannot go on without someone, from the
@@ -568,16 +573,12 @@ impl AgentRuntimeState {
             return None;
         }
         match self.attention {
-            AgentRuntimeAttention::Error => self
-                .turn_failure
-                .as_deref()
-                .and_then(dure_app::AgentTurnFailureReasonV1::from_token)
-                .map(|reason| {
-                    (
-                        reason,
-                        hmux_session_protocol::AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY,
-                    )
-                }),
+            AgentRuntimeAttention::Error => self.turn_failure().map(|reason| {
+                (
+                    reason,
+                    hmux_session_protocol::AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY,
+                )
+            }),
             AgentRuntimeAttention::InputRequired => self.is_signed_out().then_some((
                 dure_app::AgentTurnFailureReasonV1::AuthenticationFailed,
                 hmux_session_protocol::AGENT_RUNTIME_SIGN_IN_GATE_CAPABILITY,
