@@ -101,7 +101,7 @@ export function folderInHome(
 /** Why a removal changed nothing: the server isn't as its plan said any more,
  * something is being installed there, an older backend is still in the way, or
  * what the CLI says. */
-export type RemovalNotBegun = "changed" | "busy" | "older" | "other";
+type RemovalNotBegun = "changed" | "busy" | "older" | "other";
 
 const NOT_BEGUN: Readonly<Record<string, RemovalNotBegun>> = {
 	backend_remove_plan_changed: "changed",

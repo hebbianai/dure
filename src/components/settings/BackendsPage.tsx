@@ -1,6 +1,5 @@
 import { Pin, RefreshCw, Server } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { CopyableCommand } from "@/components/common/CopyableCommand";
 import { KeepWhole } from "@/components/common/KeepWhole";
 import { BackendLaunchFeatures } from "@/components/settings/BackendLaunchFeatures";
 import {
@@ -8,10 +7,16 @@ import {
 	useClientLinkConsents,
 } from "@/components/settings/BackendMessages";
 import { BackendRelays } from "@/components/settings/BackendRelays";
+import { LeaveButton, RemovalLines } from "@/components/settings/BackendRemovalLines";
 import {
 	BackendForgetDialog,
 	BackendRemoveDialog,
 } from "@/components/settings/BackendRemoveDialog";
+import {
+	type RowLine,
+	type StepsLink,
+	StepLine,
+} from "@/components/settings/BackendRowLine";
 import { BackendSetupDialog } from "@/components/settings/BackendSetupDialog";
 import { PageTitle } from "@/components/settings/PageTitle";
 import {
@@ -24,7 +29,7 @@ import {
 } from "@/components/settings/useBackendsPageState";
 import { Button } from "@/components/ui/button";
 import { DureLoader } from "@/components/ui/dure-loader";
-import { currentLang, listOf, t } from "@/lib/i18n";
+import { t } from "@/lib/i18n";
 import type { FailedJumpHost } from "@/lib/ipc/dureBackendJumpHost";
 import {
 	type BackendAction,
@@ -50,7 +55,6 @@ import type {
 import type { BackendFailedCheck } from "@/lib/platform/backendReleaseWatch";
 import {
 	type BackendRemoval,
-	type BackendRemovalRun,
 	backendRemoval,
 	forgetRefusedRemoval,
 	useBackendRemovalStore,
@@ -59,11 +63,6 @@ import {
 	type BackendStatus,
 	MINIMUM_BACKEND_RELEASE,
 } from "@/lib/platform/backendStatus";
-import { openExternalUrl } from "@/lib/platform/externalOpen";
-import {
-	type PublicDocsSection,
-	publicDocsSectionUrl,
-} from "@/lib/platform/publicDocs";
 import { messagesOnThroughOther } from "@/lib/settings/backendRelays";
 import { momentLabel } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
@@ -299,112 +298,6 @@ export function BackendsPage({
 	);
 }
 
-/** On the server, what shows an older backend in the way, and what to do. */
-const PREVIOUS_COMMAND = "dure backend previous";
-
-/** Where this window's removal of a backend stands, in the row's words. */
-function removalLine(run: BackendRemovalRun): RowLine {
-	switch (run.phase) {
-		case "running":
-			return {
-				text: t(`settings.backends.remove.stage.${run.stage ?? "starting"}`),
-				tone: "progress",
-				spins: true,
-			};
-		case "done": {
-			const path = run.keptPath ?? "~/.dure";
-			return {
-				text: t("settings.backends.remove.done", { path }),
-				code: path,
-				tone: "done",
-			};
-		}
-		case "refused":
-			return {
-				text: t(`settings.backends.remove.notBegun.${run.why}`),
-				command: run.why === "older" ? PREVIOUS_COMMAND : undefined,
-				tone: run.why === "busy" ? "waiting" : "failed",
-			};
-		case "stopped":
-			return {
-				text: t(
-					`settings.backends.remove.stopped.${run.stage === null ? "unknown" : run.stage === "files" ? "files" : "running"}`,
-				),
-				tone: "failed",
-			};
-	}
-}
-
-/** The same with what the person does about it: the phones to tell and the
- * releases that stay, or how to keep a backend that a removal left running. */
-function RemovalLines({ run }: { run: BackendRemovalRun }) {
-	return (
-		<>
-			<StepLine step={removalLine(run)} />
-			{run.phase === "done" && run.untoldPhones.length > 0 && (
-				<span className="text-xs text-muted-foreground" data-untold-phones>
-					{t("settings.backends.remove.done.phones", {
-						phones: listOf(run.untoldPhones),
-					})}
-				</span>
-			)}
-			{run.phase === "done" && run.keptReleases.length > 0 && (
-				<span className="text-xs text-muted-foreground">
-					{t("settings.backends.remove.done.releases", {
-						releases: listOf(run.keptReleases),
-					})}
-				</span>
-			)}
-			{run.phase === "stopped" && run.lost.length > 0 && (
-				<span
-					className="flex flex-col gap-1.5 text-xs text-muted-foreground"
-					data-removal-lost
-				>
-					{t("settings.backends.remove.keepInstead")}
-					{run.lost.map(({ what, command }) => (
-						<span key={what} className="flex flex-col items-start gap-1.5">
-							{t(`settings.backends.remove.lost.${what}`)}
-							{command && (
-								<CopyableCommand
-									command={command}
-									wrap
-									className="self-stretch"
-								/>
-							)}
-						</span>
-					))}
-				</span>
-			)}
-		</>
-	);
-}
-
-/** A row's quietest control, at its foot: taking the backend away, or this
- * computer's memory of it. */
-function LeaveButton({
-	ask,
-	onClick,
-}: {
-	ask: "remove" | "forget";
-	onClick: () => void;
-}) {
-	return (
-		<Button
-			variant="ghost"
-			size="xs"
-			data-leave={ask}
-			className="-ml-[9px] self-start font-normal text-muted-foreground"
-			onClick={onClick}
-		>
-			{t(
-				ask === "remove"
-					? "settings.backends.remove.action"
-					: "settings.backends.forget.action",
-			)}
-		</Button>
-	);
-}
-
 /** The selector of the row for the backend profile `profileId`: its own, or the
  * row of its Host where that offers to set it up again as this profile. */
 function rowOf(profileId: string, rows: readonly BackendHostRow[]): string | undefined {
@@ -426,25 +319,7 @@ function rowOf(profileId: string, rows: readonly BackendHostRow[]): string | und
 const mustPinAgain = ({ kind }: BackendStatus) =>
 	kind === "replaced" || kind === "notPinned";
 
-/** A link to the docs section that says what to do. */
-interface StepsLink {
-	readonly label: string;
-	readonly section: PublicDocsSection;
-}
 
-interface RowLine {
-	readonly text: string;
-	readonly link?: StepsLink;
-	readonly tone?: "progress" | "done" | "waiting" | "failed";
-	/** Work under way that no button of the row shows: the line does. */
-	readonly spins?: true;
-	/** A command `text` names, set whole in the code face. */
-	readonly code?: string;
-	/** A Host or jump host `text` names, kept on one line. */
-	readonly host?: string;
-	/** A command to run next, on its own line to copy, after `text`. */
-	readonly command?: string;
-}
 
 /** The steps an action's link opens: how to set a backend up or add its
  * profile again for its Host, or how to update one, which also say how to
@@ -609,54 +484,6 @@ function nextStep(
 		default:
 			return null;
 	}
-}
-
-/** A row's line, under its title, status and button at the row's full width:
- * what it says, the docs it links to, and
- * the command it says to run. */
-function StepLine({ step }: { step: RowLine }) {
-	const { link, command } = step;
-	const docs = link && (
-		<button
-			type="button"
-			className="text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground"
-			onClick={() =>
-				void openExternalUrl(publicDocsSectionUrl(currentLang(), link.section))
-			}
-		>
-			{link.label}
-		</button>
-	);
-	const line = (
-		<span
-			aria-live={step.tone ? "polite" : undefined}
-			className={cn(
-				"text-xs text-muted-foreground",
-				step.tone === "done" && "text-foreground",
-				step.tone === "failed" && "text-destructive",
-				step.spins && "flex items-center gap-2",
-			)}
-		>
-			{step.spins && <DureLoader decorative />}
-			<KeepWhole
-				text={step.text}
-				name={step.code ?? step.host}
-				className={
-					step.code && "rounded-sm bg-surface-sunken px-1 font-mono text-[0.88em]"
-				}
-			/>
-			{docs && !command && <> {docs}</>}
-		</span>
-	);
-	if (!command) return line;
-	// The sentence leads into the command, so the docs follow it.
-	return (
-		<span className="flex flex-col items-start gap-1.5">
-			{line}
-			<CopyableCommand command={command} wrap className="self-stretch" />
-			{docs}
-		</span>
-	);
 }
 
 /** A row's status word and the action it offers. */
