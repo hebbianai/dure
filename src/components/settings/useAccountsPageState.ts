@@ -9,14 +9,12 @@ export function useAccountsPageState() {
   const accounts = useStore((s) => s.accounts);
   const activeAccounts = useStore((s) => s.activeAccounts);
   const addAccount = useStore((s) => s.addAccount);
-  const renameAccount = useStore((s) => s.renameAccount);
   const removeAccount = useStore((s) => s.removeAccount);
   const setActiveAccount = useStore((s) => s.setActiveAccount);
   return {
     accounts,
     activeAccounts,
     addAccount,
-    renameAccount,
     removeAccount,
     setActiveAccount,
   };

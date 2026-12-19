@@ -42,6 +42,19 @@ describe("Run account selection on the backend registry", () => {
     expect(error.message).toContain("Usable accounts: Work.");
     expect(error.message).toContain("dure recovery get codex --backend local");
   });
+  // #2659: the backend keeps the name a person gave the login; the policy's older name no longer selects it.
+  it("selects a login by the name its backend keeps for it", async () => {
+    const named=vi.fn(async () => ({result:{schemaVersion:1,profiles:[registered],
+      policy:{accounts:[{profile:registered,name:"Work"}]},names:[{credentialGeneration:"generation-2",name:"Office"}]}}));
+    for (const account of ["Office","office"]) {
+      expect(await resolveAgentRunAccount({descriptor,providerId:"codex",account,backend,requestBackend:named,
+        requestClient:unknownToApp})).toEqual({kind:"credential_reference",reference_id:"recovery-ref",credential_generation:"generation-2"});
+    }
+    const error=await resolveAgentRunAccount({descriptor,providerId:"codex",account:"Work",backend,requestBackend:named,
+      requestClient:unknownToApp}).catch((caught) => caught);
+    expect(error).toMatchObject({code:"agent_launch_account_unavailable"});
+    expect(error.message).toContain("Usable accounts: Office.");
+  });
   // #908: an app that accepts and closes connections must not stop a Run whose account the backend holds.
   const unreachable=async () => { throw new AppControlClientError("client_request_failed","Dure client request failed: fetch failed"); };
   it("launches a registered account when the app cannot be reached", async () => {

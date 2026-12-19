@@ -396,7 +396,7 @@ impl RegisteredAccounts {
     }
 }
 
-async fn profile_on(
+pub(crate) async fn profile_on(
     connection: &mut SqliteConnection,
     provider_id: &ProviderIdV1,
     reference_id: &str,
