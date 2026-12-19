@@ -766,6 +766,8 @@ export const settingsEnglishTranslations = {
 	"settings.accounts.separationUnsupported": "This provider does not support account separation, so this device's system login is used as-is.",
 	"settings.accounts.separationNeedsPosix": "{label} accounts need macOS or Linux for now, so this device's system login is used as-is.",
 	"settings.accounts.rename": "Rename",
+	"settings.accounts.nameTaken": "Another {provider} account is already called {name}.",
+	"settings.accounts.renameFailed": "The account keeps its old name: Dure's backend couldn't save the new one. Try again.",
 	"settings.appearance.scheme.import.duplicateId": "This id is already in use: {id}. Change the id in the JSON and try again.",
 	"settings.notifications.status.alreadyHandled": "This notification event was already handled.",
 	"settings.providers.capability.resume": "Continue",

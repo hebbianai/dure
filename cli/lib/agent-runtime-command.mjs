@@ -133,11 +133,11 @@ export async function collectAgentRuntimeCommand({
   operationId,
   conversationId,
   account,
-  credentialGeneration,
-  onlyIfEnded = false,
   shareConversations = false,
   // Whether the caller asked `refuseSharingByAgent` already.
   agreementChecked = false, environment, loadRegistry,
+  credentialGeneration,
+  onlyIfEnded = false,
   requestBackend = performBackendProfileRequest,
   observeNativeTarget,
 }) {
@@ -177,9 +177,10 @@ export async function collectAgentRuntimeCommand({
       (action !== "switch" || !isDureDomainIdV1(expectedOperationId) ||
         !Number.isSafeInteger(expectedRevision) || expectedRevision < 1)) ||
     (account !== undefined && !accountSwitch) ||
-    ((onlyIfEnded || shareConversations) && action !== "switch") ||
+    (onlyIfEnded && action !== "switch") ||
     (accountSwitch && (!isDureDomainIdV1(account) || !Number.isSafeInteger(expectedRevision) || expectedRevision < 1 ||
       (account === "default" ? credentialGeneration !== undefined : !isDureDomainIdV1(credentialGeneration)))) ||
+    (shareConversations && action !== "switch") ||
     (!accountSwitch && credentialGeneration !== undefined) ||
     (action !== "wake" && conversationId !== undefined) ||
     !Number.isSafeInteger(deadlineMs) ||

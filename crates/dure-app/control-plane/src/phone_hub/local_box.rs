@@ -17,6 +17,7 @@ use dure_phone_hub::conversation::{
     TranscriptRequest,
 };
 use dure_phone_hub::host::{LocalBox, RecordedConversations};
+use dure_phone_hub::permission::PhonePermission;
 use hmux_client::{
     CatalogCensusWorker, ClientError, LocalSessionCatalog, SessionDescriptor,
     list_local_sessions_isolated,
@@ -81,9 +82,9 @@ impl<S: ConversationSink> ConversationSink for NudgedConversations<S> {
         self.sink.transcript(request)
     }
 
-    fn prompt(&self, request: PromptRequest) -> HubAgentPromptResult {
+    fn prompt(&self, request: PromptRequest, permission: &PhonePermission) -> HubAgentPromptResult {
         let session_id = request.session_id.clone();
-        let result = self.sink.prompt(request);
+        let result = self.sink.prompt(request, permission);
         self.wrote(&session_id, result)
     }
 
@@ -91,9 +92,13 @@ impl<S: ConversationSink> ConversationSink for NudgedConversations<S> {
         self.sink.background_work(request)
     }
 
-    fn approval_answer(&self, request: ApprovalAnswerRequest) -> HubAgentPromptResult {
+    fn approval_answer(
+        &self,
+        request: ApprovalAnswerRequest,
+        permission: &PhonePermission,
+    ) -> HubAgentPromptResult {
         let session_id = request.session_id.clone();
-        let result = self.sink.approval_answer(request);
+        let result = self.sink.approval_answer(request, permission);
         self.wrote(&session_id, result)
     }
 

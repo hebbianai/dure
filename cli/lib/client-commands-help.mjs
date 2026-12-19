@@ -194,7 +194,10 @@ The receipt confirms pane placement, not file loading; missing/unreadable files 
 focused in front of the person. It takes no Space; presenting again replaces the file in the same
 window, and presenting the same file again reloads it. Its header names the presenting Agent.
 Use it when the person should look at an image, video, document or report now; the receipt's
-window.label and window.file confirm the window and file, not file loading.`,
+window.label and window.file confirm the window and file, not file loading.
+Open file needs a Dure app on this computer, with --window or without. An agent on a server has
+none: link the file in the answer instead, as [/path/report.csv](/path/report.csv), and the person
+opens it from Chat.`,
     },
     {
       about: ["create"],

@@ -18,6 +18,7 @@
 //! "no screen heard it, so answer at once" in several places, and a copy that
 //! forgot it would show on no screen: the phone would only wait.
 
+use dure_phone_hub::permission::PhonePermission;
 use dure_phone_hub::roundtrip::{Deliver, PendingRoundTrips, RoundTrip};
 use serde::Serialize;
 use std::sync::Arc;
@@ -70,7 +71,12 @@ impl<T: RoundTrip, R: Runtime> ScreenRoundTrip<T, R> {
     ///
     /// An emit succeeds with no window listening, so it alone cannot tell the
     /// phone that Dure's window is closed; the window has to be looked up.
-    pub(super) fn ask<Q: Serialize + Clone>(&self, request: Q, within: Duration) -> T {
+    pub(super) fn ask<Q: Serialize + Clone>(
+        &self,
+        request: Q,
+        within: Duration,
+        permission: &PhonePermission,
+    ) -> T {
         let within = within.min(T::DEADLINE);
         let answer_within_ms = u64::try_from(within.as_millis()).unwrap_or(u64::MAX);
         self.pending.ask(within, |request_id| {
@@ -79,7 +85,9 @@ impl<T: RoundTrip, R: Runtime> ScreenRoundTrip<T, R> {
                 answer_within_ms,
                 request,
             };
-            self.app.get_webview_window(MAIN_WINDOW).is_some()
+            // The window acts on it at once, so this is the last moment to ask.
+            permission.holds()
+                && self.app.get_webview_window(MAIN_WINDOW).is_some()
                 && self.app.emit_to(MAIN_WINDOW, T::EVENT, dispatch).is_ok()
         })
     }
@@ -87,8 +95,8 @@ impl<T: RoundTrip, R: Runtime> ScreenRoundTrip<T, R> {
 
 /// Every kind reaches the screen the same way; what differs is in `T`.
 impl<Q: Serialize + Clone, T: RoundTrip + Send> Deliver<Q, T> for ScreenRoundTrip<T> {
-    fn deliver(&self, request: Q) -> T {
-        self.ask(request, T::DEADLINE)
+    fn deliver(&self, request: Q, permission: &PhonePermission) -> T {
+        self.ask(request, T::DEADLINE, permission)
     }
 }
 
@@ -110,7 +118,11 @@ mod tests {
         let pending = Arc::new(PendingRoundTrips::<T>::default());
         let started = Instant::now();
 
-        let answer = round_trip(app.handle(), &pending).ask(serde_json::json!({}), T::DEADLINE);
+        let answer = round_trip(app.handle(), &pending).ask(
+            serde_json::json!({}),
+            T::DEADLINE,
+            &PhonePermission::always(),
+        );
 
         assert_eq!(answer, T::undeliverable(), "{}", T::PREFIX);
         assert!(
@@ -130,6 +142,27 @@ mod tests {
         answers_at_once_without_a_main_window::<HubStartAgentResult>();
         answers_at_once_without_a_main_window::<HubSessionAccountResult>();
         answers_at_once_without_a_main_window::<HubAgentSettingResult>();
+    }
+
+    /// The main window acts on what it hears, so nothing of a removed phone reaches it.
+    #[test]
+    fn the_main_window_hears_nothing_from_a_removed_phone() {
+        let app = tauri::test::mock_app();
+        let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .unwrap();
+        let (heard, hears) = std::sync::mpsc::channel();
+        window.listen(HubGitStatusResult::EVENT, move |event| {
+            let _ = heard.send(event.payload().to_string());
+        });
+        let pending = Arc::new(PendingRoundTrips::<HubGitStatusResult>::default());
+        let removed = PhonePermission::told_by(|| false);
+
+        let trip = round_trip(app.handle(), &pending);
+        let answer = trip.ask(serde_json::json!({}), Duration::from_secs(2), &removed);
+
+        assert_eq!(answer, HubGitStatusResult::undeliverable());
+        assert!(hears.try_recv().is_err());
     }
 
     /// The main window gets the question with the trip's name and the kind's
@@ -154,6 +187,7 @@ mod tests {
         let answer = round_trip(app.handle(), &pending).ask(
             serde_json::json!({ "agent_id": "agent-1" }),
             HubAgentSettingResult::DEADLINE,
+            &PhonePermission::always(),
         );
 
         assert_eq!(answer, HubAgentSettingResult::applied());
@@ -169,8 +203,11 @@ mod tests {
             .expect("mock secondary window");
         let pending = Arc::new(PendingRoundTrips::<HubAgentSettingResult>::default());
 
-        let answer = round_trip(app.handle(), &pending)
-            .ask(serde_json::json!({}), HubAgentSettingResult::DEADLINE);
+        let answer = round_trip(app.handle(), &pending).ask(
+            serde_json::json!({}),
+            HubAgentSettingResult::DEADLINE,
+            &PhonePermission::always(),
+        );
 
         assert_eq!(answer, HubAgentSettingResult::undeliverable());
     }

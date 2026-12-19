@@ -106,7 +106,6 @@ export function parseOpts(args) {
     else if (a === "--timezone") opts.timezone = args[++i];
     else if (a === "--expected-revision") opts.expectedRevision = args[++i];
     else if (a === "--only-if-ended") opts.onlyIfEnded = true;
-    else if (a === "--share-conversations") opts.shareConversations = true;
     else if (a === "--expected-operation-id") opts.expectedOperationId = args[++i] ?? "";
     else if (a === "--disabled") opts.disabled = true;
     else if (a === "--enabled") opts.enabled = true;
@@ -129,6 +128,7 @@ export function parseOpts(args) {
     else if (a === "--permission-mode") opts.permissionMode = args[++i] ?? "";
     else if (a === "--plan-token") opts.planToken = args[++i];
     else if (a === "--confirm-restart") opts.confirmRestart = true;
+    else if (a === "--share-conversations") opts.shareConversations = true;
     else if (a === "--yes" || a === "-y") opts.yes = true;
     else if (a === "--window-label") opts.windowLabel = args[++i];
     else if (a === "--idempotency-key") opts.idempotencyKey = args[++i];

@@ -4,7 +4,6 @@ import { backendRequestFailure, isBackendRequestError } from "./backend-request-
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1, isDureProviderConversationRefV1 } from "./contracts/protocol-identity.mjs";
 import { CommandExit } from "./process-exit.mjs";
-import { collectAgentSpawnQuery } from "./agent-spawn-query.mjs";
 import { collectAgentRuntimeCommand } from "./agent-runtime-command.mjs";
 import { collectManagedRehostNamed, managedRecoveryExitCode } from "./managed-rehost-named.mjs";
 import { collectManagedRehostPreview } from "./managed-rehost-preview.mjs";
@@ -24,6 +23,7 @@ import { pullRequestCell, pullRequestLines, pullRequestObservationLines } from "
 import { CHILD_RESULT_NOTIFY_MODES, formatChildResultPolicy, formatFinalResponse, readFinalResponse,
   requestChildResultPolicy } from "./run-child-results.mjs";
 import { formatRecoveryPin, RECOVERY_SWITCHES, requestRecoveryPin } from "./recovery-pin.mjs";
+import { collectRunLaunch, formatRunLaunch, readRunReceipt } from "./run-launch.mjs";
 import { formatRunRecovery } from "./run-recovery.mjs";
 import { namedMessage, runCommandLine, runReference, withAgentId } from "./run-reference.mjs";
 
@@ -58,6 +58,9 @@ List and show add the pull requests the backend observed on each Run's own branc
 (opened, merged; pullRequests in --json) and name any repository it cannot ask.
 Show also prints the agent's manager when its backend keeps manager links: where a
 person put it, otherwise the parent its Run recorded (managerLink and manager in --json).
+For a Run that did not launch, show names the launch state, the stage and the error
+(launch in --json). It prints the open, switch-account and resume commands only for
+an Agent whose runtime the backend has recorded, as they are refused without one.
 launchState describes the original launch, not current process liveness. List is
 bounded to 64 records; continue with nextCursor until null. A name shared by
 several listed Agents, or by several Runs when no listed Agent has it, is refused
@@ -370,6 +373,8 @@ export async function collectRunsCommand({
         "running Dure app cannot open an Agent without one. Update the app, or open the Agent from the app " +
         "that launched it; show, resume and switch-account work without one." }, owner());
     }
+    const launch = action === "show" && resolved.run
+      ? await collectRunLaunch({ run: resolved.run, backend, requestBackend }) : {};
     const runtime = observed ? { ok: true, result: observed } : await collectAgentRuntimeCommand({
       args: ["get", selected.agentId], resolveBackend: async () => backend, requestBackend });
     if (!runtime.ok) return failure(runtime.error, owner());
@@ -394,11 +399,10 @@ export async function collectRunsCommand({
       const manager = await collectAgentManager({ agentId: selected.agentId, backend, requestBackend,
         named: (entry) => withSelector(registry, entry) });
       return { ...base, ok: true, ...owner(), ...(parent?.selector ? { parentSelector: parent.selector } : {}),
-        ...manager, runtime: runtime.result };
+        ...launch, ...manager, runtime: runtime.result };
     }
     const target = await resolveTarget(opts.space);
-    const report = await collectAgentSpawnQuery({ action: "status", operationId: selected.operationId,
-      backend, requestBackend });
+    const report = await readRunReceipt({ run: selected, backend, requestBackend });
     if (!report.receipt) return failure(report.error ?? { code: "run_receipt_unavailable" }, owner());
     const presentation = await present({ report, currentRuntime: runtime.result, target,
       profile: backend.profile, projectPath: runtime.result.projectionContext?.project?.rootPath,
@@ -565,9 +569,15 @@ export function formatRunsCommand(report, nowMs = Date.now()) {
 function formatRun(report, reference, nowMs) {
   const { run, runtime, parentSelector } = report;
   const source = runtime.receipt?.authority?.authority;
+  // Open, switch-account and resume act on the recorded runtime and are refused
+  // without one. Its provider may still run, when only recording it failed.
+  const hasRuntime = runtime.state !== "unmanaged";
   return withAgentId([
-    `${reference.name}: ${runtimeStateLabel(runtime)} runtime selection`,
-    "Selection is durable metadata, not current process liveness.",
+    ...(hasRuntime ? [
+      `${reference.name}: ${runtimeStateLabel(runtime)} runtime selection`,
+      "Selection is durable metadata, not current process liveness.",
+    ] : [`${reference.name}: no runtime recorded on its backend, which open, switch-account and resume need`]),
+    ...formatRunLaunch(report),
     ...(source ? [`Session: ${source.binding.sessionId}\nWorkspace: ${source.runtimeWorkspaceId}`] : []),
     ...(run ? [
       `Operation: ${run.operationId}`,
@@ -577,8 +587,10 @@ function formatRun(report, reference, nowMs) {
       ...(run.sendDelivery ? [`Send delivery: ${run.sendDelivery} (dure send uses only its durable inbox)`] : []),
     ] : ["No Run record: launched, resumed or imported by the app."]),
     ...formatAgentManager(report),
-    `Open: ${runCommandLine(reference, "open")} --space <space-id>`,
-    `Switch account: ${runCommandLine(reference, "switch-account")} --account <account>`,
-    `Recover: ${runCommandLine(reference, "resume")}`,
+    ...(hasRuntime ? [
+      `Open: ${runCommandLine(reference, "open")} --space <space-id>`,
+      `Switch account: ${runCommandLine(reference, "switch-account")} --account <account>`,
+      `Recover: ${runCommandLine(reference, "resume")}`,
+    ] : []),
   ], reference);
 }

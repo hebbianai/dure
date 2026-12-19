@@ -59,6 +59,7 @@ mod plugin_views;
 mod plugin_workflows;
 mod primary_checkout_guidance;
 mod provider_account_invocation;
+mod provider_account_name;
 mod provider_credential_profile;
 mod provider_execution;
 mod provider_launch_defaults;
@@ -347,6 +348,7 @@ pub use provider_account_invocation::{
     ANTIGRAVITY_ACCOUNT_INVOCATION_V1, ProviderAccountInvocationV1, ProviderAccountLoginRefusalV1,
     provider_account_invocation_v1, quota_group_providers_v1,
 };
+pub use provider_account_name::*;
 pub use provider_credential_profile::{
     AppSelectedAccountV1, AppSelectedAccountsV1, PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1,
     ProviderCredentialEnvironmentPolicyV1, ProviderCredentialProfileDirectoryNameV1,

@@ -70,6 +70,18 @@ pub fn route_files(
     terminal_epoch: &str,
     paths: Vec<String>,
 ) -> Result<Vec<String>, String> {
+    route_files_while(catalog, selector, terminal_epoch, paths, || true)
+}
+
+/// [`route_files`] for as long as `wanted` says so, which is asked right before each
+/// copy to another machine (`session_file_not_wanted`).
+pub fn route_files_while(
+    catalog: &LocalSessionCatalog,
+    selector: &SessionSelector,
+    terminal_epoch: &str,
+    paths: Vec<String>,
+    wanted: impl Fn() -> bool,
+) -> Result<Vec<String>, String> {
     if paths.is_empty()
         || paths.len() > MAX_FILES
         || paths
@@ -84,5 +96,5 @@ pub fn route_files(
     }
     let fence = Fence { catalog, session };
     fence.check()?;
-    route(&fence, paths)
+    route(&fence, paths, wanted)
 }

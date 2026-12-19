@@ -124,6 +124,34 @@ it("reads which accounts keep conversations of their own still", async () => {
 	}
 });
 
+it("reads the names a backend keeps for its logins, and none from an older backend (#2659)", async () => {
+	const invoke = vi
+		.fn()
+		.mockResolvedValueOnce(
+			envelope({
+				policy: null,
+				profiles: [profile],
+				names: [{ credentialGeneration: "generation-a", name: "Office" }],
+			}),
+		)
+		.mockResolvedValueOnce(envelope({ policy: null, profiles: [profile] }))
+		.mockResolvedValueOnce(
+			envelope({
+				policy: null,
+				profiles: [profile],
+				names: [{ credentialGeneration: "generation-a" }],
+			}),
+		);
+	const client = createAccountRecoveryClient("team", invoke);
+	expect((await client.get("codex")).names).toEqual(
+		new Map([["generation-a", "Office"]]),
+	);
+	expect((await client.get("codex")).names).toBeNull();
+	await expect(client.get("codex")).rejects.toMatchObject({
+		code: "provider_recovery_response_invalid",
+	});
+});
+
 it("reads account choices against the conversation's exact server route", async () => {
 	const invoke = vi
 		.fn()

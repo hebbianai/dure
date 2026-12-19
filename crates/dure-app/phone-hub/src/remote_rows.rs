@@ -175,8 +175,10 @@ impl RemoteBoxes for RemoteRows {
         image: &dure_hub_protocol::prompt_image::PromptImageHeader,
         picture: &[u8],
         until: Instant,
+        permission: &crate::permission::PhonePermission,
     ) -> dure_hub_protocol::session_file::SessionFileResult {
-        self.boxes.paste(host, target, image, picture, until)
+        self.boxes
+            .paste(host, target, image, picture, until, permission)
     }
 
     fn catalog(&self, host: &RemoteHost, within: Duration) -> Result<ListedBox, String> {
@@ -238,7 +240,7 @@ impl RemoteBoxes for RemoteRows {
         &self,
         host: &RemoteHost,
         writable: bool,
-        asked: &crate::host::StillAsked,
+        asked: &crate::permission::PhonePermission,
     ) -> Result<RemoteGateway, String> {
         self.boxes.gateway(host, writable, asked)
     }

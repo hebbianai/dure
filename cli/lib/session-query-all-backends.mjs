@@ -2,6 +2,7 @@ import { BackendProfileError, loadBackendProfiles } from "./backend-profiles.mjs
 import { backendReleaseNotice } from "./backend-release.mjs";
 import { resolveBackendSshReferencesFromEnvironment } from "./backend-ssh-references.mjs";
 import { folderQuestionNotices } from "./run-startup-gate.mjs";
+import { hostBuildNotices } from "./session-host-build.mjs";
 import { namingProjection } from "./session-naming.mjs";
 import {
   SESSION_QUERY_SCHEMA_VERSION,
@@ -209,5 +210,6 @@ export function formatAllBackendsSessionQuery(report) {
         ),
       ]
     : unavailable ? [] : ["No Dure sessions."];
-  return [...table, ...folderQuestionNotices(report.sessions), ...report.backends.flatMap((backend) => backendNotices(backend, report))].join("\n");
+  return [...table, ...folderQuestionNotices(report.sessions), ...hostBuildNotices(report.sessions),
+    ...report.backends.flatMap((backend) => backendNotices(backend, report))].join("\n");
 }

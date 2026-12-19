@@ -810,6 +810,68 @@ async fn recovery_get_serves_the_account_each_app_last_selected() {
     assert_eq!(selected().await, json!([]));
 }
 
+/// A person names a registered login once for every client (#2659):
+/// `provider_credential_profile.rename` keeps the name with the login, and
+/// `provider_recovery.get` serves it by credential generation. Two logins of
+/// one provider never share a name.
+#[tokio::test]
+async fn a_login_keeps_the_name_a_person_gave_it_for_every_client() {
+    let (_root, state, _, _) = recovery_pool_fixture(&["work", "home"], &[], |_, _| false).await;
+    let rename = async |reference_id: &str, name: &str| {
+        request_over_test_connection(
+            Arc::clone(&state),
+            "provider_credential_profile.rename",
+            "provider_credential_profile.rename.v1",
+            json!({ "schemaVersion": 1, "providerId": "codex", "referenceId": reference_id,
+                "name": name }),
+        )
+        .await
+    };
+    let get = async || {
+        request_over_test_connection(
+            Arc::clone(&state),
+            "provider_recovery.get",
+            "account_recovery.v1",
+            json!({ "schemaVersion": 1, "providerId": "codex" }),
+        )
+        .await["result"]
+            .clone()
+    };
+    assert_eq!(get().await["names"], json!([]));
+
+    let renamed = rename("work", "  Office ").await;
+    let generation = get().await["profiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|profile| profile["referenceId"] == "work")
+        .unwrap()["credentialGeneration"]
+        .clone();
+    let office = json!({ "credentialGeneration": generation, "name": "Office" });
+    assert_eq!(
+        renamed["result"],
+        json!({ "schemaVersion": 1, "name": office })
+    );
+    assert_eq!(get().await["names"], json!([office]));
+
+    for (reference_id, name, code) in [
+        ("home", "OFFICE", "provider_credential_profile_name_taken"),
+        (
+            "unregistered",
+            "Other",
+            "provider_credential_profile_unregistered",
+        ),
+        ("home", "   ", "provider_credential_profile_name_invalid"),
+        // A name `--account` already takes for something else.
+        ("home", "Default", "provider_credential_profile_name_taken"),
+        ("home", "work", "provider_credential_profile_name_taken"),
+    ] {
+        let refused = rename(reference_id, name).await;
+        assert_eq!(refused["error"]["code"], code, "{refused}");
+    }
+    assert_eq!(get().await["names"], json!([office]));
+}
+
 /// `provider_recovery.get` serves what this host observes about each
 /// registered login, by the rules recovery acts on, only to a caller that
 /// asks behind its capability, and never names the profile directory.

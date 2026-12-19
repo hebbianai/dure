@@ -130,6 +130,28 @@ struct SupportedOperation<'a> {
     durable_observation: bool,
     /// The person's mark on the turn input it carries, if any.
     input_origin: Option<AgentInputOriginV1>,
+    /// Asked right before each time the backend gets it. None: it always is wanted.
+    wanted: Option<&'a Wanted>,
+}
+
+/// Whether whoever asked for a request still wants it: a phone's ends with its pairing.
+pub(crate) type Wanted = dyn Fn() -> bool + Send + Sync;
+
+/// How often it is asked while a connection is made for the request.
+const WANTED_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Answers once the request is not wanted any more.
+async fn given_up(wanted: &Wanted) {
+    while wanted() {
+        tokio::time::sleep(WANTED_INTERVAL).await;
+    }
+}
+
+fn not_wanted() -> DureBackendTransportError {
+    DureBackendTransportError::new(
+        "backend_transport_not_wanted",
+        "whoever asked for the backend request gave it up",
+    )
 }
 
 impl<'a> SupportedOperation<'a> {
@@ -145,6 +167,7 @@ impl<'a> SupportedOperation<'a> {
             capability,
             durable_observation: is_durable_agent_observation(name),
             input_origin: None,
+            wanted: None,
         })
     }
 }
@@ -256,10 +279,24 @@ impl DureBackendTransportState {
         body: Value,
         input_origin: Option<AgentInputOriginV1>,
     ) -> Result<Value, DureBackendTransportError> {
+        self.request_result_while(profile_id, operation, body, input_origin, None)
+            .await
+    }
+
+    /// [`Self::request_result`] for as long as `wanted` says so: waiting for the
+    /// backend, or for a connection to it, takes a while.
+    pub(crate) async fn request_result_while(
+        &self,
+        profile_id: &str,
+        operation: &str,
+        body: Value,
+        input_origin: Option<AgentInputOriginV1>,
+        wanted: Option<&Wanted>,
+    ) -> Result<Value, DureBackendTransportError> {
         let route = DureBackendRouteV1::Selected {
             profile_id: Some(profile_id.to_string()),
         };
-        self.request(&app_root()?, &route, operation, body, input_origin)
+        self.request_while(&app_root()?, &route, operation, body, input_origin, wanted)
             .await
             .map(|response| response.result)
     }
@@ -295,8 +332,22 @@ impl DureBackendTransportState {
         body: Value,
         input_origin: Option<AgentInputOriginV1>,
     ) -> Result<DureBackendTransportResult, DureBackendTransportError> {
+        self.request_while(root, route, operation, body, input_origin, None)
+            .await
+    }
+
+    async fn request_while(
+        &self,
+        root: &Path,
+        route: &DureBackendRouteV1,
+        operation: &str,
+        body: Value,
+        input_origin: Option<AgentInputOriginV1>,
+        wanted: Option<&Wanted>,
+    ) -> Result<DureBackendTransportResult, DureBackendTransportError> {
         let operation = SupportedOperation {
             input_origin,
+            wanted,
             ..SupportedOperation::parse(operation, &body)?
         };
         if !body.is_object() {
@@ -410,6 +461,8 @@ impl DureBackendTransportState {
         let mut connected_before = false;
         let mut not_proved = false;
         for attempt in 0..=2 {
+            // One over SSH is there before it has signed in, and what it is handed
+            // waits in it until then.
             let fresh = cached.is_none();
             if fresh {
                 // Only the first new connection is held to one key
@@ -436,12 +489,31 @@ impl DureBackendTransportState {
                     only_key,
                 });
             }
-            let response = cached
+            if operation.wanted.is_some_and(|wanted| !wanted()) {
+                if fresh {
+                    // The next one would find it there and take it for signed in.
+                    retire_connection(&mut cached).await;
+                }
+                return Err(not_wanted());
+            }
+            let exchange = cached
                 .as_mut()
                 .expect("connection was initialized")
                 .connection
-                .exchange(&request_source, deadline)
-                .await;
+                .exchange(&request_source, deadline);
+            let response = match operation.wanted.filter(|_| fresh) {
+                None => Some(exchange.await),
+                Some(wanted) => tokio::select! {
+                    biased;
+                    () = given_up(wanted) => None,
+                    response = exchange => Some(response),
+                },
+            };
+            let Some(response) = response else {
+                // What still waits in it goes with it.
+                retire_connection(&mut cached).await;
+                return Err(not_wanted());
+            };
             let response = match response {
                 Ok(response) => response,
                 Err(error) => {
@@ -1228,6 +1300,19 @@ mod tests {
                 None,
             )
             .await;
+        // One that nobody wants any more reaches no backend, and leaves the connection
+        // as it is for the next.
+        let unwanted = state
+            .request_while(
+                root,
+                &first_route,
+                "client_view.authority.read",
+                request_body(),
+                None,
+                Some(&|| false),
+            )
+            .await;
+        assert_eq!(unwanted.unwrap_err().code, "backend_transport_not_wanted");
         let second = state
             .request(
                 root,

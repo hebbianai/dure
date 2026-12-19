@@ -2097,8 +2097,13 @@ describe("Agents the app lists, selected by name", () => {
 
   it("keeps the ID for an earlier Run, whose name selects another Agent now", async () => {
     const f = listedFixture();
+    const answer = f.requestBackend.getMockImplementation();
+    f.requestBackend.mockImplementation(async (profile, request) =>
+      request.operation === "agent_runtime.projection.inspect" && request.body.agentId === "agent-earlier-3"
+        ? { result: JSON.parse(JSON.stringify(f.runtime).replaceAll(f.entry.agentId, "agent-earlier-3")) }
+        : answer(profile, request));
     const text = formatRunsCommand(await f.collect(["show", "agent-earlier-3"]));
-    expect(text.split("\n")[0]).toBe("claude-1: unmanaged runtime selection");
+    expect(text.split("\n")[0]).toBe("claude-1: stable runtime selection");
     expect(text).toContain("Recover: dure runs resume agent-earlier-3");
   });
 

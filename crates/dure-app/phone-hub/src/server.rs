@@ -31,6 +31,7 @@ use super::identity::{self, DeviceToken, HubCertificate};
 use super::layout::{ChatAgent, SidebarLayout};
 use super::listener;
 use super::pairing_codes::{self, PairingCodes};
+use super::permission::PhonePermission;
 use super::places::{self, Budget, Holder};
 use super::seats::{self, SessionKey};
 use super::session_account;
@@ -115,8 +116,10 @@ impl GatewayProcess {
 /// 다시 읽어야 한다 — 게이트웨이는 없을 수 있고 답 받을 곳도 없을 수 있는데,
 /// 그 둘은 서로 무관하다. 한 묶음으로 두면 그 사실이 타입에 적힌다.
 pub(super) struct ServedHub<'a> {
-    /// The connection it is served over. None: nobody can be removed from it.
+    /// The connection it is served over. None in tests without one.
     pub connection: Option<&'a ConnectionRegistration>,
+    /// What anything needs to write for the phone on it.
+    pub permission: PhonePermission,
     pub source: &'a dyn CatalogSource,
     pub gateway: Option<&'a GatewayProcess>,
     /// 세션의 변경 목록을 읽어 줄 수 있는 쪽. 답과 무관하게 없을 수 있다.
@@ -169,14 +172,6 @@ pub(super) struct ServedHub<'a> {
 }
 
 impl ServedHub<'_> {
-    /// Whether whoever asked still may have it: no longer once their phone is removed.
-    pub(super) fn still_asked(&self) -> super::host::StillAsked {
-        self.connection.map_or_else(
-            super::host::StillAsked::always,
-            ConnectionRegistration::still_asked,
-        )
-    }
-
     /// Whether a request's box is this desktop's own, a remote host it
     /// reaches, or neither — the same distinction `Attach` makes.
     pub(super) fn box_route(&self, box_id: &str) -> conversation::BoxRoute {
@@ -287,9 +282,18 @@ impl HubServices {
     }
 
     /// What one connection reaches, borrowed for as long as it is served.
-    pub(super) fn served(&self) -> ServedHub<'_> {
+    pub(super) fn served<'a>(&'a self, connection: &'a ConnectionRegistration) -> ServedHub<'a> {
+        ServedHub {
+            connection: Some(connection),
+            ..self.reaching(connection.permission())
+        }
+    }
+
+    /// What a request reaches that may write as `permission` says.
+    pub(super) fn reaching(&self, permission: PhonePermission) -> ServedHub<'_> {
         ServedHub {
             connection: None,
+            permission,
             source: self.source.as_ref(),
             gateway: self.gateway.as_ref(),
             statuses: self.statuses.as_deref(),
@@ -578,6 +582,8 @@ pub(super) struct LiveConnections {
     /// 버려지므로 이 등록부에 손을 뻗을 길이 사라진다 — 다음 `start` 는 새
     /// 등록부를 만든다. 그러면 그 연결은 앱을 종료해야 끊긴다.
     closed: AtomicBool,
+    #[cfg(any(test, feature = "test-support"))]
+    permits_nothing: AtomicBool,
 }
 
 struct RemovedDevice {
@@ -641,9 +647,9 @@ impl ConnectionRegistration {
 
     /// Whether whoever is on it still may have what it asked for: no longer once the
     /// hub ends the connection, or it has ended.
-    pub(super) fn still_asked(&self) -> super::host::StillAsked {
+    pub(super) fn permission(&self) -> PhonePermission {
         let (registry, id) = (Arc::clone(&self.registry), self.id);
-        super::host::StillAsked::new(move || registry.serves(id))
+        PhonePermission::given_while(move || registry.serves(id))
     }
 
     /// `end` ends what the connection has open elsewhere, once the hub ends the
@@ -728,6 +734,8 @@ impl LiveConnections {
             changed: std::sync::Condvar::new(),
             next_id: AtomicUsize::default(),
             closed: AtomicBool::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            permits_nothing: AtomicBool::default(),
         }
     }
 
@@ -779,7 +787,7 @@ impl LiveConnections {
 
     /// 지금 등록된 연결 수. 시험이 "받아졌다" 를 고정 시간 대신 이것으로 기다린다.
     #[cfg(test)]
-    fn len(&self) -> usize {
+    pub(super) fn len(&self) -> usize {
         self.entries
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -854,6 +862,10 @@ impl LiveConnections {
         entry.holder = Some(holder);
         entry.watch = watch;
         entry.let_go = removed.is_some();
+        #[cfg(any(test, feature = "test-support"))]
+        if self.permits_nothing.load(Ordering::Acquire) {
+            entry.let_go = true;
+        }
         entry.deadline = removed.or_else(|| budget.map(|budget| now + budget));
         self.changed.notify_all();
         true
@@ -975,6 +987,13 @@ impl LiveConnections {
         self.changed.notify_all();
     }
 
+    /// Whether a phone's permission ends as it gets its place: it is answered then, as
+    /// one that is removed right after.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn permit_nothing(&self, nothing: bool) {
+        self.permits_nothing.store(nothing, Ordering::Release);
+    }
+
     /// As a removal does, except that every socket stays: what still comes is read.
     #[cfg(test)]
     pub(super) fn let_go_of_all(&self) {
@@ -1009,14 +1028,17 @@ impl LiveConnections {
         }
     }
 
-    /// Whether the connection is there and the hub is ending neither it nor all.
+    /// Whether the connection has its phone's place and the hub is ending neither it nor
+    /// all.
     fn serves(&self, id: usize) -> bool {
         let entries = self
             .entries
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         !self.closed.load(Ordering::Acquire)
-            && entries.iter().any(|entry| entry.id == id && !entry.let_go)
+            && entries
+                .iter()
+                .any(|entry| entry.id == id && entry.holder.is_some() && !entry.let_go)
     }
 
     fn is_ending(&self, id: usize) -> bool {
@@ -1065,7 +1087,7 @@ pub trait CatalogSource: Send + Sync + 'static {
         &self,
         _host: &super::layout::RemoteHost,
         _writable: bool,
-        _asked: &super::host::StillAsked,
+        _asked: &PhonePermission,
     ) -> Result<RemoteGateway, String> {
         Err("this hub reaches no remote box".to_string())
     }
@@ -1079,8 +1101,9 @@ pub trait CatalogSource: Send + Sync + 'static {
         image: &dure_hub_protocol::prompt_image::PromptImageHeader,
         picture: &[u8],
         until: std::time::Instant,
+        permission: &PhonePermission,
     ) -> dure_hub_protocol::session_file::SessionFileResult {
-        let _ = (host, target, image, picture, until);
+        let _ = (host, target, image, picture, until, permission);
         dure_hub_protocol::session_file::SessionFileResult::refused(
             "This computer reaches no server's sessions",
         )
@@ -1334,7 +1357,7 @@ impl CatalogSource for LocalSessions {
         &self,
         host: &super::layout::RemoteHost,
         writable: bool,
-        asked: &super::host::StillAsked,
+        asked: &PhonePermission,
     ) -> Result<RemoteGateway, String> {
         self.remotes.gateway(host, writable, asked)
     }
@@ -1346,8 +1369,10 @@ impl CatalogSource for LocalSessions {
         image: &dure_hub_protocol::prompt_image::PromptImageHeader,
         picture: &[u8],
         until: std::time::Instant,
+        permission: &PhonePermission,
     ) -> dure_hub_protocol::session_file::SessionFileResult {
-        self.remotes.paste(host, target, image, picture, until)
+        self.remotes
+            .paste(host, target, image, picture, until, permission)
     }
 }
 
@@ -1593,7 +1618,7 @@ fn serve_loop(
                         stream,
                         config,
                         registry.as_ref(),
-                        services.served(),
+                        services.served(&registration),
                         &registration,
                     );
                 });
@@ -1639,10 +1664,6 @@ pub(super) fn serve_one(
     hub: ServedHub<'_>,
     connection: &ConnectionRegistration,
 ) {
-    let hub = ServedHub {
-        connection: Some(connection),
-        ..hub
-    };
     // BSD 계열(macOS 포함)에서 `accept` 는 리스너의 O_NONBLOCK 를 물려준다.
     // 리눅스는 물려주지 않는다. 되돌리지 않으면 첫 `read` 가 `WouldBlock` 으로
     // 즉시 실패하고, 폰 쪽에서는 "붙자마자 끊긴다" 로만 보인다 — 그리고 그
@@ -1825,7 +1846,7 @@ mod tests {
             &self,
             _: &RemoteHost,
             _: bool,
-            _: &crate::host::StillAsked,
+            _: &PhonePermission,
         ) -> Result<RemoteGateway, String> {
             unreachable!("no phone attaches")
         }
@@ -2704,37 +2725,34 @@ mod tests {
             (peer, registration)
         };
         let ((_one, removed), (_two, left)) = (dial("device-1"), dial("device-2"));
-        let (of_removed, of_left) = (removed.still_asked(), left.still_asked());
-        assert!(of_removed.says_so() && of_left.says_so());
+        let (of_removed, of_left) = (removed.permission(), left.permission());
+        assert!(of_removed.holds() && of_left.holds());
 
         connections.close_device("device-1");
-        assert!(!of_removed.says_so());
+        assert!(!of_removed.holds());
         // It never counts again, also once its thread has gone.
         drop(removed);
-        assert!(!of_removed.says_so() && of_left.says_so());
+        assert!(!of_removed.holds() && of_left.holds());
         drop(left);
-        assert!(!of_left.says_so());
+        assert!(!of_left.holds());
 
         // Nor once the hub is turned off.
         let (_three, stays) = dial("device-3");
-        let of_stays = stays.still_asked();
-        assert!(of_stays.says_so());
+        let of_stays = stays.permission();
+        assert!(of_stays.holds());
         connections.close_all();
-        assert!(!of_stays.says_so());
+        assert!(!of_stays.holds());
     }
 
     /// What a connection has open elsewhere is let go without the list's lock: the
     /// thread that ends it may be asking whether a connection is still there.
     #[test]
     fn a_connection_that_ends_lets_go_without_the_lists_lock() {
-        struct AsksAsItGoes(
-            super::super::host::StillAsked,
-            std::sync::mpsc::Sender<bool>,
-        );
+        struct AsksAsItGoes(PhonePermission, std::sync::mpsc::Sender<bool>);
         impl Drop for AsksAsItGoes {
             fn drop(&mut self) {
                 let (asked, (answers, answer)) = (self.0.clone(), std::sync::mpsc::channel());
-                std::thread::spawn(move || answers.send(asked.says_so()));
+                std::thread::spawn(move || answers.send(asked.holds()));
                 let answer = answer.recv_timeout(std::time::Duration::from_secs(5));
                 self.1.send(answer.is_ok()).unwrap();
             }
@@ -2749,7 +2767,7 @@ mod tests {
         };
         let ((_one, ends), (_two, other)) = (dial(), dial());
         let (answered, was_answered) = std::sync::mpsc::channel();
-        let held = AsksAsItGoes(other.still_asked(), answered);
+        let held = AsksAsItGoes(other.permission(), answered);
         ends.ends_with(move || {
             let _ = &held;
         });

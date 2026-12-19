@@ -61,6 +61,7 @@
 		"projects.register": "projects.register",
 		"provider_catalog.read": "provider_catalog.read",
 		"provider_credential_profile.register": "provider_credential_profile.register",
+		"provider_credential_profile.rename": "provider_credential_profile.rename.v1",
 		"provider_credential_profile.select": "provider_credential_profile.register",
 		"provider_launch_defaults.get": "provider_launch_defaults.get",
 		"provider_launch_defaults.put": "provider_launch_defaults.put",
@@ -121,6 +122,12 @@
 		"phone_hub.team_list": "phone_hub.v1",
 		"phone_hub.team_seal": "phone_hub.v1",
 		"phone_hub.team_unfreeze": "phone_hub.v1",
-		"phone_hub.withdraw_code": "phone_hub.v1"
+		"phone_hub.withdraw_code": "phone_hub.v1",
+		"team.personal_agents": "team.v1",
+		"team.personal_command": "team.v1",
+		"team.personal_query": "team.v1",
+		"team.personal_switch": "team.v1",
+		"team.personal_watch": "team.v1",
+		"team.status": "team.v1"
 	}
 }
