@@ -24,12 +24,14 @@ describe("file paths on the machine that names them", () => {
 	});
 
 	it("keeps `..` inside the shared folder a Windows project is in", () => {
-		expect(
-			resolveFilePath("../../../other/data/a.csv", {
-				...local,
-				workingDirectory: "\\\\server\\share\\project",
-			}),
-		).toBe("\\\\server\\share\\other\\data\\a.csv");
+		for (const share of ["\\\\server\\share", "\\\\?\\UNC\\server\\share"]) {
+			expect(
+				resolveFilePath("../../../other/data/a.csv", {
+					...local,
+					workingDirectory: `${share}\\project`,
+				}),
+			).toBe(`${share}\\other\\data\\a.csv`);
+		}
 	});
 
 	it("expands ~/ with the local home and leaves it to an SSH Host's shell", () => {
@@ -76,7 +78,8 @@ describe("files a Markdown link names", () => {
 		["file:///C:/data/report.csv", { path: "C:/data/report.csv" }],
 		["file:///C:%5Cdata%5Creport.csv", { path: "C:\\data\\report.csv" }],
 		["notes.org", { path: "notes.org" }],
-		["www.conf", { path: "www.conf" }],
+		["www.example.com.conf", { path: "www.example.com.conf" }],
+		["System.Net/Http.cs:4", { path: "System.Net/Http.cs", line: 4 }],
 	])("reads %s", (href, location) => {
 		expect(fileLocationFromHref(href)).toEqual(location);
 	});
@@ -113,6 +116,8 @@ describe("files a Markdown link names", () => {
 		["/repo/C#.md", "/repo/C#.md"],
 		["/repo/C#/a.md", "/repo/C#/a.md"],
 		["/repo/guide.md#v1.2", "/repo/guide.md"],
+		["/repo/a.ts#Foo.bar", "/repo/a.ts"],
+		["/repo/README#usage", "/repo/README"],
 		["/repo/guide.md#", "/repo/guide.md"],
 	])("tells a heading from a name with # in %s", (href, path) => {
 		expect(fileLocationFromHref(href)).toEqual({ path });
@@ -131,7 +136,7 @@ describe("files a Markdown link names", () => {
 		"127.0.0.1:3000/health",
 		"example.com:8080",
 		"example.com/docs/a.html",
-		"www.example.dev",
+		"www.example.com",
 		// Not on the computer the agent runs on.
 		"//server/share/a.csv",
 		"\\\\server\\share\\a.csv",

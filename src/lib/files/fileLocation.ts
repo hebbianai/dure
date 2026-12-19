@@ -83,9 +83,10 @@ const LINE_FRAGMENT = /^L(\d+)(?:C(\d+))?(?:-.*)?$/;
 const LINE_SUFFIX = /^(.+?):(\d+)(?::(\d+))?$/;
 const FILE_EXTENSION = /\.[A-Za-z0-9_-]*[A-Za-z][A-Za-z0-9_-]*$/;
 const URL_SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:/;
-/** A web address without its scheme. A file may end in `.org`. */
+/** A web address without its scheme. A file may end in `.org`, and a .NET
+ * folder in `.Net`. */
 const HOST_ADDRESS =
-	/^(?:\d{1,3}(?:\.\d{1,3}){3}|www\.[^\\/:]+\.[^\\/:]+|[^\\/:]+\.(?:com|net))(?=[\\/:]|$)/i;
+	/^(?:\d{1,3}(?:\.\d{1,3}){3}|[^\\/:]+\.(?:com|net))(?=[\\/:]|$)/;
 /** A path that Windows may read as a share on another computer, once its `.`
  * and `..` are resolved. A link opens files of the agent's own computer. */
 const NETWORK_SHARE = /^(?:\\|\/\/)|\/\\/;
@@ -124,18 +125,16 @@ export function fileLocationFromHref(href: string): FileLocation | null {
 	};
 }
 
-/** Splits off a line or a heading. Any other `#` is part of the file's name,
- * as in `issue#12.md`. */
+/** Splits off a line, a heading or a symbol. A `#` is part of the file's name
+ * when only what follows it has the extension, as in `issue#12.md`. */
 function splitFragment(written: string): { name: string; fragment: string } {
 	const match = FRAGMENT.exec(written);
 	if (!match) return { name: written, fragment: "" };
 	const name = written.slice(0, match.index);
 	const fragment = match[1];
-	const separate =
-		!name ||
-		LINE_FRAGMENT.test(fragment) ||
-		(hasFileExtension(name) && !hasFileExtension(fragment));
-	return separate ? { name, fragment } : { name: written, fragment: "" };
+	return name && !hasFileExtension(name) && hasFileExtension(fragment)
+		? { name: written, fragment: "" }
+		: { name, fragment };
 }
 
 /** A 1-based line or column; nothing for one that is absent or 0. */
@@ -172,8 +171,9 @@ function normalizePath(path: string): string {
 	const share = path.startsWith("\\\\");
 	const drive = windows && !share ? parts.shift() : undefined;
 	const root = drive === undefined ? (share ? "\\\\" : "/") : `${drive}\\`;
-	// A share's root is `\\server\share`: nothing is above it.
-	const rootParts = share ? 2 : 0;
+	// A share's root is `\\server\share`, also written
+	// `\\?\UNC\server\share`: nothing is above it.
+	const rootParts = share ? (/^\\\\\?\\UNC\\/i.test(path) ? 4 : 2) : 0;
 	const resolved: string[] = [];
 	for (const part of parts) {
 		if (!part || part === ".") continue;
