@@ -8,13 +8,14 @@ use super::*;
 use crate::alerts::AlertRules;
 use crate::box_access::BoxAccess;
 use crate::host::ListedBox;
-use crate::layout::{LayoutState, SidebarLayout};
+use crate::layout::{LayoutState, ServerBox, SidebarLayout};
 use crate::roundtrip::Deliver;
 use crate::ssh_key_asks::{KeyAnswers, KeyAskState};
 use crate::start_agent::LaunchOfferState;
 use crate::terminal_width::{Observation, Route, Snapshot, TerminalWidths};
 use dure_hub_protocol::frame;
 use dure_hub_protocol::launch_offer::HubLaunchOffer;
+use dure_hub_protocol::offer::HostMachine;
 use dure_hub_protocol::ssh_key_ask::{
     HubSshKeyAnswerResult, HubSshKeyAsk, SshKeyAnswer, SshKeyAnswerOutcome,
 };
@@ -122,7 +123,13 @@ impl Published for Recorded {
             .iter()
             .map(|host| format!(" {}", serde_json::to_string(host).unwrap()))
             .collect();
-        self.add(format!("layout {}{boxes}", layout.desktop_order.join(",")));
+        let accounts: String = layout
+            .box_accounts
+            .iter()
+            .map(|named| format!(" {}={}", named.box_id, named.account.user))
+            .collect();
+        let order = layout.desktop_order.join(",");
+        self.add(format!("layout {order}{boxes}{accounts}"));
     }
 
     fn launch_offer(&self, offer: HubLaunchOffer) {
@@ -446,6 +453,57 @@ fn each_attachment_is_told_what_the_main_window_published_so_far() {
     desktop.publish_launch_offer(&offer, HubLaunchOffer::published(Vec::new(), Vec::new()));
     let _second = attach();
     told(&["layout Later", "offer true"]);
+}
+
+/// The proofs come as the app reaches each server, before the main window
+/// published its sidebar or after. The hub hears only what names another box.
+#[test]
+fn the_hub_hears_a_server_s_account_once_the_app_proved_it() {
+    let hub = Hub::hosting();
+    let desktop = DesktopScreen::default();
+    let sidebar = LayoutState::default();
+    let (attachment, _) = hub.attach(echoing());
+    let attachment = Arc::new(attachment);
+    desktop.attaching();
+    desktop.attached(
+        &attachment,
+        &sidebar,
+        &LaunchOfferState::default(),
+        &KeyAskState::default(),
+        false,
+    );
+    let proved = |profiles: &[&str]| {
+        let machine = |user: &str| HostMachine {
+            user: user.into(),
+            host_key_fingerprints: vec![dure_hub_protocol::fingerprint::of_der(b"its key")],
+        };
+        let accounts = profiles.iter().map(|id| ((*id).into(), machine(id)));
+        desktop.accounts_are(&sidebar, accounts.collect());
+    };
+    let told = |what: &[&str]| {
+        until(&format!("{what:?}"), || hub.recorded.told() == what);
+        hub.recorded.take();
+    };
+
+    proved(&["build"]);
+    let server = |box_id: &str, profile: &str| ServerBox {
+        box_id: box_id.into(),
+        backend_profile_id: profile.into(),
+    };
+    desktop.publish_layout(
+        &sidebar,
+        SidebarLayout {
+            servers: vec![server("box-1", "build"), server("box-2", "web")],
+            ..layout("Work")
+        },
+    );
+    told(&["layout Work box-1=build"]);
+    // A profile of no Host in the sidebar.
+    proved(&["build", "unlisted"]);
+    proved(&["build", "web"]);
+    told(&["layout Work box-1=build box-2=web"]);
+    proved(&["web"]);
+    told(&["layout Work box-2=web"]);
 }
 
 fn key_ask(host_id: &str) -> HubSshKeyAsk {
