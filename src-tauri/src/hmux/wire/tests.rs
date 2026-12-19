@@ -463,6 +463,7 @@ fn agent_runtime_state_projection_carries_the_prompts_unsent_input_holds() {
         held_prompts: Some(hmux_session_protocol::HeldAgentPromptsProjection {
             count: 3,
             since_unix_ms: 1_700_000_000_000,
+            opened_by_enter: false,
             draft: Some(hmux_session_protocol::HeldDraftProjection {
                 revision: 4,
                 preview: "unsent text".into(),

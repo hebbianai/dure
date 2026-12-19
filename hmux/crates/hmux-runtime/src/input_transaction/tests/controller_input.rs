@@ -791,6 +791,7 @@ fn unsent_input_publishes_the_inbox_messages_it_holds_until_it_is_submitted() {
         Some(hmux_host::local_protocol::HeldAgentPromptsProjection {
             count: 2,
             since_unix_ms: first.since_unix_ms,
+            opened_by_enter: false,
             draft: first.draft.clone(),
             senders: Vec::new(),
         })
@@ -799,6 +800,29 @@ fn unsent_input_publishes_the_inbox_messages_it_holds_until_it_is_submitted() {
     let submitted = press(&mut host, &mut scanner, &KeyPress::Bytes(b"\r"))
         .expect("the person's submit releases the held messages");
     assert_eq!(submitted.held_prompts, None);
+}
+
+/// What a person's Enter opened holds a message too. The sender keeps the
+/// reason it always had: there is no unsent text to wait for.
+#[test]
+fn a_message_behind_a_persons_enter_is_counted_under_its_own_reason() {
+    let mut host = ready_host(true);
+    let mut scanner = SubmitScanner::default();
+    press(&mut host, &mut scanner, &typed("/status"));
+    press(&mut host, &mut scanner, &KeyPress::Bytes(b"\r"));
+    let (outcome, published) = inbox_wake(&mut host, &mut scanner, "0123456789ab");
+    assert_eq!(
+        outcome,
+        InputTransactionOutcome::NotWritten(OperationReceiptReason::AgentRuntimeChanged)
+    );
+    assert_eq!(published, None, "the Enter may have opened nothing");
+    let later = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let held = host
+        .expire_agent_runtime_state(&fence(), later)
+        .unwrap()
+        .and_then(|state| state.held_prompts)
+        .expect("the message still waits behind what the Enter opened");
+    assert_eq!((held.count, held.opened_by_enter), (1, true));
 }
 
 #[test]

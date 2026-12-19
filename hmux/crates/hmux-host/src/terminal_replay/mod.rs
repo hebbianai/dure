@@ -2109,7 +2109,7 @@ impl TerminalReplay {
     /// revision-fenced so refreshed observations and every later typed state
     /// win without spawning stale timer mutations. The same poll raises a
     /// person-wait once it is due: a dialog the program has reported open
-    /// for its grace, or prompts unsent text has held for theirs (see
+    /// for its grace, or prompts the person's input has held for theirs (see
     /// `person_wait`).
     pub fn expire_agent_runtime_state(
         &mut self,
@@ -2140,7 +2140,7 @@ impl TerminalReplay {
         // program took off the line; the program back at its empty prompt
         // may end a person's hold on the keys after their Enter, and the wait
         // of an Enter that started no turn. A dialog the program reports open,
-        // or prompts unsent text holds, is raised once its grace is up. A
+        // or prompts the person's input holds, is raised once its grace is up. A
         // prompt the provider dropped at its limit leaves the agent there.
         self.read_person_line(now);
         self.end_counted_draft_gone_from_line(now);
@@ -2530,6 +2530,7 @@ impl TerminalReplay {
                 .as_ref()
                 .is_none_or(|current| current.lifecycle != AgentRuntimeLifecycle::Running);
         self.person_enter_follows(&observation, turn_completed, acknowledges_input);
+        self.release_unheld_prompts();
         // A program's status describes the agent that reported it, as the
         // prompt it drew is its own.
         if observation.lifecycle == AgentRuntimeLifecycle::Exited {
@@ -2557,7 +2558,7 @@ impl TerminalReplay {
             scheduled_only: observation.scheduled_only,
             approval_request,
             question_request,
-            held_prompts: self.held_prompts_projection(observation.lifecycle),
+            held_prompts: self.held_prompts_projection(observation.lifecycle, now),
             turn_failure,
             startup_gate,
             // Providers never give one; see `terminal_dialog`.

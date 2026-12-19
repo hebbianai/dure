@@ -2129,6 +2129,7 @@ mod tests {
             held_prompts: Some(crate::HeldAgentPromptsProjection {
                 count: 6,
                 since_unix_ms: 1_000,
+                opened_by_enter: false,
                 draft: Some(draft),
                 senders: Vec::new(),
             }),
@@ -2160,6 +2161,26 @@ mod tests {
                 })
             );
         }
+
+        // What an Enter opened holds them without a text to send or clear.
+        // Hosts name it only then, and a reader without the field skips it.
+        let mut opened = held(draft(7, "text".into()));
+        let unsent = serde_json::to_value(&opened).unwrap();
+        assert!(unsent["held_prompts"].get("opened_by_enter").is_none());
+        opened.held_prompts.as_mut().unwrap().opened_by_enter = true;
+        assert!(
+            frame(FrameBody::AgentRuntimeState(opened.clone()))
+                .validate(&FrameLimits::default())
+                .is_err()
+        );
+        opened.held_prompts.as_mut().unwrap().draft = None;
+        assert!(
+            frame(FrameBody::AgentRuntimeState(opened.clone()))
+                .validate(&FrameLimits::default())
+                .is_ok()
+        );
+        let opened = serde_json::to_value(&opened).unwrap();
+        assert_eq!(opened["held_prompts"]["opened_by_enter"], true);
 
         let state = held(draft(7, "my secret plan".into()));
         let json = serde_json::to_value(&state).unwrap();
@@ -2209,6 +2230,7 @@ mod tests {
             held_prompts: Some(crate::HeldAgentPromptsProjection {
                 count: 3,
                 since_unix_ms: 1_700_000_000_000,
+                opened_by_enter: false,
                 draft: None,
                 senders: Vec::new(),
             }),
@@ -2262,6 +2284,7 @@ mod tests {
                     held_prompts: Some(crate::HeldAgentPromptsProjection {
                         count: 0,
                         since_unix_ms: 1_700_000_000_000,
+                        opened_by_enter: false,
                         draft: None,
                         senders: Vec::new(),
                     }),
@@ -3331,6 +3354,7 @@ mod tests {
             held_prompts: Some(HeldAgentPromptsProjection {
                 count: 3,
                 since_unix_ms: 1_000,
+                opened_by_enter: false,
                 draft: None,
                 senders: Vec::new(),
             }),

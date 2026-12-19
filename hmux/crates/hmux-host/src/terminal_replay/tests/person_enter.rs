@@ -1,10 +1,14 @@
 //! A message waits while a person's Enter hasn't started a turn: what it
 //! opened may stand where the prompt was. The prompts are those of the real
 //! programs, as a Hmux Host shows them.
+use super::super::held_prompts::{
+    ENTER_OPENED_SOMETHING, HELD_PROMPTS_DUE_COUNT, HELD_PROMPTS_GRACE,
+};
 use super::super::line_reading::TURNLESS_SUBMIT_SETTLE;
 use super::emptied_line::{after_a_turn, at_prompt, input_box, presses_uncounted_key};
 use super::line_steps::{draws, ticks_for, ticks_from, types};
 use super::*;
+use crate::local_protocol::AgentInputReason;
 
 const IDLE: &[u8] = b"\x1b]7501;state=idle:app=claude-code\x07";
 const WORKING: &[u8] = b"\x1b]7501;state=working:app=claude-code\x07";
@@ -690,4 +694,186 @@ fn the_answer_to_a_reported_dialog_holds_no_message() {
     assert!(holds(&replay), "the dialog is open");
     draws(&mut replay, WORKING);
     assert!(!holds(&replay), "it closed, and the work goes on");
+}
+
+/// Another agent's message arrives at `now` and is refused; what that publishes.
+fn message_arrives(
+    replay: &mut TerminalReplay,
+    text: &[u8],
+    now: Instant,
+) -> Option<AgentRuntimeStateProjection> {
+    assert_eq!(admission(replay), AgentPromptAdmission::Refused);
+    replay
+        .hold_agent_prompt_at(AgentPromptKey::of(text).into(), 1_000, now)
+        .unwrap()
+}
+
+/// What the Host publishes now of the messages it holds: how many, whether an
+/// Enter opened what holds them, and the wait it raises.
+fn published(replay: &TerminalReplay) -> (Option<(u64, bool)>, Option<AgentInputReason>) {
+    let state = replay.published_agent_runtime_state.as_ref().unwrap();
+    assert_eq!(
+        state.input_reason.is_some(),
+        state.attention == AgentRuntimeAttention::InputRequired
+    );
+    (
+        state
+            .held_prompts
+            .as_ref()
+            .map(|held| (held.count, held.opened_by_enter)),
+        state.input_reason,
+    )
+}
+
+const NOTHING_HELD: (Option<(u64, bool)>, Option<AgentInputReason>) = (None, None);
+
+#[test]
+fn messages_behind_what_an_enter_opened_are_counted_and_then_wait_on_the_person() {
+    for program in &PROGRAMS {
+        let name = program.name;
+        let mut replay = program.rests();
+        program.opens_a_panel(&mut replay);
+        let start = Instant::now();
+        assert_eq!(message_arrives(&mut replay, b"message 1", start), None);
+        assert_eq!(message_arrives(&mut replay, b"message 1", start), None);
+        let shown = start + ENTER_OPENED_SOMETHING;
+        ticks_from(&mut replay, start, ENTER_OPENED_SOMETHING / 2);
+        assert_eq!(published(&replay), NOTHING_HELD, "{name}: an Enter so far");
+
+        ticks_from(&mut replay, shown, Duration::ZERO);
+        assert_eq!(published(&replay), (Some((1, true)), None), "{name}");
+        let due = start + HELD_PROMPTS_GRACE;
+        ticks_from(&mut replay, due - Duration::from_secs(1), Duration::ZERO);
+        assert_eq!(published(&replay), (Some((1, true)), None), "{name}");
+        ticks_from(&mut replay, due, Duration::ZERO);
+        assert_eq!(
+            published(&replay),
+            (Some((1, true)), Some(AgentInputReason::TerminalDialog)),
+            "{name}: the person closes what is open"
+        );
+        assert_eq!(admission(&replay), AgentPromptAdmission::Refused, "{name}");
+        assert!(
+            replay.is_stop_boundary(),
+            "{name}: what they opened holds no work, so an account switch goes on"
+        );
+
+        draws(&mut replay, &(program.screen)(""));
+        ticks_from(&mut replay, due, TURNLESS_SUBMIT_SETTLE);
+        assert_eq!(published(&replay), NOTHING_HELD, "{name}: closed");
+        assert_eq!(admission(&replay), AgentPromptAdmission::Eligible, "{name}");
+    }
+}
+
+#[test]
+fn enough_messages_behind_what_an_enter_opened_wait_on_the_person_at_once() {
+    let program = &PROGRAMS[0];
+    let mut replay = program.rests();
+    program.opens_a_panel(&mut replay);
+    let start = Instant::now();
+    for message in 0..HELD_PROMPTS_DUE_COUNT {
+        message_arrives(&mut replay, &message.to_be_bytes(), start);
+    }
+    assert_eq!(published(&replay), NOTHING_HELD, "an Enter so far");
+    ticks_from(&mut replay, start + ENTER_OPENED_SOMETHING, Duration::ZERO);
+    assert_eq!(
+        published(&replay),
+        (
+            Some((HELD_PROMPTS_DUE_COUNT, true)),
+            Some(AgentInputReason::TerminalDialog)
+        )
+    );
+
+    // Whoever presses a key there is there: what the choice opens next holds
+    // the messages anew.
+    presses_enter(&mut replay);
+    assert_eq!(published(&replay), NOTHING_HELD);
+}
+
+#[test]
+fn an_enter_that_opened_nothing_never_says_that_messages_wait() {
+    for program in &PROGRAMS {
+        let name = program.name;
+        let mut replay = program.rests();
+        program.runs(&mut replay, "");
+        let start = Instant::now();
+        for message in 0..HELD_PROMPTS_DUE_COUNT {
+            message_arrives(&mut replay, &message.to_be_bytes(), start);
+        }
+        let mut now = start;
+        while now < start + LONG {
+            ticks_from(&mut replay, now, Duration::ZERO);
+            assert_eq!(published(&replay), NOTHING_HELD, "{name}");
+            now += Duration::from_millis(250);
+        }
+        assert_eq!(admission(&replay), AgentPromptAdmission::Eligible, "{name}");
+    }
+}
+
+#[test]
+fn a_turn_that_began_after_the_enter_holds_no_message_behind_it() {
+    let program = &PROGRAMS[0];
+    let mut replay = program.rests();
+    program.runs(&mut replay, "do it");
+    let start = Instant::now();
+    message_arrives(&mut replay, b"message 1", start);
+    draws(&mut replay, WORKING);
+    ticks_from(&mut replay, start + HELD_PROMPTS_GRACE, Duration::ZERO);
+    assert_eq!(published(&replay), NOTHING_HELD);
+    assert!(!replay.held_agent_prompts.holds_any());
+}
+
+#[test]
+fn messages_behind_a_panel_wait_for_the_turn_before_they_wait_on_the_person() {
+    let (mut replay, _) = provider_ready(at_prompt());
+    reports(
+        &mut replay,
+        AgentRuntimeObservation::working(AgentRuntimeStateSource::ProviderEvent),
+    );
+    draws(&mut replay, PANEL);
+    presses_enter(&mut replay);
+    let start = Instant::now();
+    message_arrives(&mut replay, b"message 1", start);
+    let due = start + HELD_PROMPTS_GRACE;
+    replay.working_deadline = None;
+    ticks_from(&mut replay, due, Duration::ZERO);
+    assert_eq!(
+        published(&replay),
+        (Some((1, true)), None),
+        "the turn still runs"
+    );
+    reports(
+        &mut replay,
+        AgentRuntimeObservation::waiting(AgentRuntimeStateSource::ProviderEvent),
+    );
+    ticks_from(&mut replay, due, Duration::ZERO);
+    assert_eq!(
+        published(&replay),
+        (Some((1, true)), Some(AgentInputReason::TerminalDialog))
+    );
+}
+
+#[test]
+fn unsent_text_is_named_before_what_an_enter_opened() {
+    let program = &PROGRAMS[0];
+    let mut replay = program.rests();
+    program.opens_a_panel(&mut replay);
+    types(&mut replay, "opus");
+    let start = Instant::now();
+    message_arrives(&mut replay, b"message 1", start);
+    assert_eq!(published(&replay), (Some((1, false)), None));
+    let due = start + HELD_PROMPTS_GRACE;
+    ticks_from(&mut replay, due, Duration::ZERO);
+    assert_eq!(
+        published(&replay),
+        (Some((1, false)), Some(AgentInputReason::HeldPrompts))
+    );
+    replay
+        .record_controller_draft_edit(ControllerDraftEdit::Erased(4), ProgramStatusRead::Settled)
+        .unwrap();
+    ticks_from(&mut replay, due, Duration::ZERO);
+    assert_eq!(
+        published(&replay),
+        (Some((1, true)), Some(AgentInputReason::TerminalDialog)),
+        "the panel still holds them"
+    );
 }

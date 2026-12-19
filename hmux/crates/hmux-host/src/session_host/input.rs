@@ -105,10 +105,11 @@ impl SessionHost {
             .map_err(SessionHostError::from)
     }
 
-    /// Records that the person's unsent input refused an agent prompt to the
-    /// running conversation, so the pane and session listings can say how
-    /// many messages it holds, from whom and since when. Returns the
-    /// projection to publish when that changed.
+    /// Records that an agent prompt to the running conversation was refused
+    /// while the person's unsent text, or what their Enter opened, holds
+    /// prompts back, so the pane and session listings can say how many
+    /// messages wait, from whom and since when. Returns the projection to
+    /// publish when that changed.
     pub fn hold_agent_prompt(
         &mut self,
         expected_fence: &SessionFence,

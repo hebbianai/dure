@@ -198,11 +198,10 @@ impl TerminalReplay {
         }
     }
 
-    /// The line is empty, so the draft ends and the prompts it held are
-    /// released to their senders' retries.
+    /// The line is empty, so the draft ends. The next publication releases the
+    /// prompts it held (`release_unheld_prompts`).
     fn end_draft_the_screen_shows_gone(&mut self) {
         self.change_controller_draft(ControllerDraft::Empty);
-        self.held_agent_prompts.release();
     }
 
     /// Right reached the line. Where the line editor draws faint text after
