@@ -10,6 +10,9 @@ fn account(home: &Path) -> PathBuf {
 }
 
 fn pending(home: &Path, account: &Path, name: &str) -> PendingLink {
+    let canonical = home.join(".codex");
+    fs::create_dir_all(&canonical).unwrap();
+    reserve_reviewed_sources(&canonical, &CODEX_OVERLAY_POLICY).unwrap();
     SharedEntries::inspect(home, account, &CODEX_OVERLAY_POLICY)
         .unwrap()
         .pending
@@ -191,8 +194,6 @@ fn another_writers_file_survives_rollback_after_link_creation() {
         let home = tmp.path();
         let account = account(home);
         let canonical = home.join(".codex");
-        fs::create_dir(&canonical).unwrap();
-        reserve_reviewed_sources(&canonical, &CODEX_OVERLAY_POLICY).unwrap();
         let entry = pending(home, &account, name);
         let destination = account.join(name);
         let writer = home.join("new-file");
@@ -225,11 +226,56 @@ fn preflight_accepts_a_link_published_during_inspection() {
     let original = fs::symlink_metadata(&empty).unwrap();
     let inspect = || {
         Link::Directory
-            .inspect_entry(&source, &empty, Some(original.clone()))
+            .inspect_entry(&source, None, &empty, Some(original.clone()))
             .unwrap()
     };
     fs::remove_dir(&empty).unwrap();
     assert!(matches!(inspect(), SharedEntry::Missing));
     symlink(&source, &empty).unwrap();
     assert!(matches!(inspect(), SharedEntry::Shared(_)));
+}
+
+#[test]
+fn a_lost_source_rolls_back_the_verified_link() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let account = account(home);
+    let entry = pending(home, &account, "memories");
+    let empty = account.join(entry.name);
+    let mut transaction = OverlayTransaction::default();
+    let result = entry.publish(
+        &home.join(".codex/memories"),
+        &empty,
+        &mut transaction,
+        |source, destination| {
+            entry.link.create(source, destination)?;
+            fs::remove_dir(source)
+        },
+    );
+    assert!(result.is_err());
+    drop(transaction);
+    assert!(fs::symlink_metadata(empty).unwrap().is_dir());
+}
+
+#[test]
+fn appends_during_publication_keep_the_same_shared_history() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let account = account(home);
+    let entry = pending(home, &account, "history.jsonl");
+    let history = account.join(entry.name);
+    let mut transaction = OverlayTransaction::default();
+    entry
+        .publish(
+            &home.join(".codex/history.jsonl"),
+            &history,
+            &mut transaction,
+            |source, destination| {
+                entry.link.create(source, destination)?;
+                fs::write(source, b"new history")
+            },
+        )
+        .unwrap();
+    transaction.commit().unwrap();
+    assert_eq!(fs::read(history).unwrap(), b"new history");
 }

@@ -90,18 +90,24 @@ impl Link {
     }
 
     fn inspect(self, source: &Path, destination: &Path) -> Result<SharedEntry, String> {
-        self.inspect_entry(source, destination, observed_entry(destination)?)
+        // The provider may have no shared state before the first launch.
+        // An unreadable or untrusted source still blocks a missing link.
+        let shared = inspect_canonical_entry(source, matches!(self, Self::Directory))?;
+        self.inspect_entry(
+            source,
+            shared.as_ref(),
+            destination,
+            observed_entry(destination)?,
+        )
     }
 
     fn inspect_entry(
         self,
         source: &Path,
+        shared: Option<&std::fs::Metadata>,
         destination: &Path,
         observed: Option<std::fs::Metadata>,
     ) -> Result<SharedEntry, String> {
-        // The provider may have no shared state before the first launch.
-        // An unreadable or untrusted source still blocks a missing link.
-        let shared = inspect_canonical_entry(source, matches!(self, Self::Directory))?;
         let Some(mut entry) = observed else {
             return Ok(SharedEntry::Missing);
         };
@@ -184,6 +190,8 @@ impl PendingLink {
         transaction: &mut OverlayTransaction,
         create: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
     ) -> Result<(), String> {
+        let directory = matches!(self.link, Link::Directory);
+        let shared = require_canonical_entry(source, directory)?;
         if let Some(original) = self.empty_directory {
             let unchanged = std::fs::symlink_metadata(destination).is_ok_and(|current| {
                 current.is_dir()
@@ -210,16 +218,23 @@ impl PendingLink {
         })?;
         // Keep the identity that passed the link check. Rollback must never
         // take ownership of an unrelated entry at this path.
-        let published = match self.link.inspect(source, destination)? {
-            SharedEntry::Shared(path) if path.is_current() => path,
-            _ => {
-                return Err(blocked_error(
-                    "credential_overlay_wrong_target",
-                    &[folder(self.name)],
-                ));
-            }
+        let changed = || blocked_error("credential_overlay_wrong_target", &[folder(self.name)]);
+        let SharedEntry::Shared(published) = self.link.inspect_entry(
+            source,
+            Some(&shared),
+            destination,
+            observed_entry(destination)?,
+        )?
+        else {
+            return Err(changed());
         };
         transaction.record_created(published);
+        // A provider can append to shared history throughout a launch.
+        // Recheck the source identity once rollback owns the verified link.
+        let current = require_canonical_entry(source, directory)?;
+        if (current.dev(), current.ino()) != (shared.dev(), shared.ino()) {
+            return Err(changed());
+        }
         sync_parent_directory(destination)?;
         Ok(())
     }
@@ -341,7 +356,6 @@ impl SharedEntries {
         for entry in self.pending {
             let source = canonical.join(entry.name);
             let destination = account.join(entry.name);
-            require_canonical_entry(&source, matches!(entry.link, Link::Directory))?;
             entry.publish(&source, &destination, transaction, |source, destination| {
                 entry.link.create(source, destination)
             })?;

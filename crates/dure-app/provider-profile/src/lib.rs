@@ -1136,15 +1136,16 @@ fn canonical_entry_exists(path: &Path) -> Result<bool, String> {
     }
 }
 
-fn require_canonical_entry(path: &Path, expected_directory: bool) -> Result<(), String> {
-    inspect_canonical_entry(path, expected_directory)?
-        .map(|_| ())
-        .ok_or_else(|| {
-            typed_error(
-                "credential_overlay_source_untrusted",
-                "canonical entry is missing",
-            )
-        })
+fn require_canonical_entry(
+    path: &Path,
+    expected_directory: bool,
+) -> Result<std::fs::Metadata, String> {
+    inspect_canonical_entry(path, expected_directory)?.ok_or_else(|| {
+        typed_error(
+            "credential_overlay_source_untrusted",
+            "canonical entry is missing",
+        )
+    })
 }
 
 fn inspect_canonical_entry(
