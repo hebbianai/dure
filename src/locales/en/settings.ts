@@ -310,7 +310,7 @@ export const settingsEnglishTranslations = {
 	"settings.backends.remove.notBegun.other": "It couldn't be removed, and nothing was changed.",
 	"settings.backends.remove.stopped.running": "Stopped halfway. The backend may still be running.",
 	"settings.backends.remove.stopped.files": "Stopped halfway. The backend is stopped, and some of its files are still there.",
-	"settings.backends.remove.stopped.goesOn": "The connection ended while Dure's files were being deleted there. The server finishes that by itself, so look again in a moment.",
+	"settings.backends.remove.stopped.goesOn": "The connection ended while Dure's files were being deleted there. The server may still finish that by itself, so look again in a moment.",
 	"settings.backends.remove.stopped.unknown": "The connection ended, and Dure can't tell how far the removal got.",
 	"settings.backends.remove.keepInstead": "To keep the backend instead, bring back what it has lost:",
 	"settings.backends.remove.lost.service": "It no longer starts with the server. Run this on this computer:",

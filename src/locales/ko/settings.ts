@@ -307,7 +307,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.remove.notBegun.other": "제거하지 못했습니다. 바뀐 것은 없습니다.",
 	"settings.backends.remove.stopped.running": "중간에 멈췄습니다. 백엔드는 아직 실행 중일 수 있습니다.",
 	"settings.backends.remove.stopped.files": "중간에 멈췄습니다. 백엔드는 멈췄고, 파일 일부가 아직 그곳에 있습니다.",
-	"settings.backends.remove.stopped.goesOn": "그곳에서 Dure 파일을 삭제하는 동안 연결이 끊겼습니다. 서버가 스스로 마무리하니 잠시 후 다시 확인하세요.",
+	"settings.backends.remove.stopped.goesOn": "그곳에서 Dure 파일을 삭제하는 동안 연결이 끊겼습니다. 서버가 스스로 마무리할 수도 있으니 잠시 후 다시 확인하세요.",
 	"settings.backends.remove.stopped.unknown": "연결이 끊겨 어디까지 제거했는지 알 수 없습니다.",
 	"settings.backends.remove.keepInstead": "백엔드를 그대로 쓰려면 잃은 것을 되돌리세요:",
 	"settings.backends.remove.lost.service": "서버가 켜질 때 더는 시작되지 않습니다. 이 컴퓨터에서 실행하세요:",

@@ -157,7 +157,7 @@ export type BackendRemovalRun =
 	| {
 			readonly phase: "stopped";
 			readonly stage: BackendRemovalStage | null;
-			/** The connection ended at a step the server finishes by itself. */
+			/** The connection ended at a step the server may finish by itself. */
 			readonly goesOn: boolean;
 			readonly lost: readonly RemovalLoss[];
 			readonly detail: string;

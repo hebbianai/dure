@@ -307,7 +307,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.remove.notBegun.other": "Não foi possível remover, e nada foi alterado.",
 	"settings.backends.remove.stopped.running": "Parou no meio. O backend ainda pode estar em execução.",
 	"settings.backends.remove.stopped.files": "Parou no meio. O backend está parado e parte dos arquivos dele ainda está lá.",
-	"settings.backends.remove.stopped.goesOn": "A conexão caiu enquanto os arquivos do Dure eram excluídos lá. O servidor termina sozinho, então verifique de novo daqui a pouco.",
+	"settings.backends.remove.stopped.goesOn": "A conexão caiu enquanto os arquivos do Dure eram excluídos lá. O servidor ainda pode terminar sozinho, então verifique de novo daqui a pouco.",
 	"settings.backends.remove.stopped.unknown": "A conexão caiu, e o Dure não consegue saber até onde a remoção chegou.",
 	"settings.backends.remove.keepInstead": "Se preferir manter o backend, recupere o que ele perdeu:",
 	"settings.backends.remove.lost.service": "Ele não inicia mais com o servidor. Execute isto neste computador:",

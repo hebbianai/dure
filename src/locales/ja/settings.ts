@@ -307,7 +307,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.remove.notBegun.other": "削除できませんでした。何も変わっていません。",
 	"settings.backends.remove.stopped.running": "途中で止まりました。バックエンドはまだ動いている可能性があります。",
 	"settings.backends.remove.stopped.files": "途中で止まりました。バックエンドは止まっていて、ファイルの一部がまだそこにあります。",
-	"settings.backends.remove.stopped.goesOn": "サーバーで Dure のファイルを削除している途中で接続が切れました。サーバーは自分で最後まで進めるので、少ししてからもう一度確認してください。",
+	"settings.backends.remove.stopped.goesOn": "サーバーで Dure のファイルを削除している途中で接続が切れました。サーバーが自分で最後まで進めることもあるので、少ししてからもう一度確認してください。",
 	"settings.backends.remove.stopped.unknown": "接続が切れたため、どこまで削除されたか分かりません。",
 	"settings.backends.remove.keepInstead": "削除をやめてバックエンドを使い続けるには、失われたものを元に戻してください:",
 	"settings.backends.remove.lost.service": "サーバーの起動時に起動しなくなりました。このコンピューターで実行してください:",

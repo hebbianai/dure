@@ -307,7 +307,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.remove.notBegun.other": "无法移除，也没有做任何更改。",
 	"settings.backends.remove.stopped.running": "中途停止了。后端可能仍在运行。",
 	"settings.backends.remove.stopped.files": "中途停止了。后端已停止，它的部分文件仍在那里。",
-	"settings.backends.remove.stopped.goesOn": "在删除那里的 Dure 文件时连接断开了。服务器会自行完成，请稍后再查看。",
+	"settings.backends.remove.stopped.goesOn": "在删除那里的 Dure 文件时连接断开了。服务器可能会自行完成，请稍后再查看。",
 	"settings.backends.remove.stopped.unknown": "连接已断开，Dure 无法判断移除进行到了哪一步。",
 	"settings.backends.remove.keepInstead": "如果想改为保留后端，请恢复它失去的内容：",
 	"settings.backends.remove.lost.service": "它不再随服务器启动。请在这台电脑上运行：",

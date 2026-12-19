@@ -1382,7 +1382,7 @@ describe("BackendsPage with SSH Hosts", () => {
 			await showRead([pinned()], [linked], [build]);
 			const { end } = await removeIt();
 			await end(stopped({ step: "files", lost: [] }));
-			expect(row("build")?.textContent).toContain("The server finishes that by itself");
+			expect(row("build")?.textContent).toContain("The server may still finish that by itself");
 			act(() =>
 				useBackendCompatibilityStore.setState({
 					backends: [{ profileId: "build", remote, kind: "gone" }],
