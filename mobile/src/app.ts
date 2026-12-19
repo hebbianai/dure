@@ -617,7 +617,7 @@ interface State {
    * runtime fact. `connectionLost` marks a failure the app reconnects from by
    * itself (`reconnectLostTerminal`).
    */
-  terminalUnavailable?: { attachmentId: string; detail: string; connectionLost: boolean };
+  terminalUnavailable?: { attachmentId: string; detail: string; connectionLost: boolean; unconfirmed: boolean };
   /** Host runtime projection, replaced by each observation and scoped to its attachment. */
   terminalRuntime?: { attachmentId: string; runtime: AgentRuntimeState };
   /**
@@ -2747,8 +2747,6 @@ export function startApp(root: HTMLElement): () => void {
         return undefined;
       }
       const previous = selectedTerminal(state.screen);
-      // A computer says which of its sessions it serves; a server is asked
-      // directly when its Host can serve the agent (#384).
       const offersChat = source.kind === "hub"
         ? (session as Partial<HubProbeSession>).conversation === true
         : offersServerChat(session);
@@ -2757,7 +2755,9 @@ export function startApp(root: HTMLElement): () => void {
         : previous?.session.session_id === session.session_id && previous.view !== undefined
           ? previous.view : defaultSessionView(true);
       setState({
-        banner: undefined,
+        banner: state.terminalUnavailable?.unconfirmed &&
+          state.terminalUnavailable.attachmentId === previous?.attached.terminal.attachment_id
+          ? t("terminal.inputUnconfirmed") : undefined,
         terminalUnavailable: undefined,
         // A watch-only attach leaves the refusal that made it one in place.
         ...(writable ? { attachFailures: withoutAttachFailure(state.attachFailures, session.session_id) } : {}),
@@ -4609,12 +4609,12 @@ export function startApp(root: HTMLElement): () => void {
           screen: state.screen.kind === "terminal" ? { kind: state.screen.source.kind, id: state.screen.source.id } : undefined,
         }),
         onPasteText: text => { commandDraft += text; },
-        onUnavailable: (detail, connectionLost) => {
+        onUnavailable: (detail, connectionLost, unconfirmed) => {
           if (transcriptAttachment !== terminal.attachment_id ||
             liveAttachment(state.screen) !== terminal.attachment_id) return;
           gate.reset();
           chat?.observe(undefined);
-          setState({ terminalUnavailable: { attachmentId: terminal.attachment_id, detail, connectionLost } });
+          setState({ terminalUnavailable: { attachmentId: terminal.attachment_id, detail, connectionLost, unconfirmed } });
           reconnectLostTerminal();
         },
         onAgentRuntimeState: (runtime) => {
