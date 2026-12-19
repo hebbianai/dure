@@ -11,11 +11,10 @@ use dure_app::{
 };
 #[cfg(test)]
 use dure_app::{AgentExecutionProfileV1, AgentRuntimeReplacementAuthorityUpdateV1};
-use hmux_client::recovery_journal::managed_create_ledger::ManagedSessionRetirementObservation;
 use hmux_client::{
-    LocalSessionCatalog, MANAGED_STOP_OUTCOME_UNKNOWN_CODE, ManagedSessionStopper,
-    ManagedStopConversationFence, ManagedStopOutcome, ManagedStopQuiescenceFence,
-    ManagedStopRequest, PresentationCheckpointPredecessor,
+    MANAGED_STOP_OUTCOME_UNKNOWN_CODE, ManagedSessionStopper, ManagedStopConversationFence,
+    ManagedStopOutcome, ManagedStopQuiescenceFence, ManagedStopRequest,
+    PresentationCheckpointPredecessor,
 };
 use sha2::{Digest, Sha256};
 use tokio::time::{Instant, sleep};
@@ -360,28 +359,8 @@ pub(crate) async fn stop_current(
     if current_authority != *authority {
         return Err(SourceStopFailure::SourceRetained);
     }
-    let catalog = LocalSessionCatalog::new(&state.hmux_identity.discovery_root);
-    let session_id = authority.binding.session_id.clone();
-    let workspace_id = authority.runtime_workspace_id.clone();
-    let retirement = tokio::task::spawn_blocking(move || {
-        catalog.read_managed_session_retirement(&session_id, &workspace_id)
-    })
-    .await
-    .map_err(|_| SourceStopFailure::Failed("agent_runtime_stop_outcome_unknown".into()))?
-    .map_err(|_| SourceStopFailure::Failed("agent_runtime_stop_outcome_unknown".into()))?;
-    if let ManagedSessionRetirementObservation::Finalized { receipt } = retirement {
-        if receipt.session_id() != authority.binding.session_id
-            || receipt.workspace_id() != authority.runtime_workspace_id
-            || receipt.runner_principal() != authority.runner_principal
-            || receipt.runner_instance() != authority.runner_instance
-            || Some(receipt.channel_epoch()) != authority.channel_epoch.parse().ok()
-            || receipt.host_instance_id() != authority.host_instance_id
-            || receipt.terminal_epoch() != authority.terminal_epoch
-        {
-            return Err(SourceStopFailure::SourceRetained);
-        }
-        // Final retirement survives discovery cleanup and may belong to an
-        // earlier stop ID. This proves only this generation's exit; the removal
+    if stop::retired(state, authority).await? {
+        // A prior retirement proves only this generation's exit. The removal
         // transaction still owns logical-chain closure and checkout release.
         return Ok(None);
     }

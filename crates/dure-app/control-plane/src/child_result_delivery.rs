@@ -625,7 +625,7 @@ struct ObservedOutcome {
 enum Observation {
     Outcome(ObservedOutcome),
     /// This stop ended the Run after a turn the parent heard.
-    QuietStop,
+    QuietStop(String),
     /// Nothing: it is working, or has done nothing to report yet.
     Working,
     /// It can't be read now, so what it reported last stands.
@@ -657,16 +657,24 @@ async fn deliver_outcome(
     }
     let turns_reported = ChildOutcomeV1::TurnCompleted.reported_under(notify);
     let observation = observe_child(state, operation_id, child, turns_reported).await?;
-    let first_reading = match observation {
+    let observed = match observation {
+        Observation::Outcome(observed) => observed,
+        Observation::QuietStop(turn) => {
+            // Chat can put a dropped, unread steer back in its queue. Keep
+            // that turn for the parent. Only obsolete prompts are withdrawn.
+            if child.delivered.as_deref() == Some(turn.as_str()) || child.waiting_in.is_none() {
+                child.finished = true;
+                return Ok(None);
+            }
+            return Ok(nothing(child));
+        }
+        Observation::Working => {
+            child.read = true;
+            return Ok(nothing(child));
+        }
         Observation::Unknown => return Ok(None),
-        _ => !std::mem::replace(&mut child.read, true),
     };
-    let Observation::Outcome(observed) = observation else {
-        // A queued notice can still need withdrawal, including after a retry.
-        child.finished =
-            matches!(observation, Observation::QuietStop) && child.waiting_in.is_none();
-        return Ok(nothing(child));
-    };
+    let first_reading = !std::mem::replace(&mut child.read, true);
     // An outcome held back is not recorded as delivered: a policy that
     // reports it still does while it is the child's current outcome.
     if !observed.outcome.reported_under(notify) {
@@ -896,8 +904,10 @@ async fn observe_child(
             operation_id,
             interface,
         } => {
-            if stops::already_reported(state, run, &child.parent, &operation_id, interface).await? {
-                return Ok(Observation::QuietStop);
+            if let Some(turn) =
+                stops::reported_turn(state, run, &child.parent, &operation_id, interface).await?
+            {
+                return Ok(Observation::QuietStop(turn));
             }
             return Ok(Observation::Outcome(ObservedOutcome {
                 outcome: ChildOutcomeV1::Stopped,

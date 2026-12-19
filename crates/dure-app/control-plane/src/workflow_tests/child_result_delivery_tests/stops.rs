@@ -494,3 +494,33 @@ async fn each_parent_hears_a_stop_only_if_its_turn_was_still_waiting() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_quiet_stop_keeps_the_turn_chat_put_back_after_an_interrupt() {
+    let (_root, mut state, _, _) = fixture(vec![LaunchOutcome::Succeed]).await;
+    let lead = BusyLead::start(&state, &["work-5"]).await;
+    lead.provider.drop_steers_on_stop();
+    lead.report(&state, 0, "waiting", ("none", None), "1");
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    assert_eq!(lead.provider.steered().len(), 1);
+    let evidence = stop_terminal(&mut state, &lead.children[0], Boundary::Resting)
+        .await
+        .unwrap();
+    assert_eq!(evidence.heard_turn.as_ref(), Some(&evidence.turn));
+    make_fixture_mutation_authority(&mut state);
+    let state = Arc::new(state);
+    interrupt_lead(&state, &lead.lead.binding, StopFrom::Connection).await;
+    let queue = lead.queue(&state).await;
+    assert_eq!(queue.len(), 1);
+    assert!(queue[0].1.contains("finished a turn"));
+    for mut poll in [ChildResultDeliveries::new(&state), deliveries] {
+        child_result_delivery::tick(&state, &mut poll)
+            .await
+            .unwrap();
+        assert_eq!(lead.queue(&state).await, queue);
+        assert_eq!(lead.provider.steered().len(), 1);
+    }
+}

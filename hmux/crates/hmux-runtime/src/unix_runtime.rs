@@ -3274,17 +3274,9 @@ impl ServerState {
         }
         let attach = lock_attach_gate(&self.attach_gate);
         if self.termination_requested.load(Ordering::Acquire) {
-            drop(attach);
-            drop(transition);
-            let _barrier = self
-                .termination_barrier
-                .lock()
-                .map_err(|_| OperationReceiptReason::ResourceLimit)?;
-            return self
-                .termination_barrier_complete
-                .load(Ordering::Acquire)
-                .then_some(())
-                .ok_or(OperationReceiptReason::HostExiting);
+            // Another request owns termination. Its barrier says nothing
+            // about the fences on this request.
+            return Err(OperationReceiptReason::HostExiting);
         }
 
         // A pending compound input is not a quiescent boundary. Refuse the

@@ -203,7 +203,9 @@ impl ManagedSessionStopper {
         Ok(*receipt)
     }
 
-    fn reconcile_stop(
+    /// Finish an existing stop by its exact identity. Unlike `stop`, a
+    /// missing intent never admits a new stop.
+    pub fn reconcile_stop(
         &self,
         request: &ManagedStopRequest,
     ) -> Result<Option<ManagedStopReceipt>, ClientError> {

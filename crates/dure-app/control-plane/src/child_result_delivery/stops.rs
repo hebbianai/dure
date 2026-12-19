@@ -125,21 +125,23 @@ async fn heard_at_stop(
     }
 }
 
-pub(super) async fn already_reported(
+pub(super) async fn reported_turn(
     state: &ServiceState,
     run: &OperationIdV1,
     parent: &LinkedParent,
     close: &OperationIdV1,
     interface: AgentInterface,
-) -> Result<bool, BackendDispatchError> {
+) -> Result<Option<String>, BackendDispatchError> {
     let unavailable = |_| BackendDispatchError::from("child_result_message_unavailable");
     let resting = state
         .store
         .resting_turn_at_close(close)
         .await
         .map_err(unavailable)?;
-    let quiet = quiet_stop(interface, resting.as_ref());
-    if quiet && let LinkedParent::Client(parent) = parent {
+    if !quiet_stop(interface, resting.as_ref()) {
+        return Ok(None);
+    }
+    if let LinkedParent::Client(parent) = parent {
         let now = now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?;
         state
             .store
@@ -147,7 +149,7 @@ pub(super) async fn already_reported(
             .await
             .map_err(unavailable)?;
     }
-    Ok(quiet)
+    Ok(resting.and_then(|turn| turn.heard_turn))
 }
 
 /// A terminal's turn count increases only within its own epoch. Chat row
