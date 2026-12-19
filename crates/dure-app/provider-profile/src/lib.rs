@@ -146,6 +146,13 @@ pub struct OverlayPolicy {
     settings_files: &'static [SettingsFile],
 }
 
+impl OverlayPolicy {
+    /// The names of the files a person's changes are saved in.
+    pub fn settings_file_names(&self) -> Vec<&'static str> {
+        self.settings_files.iter().map(|file| file.name).collect()
+    }
+}
+
 pub struct PreparedProviderProfileLaunch {
     directory: PathBuf,
     directory_device: u64,

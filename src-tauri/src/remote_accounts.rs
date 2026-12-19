@@ -261,11 +261,18 @@ acquire_lock() {
     fi
     sleep 1
   done
-  printf '%s\n' "$$" > "$lock/owner"
+  if ! printf '%s\n' "$$" 2>/dev/null > "$lock/owner"; then
+    rm -f "$lock/owner" 2>/dev/null || true
+    rmdir "$lock" 2>/dev/null || true
+    start_as_it_is "create the profile lock"
+    return 0
+  fi
+  holds_lock=1
   chmod 600 "$lock/owner"
 }
 
 release_lock() {
+  if [ "$holds_lock" = 0 ]; then return 0; fi
   rm -f "$lock/owner" 2>/dev/null || true
   rmdir "$lock" 2>/dev/null || true
 }
@@ -310,6 +317,7 @@ rollback() {
 record="$HOME/$remote_directory/.dure-kept-settings-v1"
 kept_copies=5
 as_it_is=0
+holds_lock=0
 
 if command -v sha256sum >/dev/null 2>&1; then
   digest() { sha256sum | cut -c1-64; }
@@ -411,13 +419,15 @@ prune_copies() {
 
 # Writes what the provider's own files have now, as digests, for the next launch.
 write_record() {
+  before=$record
+  if [ -f "$stage/record-before" ]; then before="$stage/record-before"; fi
   : > "$stage/record"
   for name in $settings_names; do
     known=
     if [ -f "$stage/home-$name" ]; then
       whole=$(digest < "$stage/home-$name")
       if [ -n "$whole" ]; then printf 'F %s %s\n' "$name" "$whole" >> "$stage/record"; fi
-      if ! [ -f "$record" ] || ! grep -qxF "F $name $whole" "$record"; then
+      if ! [ -f "$before" ] || ! grep -qxF "F $name $whole" "$before"; then
         known=1
         settings_in "$name" "$stage/home-$name" | while IFS= read -r setting; do
           printf 'S %s %s\n' "$name" "$(printf '%s' "$setting" | digest)"
@@ -425,8 +435,8 @@ write_record() {
       fi
     fi
     # The same file, or none: the account has what it had from there.
-    if [ -z "$known" ] && [ -f "$record" ]; then
-      grep -F "S $name " "$record" >> "$stage/record" || true
+    if [ -z "$known" ] && [ -f "$before" ]; then
+      grep -F "S $name " "$before" >> "$stage/record" || true
     fi
   done
   chmod 600 "$stage/record"
@@ -450,7 +460,9 @@ start_as_it_is() {
       if [ -z "$whole" ] || ! grep -qxF "F $name $whole" "$record"; then unwritable=1; fi
     done
   fi
-  if [ "$unwritable" = 1 ]; then typed_fail remote_credential_overlay_io "$1"; fi
+  if [ "$unwritable" = 1 ]; then
+    typed_fail remote_credential_overlay_io "$1. The account's files can't be written on this host, and the provider's own settings there may have changed since it last started"
+  fi
   as_it_is=1
 }
 
@@ -793,7 +805,6 @@ fi
 
 if [ "$as_it_is" = 0 ]; then
   for name in $settings_names; do prune_copies "$profile/$name"; done
-  if [ -f "$stage/record-before" ]; then record_source="$stage/record-before"; else record_source=$record; fi
   write_record || rm -f "$record"
 fi
 committed=1
@@ -1153,6 +1164,238 @@ mod tests {
                 & 0o777,
             0o600
         );
+    }
+
+    /// One launch on a Host, with the folder of its commands in front.
+    fn launch(home: &Path, provider: &str, commands: Option<&Path>) -> std::process::Output {
+        let directory = format!(".dure/accounts/{provider}-work");
+        let command = overlay_command("prepare", provider, &directory, false, "", None).unwrap();
+        let path = std::env::var("PATH").unwrap();
+        let path = commands.map_or(path.clone(), |commands| {
+            format!("{}:{path}", commands.display())
+        });
+        Command::new("/bin/sh")
+            .arg("-c")
+            .arg(command)
+            .env("HOME", home)
+            .env("PATH", path)
+            .output()
+            .unwrap()
+    }
+
+    fn launched(home: &Path, provider: &str) {
+        let output = launch(home, provider, None);
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success() && errors.is_empty(), "{errors}");
+    }
+
+    /// The kept copies of one settings file, oldest first.
+    fn kept(home: &Path, provider: &str, name: &str) -> Vec<std::path::PathBuf> {
+        let folder = home.join(format!(".dure/accounts/{provider}-work"));
+        let mut copies: Vec<_> = std::fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                let file = path.file_name().unwrap().to_str().unwrap();
+                file.starts_with(&format!("{name}.kept-"))
+            })
+            .collect();
+        copies.sort();
+        copies
+    }
+
+    const SERVER: &str =
+        "\n[mcp_servers.demo]\ncommand = \"true\"\n\n[mcp_servers.demo.env]\nTOKEN = \"qa-token\"\n";
+
+    #[test]
+    fn a_setting_changed_on_a_host_is_kept_when_its_file_is_replaced() {
+        for (provider, name, shared, next, own) in [
+            (
+                "codex",
+                "config.toml",
+                "model = \"a\"\n".to_string(),
+                "model = \"b\"\n".to_string(),
+                format!("model = \"a\"\n{SERVER}"),
+            ),
+            (
+                "claude",
+                "settings.json",
+                "{\n  \"theme\": \"dark\"\n}\n".into(),
+                "{\n  \"theme\": \"light\"\n}\n".into(),
+                "{\n  \"theme\": \"dark\",\n  \"enabledPlugins\": {\n    \"a@b\": true\n  }\n}".into(),
+            ),
+            (
+                "claude",
+                "CLAUDE.md",
+                "Be brief.\n".into(),
+                "Be thorough.\n".into(),
+                "Mine.\n".into(),
+            ),
+        ] {
+            let (_temp, home) = fixture(provider);
+            let policy = accounts::reviewed_overlay_policy(provider).unwrap();
+            let canonical = home.join(policy.canonical_directory_name).join(name);
+            let path = home.join(format!(".dure/accounts/{provider}-work/{name}"));
+            std::fs::write(&canonical, &shared).unwrap();
+            launched(&home, provider);
+            launched(&home, provider);
+            std::fs::write(&canonical, &next).unwrap();
+            launched(&home, provider);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), next);
+            assert!(kept(&home, provider, name).is_empty(), "{name}: nothing of a person's");
+
+            std::fs::write(&path, &own).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+            let before = std::fs::metadata(&path).unwrap();
+            for _ in 0..2 {
+                launched(&home, provider);
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), next);
+            }
+            let copies = kept(&home, provider, name);
+            assert_eq!(copies.len(), 1, "{name}");
+            let copy = std::fs::metadata(&copies[0]).unwrap();
+            assert_eq!((copy.ino(), copy.mode()), (before.ino(), before.mode()));
+            assert_eq!(std::fs::read_to_string(&copies[0]).unwrap(), own);
+        }
+    }
+
+    /// What Codex saves at a start by itself, and the trust it gives a folder.
+    #[test]
+    fn an_ordinary_launch_on_a_host_keeps_nothing() {
+        let (_temp, home) = fixture("codex");
+        let path = home.join(".dure/accounts/codex-work/config.toml");
+        std::fs::write(home.join(".codex/config.toml"), "model = \"a\"\n").unwrap();
+        launched(&home, "codex");
+        for launch in 0..3 {
+            let saved = format!(
+                "model = \"a\"\n\n[tui]\nscreen_reader_detection_done = true\n\n\
+                 [tui.model_availability_nux]\n\"gpt-{launch}\" = {launch}\n\n\
+                 [projects.\"/fixture/{launch}\"]\ntrust_level = \"trusted\"\n"
+            );
+            std::fs::write(&path, saved).unwrap();
+            launched(&home, "codex");
+        }
+        assert!(kept(&home, "codex", "config.toml").is_empty());
+        let refused = "[projects.\"/fixture\"]\ntrust_level = \"untrusted\"\n";
+        std::fs::write(&path, format!("model = \"a\"\n\n{refused}")).unwrap();
+        launched(&home, "codex");
+        assert_eq!(kept(&home, "codex", "config.toml").len(), 1);
+    }
+
+    #[test]
+    fn a_host_keeps_the_last_five_copies_and_the_same_loss_once() {
+        let (_temp, home) = fixture("codex");
+        let folder = home.join(".dure/accounts/codex-work");
+        std::fs::write(home.join(".codex/config.toml"), "model = \"a\"\n").unwrap();
+        launched(&home, "codex");
+        for day in 1..=7 {
+            let copy = folder.join(format!("config.toml.kept-2026-01-0{day}T000000Z"));
+            std::fs::write(copy, format!("model = \"own-{day}\"\n")).unwrap();
+        }
+        let mine = folder.join("config.toml.kept-mine");
+        std::fs::write(&mine, "").unwrap();
+        // Lost once more: the copy that has it becomes the newest.
+        std::fs::write(folder.join("config.toml"), "model = \"own-5\"\n").unwrap();
+        launched(&home, "codex");
+        let copies: Vec<_> = kept(&home, "codex", "config.toml")
+            .iter()
+            .filter(|path| **path != mine)
+            .map(|path| std::fs::read_to_string(path).unwrap())
+            .collect();
+        let expected = [3, 4, 6, 7, 5].map(|day| format!("model = \"own-{day}\"\n"));
+        assert_eq!(copies, expected);
+        assert!(mine.exists());
+    }
+
+    /// Without room for the files an account starts on those it has, when the
+    /// provider's own are the ones they were written from.
+    #[test]
+    fn a_host_without_room_starts_an_account_only_while_the_home_is_unchanged() {
+        for command in ["mkdir", "cp", "ln"] {
+            for (change, starts) in [("nothing", true), ("home", false), ("record", false)] {
+                let (temp, home) = fixture("codex");
+                let folder = home.join(".dure/accounts/codex-work");
+                let path = folder.join("config.toml");
+                std::fs::write(home.join(".codex/config.toml"), "model = \"a\"\n").unwrap();
+                launched(&home, "codex");
+                let own = format!("model = \"a\"\n{SERVER}");
+                std::fs::write(&path, &own).unwrap();
+                match change {
+                    "home" => {
+                        let home = home.join(".codex/config.toml");
+                        std::fs::write(home, "sandbox_mode = \"read-only\"\n").unwrap();
+                    }
+                    "record" => {
+                        std::fs::remove_file(folder.join(".dure-kept-settings-v1")).unwrap();
+                    }
+                    _ => {}
+                }
+                let commands = temp.path().join("commands");
+                std::fs::create_dir(&commands).unwrap();
+                let full = commands.join(command);
+                std::fs::write(&full, "#!/bin/sh\necho 'No space left on device' >&2\nexit 1\n")
+                    .unwrap();
+                std::fs::set_permissions(&full, std::fs::Permissions::from_mode(0o755)).unwrap();
+                let output = launch(&home, "codex", Some(&commands));
+                let errors = String::from_utf8_lossy(&output.stderr);
+                assert_eq!(output.status.success(), starts, "{command} {change}: {errors}");
+                if !starts {
+                    assert!(errors.contains("remote_credential_overlay_io: "), "{errors}");
+                }
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), own, "{command} {change}");
+                let left: Vec<_> = std::fs::read_dir(&folder)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                    .filter(|name| name.contains(".kept-") || name.contains("stage"))
+                    .collect();
+                assert!(left.is_empty(), "{command} {change}: {left:?}");
+
+                // Once there is room, the old one is kept.
+                launched(&home, "codex");
+                assert_eq!(kept(&home, "codex", "config.toml").len(), 1);
+            }
+        }
+    }
+
+    /// A launch that could not take the lock leaves another one's alone.
+    #[test]
+    fn a_launch_without_the_lock_does_not_release_it() {
+        let (temp, home) = fixture("codex");
+        std::fs::write(home.join(".codex/config.toml"), "model = \"a\"\n").unwrap();
+        launched(&home, "codex");
+        let lock = home.join(".dure/accounts/.overlay-lock-codex-work");
+        let commands = temp.path().join("commands");
+        std::fs::create_dir(&commands).unwrap();
+        // No lock can be made, and another launch takes it meanwhile.
+        for (command, script) in [
+            ("mkdir", "exit 1".to_string()),
+            (
+                "readlink",
+                format!("/bin/mkdir -p '{}'; exec /usr/bin/readlink \"$@\"", lock.display()),
+            ),
+        ] {
+            let path = commands.join(command);
+            std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let output = launch(&home, "codex", Some(&commands));
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{errors}");
+        assert!(lock.exists());
+    }
+
+    #[test]
+    fn the_record_on_a_host_holds_no_name_and_no_value() {
+        let (_temp, home) = fixture("codex");
+        std::fs::write(home.join(".codex/config.toml"), SERVER).unwrap();
+        launched(&home, "codex");
+        let record = home.join(".dure/accounts/codex-work/.dure-kept-settings-v1");
+        let content = std::fs::read_to_string(&record).unwrap();
+        for secret in ["qa-token", "TOKEN", "demo", "mcp_servers"] {
+            assert!(!content.contains(secret), "{content}");
+        }
+        assert!(content.contains("S config.toml "));
+        assert_eq!(std::fs::metadata(&record).unwrap().mode() & 0o777, 0o600);
     }
 
     #[test]
