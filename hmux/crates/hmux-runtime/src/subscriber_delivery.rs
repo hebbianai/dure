@@ -12,7 +12,7 @@ use crate::host_resource_budget::ConnectionPermit;
 use crate::runtime_diagnostics::{
     RuntimeDiagnosticEvent, RuntimeDiagnosticFields, RuntimeDiagnostics,
 };
-use crate::subscriber_queue::{BoundedQueue, PushError};
+use crate::subscriber_queue::{BoundedQueue, PushError, QueueReceiver};
 
 pub(crate) const QUEUE_MAX_RECORDS: usize = 1_024;
 pub(crate) const QUEUE_MAX_ACCOUNTED_BYTES: usize = 5 * 1024 * 1024;
@@ -81,6 +81,7 @@ impl fmt::Debug for OutboundRecord {
 }
 
 pub(crate) type FrameQueue = BoundedQueue<OutboundRecord>;
+pub(crate) type FrameReceiver = QueueReceiver<OutboundRecord>;
 
 #[derive(Clone)]
 #[cfg(feature = "terminal-state-stream")]
@@ -325,7 +326,7 @@ struct SubscriberEntry {
     delivery: Arc<SubscriberDelivery>,
     /// Keeps a committed attachment inside the Host-wide active ceiling even
     /// if its initial socket reply fails before ordinary detach cleanup runs.
-    _connection_permit: Option<ConnectionPermit>,
+    connection_permit: Option<ConnectionPermit>,
 }
 
 impl Drop for SubscriberEntry {
@@ -338,6 +339,17 @@ impl Drop for SubscriberEntry {
 /// deliberately not exposed through this lock boundary.
 pub(crate) struct SubscriberRegistry {
     entries: Mutex<HashMap<u64, SubscriberEntry>>,
+}
+
+/// Takes a client out, giving up its place while the registry is still locked.
+/// Whoever finds the client gone may already be reading the counts.
+fn take_entry(
+    entries: &mut HashMap<u64, SubscriberEntry>,
+    client_id: u64,
+) -> Option<SubscriberEntry> {
+    let mut entry = entries.remove(&client_id)?;
+    drop(entry.connection_permit.take());
+    Some(entry)
 }
 
 impl SubscriberRegistry {
@@ -359,7 +371,7 @@ impl SubscriberRegistry {
                 client_id,
                 SubscriberEntry {
                     delivery,
-                    _connection_permit: connection_permit,
+                    connection_permit,
                 },
             )
         };
@@ -387,11 +399,9 @@ impl SubscriberRegistry {
     }
 
     pub(crate) fn remove(&self, client_id: u64) -> io::Result<()> {
-        let removed = self
-            .entries
-            .lock()
-            .map_err(|_| registry_poisoned())?
-            .remove(&client_id);
+        let mut entries = self.entries.lock().map_err(|_| registry_poisoned())?;
+        let removed = take_entry(&mut entries, client_id);
+        drop(entries);
         drop(removed);
         Ok(())
     }
@@ -405,7 +415,7 @@ impl SubscriberRegistry {
         let removed = entries
             .get(&client_id)
             .is_some_and(|entry| Arc::ptr_eq(&entry.delivery, expected))
-            .then(|| entries.remove(&client_id))
+            .then(|| take_entry(&mut entries, client_id))
             .flatten();
         drop(entries);
         let did_remove = removed.is_some();

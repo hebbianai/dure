@@ -30,6 +30,7 @@ import {
 	type QuickDispatchIntentFailureV1,
 	type QuickDispatchIntentResolutionV1,
 	type QuickDispatchIntentV1,
+	type QuickDispatchStarter,
 	readQuickDispatchIntents,
 } from "@/lib/agents/quickDispatch/quickDispatchIntent";
 import {
@@ -111,7 +112,7 @@ export interface QuickDispatchRunDependencies {
 	pin: (
 		intentId: string,
 		resolution: QuickDispatchIntentResolutionV1,
-	) => QuickDispatchIntentResolutionV1;
+	) => QuickDispatchIntentResolutionV1 | Promise<QuickDispatchIntentResolutionV1>;
 	/** Raw probed command (e.g. "pnpm install"), unwrapped — the pipeline
 	 *  applies `setupShellCommand` itself so every caller wraps identically. */
 	probeSetup: (project: Project) => Promise<string | null>;
@@ -122,15 +123,21 @@ export interface QuickDispatchRunDependencies {
 	/** Null when the app starts the agent itself, with `runRemote`. */
 	prepareCanonical: typeof prepareCanonicalAddAgentRun;
 	/** Returns who the first attempt found starts the agent. */
-	claimStart: typeof claimQuickDispatchStart;
+	claimStart: (
+		intentId: string,
+		starter: QuickDispatchStarter,
+	) => QuickDispatchStarter | Promise<QuickDispatchStarter>;
 	runPreparedCanonical: typeof runPreparedCanonicalAddAgentPresenting;
 	runRemote: typeof runRemoteQuickDispatch;
 	/** Live stage reporting for the launcher's progress pill. Best-effort
 	 *  presentation only — the pipeline guards every call, so a throwing
 	 *  listener can never fail a dispatch. */
 	progress: (intent: QuickDispatchIntentV1, stage: QuickDispatchStage) => void;
-	complete: (intentId: string) => void;
-	fail: (intentId: string, failure: QuickDispatchIntentFailureV1) => void;
+	complete: (intentId: string) => void | Promise<void>;
+	fail: (
+		intentId: string,
+		failure: QuickDispatchIntentFailureV1,
+	) => void | Promise<void>;
 	nowMs: () => number;
 	delay: (ms: number) => Promise<void>;
 }
@@ -354,7 +361,7 @@ async function runIntent(
 					: await deps.probeSetup(project);
 			setupCommand = probed ? setupShellCommand(probed) : null;
 		}
-		const pinned = deps.pin(intent.intentId, {
+		const pinned = await deps.pin(intent.intentId, {
 			resolvedName: agentName,
 			resolvedBaseSha: baseSha ?? null,
 			resolvedSetupCommand: setupCommand,
@@ -410,7 +417,7 @@ async function runIntent(
 				const prepared = begunByApp
 					? null
 					: await deps.prepareCanonical(runPolicy);
-				const starter = deps.claimStart(
+				const starter = await deps.claimStart(
 					intent.intentId,
 					prepared ? "backend" : "app",
 				);
@@ -441,7 +448,7 @@ async function runIntent(
 				await deps.delay(SAME_INTENT_RETRY_DELAY_MS);
 			}
 		}
-		deps.complete(intent.intentId);
+		await deps.complete(intent.intentId);
 		report("done");
 		if (suggestedDisplayName && spawnedAgentId) {
 			// Fire-and-forget: the dispatch is already complete; a late (or
@@ -463,7 +470,7 @@ async function runIntent(
 		// delegateOnceRuntime.ts's resume guard and spawnResume.ts's
 		// finishStale guard.
 		try {
-			deps.fail(intent.intentId, {
+			await deps.fail(intent.intentId, {
 				code: quickDispatchFailureCode(cause),
 				message: cause instanceof Error ? cause.message : String(cause),
 				atMs: deps.nowMs(),

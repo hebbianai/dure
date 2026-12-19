@@ -142,6 +142,15 @@ const ATTENTION_ORDER: Record<BackendStatus["kind"], number> = {
 	checking: 7,
 };
 
+/** Whether Settings → Backends says the backend of profile `profileId` is gone:
+ * its row's own answer, not another check (#2245). */
+export const saidGone =
+	(profileId: string | undefined) =>
+	({ backends }: { readonly backends: readonly BackendStatus[] }): boolean =>
+		backends.some(
+			(backend) => backend.profileId === profileId && backend.kind === "gone",
+		);
+
 /** Backends in the order a person deals with them: by status, then by name,
  * so the order stays the same from pass to pass. */
 export function backendsByAttention(
