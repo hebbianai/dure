@@ -7,12 +7,19 @@ export const REGISTER_OPERATION = "provider_credential_profile.register";
 
 const catalogEntry = (providerId) => (Object.hasOwn(PROVIDERS, providerId) ? PROVIDERS[providerId] : undefined);
 
+/** The provider's own sign-in, as run on a backend's host, which may have no
+ * browser. */
+export function hostSignInCommand(providerId) {
+  const provider = catalogEntry(providerId);
+  return provider?.remoteLoginCmd ?? provider?.loginCmd;
+}
+
 /** The commands that sign `providerId` in to the folder `directory`, run on
  * the backend's host. */
 export function hostSignInLines(providerId, directory) {
   const path = `~/.dure/accounts/${directory}`;
   const provider = catalogEntry(providerId);
-  const login = provider?.remoteLoginCmd ?? provider?.loginCmd;
+  const login = hostSignInCommand(providerId);
   return [`  mkdir -p ${path}`, `  chmod 700 ~/.dure/accounts ${path}`,
     ...(provider?.configEnv && login ? [`  ${provider.configEnv}=${path} ${login}`] : [])];
 }

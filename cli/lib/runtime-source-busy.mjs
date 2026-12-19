@@ -13,7 +13,7 @@ import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 const REASONS = {
   agent_working: "The session reports work in progress: a running turn, or background shells, subagents or scheduled wakeups still running after the turn ended.",
   agent_background_work: "The session's turn ended, but background work it started (shells, subagents or scheduled wakeups) is still running.",
-  agent_attention_required: "The session is waiting for an approval or an answer.",
+  agent_attention_required: "The session is waiting for an approval or an answer, or for what is open in its terminal to be closed.",
   agent_starting: "The session is still starting.",
   agent_state_unavailable: "The session has not reported that it is idle.",
   controller_input_pending: "The session has typed input that was not submitted.",

@@ -78,14 +78,6 @@ pub fn provider_account_invocation_v1(
         .find(|invocation| invocation.provider == provider)
 }
 
-/// Whether `provider` keeps each conversation on the account it started on:
-/// each of its accounts keeps its conversations in its own folder, so a
-/// conversation never follows its agent to another account.
-#[must_use]
-pub fn provider_keeps_conversations_on_account_v1(provider: &str) -> bool {
-    provider_account_invocation_v1(provider).is_some()
-}
-
 /// The providers whose accounts report their quota usage with the
 /// invocation's usage command, which reads a quota per group of the
 /// provider's models (agy's `usage --json`) rather than one over the login.
@@ -420,9 +412,7 @@ mod tests {
         assert!(provider_account_invocation_v1("antigravity").is_some());
         for provider in ["claude", "codex", "kimi", "gemini", ""] {
             assert!(provider_account_invocation_v1(provider).is_none());
-            assert!(!provider_keeps_conversations_on_account_v1(provider));
         }
-        assert!(provider_keeps_conversations_on_account_v1("antigravity"));
         assert_eq!(
             quota_group_providers_v1().collect::<Vec<_>>(),
             ["antigravity"]

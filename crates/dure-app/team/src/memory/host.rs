@@ -622,7 +622,9 @@ impl MemoryHost {
                 Change::SettleDelivery { id, state } => {
                     let settled = self.deliveries.iter_mut().find(|it| it.id == id);
                     if let Some(delivery) = settled {
+                        // Sent no more: its copy of the text serves nobody.
                         delivery.state = state;
+                        delivery.body.clear();
                     }
                 }
                 Change::SetNotifications {
@@ -1157,22 +1159,10 @@ impl HostFacts for MemoryHost {
         found.into_iter().take(limit).cloned().collect()
     }
 
-    fn agent_principal(
-        &self,
-        owner: &PrincipalId,
-        home: &HomeId,
-        agent: &AgentRef,
-    ) -> Option<PrincipalId> {
+    fn agent_principal(&self, home: &HomeId, agent: &AgentRef) -> Option<PrincipalId> {
         self.agents
             .iter()
-            .find(|(principal, (at, named))| {
-                at == home
-                    && named == agent
-                    && self
-                        .policy
-                        .principal(principal)
-                        .is_some_and(|facts| facts.owner.as_ref() == Some(owner))
-            })
+            .find(|(_, (at, named))| at == home && named == agent)
             .map(|(principal, _)| principal.clone())
     }
 

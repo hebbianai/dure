@@ -1,6 +1,7 @@
 /** Why the Host itself waits on the person when no provider asked: a dialog
- * the program shows in its terminal, or agent prompts the person's unsent
- * text has held long enough. Both are resolved in that terminal. */
+ * open in the agent's terminal, which the program reports or the person's
+ * Enter opened, or agent prompts the person's unsent text has held long
+ * enough. Both are resolved in that terminal. */
 const AGENT_INPUT_REASONS = ["terminal_dialog", "held_prompts"] as const;
 
 export type AgentInputReason = (typeof AGENT_INPUT_REASONS)[number];

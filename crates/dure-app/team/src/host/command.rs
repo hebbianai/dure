@@ -726,6 +726,8 @@ pub enum Change {
         on: bool,
     },
     AddDelivery(Delivery),
+    /// What became of a delivery. It is sent no more, and its copy of the
+    /// text goes; the row stays, as the record a turn it started acts by.
     SettleDelivery {
         id: DeliveryId,
         state: DeliveryState,

@@ -387,6 +387,7 @@ export function agentRuntimeTransitionBody({
   expectedOperationId,
   sourceStopPolicy = "preserve",
   onlyIfEnded = false,
+  shareConversations = false,
   targetExecutionProfile,
   targetLaunchSelection,
 }) {
@@ -398,6 +399,7 @@ export function agentRuntimeTransitionBody({
     ...(expectedOperationId === undefined ? {} : { expectedOperationId }),
     ...(sourceStopPolicy === "preserve" ? {} : { sourceStopPolicy }),
     ...(onlyIfEnded ? { onlyIfEnded } : {}),
+    ...(shareConversations ? { shareConversations } : {}),
     ...(targetExecutionProfile === undefined ? {} : { targetExecutionProfile }),
     ...(targetLaunchSelection === undefined
       ? {}

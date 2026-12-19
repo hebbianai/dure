@@ -39,6 +39,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("audit_about.sql"),
     include_str!("freeze_number.sql"),
     include_str!("agent/schema.sql"),
+    include_str!("agent/one_per_agent.sql"),
 ];
 
 /// Makes the file for a new organization, with `first` writing what it

@@ -636,9 +636,13 @@ fn pending_response(
         "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => Ok(json!({
             "decision": if decision == Some("allow") { "accept" } else { "decline" },
         })),
-        "mcpServer/elicitation/request" if is_mcp_tool_approval(params) => Ok(json!({
-            "action": if decision == Some("allow") { "accept" } else { "decline" },
-        })),
+        "mcpServer/elicitation/request"
+            if is_mcp_tool_approval(params) || asks_to_reconnect(params) =>
+        {
+            Ok(json!({
+                "action": if decision == Some("allow") { "accept" } else { "decline" },
+            }))
+        }
         "item/permissions/requestApproval" => {
             let mut permissions = Map::new();
             if decision == Some("allow") {
@@ -2339,6 +2343,133 @@ mod tests {
         assert_eq!(active.provider_turn_id.as_deref(), Some("provider-turn"));
         drop(bridge);
         drop(incoming);
+        server.abort();
+    }
+
+    /// Codex asks for a connector that needs its person (#2712). The request
+    /// waits as a question, so the agent reads as needing input, and each
+    /// answer reaches Codex, so its turn goes on either way.
+    #[tokio::test]
+    async fn a_connector_to_reconnect_waits_for_the_person_and_either_answer_reaches_codex() {
+        let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
+        let socket_path = temporary.path().join("app.sock");
+        let listener = UnixListener::bind(&socket_path).unwrap();
+        let (answered, mut answers) = tokio::sync::mpsc::unbounded_channel();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = accept_async(stream).await.unwrap();
+            let ask = |id: u64| {
+                json!({ "id": id, "method": "mcpServer/elicitation/request", "params": {
+                    "threadId": "thread-history", "turnId": "provider-turn",
+                    "serverName": "codex_apps", "environmentId": null, "mode": "url",
+                    "message": "Reconnect GitHub on ChatGPT to restore access for this request.",
+                    "url": "https://chatgpt.com/apps/github/connector_1",
+                    "elicitationId": format!("codex_apps_auth_{id}"),
+                    "_meta": { "_codex_apps": { "connector_auth_failure": {
+                        "is_auth_failure": true, "connector_id": "connector_1",
+                        "connector_name": "GitHub", "auth_reason": "reauthentication_required",
+                    }}},
+                }})
+            };
+            while let Some(Ok(Message::Text(source))) = socket.next().await {
+                let said: Value = serde_json::from_str(&source).unwrap();
+                let replies = if said["method"] == "turn/start" {
+                    vec![
+                        json!({ "id": said["id"], "result": { "turn": { "id": "provider-turn" } } }),
+                        ask(1),
+                    ]
+                } else {
+                    answered.send(said.clone()).unwrap();
+                    let resolved = json!({ "method": "serverRequest/resolved", "params": {
+                        "threadId": "thread-history", "requestId": said["id"],
+                    }});
+                    if said["id"] == 1 {
+                        vec![resolved, ask(2)]
+                    } else {
+                        vec![resolved]
+                    }
+                };
+                for reply in replies {
+                    let reply = Message::Text(reply.to_string().into());
+                    socket.send(reply).await.unwrap();
+                }
+            }
+        });
+        let (client, incoming) = JsonRpcSocketClient::connect(&socket_path).await.unwrap();
+        let bridge = Arc::new(
+            CodexTimelineBridge::new(
+                binding.clone(),
+                client,
+                "thread-history".into(),
+                PathBuf::new(),
+                None,
+                ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None),
+                Arc::clone(&service),
+            )
+            .await
+            .unwrap(),
+        );
+        let handler = bridge.spawn(crate::json_rpc_socket_client::HandedOverIncoming {
+            early: Vec::new(),
+            incoming,
+        });
+        let turn = AgentStartTurnIntentV1 {
+            schema_version: 1,
+            interaction_session_id: binding.interaction_session_id.clone(),
+            runtime: binding.runtime.clone(),
+            turn_id: AgentTurnIdV1::new("common-turn").unwrap(),
+            client_message_id: AgentClientMessageIdV1::new("initial-message").unwrap(),
+            input: "open a pull request".into(),
+            requested_at_ms: 1,
+        };
+        service
+            .start_turn(bridge.as_ref(), &turn, None)
+            .await
+            .unwrap();
+
+        let mut asked_before = None;
+        for (decision, action) in [("allow", "accept"), ("deny", "decline")] {
+            let pending = timeout(Duration::from_secs(5), async {
+                loop {
+                    let page = newest_page(&service, &binding).await;
+                    let waiting = page.pending_requests.first().cloned();
+                    if let Some(pending) = waiting.filter(|pending| {
+                        Some(&pending.request.request_id) != asked_before.as_ref()
+                    }) {
+                        assert_eq!(
+                            told_activity(&page),
+                            json!({ "activity": "working", "attention": "input_required" })
+                        );
+                        break pending;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("Codex's request waits for the person");
+            assert_eq!(pending.request.kind, AgentPendingRequestKindV1::Question);
+            assert_eq!(pending.request.payload["reconnect"]["connector"], "GitHub");
+            asked_before = Some(pending.request.request_id.clone());
+            let answer = AgentPendingAnswerIntentV1 {
+                schema_version: 1,
+                interaction_session_id: binding.interaction_session_id.clone(),
+                runtime: binding.runtime.clone(),
+                request_id: pending.request.request_id,
+                client_message_id: pending.request.client_message_id,
+                idempotency_key: format!("answer-{decision}"),
+                answer: json!({ "decision": decision }),
+                requested_at_ms: 2,
+            };
+            service
+                .answer_pending(bridge.as_ref(), &answer)
+                .await
+                .unwrap();
+            let said = answers.recv().await.unwrap();
+            assert_eq!(said["result"], json!({ "action": action }));
+        }
+        let page = newest_page(&service, &binding).await;
+        assert!(page.pending_requests.is_empty());
+        handler.abort();
         server.abort();
     }
 
