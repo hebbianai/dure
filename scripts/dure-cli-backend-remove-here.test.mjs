@@ -293,6 +293,14 @@ describe.skipIf(process.platform === "win32")("the removal that runs on the serv
     expect(tree(there.home)).toEqual(before);
   });
 
+  it("is for a Linux server only, wherever else Dure can tell what uses a release", async () => {
+    const there = server();
+    const before = there.left();
+    expect(await codeOf(there.remove({ platform: "darwin" }))).toBe("backend_remove_host_unsupported");
+    expect(there.left()).toEqual(before);
+    expect(there.state.runs).toBe(true);
+  });
+
   it("says where to see the process to end when the backend hangs", async () => {
     const there = server();
     there.file("held");

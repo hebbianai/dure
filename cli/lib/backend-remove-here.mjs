@@ -385,7 +385,9 @@ export async function removeBackendHere({
   releases = {},
   systemd = askSystemd,
   startGateMs = START_GATE_MS,
+  platform = process.platform,
 }) {
+  if (platform !== "linux") refuse("backend_remove_host_unsupported", "only a Linux server's backend can be removed this way");
   const home = resolve(store.homeDirectory);
   const [dureHome] = store.dureHomes;
   const here = { controlPlane: store.controlPlane, dureHome, generation, environment };

@@ -1381,9 +1381,18 @@ pub struct AgentStateReport {
     pub activity: AgentRuntimeActivity,
     pub attention: AgentRuntimeAttention,
     pub turn_completed: bool,
-    /// Stable source-issued identity for this completed turn. It is scoped
-    /// by the connection's exact terminal epoch and never interpreted by the
-    /// Host; it only makes delivery retry/reload idempotent.
+    /// Stable source-issued identity for this completed turn, scoped by the
+    /// connection's exact terminal epoch. It makes delivery retry/reload
+    /// idempotent. The Host never reads anything from its text, but that a
+    /// turn is named frees a review its program left open
+    /// (`hmux_host::terminal_replay`, `open_review`), so a reporter of such a
+    /// program names only a turn it knows to ask for nothing.
+    ///
+    /// Without `turn_completed` it names the turn that a resumed conversation
+    /// had ended with before this session: only on a waiting report with no
+    /// attention that says nothing else (`names_resumed_turn`). The Host
+    /// counts no turn for it and never passes it on. Hosts up to 0.2.149
+    /// refuse such a report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_completion_id: Option<String>,
     /// Source-captured order and work identity, scoped to this terminal epoch.

@@ -67,13 +67,18 @@ pub(crate) type ProviderStatePreparationFuture<'a> =
 
 /// A refused launch preparation as a spawn's error: a check a person can do
 /// something about, with what to do, or else the credential error's code. Those
-/// are the login of an account that keeps it in its folder, and settings files
-/// that can't be written.
+/// are the login of an account that keeps it in its folder, settings files that
+/// can't be written, and a mistake in the provider's own.
 fn spawn_preparation_error(
     failure: &crate::provider_credential_profile::ProviderCredentialLaunchFailureV1,
 ) -> String {
     let detail = failure.detail.as_deref().unwrap_or_default();
-    ["provider_account_login_", "credential_overlay_unwritable: "]
+    const CHECKS: [&str; 3] = [
+        "provider_account_login_",
+        "credential_overlay_unwritable: ",
+        "credential_overlay_home_unreadable: ",
+    ];
+    CHECKS
         .iter()
         // The account may stand in front of the check.
         .find_map(|check| detail.find(check).map(|at| detail[at..].to_string()))

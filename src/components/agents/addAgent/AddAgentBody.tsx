@@ -811,6 +811,7 @@ export function AddAgentBody({
 
           {(interfaceMode === "pro" ||
             (form.credentialOptions?.length ?? 0) > 1 ||
+            form.accountSkipped ||
             form.hostLoginsNote?.failed ||
             form.hostLoginsNote?.empty) && (
           <AdvancedSection

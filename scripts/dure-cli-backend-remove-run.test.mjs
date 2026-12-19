@@ -227,7 +227,7 @@ describe.skipIf(process.platform === "win32")("a removal, from the plan to the l
   /** Cuts off when the release in use is out of its place and nobody has looked
    * yet whether something uses it. */
   const whileMoved = (there) => ({ releases: { machineUse: (program) => {
-    if (program.includes(".remove.")) throw killed();
+    if (program.includes(".aside.")) throw killed();
     return there.machineUse();
   } } });
   it.each([
@@ -282,11 +282,14 @@ describe.skipIf(process.platform === "win32")("a removal, from the plan to the l
     });
     await computer.again().catch(() => {});
     heal();
+    // And one that was set aside whole.
+    const aside = `0.2.2+${"a".repeat(16)}`;
+    mkdirSync(join(there.installRoot, `.aside.${aside}.0a1b2c3d`));
     const plan = await computer.plan();
-    expect(plan.keeps.releases).toEqual([expect.objectContaining({ name: there.earlier })]);
+    expect(plan.keeps.releases.map(({ name }) => name).sort()).toEqual([aside, there.earlier]);
     expect(plan.removes.leftovers.map(({ name }) => name)).toEqual([there.current]);
     await computer.carryOut(plan.token);
-    expect(root(there)).toEqual([left(there)]);
+    expect(root(there)).toEqual([`.aside.${aside}.0a1b2c3d`, left(there)]);
   });
 
   it("deletes only what a removal had marked, behind no link, and keeps its record until that is done", async () => {
@@ -478,7 +481,7 @@ describe.skipIf(process.platform === "win32")("a removal, from the plan to the l
     await moved.computer.again().catch(() => {});
     moved.heal();
     // Both come before it by name.
-    const copies = ["-.0a1b2c3d", "0-copy"].map((end) => `.remove.${moved.there.current}.${end}`);
+    const copies = ["-.0a1b2c3d", "0-copy"].map((end) => `.aside.${moved.there.current}.${end}`);
     for (const copy of copies) mkdirSync(join(moved.there.installRoot, copy));
     expect((await moved.computer.again()).kind).toBe("dure.backend.remove.done");
     expect(root(moved.there)).toEqual(expect.arrayContaining([copies[1]]));

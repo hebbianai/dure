@@ -125,6 +125,32 @@ async fn deferred_api_reuses_stop_recovery_and_observation_only_replay() {
         serde_json::to_value(hibernate(&state, "sleep-once", body.clone()).await.unwrap()).unwrap(),
         observed
     );
+    // Without its provider's program the Chat stays asleep, as it was.
+    let mut without_program =
+        structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
+    without_program
+        .register(
+            source.provider_id.clone(),
+            Arc::new(CountingStructuredRuntime {
+                supports_new_sessions: false,
+                attach_count: Arc::default(),
+                attach_error: None,
+            }),
+        )
+        .unwrap();
+    let installed = std::mem::replace(&mut state.structured_runtimes, Arc::new(without_program));
+    assert_eq!(
+        wake(&state, "wake-without-program", wake_body.clone())
+            .await
+            .unwrap_err()
+            .code,
+        "counting_structured_runtime_unavailable"
+    );
+    state.structured_runtimes = installed;
+    assert_eq!(
+        serde_json::to_value(hibernate(&state, "sleep-once", body.clone()).await.unwrap()).unwrap(),
+        observed
+    );
     // An actual adapter failure leaves the authorized target in the existing
     // journal. Replaying the request cannot become a second launch attempt.
     assert_eq!(

@@ -122,7 +122,7 @@ async fn response_loss_prepared_checkpoint_authorizes_only_the_exact_advance_rep
     write_fixture_executable(&runtime, "#!/bin/sh\nprintf x >> \"$0.calls\"\nexit 97\n");
     let configuration = ManagedStructuredRuntimeConfiguration {
         backend_generation: "backend-test".into(),
-        provider: ManagedProviderExecutable::new(ManagedProviderKind::Codex, None),
+        provider: ManagedProviderExecutable::missing(ManagedProviderKind::Codex),
         provider_launcher_executable: runtime.clone(),
         hmux_runtime: runtime.clone(),
         discovery_root: root.path().join("discovery"),
@@ -222,7 +222,7 @@ async fn stop_after_advance_response_loss_claims_and_stops_the_exact_successor_w
         .unwrap();
     let configuration = ManagedStructuredRuntimeConfiguration {
         backend_generation: "backend-test".into(),
-        provider: ManagedProviderExecutable::new(ManagedProviderKind::Codex, None),
+        provider: ManagedProviderExecutable::missing(ManagedProviderKind::Codex),
         provider_launcher_executable: runtime.clone(),
         hmux_runtime: runtime.clone(),
         discovery_root: discovery_root.clone(),
@@ -349,7 +349,7 @@ async fn effective_restart_reconciles_the_exact_target_without_create_or_advance
     fs::write(runtime.with_extension("reconcile"), frame).unwrap();
     let configuration = ManagedStructuredRuntimeConfiguration {
         backend_generation: "backend-test".into(),
-        provider: ManagedProviderExecutable::new(ManagedProviderKind::Codex, None),
+        provider: ManagedProviderExecutable::missing(ManagedProviderKind::Codex),
         provider_launcher_executable: runtime.clone(),
         hmux_runtime: runtime.clone(),
         discovery_root: root.path().join("discovery"),
@@ -423,7 +423,7 @@ async fn legacy_terminal_recovery_is_attach_only_and_never_advances() {
     );
     let configuration = ManagedStructuredRuntimeConfiguration {
         backend_generation: "backend-test".into(),
-        provider: ManagedProviderExecutable::new(ManagedProviderKind::Codex, None),
+        provider: ManagedProviderExecutable::missing(ManagedProviderKind::Codex),
         provider_launcher_executable: runtime.clone(),
         hmux_runtime: runtime.clone(),
         discovery_root: root.path().join("discovery"),
@@ -473,7 +473,7 @@ async fn hmux_stop_refusal_remains_retryable_until_cleanup_completes() {
     );
     let configuration = ManagedStructuredRuntimeConfiguration {
         backend_generation: "backend-test".into(),
-        provider: ManagedProviderExecutable::new(ManagedProviderKind::Codex, None),
+        provider: ManagedProviderExecutable::missing(ManagedProviderKind::Codex),
         provider_launcher_executable: runtime.clone(),
         hmux_runtime: runtime,
         discovery_root: root.path().to_path_buf(),
@@ -512,7 +512,7 @@ async fn hmux_stop_refusal_retains_the_selected_source_without_replay() {
     );
     let configuration = ManagedStructuredRuntimeConfiguration {
         backend_generation: "backend-test".into(),
-        provider: ManagedProviderExecutable::new(ManagedProviderKind::Codex, None),
+        provider: ManagedProviderExecutable::missing(ManagedProviderKind::Codex),
         provider_launcher_executable: runtime.clone(),
         hmux_runtime: runtime.clone(),
         discovery_root: root.path().to_path_buf(),
@@ -540,7 +540,7 @@ async fn invalid_stop_authority_is_pre_effect_and_contextually_projected() {
     write_fixture_executable(&runtime, "#!/bin/sh\nprintf x >> \"$0.calls\"\nexit 97\n");
     let configuration = ManagedStructuredRuntimeConfiguration {
         backend_generation: "backend-test".into(),
-        provider: ManagedProviderExecutable::new(ManagedProviderKind::Codex, None),
+        provider: ManagedProviderExecutable::missing(ManagedProviderKind::Codex),
         provider_launcher_executable: runtime.clone(),
         hmux_runtime: runtime.clone(),
         discovery_root: root.path().to_path_buf(),

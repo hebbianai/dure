@@ -3,16 +3,19 @@
 //!
 //! A provider saves what a person changes in an account's session, such as an
 //! MCP server, in that account's own files, and every launch writes those files
-//! again from the provider's home. The [`SettingsKeeper`] of a launch links a
-//! file under a second name right before it is replaced, when a setting would
-//! be lost with it. When that fails, the file is not replaced.
+//! again from the provider's home. What was changed in the account stays, by
+//! the [`Rules`] of the file. The [`SettingsKeeper`] of a launch links a file
+//! under a second name right before it is replaced, when a setting would be lost
+//! with it. When that fails, the file is not replaced.
 //!
 //! A kept copy can hold tokens. Nothing here logs or returns a setting, a value
 //! or a copy's name, and the record of what Dure wrote holds only digests.
 
 use super::{
     DiskFault, FaultInjection, OverlayTransaction, WriteFailure, WriteStep,
-    atomic_replace_regular_file, is_managed_notify, read_settings_file,
+    atomic_replace_regular_file, is_managed_notify,
+    own_settings::{self, Document, Merged, Rules, Text, as_text, digests},
+    read_settings_file,
 };
 use chrono::{DateTime, NaiveDateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
@@ -28,7 +31,9 @@ const KEPT_COPIES: usize = 5;
 /// The UTC time in a kept copy's name, as in `config.toml.kept-2026-12-19T035512Z`.
 const KEPT_AT: &str = "%Y-%m-%dT%H%M%SZ";
 /// What the last launch wrote from the home, as digests ([`Record`]).
-pub(super) const RECORD_FILE: &str = ".dure-written-settings-v1";
+pub(super) const RECORD_FILE: &str = ".dure-written-settings-v2";
+/// The record before accounts had settings of their own. It says too little.
+const EARLIER_RECORD_FILE: &str = ".dure-written-settings-v1";
 
 /// A file Dure writes into an account before each launch, and in which the
 /// provider saves what a person changes there.
@@ -37,30 +42,52 @@ pub(super) struct SettingsFile {
     /// Takes out what is in the file without a person having set it. Losing
     /// that at the next launch loses nothing of theirs.
     strip: fn(&mut Value),
+    /// Whose value counts where the account's and the home's differ.
+    rules: &'static Rules,
+    /// Whether the provider's limits are in it. Then an account waits while the
+    /// home's has a mistake in it: Codex refuses such a file, and Claude leaves
+    /// out every rule in it.
+    has_limits: bool,
+}
+
+enum Format {
+    Toml,
+    Json,
+    Text,
 }
 
 pub(super) const CODEX_FILES: &[SettingsFile] = &[
     SettingsFile {
         name: "config.toml",
         strip: strip_codex_config,
+        rules: &own_settings::CODEX_CONFIG,
+        has_limits: true,
     },
     SettingsFile {
         name: "hooks.json",
         strip: |_| {},
+        rules: &own_settings::CODEX_HOOKS,
+        has_limits: false,
     },
 ];
 pub(super) const CLAUDE_FILES: &[SettingsFile] = &[
     SettingsFile {
         name: "CLAUDE.md",
         strip: |_| {},
+        rules: &own_settings::CLAUDE_INSTRUCTIONS,
+        has_limits: false,
     },
     SettingsFile {
         name: "settings.json",
         strip: |_| {},
+        rules: &own_settings::CLAUDE_SETTINGS,
+        has_limits: true,
     },
     SettingsFile {
         name: "settings.local.json",
         strip: |_| {},
+        rules: &own_settings::CLAUDE_SETTINGS,
+        has_limits: true,
     },
 ];
 
@@ -74,6 +101,10 @@ fn strip_codex_config(document: &mut Value) {
         if let Some(table) = document.get_mut(table).and_then(Value::as_object_mut) {
             table.remove(setting);
         }
+    }
+    // Codex asks again about a hook whose approval went.
+    if let Some(hooks) = document.get_mut("hooks").and_then(Value::as_object_mut) {
+        hooks.remove("state");
     }
     // A Chat that skips permissions has Codex trust its repository by itself.
     // Any other answer is a person's.
@@ -105,26 +136,54 @@ impl SettingsFile {
     /// The settings in `content`. A file without a structure Dure can read is
     /// one setting as a whole.
     fn settings(&self, content: &[u8]) -> Settings {
-        let mut settings = Settings::new();
-        match self.parse(content) {
-            Some(mut document) => {
+        self.parse(content).map_or_else(
+            || single_settings(&unread(content)),
+            |mut document| {
                 (self.strip)(&mut document);
-                collect(&mut Vec::new(), &document, &mut settings);
-            }
-            None if content.is_empty() => {}
-            None => {
-                settings.insert(digest(content));
-            }
+                single_settings(&digests(&document))
+            },
+        )
+    }
+
+    /// [`digests`] of `content`.
+    fn digests(&self, content: &[u8]) -> Value {
+        self.parse(content)
+            .map_or_else(|| unread(content), |document| digests(&document))
+    }
+
+    /// What the account's file gets from the home's and its own, if any.
+    fn merge(&self, home: &[u8], account: Option<&[u8]>, last: Option<&Value>) -> Merged {
+        match self.format() {
+            Format::Toml => self.rules.merge_content::<toml::Value>(home, account, last),
+            Format::Json => self.rules.merge_content::<Value>(home, account, last),
+            Format::Text => self.rules.merge_content::<Text>(home, account, last),
         }
-        settings
+    }
+
+    /// Whether the account's content allows nothing beyond what
+    /// [`Self::merge`] would give it.
+    fn has_every_limit(&self, home: &[u8], account: &[u8], last: Option<&Value>) -> bool {
+        match self.format() {
+            Format::Toml => (self.rules).has_every_limit::<toml::Value>(home, account, last),
+            Format::Json => self.rules.has_every_limit::<Value>(home, account, last),
+            Format::Text => self.rules.has_every_limit::<Text>(home, account, last),
+        }
+    }
+
+    fn format(&self) -> Format {
+        match Path::new(self.name).extension().and_then(|it| it.to_str()) {
+            Some("toml") => Format::Toml,
+            Some("json") => Format::Json,
+            _ => Format::Text,
+        }
     }
 
     fn parse(&self, content: &[u8]) -> Option<Value> {
-        let content = std::str::from_utf8(content).ok()?;
-        match Path::new(self.name).extension()?.to_str()? {
-            "toml" => toml::from_str(content).ok(),
-            "json" => serde_json::from_str(content).ok(),
-            _ => None,
+        let content = as_text(content)?;
+        match self.format() {
+            Format::Toml => toml::from_str(content).ok(),
+            Format::Json => Value::read(content),
+            Format::Text => (!content.is_empty()).then(|| content.into()),
         }
     }
 
@@ -165,32 +224,33 @@ impl SettingsFile {
     }
 }
 
-fn collect(place: &mut Vec<String>, value: &Value, settings: &mut Settings) {
-    let Value::Object(entries) = value else {
-        settings.insert(digest(
-            serde_json::json!([place, value]).to_string().as_bytes(),
-        ));
-        return;
-    };
-    for (name, value) in entries {
-        place.push(name.clone());
-        collect(place, value, settings);
-        place.pop();
+/// [`digests`] of a file that can't be taken apart: one value, if any.
+fn unread(content: &[u8]) -> Value {
+    if content.is_empty() {
+        Value::Object(Default::default())
+    } else {
+        digest(content).into()
     }
 }
 
-fn digest(content: &[u8]) -> String {
+/// Every single setting in `digests`, and every entry of a list.
+fn single_settings(digests: &Value) -> Settings {
+    match digests {
+        Value::Object(entries) => entries.values().flat_map(single_settings).collect(),
+        Value::Array(list) => list.iter().flat_map(single_settings).collect(),
+        single => single.as_str().map(String::from).into_iter().collect(),
+    }
+}
+
+pub(super) fn digest(content: &[u8]) -> String {
     format!("{:x}", Sha256::digest(content))
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default)]
 struct Record {
-    /// The settings in the account's files that came from the home, by file.
-    settings: BTreeMap<String, Settings>,
-    /// Each of the home's files as a whole, so that any change shows, one that
-    /// [`SettingsFile::strip`] takes out too.
-    home: BTreeMap<String, String>,
+    /// What the home had, by file, as [`digests`].
+    settings: BTreeMap<String, Value>,
 }
 
 /// Keeps one account's settings files through one launch. The caller holds the
@@ -199,11 +259,11 @@ pub(super) struct SettingsKeeper<'a> {
     files: &'a [SettingsFile],
     directory: &'a Path,
     canonical: &'a Path,
-    /// Without a readable record nothing is known to come from the home, so
-    /// more is kept.
+    /// Without a readable record nobody knows what the home had, so more is
+    /// kept.
     recorded: Record,
-    /// The home's files when this launch began, none when one can't be read.
-    home: Option<BTreeMap<String, String>>,
+    /// What each file was merged from at this launch, as [`digests`].
+    merged_from: BTreeMap<String, Value>,
     /// The files this launch kept, with the name each copy got.
     kept: Vec<(PathBuf, PathBuf)>,
     disk: DiskFault,
@@ -221,18 +281,76 @@ impl<'a> SettingsKeeper<'a> {
             directory,
             canonical,
             recorded: read_record(&directory.join(RECORD_FILE)),
-            home: whole_files(files, canonical),
+            merged_from: BTreeMap::new(),
             kept: Vec::new(),
             disk,
         }
     }
 
-    /// Whether the home's files are the ones the last launch wrote from. One
-    /// the home doesn't have is none a launch writes. In doubt they are not.
-    pub(super) fn is_home_unchanged(&self) -> bool {
-        self.home.as_ref().is_some_and(|home| {
-            home.iter()
-                .all(|(name, content)| self.recorded.home.get(name) == Some(content))
+    /// What the account's `name` gets from the home's file and its own. An
+    /// error when the home's is one the provider can't read either: without it
+    /// the account's limits are not known.
+    pub(super) fn merge(
+        &mut self,
+        name: &str,
+        home: &[u8],
+        account: Option<&[u8]>,
+    ) -> Result<Vec<u8>, String> {
+        let Some(file) = self.files.iter().find(|file| file.name == name) else {
+            return Ok(home.to_vec());
+        };
+        let last = self.recorded.settings.get(name);
+        let (content, from) = match file.merge(home, account, last) {
+            Merged::From(content, from) => (content, from),
+            Merged::Unreadable if file.has_limits => {
+                return Err(super::typed_error(
+                    "credential_overlay_home_unreadable",
+                    format!(
+                        "{name} in the provider's own folder has a mistake in it, and the \
+                         account's limits come from there. Correct it and start again."
+                    ),
+                ));
+            }
+            Merged::Homes | Merged::Unreadable => (home.to_vec(), file.digests(home)),
+        };
+        self.merged_from.insert(name.to_string(), from);
+        Ok(content)
+    }
+
+    /// The record, when it is of another home than `name` was merged from. A
+    /// launch that ends before [`Self::finish`] must not leave it, so it goes
+    /// right before the file takes its place. Not earlier: without room for the
+    /// file there is none for the record either.
+    pub(super) fn outdated_record(&self, name: &str) -> Option<PathBuf> {
+        let merged_from = self.merged_from.get(name);
+        (merged_from.is_some() && merged_from != self.recorded.settings.get(name))
+            .then(|| self.directory.join(RECORD_FILE))
+    }
+
+    /// Whether two contents of `name` hold the same settings.
+    pub(super) fn is_same(&self, name: &str, one: &[u8], other: &[u8]) -> bool {
+        let file = self.files.iter().find(|file| file.name == name);
+        one == other
+            || file.is_some_and(|file| {
+                file.parse(one)
+                    .is_some_and(|one| Some(one) == file.parse(other))
+            })
+    }
+
+    /// Whether the account, as its files are, allows nothing beyond what this
+    /// launch would give it. In doubt it allows more.
+    pub(super) fn has_every_limit(&self) -> bool {
+        self.files.iter().all(|file| {
+            let read = |folder: &Path| read_settings_file(&folder.join(file.name));
+            match (read(self.canonical), read(self.directory)) {
+                // A launch doesn't write what the home doesn't have.
+                (Ok(None), _) => true,
+                (Ok(Some((home, _))), Ok(Some((account, _)))) => {
+                    let last = self.recorded.settings.get(file.name);
+                    file.has_every_limit(&home, &account, last)
+                }
+                _ => false,
+            }
         })
     }
 
@@ -255,14 +373,11 @@ impl<'a> SettingsKeeper<'a> {
             .read(replaced)
             .unwrap_or_else(|_| Settings::from([UNREADABLE.to_string()]));
         let mut lost = &current - &next;
-        let from_home = self.recorded.settings.get(name);
-        // A launch that ends before [`Self::finish`] must not leave a record of
-        // what the home had before this.
-        if !self.is_home_unchanged() || from_home.is_some_and(|it| !it.is_subset(&next)) {
-            let _ = std::fs::remove_file(self.directory.join(RECORD_FILE));
+        if let Some(record) = self.outdated_record(name) {
+            let _ = std::fs::remove_file(record);
         }
-        if let Some(from_home) = from_home {
-            lost = &lost - from_home;
+        if let Some(from_home) = self.recorded.settings.get(name) {
+            lost = &lost - &single_settings(from_home);
         }
         if lost.is_empty() {
             return Ok(());
@@ -285,30 +400,19 @@ impl<'a> SettingsKeeper<'a> {
         .map_err(WriteFailure::at(WriteStep::Keep))
     }
 
-    /// The launch's files are in place: records what came from the home and
-    /// removes the oldest copies beyond the last few.
-    pub(super) fn finish(self) {
+    /// The launch's files are in place: records what the home had and removes
+    /// the oldest copies beyond the last few.
+    pub(super) fn finish(mut self) {
         let mut record = Record::default();
-        // One that changed meanwhile may not be what was written.
-        if let Some(home) = &self.home
-            && whole_files(self.files, self.canonical).as_ref() == Some(home)
-        {
-            record.home = home.clone();
-        }
         for file in self.files {
-            let published = file
-                .read(&self.directory.join(file.name))
-                .unwrap_or_default();
             // While the home has no such file, the account keeps the values it
             // had from there, and they are still not the person's.
-            let home = read_settings_file(&self.canonical.join(file.name))
-                .ok()
-                .flatten()
-                .map(|(content, _)| file.settings(&content))
+            let home = self
+                .merged_from
+                .remove(file.name)
                 .or_else(|| self.recorded.settings.get(file.name).cloned())
-                .unwrap_or_default();
-            let from_home = &published & &home;
-            record.settings.insert(file.name.to_string(), from_home);
+                .unwrap_or_else(|| unread(&[]));
+            record.settings.insert(file.name.to_string(), home);
 
             let copies = file.kept_copies(self.directory);
             for (_, copy) in copies.iter().rev().skip(KEPT_COPIES) {
@@ -317,6 +421,7 @@ impl<'a> SettingsKeeper<'a> {
             }
         }
         self.record(&record);
+        let _ = std::fs::remove_file(self.directory.join(EARLIER_RECORD_FILE));
     }
 
     /// The launch's files were put back: a copy of one that is in its place
@@ -337,7 +442,8 @@ impl<'a> SettingsKeeper<'a> {
 
     /// Saves `record`, unless the account has it already. An old one could
     /// pass a person's setting off as the home's, so one that can't be saved
-    /// is removed. Without a record the next launch only keeps more.
+    /// is removed. Without a record the next launch keeps more copies, and
+    /// takes the home's value of every setting that both have.
     fn record(&self, record: &Record) {
         let path = self.directory.join(RECORD_FILE);
         if *record == read_record(&path) {
@@ -347,18 +453,6 @@ impl<'a> SettingsKeeper<'a> {
             let _ = std::fs::remove_file(&path);
         }
     }
-}
-
-/// The digest of each of `files` in `folder` as a whole, without those that
-/// are not there. None when one can't be read.
-fn whole_files(files: &[SettingsFile], folder: &Path) -> Option<BTreeMap<String, String>> {
-    let mut whole = BTreeMap::new();
-    for file in files {
-        if let Some((content, _)) = read_settings_file(&folder.join(file.name)).ok()? {
-            whole.insert(file.name.to_string(), digest(&content));
-        }
-    }
-    Some(whole)
 }
 
 /// The record at `path`, empty when there is none that can be read.

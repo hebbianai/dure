@@ -91,9 +91,10 @@ else
     fi
   done
 fi
-# What a removal of releases left: ".gone." is only to be deleted, and of the
-# others only a release that works can say what still uses them.
-for entry in "$listed"/.gone.* "$listed"/.remove.*; do
+# Releases out of their place: ".gone." is only to be deleted, ".aside." is whole
+# and can go back, and ".remove." may be half deleted. Of these two only a
+# release that works can say what still uses them.
+for entry in "$listed"/.gone.* "$listed"/.aside.* "$listed"/.remove.*; do
   [ -d "$entry" ] && [ ! -L "$entry" ] && [ -O "$entry" ] || continue
   name=\${entry##*/.}
   kind=\${name%%.*}
@@ -224,10 +225,10 @@ root="${INSTALL_ROOT}"
 inUse=$(readlink "$root/current")
 inUse=\${inUse##*/}
 if [ -n "$inUse" ] && [ ! -e "$root/versions/$inUse" ]; then
-  for entry in "$root/.remove.$inUse".*; do
+  for entry in "$root/.aside.$inUse".*; do
     name=$entry
     ${EIGHT_DIGITS}
-    [ "\${entry%.*}" = "$root/.remove.$inUse" ] && [ -d "$entry" ] && [ ! -L "$entry" ] && [ -O "$entry" ] || continue
+    [ "\${entry%.*}" = "$root/.aside.$inUse" ] && [ -d "$entry" ] && [ ! -L "$entry" ] && [ -O "$entry" ] || continue
     mv "$entry" "$root/versions/$inUse" && break
   done
 fi
@@ -301,16 +302,19 @@ export function parseInstalledReleases(stdout) {
     // The first releases with a list didn't say these yet.
     if (!listed.leftovers || listed.releases.some(({ changed }) => typeof changed !== "boolean")) return null;
     const leftovers = listed.leftovers.map(listedRelease);
+    // Set aside by a cleanup, but whole. The releases before it was done so
+    // didn't list any.
+    const whole = [...releases, ...(listed.waiting ?? []).map(listedRelease)];
     const goes = ({ stays }) => stays === null;
     return {
-      releases: releases.filter(goes).map(({ name, bytes, uses }) => ({
+      releases: whole.filter(goes).map(({ name, bytes, uses }) => ({
         name,
         bytes,
         /** How many programs run from it now; one that still does then keeps it. */
         processes: uses.find(({ use }) => use === "process")?.by.length ?? 0,
       })),
       leftovers: leftovers.filter(goes).map(({ name, bytes }) => ({ name, bytes })),
-      keptReleases: [...releases, ...leftovers]
+      keptReleases: [...whole, ...leftovers]
         .filter((release) => !goes(release))
         .map(({ name, bytes, stays }) => ({ name, bytes, ...stays })),
       unknownReleases: listed.unrecognized.map((name) => hostText(String(name))),
@@ -352,9 +356,11 @@ export function parseRemoveFacts(stdout) {
     home: one("home"),
     // A size the host couldn't give leaves the name alone on its line.
     releases: all("release").map(named),
-    /** Releases out of their place: ones that are only to be deleted, and ones
-     * that something may still use. */
+    /** Releases out of their place: ones that are only to be deleted, whole ones
+     * that can go back, and what a deletion left that was cut. Something may
+     * still use the last two. */
     deleting: all("gone").map(named),
+    aside: all("aside").map(named),
     leftovers: all("remove").map(named),
     /** The backend that a removal told to stop and no other has followed, by its
      * generation, and whether it did stop. */

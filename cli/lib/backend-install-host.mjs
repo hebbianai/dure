@@ -351,13 +351,19 @@ export function hostInstallCommand(token, { root, allowDowngrade = false }) {
 
 /** Puts back every replaced path as the `backup` of run `token` kept it and
  * prints `restored`; prints `superseded` and changes nothing when another run
- * has backed up since. */
+ * has backed up since. It prints `kept` and keeps the new commands when the
+ * backend there is the new one already: that one takes over by itself once an
+ * older one ended, and only its own commands can show and end that. */
 export function hostRollbackScript(token) {
   return `# dure-backend-install rollback
 ${lockedFor(token, 60)}
 rollback="${ROLLBACK}"
 [ -f "$rollback/paths" ] || exit 0
 [ "$(cat "$rollback/run" 2>/dev/null)" = "$run" ] || { echo superseded; exit 0; }
+installed=$(cd -P "${INSTALL_ROOT}/current" 2>/dev/null && pwd)
+if [ -n "$installed" ] && grep -qF "\\"executablePath\\":\\"$installed/bin/dure-control-plane\\"" "$HOME/.dure/backend/control-plane.json" 2>/dev/null; then
+  rm -rf "$rollback"; echo kept; exit 0
+fi
 i=0
 while IFS= read -r path; do
   i=$((i + 1))

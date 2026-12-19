@@ -26,9 +26,10 @@ use tokio::net::UnixStream;
 
 use crate::{
     ControlPlaneError, PERSISTENT_IDLE_TIMEOUT, ServiceDescriptor, ensure_backend_root,
-    generation_lock, hub_run_record, now_ms, private_record, read_descriptor,
-    read_replacement_intent, start_gate, valid_generation,
+    generation_lock, hub_run_record, now_ms, private_record, read_descriptor, replacement,
+    start_gate,
 };
+use start_gate::Closing;
 
 /// How long the backend has to answer when it is shown. One that stops the
 /// usual way closes its socket first and then takes up to 3 s to let go of its
@@ -48,14 +49,6 @@ const GATE_TIMEOUT: Duration = Duration::from_secs(20);
 /// From when a process can't be looked at any more until it let go of its lock.
 const EXIT_TIMEOUT: Duration = Duration::from_secs(1);
 const POLL: Duration = Duration::from_millis(40);
-
-/// Where a staged activation keeps the descriptor it replaces: the switch
-/// overwrites it, and nothing else records which program that backend runs.
-/// The CLI removes it with the replacement intent.
-pub(crate) fn replaced_descriptor_path(root: &Path, generation: &str) -> PathBuf {
-    root.join(format!("control-plane.{generation}.replaced.json"))
-}
-
 /// What ended an older backend, for the backend that took its place to keep
 /// in its own run record. Names no path.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -86,13 +79,6 @@ pub(crate) fn take_ended(root: &Path, generation: &str) -> Option<EndedBackendV1
 /// Drops what says that an earlier process of `generation` was ended.
 pub(crate) fn forget_ended(root: &Path, generation: &str) {
     let _ = std::fs::remove_file(ended_path(root, generation));
-}
-
-/// Once this backend has authority over `source`'s, what was kept to identify
-/// that one's process is no longer needed. The CLI removes it too, but not one
-/// from before this release.
-pub(crate) fn forget_replaced(root: &Path, source: &str) {
-    let _ = std::fs::remove_file(replaced_descriptor_path(root, source));
 }
 
 #[derive(Clone, Debug)]
@@ -173,6 +159,13 @@ pub struct PreviousBackendV1 {
     checks: Vec<CheckV1>,
     #[serde(skip_serializing_if = "Option::is_none")]
     process: Option<String>,
+    /// Whether a command ends it now, so another would be refused.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    being_ended: bool,
+    /// Whether the new backend is in its place already: then that one asks it to
+    /// stop, and takes over by itself.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    switched: bool,
 }
 
 /// What `dure-control-plane end-previous-backend` prints.
@@ -187,12 +180,17 @@ pub enum EndPreviousOutcomeV1 {
         #[serde(skip_serializing_if = "Option::is_none")]
         release: Option<String>,
         signal: &'static str,
+        /// As in [`PreviousBackendV1`].
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        switched: bool,
     },
     /// Nothing was signalled, or not again after `signal`.
     Refused {
         reason: EndRefusal,
         #[serde(skip_serializing_if = "Option::is_none")]
         signal: Option<&'static str>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        switched: bool,
     },
     /// It was sent SIGKILL and still holds its generation lock.
     StillRunning,
@@ -205,6 +203,8 @@ pub enum EndRefusal {
     None,
     /// A backend is starting.
     Starting,
+    /// Another command ends it already.
+    Ending,
     /// It answers, so an activation stops it the usual way.
     Answers,
     /// It still listens, but not where this process can ask it.
@@ -234,6 +234,27 @@ struct Previous {
     generation: String,
     /// None when a CLI from before this one switched away from it.
     descriptor: Option<ServiceDescriptor>,
+    /// Whether the new backend is in its place already.
+    switched: bool,
+}
+
+/// The generation a replacement, or a removal, waits for, and its descriptor
+/// when that was kept.
+pub(crate) fn waits_for(
+    root: &Path,
+) -> Result<Option<(String, Option<ServiceDescriptor>)>, ControlPlaneError> {
+    let Some(current) = read_descriptor(&root.join("control-plane.json"))? else {
+        return Ok(None);
+    };
+    // The switch is done, and the new backend waits for authority.
+    if let Some(generation) = replacement::waits_for(root, &current) {
+        let descriptor = replacement::kept_descriptor(root, &generation);
+        return Ok(Some((generation, descriptor)));
+    }
+    // The switch, or a removal, waits for this one to stop.
+    let stops = replacement::has_intent(root, &current.generation)
+        || removal_waits(root, &current.generation);
+    Ok(stops.then(|| (current.generation.clone(), Some(current))))
 }
 
 /// The process every check held for.
@@ -243,44 +264,20 @@ struct Verified {
 }
 
 impl Previous {
-    /// The older backend a replacement on disk, or a removal, waits for, while
-    /// some process still serves its generation.
+    /// The older backend a replacement or a removal waits for, while some
+    /// process still serves its generation.
     fn find(root: &Path) -> Result<Option<Self>, ControlPlaneError> {
-        let Some(current) = read_descriptor(&root.join("control-plane.json"))? else {
+        let Some((generation, descriptor)) = waits_for(root)? else {
             return Ok(None);
         };
-        let replaced = current
-            .activation_source_generation
-            .clone()
-            .filter(|source| valid_generation(source) && intent_exists(root, source));
-        let removed = replaced.is_none() && removal_waits(root, &current.generation);
-        let (generation, descriptor) = match replaced {
-            // The switch is done, and the new backend waits for authority.
-            Some(source) => {
-                let descriptor = read_descriptor(&replaced_descriptor_path(root, &source))
-                    .ok()
-                    .flatten()
-                    .filter(|descriptor| descriptor.generation == source);
-                (source, descriptor)
-            }
-            // The switch waits for this one to stop.
-            None if removed || intent_exists(root, &current.generation) => {
-                (current.generation.clone(), Some(current))
-            }
-            None => return Ok(None),
-        };
-        if !removed {
-            read_replacement_intent(root, &generation)
-                .map_err(|_| ControlPlaneError::Invalid("the replacement intent is invalid"))?;
-        }
-        if generation_lock::released(root, &generation) {
-            return Ok(None);
-        }
-        Ok(Some(Self {
+        let current = read_descriptor(&root.join("control-plane.json"))?;
+        let previous = Self {
             root: root.to_path_buf(),
+            switched: current.is_some_and(|current| current.generation != generation),
             generation,
             descriptor,
-        }))
+        };
+        Ok((!previous.is_gone()).then_some(previous))
     }
 
     /// Asks it whether it is there, waiting up to `timeout`. Only `process`
@@ -292,30 +289,19 @@ impl Previous {
         let Some(descriptor) = self.descriptor.as_ref() else {
             return Answer::Unreachable;
         };
-        let request = json!({
-            "schemaVersion": 1,
-            "apiVersion": "dure.backend-transport/v1",
-            "kind": "dure.backend.request",
-            "requestId": "previous-backend",
-            "operation": "backend.ping",
-            "expected": {
-                "backendId": descriptor.backend_id,
-                "generation": descriptor.generation,
-                "protocol": {
-                    "minimum": { "major": 1, "minor": 0 },
-                    "maximum": { "major": 1, "minor": 0 }
-                },
-                "requiredCapabilities": []
-            },
-            "body": { "schemaVersion": 1 }
-        });
+        let request = replacement::request_line(
+            &descriptor.generation,
+            "previous-backend",
+            "backend.ping",
+            &json!({ "schemaVersion": 1 }),
+        );
         let listens = || process.map(|process| process.listens_at(&descriptor.socket_path));
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
             let (listening, full) = match UnixStream::connect(&descriptor.socket_path).await {
                 Ok(mut stream) => {
                     let asked = async {
-                        stream.write_all(format!("{request}\n").as_bytes()).await?;
+                        stream.write_all(request.as_bytes()).await?;
                         stream.read(&mut [0; 1]).await
                     };
                     match tokio::time::timeout_at(deadline, asked).await {
@@ -340,7 +326,7 @@ impl Previous {
                 // this says nothing until the time is up.
                 Some(Err(_)) | None => false,
             };
-            if generation_lock::released(&self.root, &self.generation) {
+            if self.is_gone() {
                 return Answer::Silent;
             }
             if tokio::time::Instant::now() >= deadline {
@@ -472,18 +458,17 @@ impl Previous {
     }
 
     fn release(&self) -> Option<String> {
-        let executable = &self
-            .descriptor
-            .as_ref()?
-            .control_plane_identity
-            .as_ref()?
-            .executable_path;
-        installed_release(executable)
+        self.descriptor.as_ref().and_then(release)
     }
 
-    async fn lock_released_within(&self, timeout: Duration) -> bool {
+    /// As the replacement decides it that waits for it.
+    fn is_gone(&self) -> bool {
+        !replacement::may_run(&self.root, &self.generation)
+    }
+
+    async fn gone_within(&self, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
-        while !generation_lock::released(&self.root, &self.generation) {
+        while !self.is_gone() {
             if Instant::now() >= deadline {
                 return false;
             }
@@ -559,12 +544,9 @@ fn removal_waits(root: &Path, generation: &str) -> bool {
         })
 }
 
-fn intent_exists(root: &Path, generation: &str) -> bool {
-    std::fs::symlink_metadata(
-        root.join("replacement-intents")
-            .join(format!("{generation}.json")),
-    )
-    .is_ok()
+/// The Dure release of the backend at `descriptor`, when it runs one.
+pub(crate) fn release(descriptor: &ServiceDescriptor) -> Option<String> {
+    installed_release(&descriptor.control_plane_identity.as_ref()?.executable_path)
 }
 
 /// The release of the installed version whose `bin/` holds `executable`, as the
@@ -616,6 +598,8 @@ pub async fn previous_backend(
         executable: None,
         checks: Vec::new(),
         process: None,
+        being_ended: false,
+        switched: false,
     };
     let backend_root = ensure_backend_root(&options.home)?;
     let root = backend_root.durable();
@@ -626,7 +610,7 @@ pub async fn previous_backend(
     let process = verified.as_ref().map(|verified| &verified.process);
     let answer = previous.ask(process, SHOWN_ANSWER_TIMEOUT).await;
     // It was stopping, and is gone now.
-    if generation_lock::released(root, &previous.generation) {
+    if previous.is_gone() {
         return Ok(none);
     }
     let state = match answer {
@@ -649,6 +633,8 @@ pub async fn previous_backend(
         process: (state == PreviousState::Hung)
             .then(|| verified.map(|verified| verified.process.start_marker().to_owned()))
             .flatten(),
+        being_ended: start_gate::is_closed(root),
+        switched: previous.switched,
         generation: Some(previous.generation),
     })
 }
@@ -661,14 +647,22 @@ pub async fn end_previous_backend(
     options: EndPreviousBackendOptions,
     on_stage: impl Fn(EndStage),
 ) -> Result<EndPreviousOutcomeV1, ControlPlaneError> {
-    let refused = |reason, signal| Ok(EndPreviousOutcomeV1::Refused { reason, signal });
+    let refused = |reason| {
+        Ok(EndPreviousOutcomeV1::Refused {
+            reason,
+            signal: None,
+            switched: false,
+        })
+    };
     let backend_root = ensure_backend_root(&options.home)?;
     let root = backend_root.durable();
-    let Some(_gate) = start_gate::close(root, GATE_TIMEOUT).await? else {
-        return refused(EndRefusal::Starting, None);
+    let _gate = match start_gate::close(root, GATE_TIMEOUT).await? {
+        Closing::Closed(gate) => gate,
+        Closing::Starting => return refused(EndRefusal::Starting),
+        Closing::Ending => return refused(EndRefusal::Ending),
     };
     let Some(previous) = Previous::find(root)? else {
-        return refused(EndRefusal::None, None);
+        return refused(EndRefusal::None);
     };
     let release = previous.release();
     let trail = ended_path(root, &previous.generation);
@@ -688,11 +682,15 @@ pub async fn end_previous_backend(
             Err(reason) => {
                 // It may have ended while it was looked at, or be about to: a
                 // process that is ending can't be looked at any more.
-                ended = previous.lock_released_within(EXIT_TIMEOUT).await;
+                ended = previous.gone_within(EXIT_TIMEOUT).await;
                 if ended {
                     break;
                 }
-                return refused(reason, sent.map(|(name, _)| name));
+                return Ok(EndPreviousOutcomeV1::Refused {
+                    reason,
+                    signal: sent.map(|(name, _)| name),
+                    switched: previous.switched,
+                });
             }
         };
         let record = EndedBackendV1 {
@@ -720,15 +718,19 @@ pub async fn end_previous_backend(
         if sent.replace((name, record)).is_none() {
             on_stage(EndStage::Ending);
         }
-        ended = previous.lock_released_within(wait).await;
+        ended = previous.gone_within(wait).await;
         if ended {
             break;
         }
     }
     match sent {
         // It ended by itself.
-        None => refused(EndRefusal::None, None),
-        Some((signal, _)) if ended => Ok(EndPreviousOutcomeV1::Ended { release, signal }),
+        None => refused(EndRefusal::None),
+        Some((signal, _)) if ended => Ok(EndPreviousOutcomeV1::Ended {
+            release,
+            signal,
+            switched: previous.switched,
+        }),
         Some(_) => Ok(EndPreviousOutcomeV1::StillRunning),
     }
 }
@@ -768,6 +770,7 @@ mod tests {
         }))
         .unwrap();
         Previous {
+            switched: false,
             root: root.into(),
             generation: GENERATION.into(),
             descriptor: Some(descriptor),

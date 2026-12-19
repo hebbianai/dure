@@ -2,7 +2,8 @@ import { BACKEND_COMMANDS } from "./backend-commands-help.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { commandUsage } from "./command-help.mjs";
-import { LOCAL_PROFILE_ID, selectBackendProfileForRequest } from "./local-backend.mjs";
+import { selectBackendProfileForRequest } from "./local-backend.mjs";
+import { LOCAL_PROFILE_ID } from "./local-backend-profile.mjs";
 
 // `dure backend team-trial`: a maintainer offers team chat to this one
 // computer for an internal trial, before any release offers it (#1286). It is

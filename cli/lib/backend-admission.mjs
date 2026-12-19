@@ -19,8 +19,10 @@ export const BACKEND_ADMISSION_REFUSALS = new Set(Object.keys(STILL_REFUSED));
 const ADMISSION_RETRY_PAUSES_MS = [250, 1_000, 3_000];
 
 /** The last refusal, saying how long it lasted. The request never ran, so the
- * same command can be run again. */
+ * same command can be run again. One that names an older backend it waits for
+ * says so already. */
 function stillRefused(error, refusal, pauses) {
+  if (error.details.waitsForPrevious) return error;
   const seconds = Math.round(pauses.reduce((total, ms) => total + ms, 0) / 1_000);
   return new BackendTransportError(error.code, { details: { ...error.details,
     nextStep: `${STILL_REFUSED[refusal](seconds)}; run the same command again shortly` } });

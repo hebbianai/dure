@@ -260,8 +260,8 @@ const UNASKED = Object.freeze({
  * stopped: the "rest", which the release in use goes on with, also when it has
  * to be put back first, or only "files" to delete, when it is gone. "broken" is
  * one that still had more to do when its release went missing. */
-function whatIsLeft({ current, leftovers, commands, service, settings, folders, chatRuntime }) {
-  if (current === "works" || leftovers.some(({ name }) => name === current)) return "rest";
+function whatIsLeft({ current, aside, commands, service, settings, folders, chatRuntime }) {
+  if (current === "works" || aside.some(({ name }) => name === current)) return "rest";
   // Only a release that works removes these, and by then they are gone.
   return commands.length === 0 && !service && settings.length === 0 && folders.length === 0 && chatRuntime === null
     ? "files"
@@ -273,10 +273,10 @@ function whatIsLeft({ current, leftovers, commands, service, settings, folders, 
  * can say what uses them until its release works again. */
 function unlistedReleases(facts, found, continues) {
   const isOwn = ({ name }) => continues === "rest" && name === found.current;
-  const others = [...found.releases, ...found.leftovers].filter((release) => !isOwn(release));
+  const others = [...found.releases, ...found.aside.filter((release) => !isOwn(release)), ...found.leftovers];
   return {
     ...facts,
-    releases: found.leftovers.filter(isOwn).slice(0, 1).map((release) => ({ ...release, processes: 0 })),
+    releases: found.aside.filter(isOwn).slice(0, 1).map((release) => ({ ...release, processes: 0 })),
     leftovers: found.deleting,
     keptReleases: others.map((release) => ({ ...release, uses: [{ use: "untold", by: [] }], changed: false })),
   };

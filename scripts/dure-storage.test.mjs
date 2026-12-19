@@ -335,9 +335,20 @@ describe("dure storage reclaim", () => {
         "   31.0 GiB  .worktrees/shipped  merged",
         "    2.0 GiB  .worktrees/idle     no session",
         "",
-        "Remove them with dure storage reclaim --yes. Branches and commits are kept.",
+        "Remove them with dure storage reclaim --backend local --yes. Branches and commits are kept.",
       ].join("\n"),
     );
+  });
+
+  it.each([
+    [["--project", "app", "--backend", "build"], "--project app --backend build"],
+    [["--project", "app docs"], "--project 'app docs' --backend build"],
+    [["--backend", "build"], "--backend build"],
+  ])("keeps the preview scope in the removal command for %j", async (args, scope) => {
+    const fake = backend();
+    fake.profile.id = "build";
+    const { text } = await run(["reclaim", ...args], fake);
+    expect(text).toContain(`Remove them with dure storage reclaim ${scope} --yes.`);
   });
 
   it("names the worktrees the time ran out for, since more may be reclaimable", async () => {
@@ -563,7 +574,7 @@ describe("dure storage refusals", () => {
     const { status, errors } = await run([], fake);
     expect(status).toBe(2);
     expect(errors).toBe(
-      "This backend is too old for this dure storage (storage.v1). Update Dure on that host, then run `dure backend activate` there.",
+      "This backend is too old for this dure storage (storage.v1). Update Dure on that host, then run `dure backend activate` there (its agents keep running; a Chat reply in progress can be lost).",
     );
   });
 

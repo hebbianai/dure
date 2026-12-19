@@ -64,6 +64,27 @@ pub const FEATURES: &[&str] = &[
     MESSAGES_READ,
 ];
 
+/// What a host of this build offers a personal workspace (#2651): its person
+/// talks with their own agents there. Nobody joins and nobody signs, so there
+/// is no membership log, no invite and no signature; agents come nowhere
+/// else yet, since in a team workspace another person's app would need to
+/// tell an agent's message from one its host made up (#1486).
+pub const PERSONAL_FEATURES: &[&str] = &[
+    CONVERSATIONS_READ,
+    CONVERSATIONS_MANAGE,
+    MESSAGES_POST,
+    THREADS,
+    REACTIONS,
+    MENTIONS_PEOPLE,
+    READ_STATE,
+    WATCH,
+    LIMITS,
+    MODERATION,
+    CONVERSATIONS_MEMBERS,
+    MESSAGES_READ,
+    AGENTS,
+];
+
 fn offered<'r>(
     offers: &[&str],
     requires: impl IntoIterator<Item = &'r str>,
