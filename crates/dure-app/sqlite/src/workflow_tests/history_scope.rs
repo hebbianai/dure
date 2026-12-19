@@ -37,6 +37,7 @@ fn sender(agent: &str) -> Option<InteractionSender> {
         label: None,
         replace_key: None,
         remote: None,
+        origin: None,
     })
 }
 
@@ -1024,6 +1025,7 @@ async fn reads_across_dispatches_and_participants_match_the_whole_history() {
         label: None,
         replace_key: Some("status".into()),
         remote: None,
+        origin: None,
     });
     for (index, at_ms) in [(0, 3_000), (1, 3_100)] {
         let opened = service

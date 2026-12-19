@@ -28,6 +28,8 @@ pub const MAX_REMOTE_PROFILE_BYTES: usize = 64;
 pub const MAX_REMOTE_AGENT_ID_BYTES: usize = 160;
 /// A remote sender's Run name: an agent name's bound.
 pub const MAX_REMOTE_AGENT_NAME_BYTES: usize = 64;
+/// An ID a channel origin names: the team store's bound for its IDs.
+pub const MAX_ORIGIN_ID_BYTES: usize = 128;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ValidationError {
@@ -686,7 +688,10 @@ pub enum DecisionState {
 /// updating, in which only the newest unread one matters
 /// (`InteractionRecord::supersedes`). `remote` is an agent on another
 /// backend, as the service's link to that backend read it (#1799); never a
-/// value a request names, and never beside `agent`.
+/// value a request names, and never beside `agent`. `origin` is where the
+/// Message came from on this backend, such as a channel that mentioned the
+/// agent (#2651), as the service read it from its own records; never a value
+/// a request names, and never beside `agent` or `remote`.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct InteractionSender {
@@ -698,9 +703,26 @@ pub struct InteractionSender {
     pub replace_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote: Option<RemoteSender>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<SenderOrigin>,
 }
 
 impl InteractionSender {
+    /// A Message that came from `origin`, with the label a client that
+    /// doesn't read `origin` shows, which also groups its Messages. It names
+    /// no Agent: two mentions alike are two Messages, never a repeat of one
+    /// ([`InteractionRecord::supersedes`]).
+    #[must_use]
+    pub fn from_origin(origin: SenderOrigin, label: String) -> Self {
+        Self {
+            agent: None,
+            label: Some(label),
+            replace_key: None,
+            remote: None,
+            origin: Some(origin),
+        }
+    }
+
     /// An agent on another backend, as a link read it, with the label a
     /// client that doesn't read `remote` shows, which also groups its
     /// Messages ([`SenderSelector`]).
@@ -711,6 +733,7 @@ impl InteractionSender {
             label: Some(remote.label()),
             replace_key: None,
             remote: Some(remote),
+            origin: None,
         }
     }
 
@@ -719,8 +742,15 @@ impl InteractionSender {
             && self.label.is_none()
             && self.replace_key.is_none()
             && self.remote.is_none()
+            && self.origin.is_none()
         {
             return Err(invalid("sender", "empty"));
+        }
+        if let Some(origin) = &self.origin {
+            if self.agent.is_some() || self.remote.is_some() {
+                return Err(invalid("sender.origin", "beside_sender"));
+            }
+            origin.validate()?;
         }
         if let Some(agent) = &self.agent {
             agent.validate()?;
@@ -819,6 +849,74 @@ impl RemoteSender {
     pub fn label(&self) -> String {
         format!("an agent on {}", self.profile_id)
     }
+}
+
+/// Where a Message came from on this backend, as the service read it from
+/// its own records.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SenderOrigin {
+    /// A message in a channel of this backend's personal workspace that
+    /// mentions the agent (#2651), as the workspace's route handed it on.
+    Channel(ChannelOrigin),
+}
+
+impl SenderOrigin {
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        match self {
+            Self::Channel(channel) => channel.validate(),
+        }
+    }
+}
+
+/// The message of a channel that mentioned the agent, by the IDs of the
+/// team store that keeps it: the agent reads it, and its thread, by them,
+/// and replies there. The agent works for the message's sender until the
+/// turn that reads it ends.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChannelOrigin {
+    /// The workspace.
+    pub organization: String,
+    /// The channel.
+    pub conversation: String,
+    /// The message, by its place in the channel.
+    pub seq: u64,
+    /// The thread it belongs to, by its first message's place.
+    pub thread: u64,
+    /// What carried it to the agent.
+    pub delivery: String,
+    /// Whether the person this backend runs for wrote it, through none but
+    /// their own agents.
+    pub by_owner: bool,
+}
+
+impl ChannelOrigin {
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        validate_origin_id("sender.origin.organization", &self.organization)?;
+        validate_origin_id("sender.origin.conversation", &self.conversation)?;
+        validate_origin_id("sender.origin.delivery", &self.delivery)?;
+        if self.seq == 0 || self.thread == 0 || self.thread > self.seq {
+            return Err(invalid("sender.origin.seq", "out_of_bounds"));
+        }
+        Ok(())
+    }
+}
+
+/// An ID as the team store makes them: an ASCII letter or digit, then
+/// letters, digits, `-`, `_`, `.` and `:`.
+fn validate_origin_id(field: &'static str, value: &str) -> Result<(), ValidationError> {
+    let bytes = value.as_bytes();
+    if bytes.is_empty()
+        || bytes.len() > MAX_ORIGIN_ID_BYTES
+        || !bytes[0].is_ascii_alphanumeric()
+        || !bytes
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
+    {
+        return Err(invalid(field, "invalid"));
+    }
+    Ok(())
 }
 
 /// How a newer Message leaves an older unread one with nothing its
