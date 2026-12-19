@@ -58,7 +58,6 @@ pub(crate) fn list(limit: usize) -> io::Result<(Vec<Listed>, bool)> {
 
 /// Every process listed, by pid alone: for a reader that must not miss one
 /// whose entry it cannot make out.
-#[cfg(target_os = "linux")]
 pub(crate) fn pids() -> io::Result<Vec<u32>> {
     imp::pids()
 }
@@ -113,6 +112,16 @@ mod imp {
             .filter(|process| process.pid != 0)
             .take(limit)
             .collect())
+    }
+
+    /// Every process in the table, by pid.
+    pub(super) fn pids() -> io::Result<Vec<u32>> {
+        let table = read_table()?;
+        table
+            .chunks_exact(KINFO_PROC_BYTES)
+            .map(|entry| listed(entry).map(|process| process.pid))
+            .map(|pid| pid.ok_or_else(|| io::Error::other("a process entry cannot be read")))
+            .collect()
     }
 
     pub(super) fn table_state(pid: u32) -> io::Result<Option<crate::os::ProcessState>> {

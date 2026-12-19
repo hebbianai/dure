@@ -43,6 +43,14 @@ function fixture() {
     resolveBackend: async () => backend, opts: { rest: ["show", entry.name] } };
 }
 
+/** What a command asked its backend, in order. */
+const operations = (f) => f.requestBackend.mock.calls.map((call) => call[1].operation);
+
+/** What an account switch asks its backend before its Apply. The last read
+ * says whether the last turn failed. */
+const switchReads = (mode = "native_cli") => ["agent_spawn.list", "agent_runtime.projection.inspect", "provider_recovery.get",
+  mode === "native_cli" ? "sessions.show" : "agent_conversation.inspect"];
+
 /** A virtual clock: waiting advances time instead of blocking the test. */
 function fakeClock() {
   let time = 0;
@@ -725,8 +733,7 @@ describe("Run account switching", () => {
       "--backend", "local", "--json"]);
     expect(c.retry).toEqual(c.start);
     expect(c.status).toEqual(["runtime", "get", f.entry.agentId, "--backend", "local", "--json"]);
-    expect(f.requestBackend.mock.calls.map((c) => c[1].operation)).toEqual([
-      "agent_spawn.list", "agent_runtime.projection.inspect", "provider_recovery.get"]);
+    expect(operations(f)).toEqual(switchReads());
     const text = formatRunsCommand(report);
     expect(text).toContain("Apply:");
     // The restart takes the session's background work with it; say so before Apply.
@@ -768,7 +775,7 @@ describe("Run account switching", () => {
         body: { schemaVersion: 1, agentId: f.entry.agentId, targetInteractionProfile: mode,
           expectedSourceRevision: 1, targetExecutionProfile: { kind: "credential_reference",
             reference_id: "work", credential_generation: "generation-2" } } });
-      expect(f.requestBackend).toHaveBeenCalledTimes(4);
+      expect(operations(f)).toEqual([...switchReads(mode), "agent_runtime.transition"]);
     },
   );
 
@@ -1089,7 +1096,8 @@ describe("Run account switching", () => {
       credential_generation: "generation-2" };
     const report = await collectRunsCommand({ ...f, opts: { ...f.opts, account: "default", confirmRestart: true } });
     expect(report.ok).toBe(true);
-    expect(f.requestBackend).toHaveBeenCalledTimes(3);
+    expect(operations(f)).toEqual([...switchReads().filter((operation) => operation !== "provider_recovery.get"),
+      "agent_runtime.transition"]);
     expect(f.requestBackend.mock.calls.at(-1)[1].body.targetExecutionProfile).toEqual({ kind: "provider_default" });
   });
 
@@ -1260,7 +1268,7 @@ describe("Run account switching", () => {
     expect(report.ok).toBe(false);
     expect(report.accountSwitch.continuation.retry).toEqual(report.accountSwitch.continuation.start);
     expect(formatRunsCommand(report)).toContain("Retry:");
-    expect(f.requestBackend).toHaveBeenCalledTimes(4);
+    expect(operations(f)).toEqual([...switchReads(), "agent_runtime.transition"]);
   });
 
   it("lists the background work a busy refusal protects, in text and JSON", async () => {
@@ -1396,7 +1404,7 @@ describe("Run account switching", () => {
     expect(text).toContain(`Retry once the session is idle: dure runs switch-account ${f.entry.name} --account work --confirm-restart`);
     expect(text).toContain(`Or wait and switch as soon as it is idle: dure runs switch-account ${f.entry.name} --account work --confirm-restart --when-idle`);
     expect(text).not.toContain("After an uncertain response");
-    expect(f.requestBackend).toHaveBeenCalledTimes(4);
+    expect(operations(f)).toEqual([...switchReads(), "agent_runtime.transition"]);
   });
 
   it.each(["transitioning", "closed", "unmanaged"])("does not switch an unconfirmed %s runtime", async (state) => {
@@ -1697,7 +1705,6 @@ describe("Agents without a Run record", () => {
     });
     return { ...f, agentId, sessionId, projectId, registry, loadRegistry: () => registry };
   }
-  const operations = (f) => f.requestBackend.mock.calls.map((call) => call[1].operation);
 
   it.each(["agentId", "sessionId", "name"])("shows an app-resumed Agent selected by its %s", async (key) => {
     const f = appAgentFixture();
@@ -1723,7 +1730,7 @@ describe("Agents without a Run record", () => {
     expect(c.start).toEqual(["runtime", "switch", f.agentId, "terminal", "--account", "work",
       "--credential-generation", "generation-2", "--expected-revision", "7", "--idempotency-key", c.requestId,
       "--backend", "local", "--json"]);
-    expect(operations(f)).toEqual(["agent_spawn.list", "agent_runtime.projection.inspect", "provider_recovery.get"]);
+    expect(operations(f)).toEqual(switchReads());
 
     f.requestBackend.mockClear();
     const applied = await collectRunsCommand({ ...f, opts: { rest: ["switch-account", f.sessionId], account: "work", confirmRestart: true } });
@@ -2381,7 +2388,6 @@ describe("Unfinished runtime changes", () => {
     });
     return { ...f, parked, intent, run: vi.fn(), opts: { rest: ["resume", f.entry.name] } };
   }
-  const operations = (f) => f.requestBackend.mock.calls.map((call) => call[1].operation);
 
   it("previews restarting an Agent whose change did not start, from the backend's repair intent", async () => {
     const f = parkedFixture();
@@ -2500,7 +2506,6 @@ describe("Chat Agents", () => {
     });
     return { ...f, binding, run: vi.fn(), opts: { rest: ["resume", f.entry.name] } };
   }
-  const operations = (f) => f.requestBackend.mock.calls.map((call) => call[1].operation);
 
   it("previews the backend's recover instead of refusing a Chat Agent, without touching it", async () => {
     const f = chatFixture();

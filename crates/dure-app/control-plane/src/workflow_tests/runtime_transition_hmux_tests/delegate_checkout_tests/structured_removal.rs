@@ -207,7 +207,7 @@ pub(super) fn install_structured_runtime(
         &fixture.state.descriptor.generation,
         ManagedProviderExecutable::new(
             ManagedProviderKind::Codex,
-            Some(env_executable("DURE_CODEX_APP_SERVER_FIXTURE_BIN")),
+            env_executable("DURE_CODEX_APP_SERVER_FIXTURE_BIN"),
         ),
         env_executable("DURE_QA_CONTROL_PLANE_BIN"),
         &fixture.state.hmux_identity.runtime_executable_path,

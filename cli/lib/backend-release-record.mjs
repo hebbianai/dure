@@ -22,6 +22,12 @@ const CACHE_SCHEMA = "dure-backend-release-cache/v1";
 const MAX_CACHE_BYTES = 4 * 1024;
 const RELEASE_VERSION = /^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/;
 
+/** What replacing a backend does to the agents it runs, for whoever decides
+ * whether to run the command now. Terminals and Chats run in processes of
+ * their own, which the next backend finds again. An older backend may stop a
+ * Chat's provider on its way out: the Chat goes on, its reply is gone. */
+export const BACKEND_REPLACEMENT_EFFECT = "its agents keep running; a Chat reply in progress can be lost";
+
 /** Whether `value` is a release as a backend reports it: `major.minor.patch`. */
 export function isBackendRelease(value) {
   return typeof value === "string" && RELEASE_VERSION.test(value);
@@ -123,14 +129,14 @@ function knownRelease(profile, { environment = process.env, clientVersion = cliP
     return {
       ...currency,
       sentence: backendReleaseSentence(profile.id, currency),
-      command: `Run \`dure backend activate --backend ${profile.id}\` to start the current one`,
+      command: `Run \`dure backend activate --backend ${profile.id}\` to start the current one (${BACKEND_REPLACEMENT_EFFECT})`,
     };
   }
   const pinned = currency.version === null ? "a Dure release too old to report its version" : `Dure ${currency.version}`;
   return {
     ...currency,
     sentence: `Backend ${profile.id} ran ${pinned} when this computer pinned it; this client is ${currency.clientVersion}`,
-    command: `Run \`dure backend update ${profile.id}\` to update it, or ` +
+    command: `Run \`dure backend update ${profile.id}\` to update it (${BACKEND_REPLACEMENT_EFFECT}), or ` +
       `\`dure backend repin ${profile.id}\` if it was updated since`,
   };
 }
@@ -153,5 +159,5 @@ export function backendUpdateAdvice(profile, options) {
   const { state, sentence, command } = knownRelease(profile, options);
   return state === "older"
     ? `${sentence}. ${command}`
-    : "Update Dure on that host, then run `dure backend activate` there";
+    : `Update Dure on that host, then run \`dure backend activate\` there (${BACKEND_REPLACEMENT_EFFECT})`;
 }

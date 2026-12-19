@@ -156,7 +156,7 @@ async fn run_goal_phase(previous: Option<GoalPhase>) -> GoalPhase {
             state.descriptor.generation.clone(),
             ManagedProviderExecutable::new(
                 ManagedProviderKind::Codex,
-                Some(PathBuf::from(installed["executable"].as_str().unwrap())),
+                PathBuf::from(installed["executable"].as_str().unwrap()),
             ),
             required_executable("DURE_PROVIDER_LAUNCHER_BIN"),
             required_executable("DURE_HMUX_RUNTIME_BIN"),

@@ -4,6 +4,7 @@ import { scheduledUntold } from "./background-work-summary.mjs";
 import { collectManagedRehostNamed } from "./managed-rehost-named.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { formatDuration } from "./hub-run-records.mjs";
+import { formatTurnNotResent, readLastTurnFailure } from "./last-turn-failure.mjs";
 import { nativeTargetExited, readSourceSession } from "./managed-rehost-source-host.mjs";
 import { readRegisteredAccountProfiles, registeredAccountLabel, registeredAccountUnavailableMessage,
   selectRegisteredAccount } from "./registered-account-profiles.mjs";
@@ -105,11 +106,19 @@ export async function collectRunAccountSwitch({
     requestId, start, retry: [...start],
     status: statusCommand(run.agentId, backend),
   } };
-  if (!confirmRestart) return prepared;
-  if (sharesConversations.length && !shareConversations) {
+  if (confirmRestart && sharesConversations.length && !shareConversations) {
     return { ...prepared, ok: false, state: "not_agreed", execution: "refused", error: { code: SHARING_NOT_AGREED,
       message: `Nothing was stopped or switched. --confirm-restart does not agree to this; ${SHARE_CONVERSATIONS_FLAG} does.` } };
   }
+  // What the switch leaves undone. While it waits for a running source, that
+  // is the turn that ended last, so it is read again before each later try.
+  const failedTurn = async () => {
+    const lastTurnFailure = await readLastTurnFailure({ agentId: run.agentId, interactionProfile: mode, observation,
+      backend, requestBackend, signal: whenIdle?.signal });
+    return lastTurnFailure ? { lastTurnFailure } : {};
+  };
+  let undone = await failedTurn();
+  if (!confirmRestart) return { ...prepared, ...undone };
   if (whenIdle && callerIsSource(observation, whenIdle.environment)) {
     return failure("account_switch_waits_for_itself", `This command runs inside ${run.agentId}, which cannot ` +
       "become idle while the command waits for it. Nothing was stopped or switched. Run the same command from another terminal.");
@@ -139,6 +148,7 @@ export async function collectRunAccountSwitch({
         "command waited (another switch, a resume or automatic recovery), so it sent nothing more." });
     }
     conversation = latest.providerConversationRef;
+    undone = await failedTurn();
     return undefined;
   };
   const tried = whenIdle ? await retryWhileSourceBusy(send, {
@@ -149,7 +159,7 @@ export async function collectRunAccountSwitch({
   const { waited } = tried;
   const report = tried.report ?? unsent({ code: "account_switch_interrupted",
     message: "Interrupted before the switch was sent. Nothing was stopped or switched." });
-  const applied = waited ? { ...prepared, waited } : prepared;
+  const applied = { ...prepared, ...undone, ...(waited ? { waited } : {}) };
   // Busy is refused before admission: nothing changed, and the same retry
   // command remains valid once the session is idle.
   if (report.unsent || isSourceBusyRefusal(report.error)) {
@@ -257,7 +267,8 @@ const SCHEDULED_PREVIEW = "Cron jobs and wakeups it scheduled do not hold the sw
 /** What to run next, by state. The switch is named again while nothing was
  * admitted; only its exact command repeats one whose outcome is unknown. */
 const NEXT_STEPS = {
-  preview: (report, reference, account) => [`Apply: ${switchCommandLine(reference, account, ...sharingFlag(report))}`],
+  preview: (report, reference, account) => [`Apply: ${switchCommandLine(reference, account, ...sharingFlag(report))}`,
+    ...formatTurnNotResent(report.lastTurnFailure)],
   not_agreed: (report, reference, account) => [
     `Apply and agree: ${switchCommandLine(reference, account, ...sharingFlag(report))}`],
   not_shared: (report, reference, account) => ["Nothing was stopped or switched.",
@@ -266,7 +277,7 @@ const NEXT_STEPS = {
     `Retry once the session is idle: ${switchCommandLine(reference, account, ...sharingFlag(report))}`,
     `Or wait and switch as soon as it is idle: ${switchCommandLine(reference, account, ...sharingFlag(report), "--when-idle")}`],
   waiting: (report) => [`Status: ${dureCommandLine(report.continuation.status)}`,
-    "Running the switch again is not needed."],
+    "Running the switch again is not needed.", ...formatTurnNotResent(report.lastTurnFailure)],
   unconfirmed: (report, reference) => [
     `Status: ${runCommandLine(reference, "show")}`,
     `Retry: ${dureCommandLine(report.continuation.retry)}`,
@@ -280,9 +291,11 @@ const NEXT_STEPS = {
     `Resume: ${runCommandLine(reference, "resume", "--confirm-restart")}`,
     ...scheduledUntold(report.result?.receipt),
   ],
-  completed: (report) => report.restart
-    ? ["The provider exited as it started on the new account; restarted the same conversation.",
-      ...scheduledUntold(report.result?.receipt)] : [],
+  completed: (report, reference) => [
+    ...(report.restart ? ["The provider exited as it started on the new account; restarted the same conversation.",
+      ...scheduledUntold(report.result?.receipt)] : []),
+    ...formatTurnNotResent(report.lastTurnFailure),
+  ],
   unchanged: (_report, reference) => [
     "This Agent already uses this account, so nothing was switched or restarted.",
     `If its provider has stopped: ${runCommandLine(reference, "resume", "--confirm-restart")}`,
