@@ -571,7 +571,8 @@ fn cron(session: &mut Session, at: u64, id: &str, job: &str, schedule: &str, rec
         .tool_result(
             at + 10,
             id,
-            json!({"id":job,"humanSchedule":schedule,"recurring":recurring,"durable":false,"nextFireAt":at + 60_000}),
+            // With a fraction of a millisecond, as Claude Code (2.1.346) writes it.
+            json!({"id":job,"humanSchedule":schedule,"recurring":recurring,"durable":false,"nextFireAt":(at + 60_000) as f64 + 0.8066}),
         );
 }
 
@@ -633,6 +634,178 @@ fn a_one_shot_cron_job_ends_when_it_fires() {
     );
     fire(&mut s, T0 + 60_000, "d6a2387a");
     assert_eq!(ids(scheduled(&s, None, T0 + 61_000)), ["6933d91e"]);
+}
+
+/// A person's prompt, as a text block.
+fn person(session: &mut Session, at: u64, text: &str) {
+    session.push(json!({"type":"user","timestamp":iso(at),"message":{"role":"user","content":[{"type":"text","text":text}]}}));
+}
+
+/// A user record of `content` with the given fields: what Claude writes for
+/// a fired job (a meta prompt), a hook, a compaction or a task notification.
+fn record(session: &mut Session, at: u64, content: serde_json::Value, fields: serde_json::Value) {
+    let mut value =
+        json!({"type":"user","timestamp":iso(at),"message":{"role":"user","content":content}});
+    for (key, field) in fields.as_object().unwrap() {
+        value[key] = field.clone();
+    }
+    session.push(value);
+}
+
+/// How an SDK session, which records no fire, writes a fired job: its own
+/// prompt as a meta prompt.
+fn fired(session: &mut Session, at: u64) {
+    record(
+        session,
+        at,
+        json!("Check the deploy secret-prompt"),
+        json!({"isMeta":true}),
+    );
+}
+
+/// In an SDK session, Claude Code (2.1.346) records no fire for a one-time
+/// job; the job's own prompt, coming back as a meta prompt, says it fired. Of
+/// two jobs with that prompt, the one due first fired. Before, the job was
+/// pending for good, and kept a scheduled Chat from hibernating.
+#[test]
+fn a_one_shot_job_is_over_once_its_own_prompt_fired() {
+    let mut s = Session::new();
+    // Due a minute after each was created.
+    cron(&mut s, T0, "tu-once", "d6a2387a", "7 12 26 10 *", false);
+    cron(
+        &mut s,
+        T0 + 5_000,
+        "tu-later",
+        "77b1c0de",
+        "8 12 26 10 *",
+        false,
+    );
+    let ids = |s: &Session| {
+        scheduled(s, None, T0 + 61_000)
+            .into_iter()
+            .map(|prompt| prompt.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&s), ["77b1c0de", "d6a2387a"]);
+    fired(&mut s, T0 + 60_100);
+    assert_eq!(ids(&s), ["77b1c0de"]);
+}
+
+/// A terminal session writes a fire record and the fired prompt both. The
+/// record ends its job; the prompt then ends no other job with that prompt
+/// whose time has not come. A fire may come up to 90 seconds early.
+#[test]
+fn a_fire_ends_only_a_job_whose_time_has_come() {
+    let mut s = Session::new();
+    // Due a minute after each was created: one now, one in an hour.
+    cron(&mut s, T0, "tu-once", "d6a2387a", "7 12 26 10 *", false);
+    cron(
+        &mut s,
+        T0 + 3_540_000,
+        "tu-later",
+        "77b1c0de",
+        "7 13 26 10 *",
+        false,
+    );
+    fire(&mut s, T0 + 60_100, "d6a2387a");
+    fired(&mut s, T0 + 60_200);
+    let ids = |s: &Session, now| {
+        scheduled(s, None, now)
+            .into_iter()
+            .map(|prompt| prompt.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&s, T0 + 61_000), ["77b1c0de"]);
+    // Its own fire, 90 seconds early.
+    fired(&mut s, T0 + 3_600_000 - 90_000);
+    assert!(ids(&s, T0 + 3_600_000).is_empty());
+}
+
+/// A one-time job a compaction carried has no time in its record. Its fire
+/// ends it all the same, and without one it is given up a week after it was
+/// created.
+#[test]
+fn a_carried_one_shot_job_ends_by_its_fire_or_a_week_after_its_creation() {
+    let mut s = Session::new();
+    s.push(json!({"type":"attachment","timestamp":iso(T0 + 1_000),"attachment":{"type":"session_cron_carry","tasks":[
+        {"id":"c4441ed0","cron":"30 9 20 12 *","prompt":"Check the deploy secret-prompt","createdAt":T0,"recurring":false}
+    ]}}));
+    let ids = |s: &Session, now| {
+        scheduled(s, None, now)
+            .into_iter()
+            .map(|prompt| prompt.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&s, T0 + 2_000), ["c4441ed0"]);
+    assert_eq!(
+        ids(&s, T0 + RECURRING_SCHEDULED_PROMPT_LIFETIME_MS - 1),
+        ["c4441ed0"]
+    );
+    assert!(ids(&s, T0 + RECURRING_SCHEDULED_PROMPT_LIFETIME_MS).is_empty());
+    fired(&mut s, T0 + 3_000);
+    assert!(ids(&s, T0 + 4_000).is_empty());
+}
+
+/// Claude fires a job only once it is idle. A turn that runs past the job's
+/// time leaves it pending, whatever else that turn writes as user records,
+/// until the job's own prompt comes.
+#[test]
+fn a_one_shot_job_stays_pending_while_a_turn_runs_past_its_time() {
+    let mut s = Session::new();
+    cron(&mut s, T0, "tu-once", "d6a2387a", "7 12 26 10 *", false);
+    person(&mut s, T0 + 30_000, "Go on");
+    s.tool_use(
+        T0 + 70_000,
+        "tu-read",
+        "Read",
+        json!({"file_path":"/tmp/a"}),
+    )
+    .tool_result(T0 + 80_000, "tu-read", json!({"type":"text"}));
+    record(
+        &mut s,
+        T0 + 81_000,
+        json!([{"type":"text","text":"Hook context"}]),
+        json!({"isMeta":true}),
+    );
+    record(
+        &mut s,
+        T0 + 82_000,
+        json!("<task-notification>done</task-notification>"),
+        json!({}),
+    );
+    record(
+        &mut s,
+        T0 + 83_000,
+        json!("Summary of the conversation"),
+        json!({"isCompactSummary":true}),
+    );
+    record(
+        &mut s,
+        T0 + 84_000,
+        json!("Another job's prompt"),
+        json!({"isMeta":true}),
+    );
+    person(&mut s, T0 + 85_000, "And this too");
+    assert_eq!(scheduled(&s, None, T0 + 600_000).len(), 1);
+    fired(&mut s, T0 + 610_000);
+    assert!(scheduled(&s, None, T0 + 611_000).is_empty());
+}
+
+/// A computer that slept past a job's time wakes with the job not fired
+/// yet: it stays pending, also when the person writes first, and only a job
+/// as old as a recurring one lives is given up without its fire.
+#[test]
+fn a_one_shot_job_stays_pending_past_its_time_until_it_fires_or_is_a_week_old() {
+    let mut s = Session::new();
+    cron(&mut s, T0, "tu-once", "d6a2387a", "7 12 26 10 *", false);
+    let due = T0 + 60_000;
+    person(&mut s, due + 8 * 60 * 60 * 1_000, "Good morning");
+    assert_eq!(scheduled(&s, None, due + 8 * 60 * 60 * 1_000 + 1).len(), 1);
+    assert_eq!(
+        scheduled(&s, None, due + RECURRING_SCHEDULED_PROMPT_LIFETIME_MS - 1).len(),
+        1
+    );
+    assert!(scheduled(&s, None, due + RECURRING_SCHEDULED_PROMPT_LIFETIME_MS).is_empty());
 }
 
 /// Resuming a conversation brings back its recurring jobs and the one-time

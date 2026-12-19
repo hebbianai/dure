@@ -262,6 +262,10 @@ export interface Agent {
   /** The person muted this agent's notifications on the desktop and paired
    * phones (`agentNotificationMute.ts`). Absent means not muted. */
   notificationsMuted?: true;
+  /** Whether the Agent's backend holds it as muted (#2247), as it last said.
+   * While that differs, the person's change is on its way there. Absent: the
+   * backend holds nothing of it that this app knows. */
+  muteHeld?: boolean;
   provider: Provider;
   /** SSH Agents: the provider launch features (Claude Code's experimental
    * Code Mode) this computer's launch defaults turned on when the Agent was

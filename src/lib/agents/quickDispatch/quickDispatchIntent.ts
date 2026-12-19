@@ -54,6 +54,7 @@ const NON_RETRYABLE_QUICK_DISPATCH_FAILURE_CODES = new Set([
 	"agent_spawn_prompt_behind_workspace_trust",
 	"agent_spawn_prompt_behind_login",
 	"agent_spawn_prompt_behind_code_mode",
+	"agent_spawn_prompt_behind_hook_review",
 	"agent_spawn_prompt_held",
 ]);
 

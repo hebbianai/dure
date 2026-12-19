@@ -371,8 +371,7 @@ pub use provider_runtime_integration::{
     PROVIDER_RUNTIME_INTEGRATIONS_FILE_V1, PROVIDER_RUNTIME_INTEGRATIONS_SCHEMA_VERSION_V1,
     ProviderRuntimeIntegrationContractErrorV1, ProviderRuntimeIntegrationV1,
     ProviderRuntimeIntegrationsV1, claude_managed_hook_settings_v1, claude_native_hook_shim_v1,
-    codex_lifecycle_hook_arguments_v1, codex_native_launcher_v1, codex_user_notify_wrapper_v1,
-    is_app_channel_name_v1,
+    codex_native_launcher_v1, codex_user_notify_wrapper_v1, is_app_channel_name_v1,
 };
 pub use pull_request::*;
 pub use registry::{

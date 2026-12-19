@@ -6,9 +6,9 @@ use hmux_runtime_contract::{
     TERMINAL_VIEWPORT_WHEEL_PROTOCOL_VERSION,
 };
 use terminal_state_protocol::{
-    ENVELOPE_HEADER_BYTES, ENVELOPE_MAGIC, MAX_PAYLOAD_BYTES, MAX_VIEWPORT_FRAME_PARTS,
+    CellStyle, ENVELOPE_HEADER_BYTES, ENVELOPE_MAGIC, MAX_PAYLOAD_BYTES, MAX_VIEWPORT_FRAME_PARTS,
     ProtocolError, TerminalStateRecord, ViewportFrameBatch, encode_record_for_minor,
-    encode_viewport_frame_parts, terminal_state_record,
+    encode_viewport_frame_parts, plain_style, terminal_state_record,
 };
 
 #[derive(Debug)]
@@ -145,7 +145,74 @@ fn encode_structured_record_at(
         base_protocol_minor
     };
     record.schema_minor = u32::from(record_protocol_minor);
-    match encode_record_for_minor(record_protocol_minor, record_id_start, &record) {
+    loop {
+        let encoded = encode_complete_record(
+            record_id_start,
+            &record,
+            record_protocol_minor,
+            viewport_multipart,
+        );
+        let too_large = matches!(
+            encoded,
+            Err(
+                StructuredRecordEncodingError::ViewportMultipartRequired { .. }
+                    | StructuredRecordEncodingError::Protocol(ProtocolError::FrameTooLarge { .. })
+            )
+        );
+        if !too_large || !leave_out_detail(&mut record) {
+            return encoded;
+        }
+    }
+}
+
+/// Makes a viewport frame that is too large to send smaller: first without
+/// its links, then without its colors and decorations. The text always stays,
+/// and text the program hid stays hidden: a part that can't be sent goes,
+/// never the view. Returns false when there is nothing left to leave out.
+fn leave_out_detail(record: &mut TerminalStateRecord) -> bool {
+    let Some(terminal_state_record::Body::ViewportFrame(frame)) = record.body.as_mut() else {
+        return false;
+    };
+    let Some(tables) = frame.tables.as_mut() else {
+        return false;
+    };
+    if !tables.hyperlinks.is_empty() {
+        tables.hyperlinks.clear();
+        for style in &mut tables.styles {
+            style.hyperlink_index = 0;
+        }
+        return true;
+    }
+    let plain = plain_style(&CellStyle::default());
+    let hidden = plain_style(&CellStyle {
+        flags: u64::MAX,
+        ..CellStyle::default()
+    });
+    if tables.styles.iter().any(|style| ![plain, hidden].contains(style)) {
+        let is_hidden = tables
+            .styles
+            .iter()
+            .map(|style| plain_style(style) == hidden)
+            .collect::<Vec<_>>();
+        for cell in frame.rows.iter_mut().flat_map(|row| &mut row.cells) {
+            cell.style_index = u32::from(is_hidden[cell.style_index as usize]);
+        }
+        if let Some(cursor) = frame.cursor.as_mut() {
+            cursor.style_index = u32::from(is_hidden[cursor.style_index as usize]);
+        }
+        tables.styles = vec![plain, hidden];
+        return true;
+    }
+    false
+}
+
+fn encode_complete_record(
+    record_id_start: u64,
+    record: &TerminalStateRecord,
+    record_protocol_minor: u8,
+    viewport_multipart: bool,
+) -> Result<Vec<Vec<u8>>, StructuredRecordEncodingError> {
+    match encode_record_for_minor(record_protocol_minor, record_id_start, record) {
         Ok(encoded) => Ok(vec![encoded]),
         Err(error @ ProtocolError::FrameTooLarge { actual, maximum }) => {
             let batch_discriminator = match record.body.as_ref() {

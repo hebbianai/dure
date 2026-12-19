@@ -10,7 +10,7 @@ use dure_control_plane::backend_log::{self, event};
 const GENERATION: &str = "local-v1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 #[test]
-fn a_panic_leaves_its_place_and_not_its_message() {
+fn a_panic_leaves_its_place_and_only_a_message_of_our_own() {
     let root = tempfile::tempdir().unwrap();
     fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
     // Before there is a log, an event goes nowhere and nothing fails.
@@ -24,6 +24,8 @@ fn a_panic_leaves_its_place_and_not_its_message() {
     let secret = String::from("sk-a-token-in-a-message");
     let place = line!() + 1;
     let crashed = std::thread::spawn(move || panic!("could not use {secret}")).join();
+    assert!(crashed.is_err());
+    let crashed = std::thread::spawn(|| panic!("a text of our own")).join();
     assert!(crashed.is_err());
     backend_log::flush();
 
@@ -47,8 +49,11 @@ fn a_panic_leaves_its_place_and_not_its_message() {
     assert_eq!(lines[0]["generation"], GENERATION);
     let file = lines[0]["place"].as_str().unwrap();
     assert_eq!(file, format!("control-plane/tests/backend_log.rs:{place}"));
+    assert!(lines[0]["message"].is_null());
+    assert_eq!(lines[1]["event"], "backend_panicked");
+    assert_eq!(lines[1]["message"], "a text of our own");
     // Every event is there, written or counted, in a few lines.
-    let counted: u64 = lines[1..]
+    let counted: u64 = lines[2..]
         .iter()
         .map(|line| match line["event"].as_str().unwrap() {
             "events_not_written" => line["count"].as_u64().unwrap(),

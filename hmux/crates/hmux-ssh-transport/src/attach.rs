@@ -34,7 +34,7 @@ use hmux_session_protocol::{
     AGENT_IDENTITY_PROJECTION_CAPABILITY, AGENT_RUNTIME_STATE_CAPABILITY,
     EXECUTION_LOCATION_PROJECTION_CAPABILITY, FrameBody, PROVIDER_CONVERSATION_IDENTITY_CAPABILITY,
     ReconnectCursor, SCREEN_SNAPSHOT_PROFILE_CAPABILITY, SESSION_RETIREMENT_CAPABILITY,
-    WORKING_DIRECTORY_PROJECTION_CAPABILITY,
+    ScreenSnapshotProfile, WORKING_DIRECTORY_PROJECTION_CAPABILITY,
 };
 use std::io;
 use std::time::{Duration, Instant};
@@ -190,6 +190,21 @@ pub fn attach_terminal_surface_over_ssh(
         TerminalSurfaceAttachment::connection_options(access, None),
     )?;
     TerminalSurfaceAttachment::from_connection(connection).map_err(AttachError::Session)
+}
+
+/// Opens a writer that needs no view, to give the terminal another size: the
+/// Host sends it the screen as text, and the size the terminal has.
+pub fn connect_resizer_over_ssh(
+    ssh: SshExecConfig,
+    fence: SessionFence,
+) -> Result<LocalConnection, AttachError> {
+    attach_with_options(
+        ssh.with_controller_gateway(),
+        fence,
+        GATEWAY_DELEGATED_ATTACH.to_string(),
+        ConnectionOptions::new(LocalAttachRole::Controller, None)
+            .with_initial_snapshot_profile(Some(ScreenSnapshotProfile::ViewportOnly)),
+    )
 }
 
 /// Opens the explicit Host-atomic agent-prompt operation over the SSH relay.

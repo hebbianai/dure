@@ -50,7 +50,8 @@ const MAX_BATCH_ID_BYTES: usize = 64;
 const MAX_COLUMNS: usize = 1024;
 const MAX_GRID_ROWS: usize = 512;
 const MAX_PAGE_ROWS: usize = 2048;
-const MAX_TABLE_ENTRIES: usize = 65_536;
+/// Maximum graphemes, styles or hyperlinks one frame's tables may hold.
+pub const MAX_TABLE_ENTRIES: usize = 65_536;
 const MAX_GRAPHEME_BYTES: usize = 1024;
 const MAX_URI_BYTES: usize = 4096;
 const MAX_EVENT_TEXT_BYTES: usize = 4096;
@@ -168,6 +169,20 @@ fn validate_grapheme(grapheme: &Grapheme) -> Result<(), ProtocolError> {
         ));
     }
     Ok(())
+}
+
+/// The `CellStyle.flags` bit for text a program hides.
+const STYLE_INVISIBLE: u64 = 1 << 5;
+
+/// A style without its colors, decorations and link, for a frame that has no
+/// room for them. Text the program hid stays hidden.
+#[must_use]
+pub fn plain_style(style: &CellStyle) -> CellStyle {
+    CellStyle {
+        flags: style.flags & STYLE_INVISIBLE,
+        underline: UnderlineKind::None as i32,
+        ..CellStyle::default()
+    }
 }
 
 fn validate_style(style: &CellStyle, hyperlink_count: usize) -> Result<(), ProtocolError> {

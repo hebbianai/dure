@@ -1,9 +1,12 @@
 import { BackendProfileError, loadBackendProfiles } from "./backend-profiles.mjs";
 import { backendReleaseNotice } from "./backend-release.mjs";
+import { resolveBackendSshReferencesFromEnvironment } from "./backend-ssh-references.mjs";
 import { folderQuestionNotices } from "./run-startup-gate.mjs";
+import { namingProjection } from "./session-naming.mjs";
 import {
   SESSION_QUERY_SCHEMA_VERSION,
   SESSION_TABLE_HEADER,
+  sessionIdentity,
   sessionPageNotice,
   sessionTableRow,
 } from "./session-query.mjs";
@@ -11,7 +14,62 @@ import {
 const LIST_KIND = "dure.sessions.list";
 const NO_CATALOG_BACKEND_ID = "local";
 
-function backendEntry({ backendProfileId, report }) {
+/** What names the backend behind `profile`, which answered `report`: the
+ * generation the answer was checked against and the host keys the profile pins.
+ * Null where they can't name it. The generation alone is the server's word. */
+function backendIdentity(profile, report, hostKeysOf) {
+  const generation = report.source?.backend?.generation;
+  const hostKeys = profile?.transport?.kind === "ssh" ? hostKeysOf(profile) : null;
+  return generation && hostKeys?.length > 0 ? JSON.stringify([generation, hostKeys]) : null;
+}
+
+function hostKeysFromEnvironment({ auth, id, trust }) {
+  try {
+    return resolveBackendSshReferencesFromEnvironment({ auth, profileId: id, trust }).hostKeys();
+  } catch {
+    return null;
+  }
+}
+
+/** How much a row says of who runs in its Session: the Agent as this
+ * computer's app knows it, which is by one profile, or only as the backend
+ * does, or nobody. */
+const naming = (session) =>
+  session.clientProjection.agents.length > 0 ? 2 : namingProjection(session).agents.length > 0 ? 1 : 0;
+
+/** `results` with the Sessions each profile's rows are listed for. A backend
+ * that several profiles reach, as a server added as two SSH Hosts, is listed
+ * once: under the first that answered whole, whose name the others carry as
+ * `sameBackendAs`. Another's row is listed where that one has none for the
+ * Session, or says less of its Agent. */
+function listedOnce(results) {
+  const backends = new Map();
+  for (const result of results) {
+    if (result.report.kind !== LIST_KIND || result.identity === null) continue;
+    backends.set(result.identity, [...(backends.get(result.identity) ?? []), result]);
+  }
+  const shown = new Map();
+  for (const answers of backends.values()) {
+    const whole = answers.find(({ report }) => !report.truncation.items) ?? answers[0];
+    const rows = new Map();
+    for (const answer of [whole, ...answers.filter((other) => other !== whole)]) {
+      for (const session of answer.report.sessions) {
+        const identity = sessionIdentity(session) ?? session;
+        const row = rows.get(identity);
+        if (!row || naming(session) > naming(row.session)) rows.set(identity, { answer, session });
+      }
+    }
+    for (const answer of answers) {
+      shown.set(answer, {
+        ...(answer === whole ? {} : { sameBackendAs: whole.backendProfileId }),
+        sessions: [...rows.values()].filter((row) => row.answer === answer).map((row) => row.session),
+      });
+    }
+  }
+  return results.map((result) => ({ sessions: result.report.sessions, ...result, ...shown.get(result) }));
+}
+
+function backendEntry({ backendProfileId, sameBackendAs, report }) {
   if (report.kind !== LIST_KIND) {
     return {
       backendProfileId,
@@ -22,6 +80,7 @@ function backendEntry({ backendProfileId, report }) {
   }
   return {
     backendProfileId,
+    ...(sameBackendAs === undefined ? {} : { sameBackendAs }),
     status: "ok",
     durationMs: report.durationMs,
     source: report.source,
@@ -35,8 +94,10 @@ function backendEntry({ backendProfileId, report }) {
 }
 
 function mergeBackendReports(results, startedAt) {
-  const listed = results.filter(({ report }) => report.kind === LIST_KIND);
-  const complete = listed.length === results.length;
+  const answered = results.filter(({ report }) => report.kind === LIST_KIND);
+  const complete = answered.length === results.length;
+  // Each backend's own answer: another profile's says the same of it.
+  const listed = answered.filter(({ sameBackendAs }) => sameBackendAs === undefined);
   const omittedCount = listed.reduce(
     (total, { report }) => total + report.truncation.omittedCount,
     0,
@@ -60,8 +121,8 @@ function mergeBackendReports(results, startedAt) {
       omittedCount,
     },
     backends: results.map(backendEntry),
-    sessions: listed.flatMap(({ backendProfileId, report }) =>
-      report.sessions.map((session) => ({ backendProfileId, ...session })),
+    sessions: answered.flatMap(({ backendProfileId, sessions }) =>
+      sessions.map((session) => ({ backendProfileId, ...session })),
     ),
   };
 }
@@ -76,6 +137,7 @@ export async function collectAllBackendsSessionQuery({
   collect,
   resolveBackend,
   loadCatalog = loadBackendProfiles,
+  hostKeysOf = hostKeysFromEnvironment,
 }) {
   const startedAt = Date.now();
   let profiles;
@@ -100,24 +162,33 @@ export async function collectAllBackendsSessionQuery({
   };
   const results = profiles
     ? await Promise.all(
-        profiles.map(async ({ id }) => ({
-          backendProfileId: id,
-          report: await listBackend(id),
-        })),
+        profiles.map(async (profile) => {
+          const report = await listBackend(profile.id);
+          return {
+            backendProfileId: profile.id,
+            identity: backendIdentity(profile, report, hostKeysOf),
+            report,
+          };
+        }),
       )
     : [
         {
           backendProfileId: NO_CATALOG_BACKEND_ID,
+          identity: null,
           report: await collect({ ...query, backend: null }),
         },
       ];
-  return mergeBackendReports(results, startedAt);
+  return mergeBackendReports(listedOnce(results), startedAt);
 }
 
-function backendNotices(backend) {
+function backendNotices(backend, { sessions }) {
   if (backend.status === "error") {
     const { code, message } = backend.error;
     return [`Backend ${backend.backendProfileId} unavailable: ${code}${message ? `: ${message}` : ""}`];
+  }
+  if (backend.sameBackendAs !== undefined) {
+    if (sessions.length === 0) return [];
+    return [`Backend ${backend.backendProfileId} is the same backend as ${backend.sameBackendAs}: its agents are listed once.`];
   }
   const notice = sessionPageNotice(backend);
   return [
@@ -138,5 +209,5 @@ export function formatAllBackendsSessionQuery(report) {
         ),
       ]
     : unavailable ? [] : ["No Dure sessions."];
-  return [...table, ...folderQuestionNotices(report.sessions), ...report.backends.flatMap(backendNotices)].join("\n");
+  return [...table, ...folderQuestionNotices(report.sessions), ...report.backends.flatMap((backend) => backendNotices(backend, report))].join("\n");
 }

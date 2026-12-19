@@ -195,7 +195,7 @@ An agent there sends with `dure send --to-client <agent> <text>`, naming your ag
 
 Results of the Runs your agents started there arrive the same way. Your computer accepts a result only for a Run it recorded starting with `dure run --backend <ID>`, and only from that Run's agent. It gives the result only to the agent that started the Run, never to another agent with its name. When several results of one Run wait, only the latest is delivered. Results don't use up an agent's messages: each of your agents gets at most 20 results at once, then one every 5 seconds and 500 a day. Withdrawing consent also forgets the Runs your computer recorded for that backend.
 
-Messages are on or off for a backend, not for one of its profiles. If you added one server as two SSH hosts and both profiles pin the same host keys, turn messages on through either one: each message arrives once, a Run started through either profile reports back, and `off` on either turns them off. If you remove the profile you turned them on through, they stop, and you can turn them on through the other one.
+Messages are on or off for a backend, not for one of its profiles. If you added one server as two SSH hosts and both profiles pin the same host keys, turn messages on through either one: each message arrives once, a Run started through either profile reports back, and `off` on either turns them off. **Settings → Backends** and `dure profiles messages <ID>` name the other one, so you notice if a different server claims to be the same backend. If you remove the profile you turned them on through, they stop, and you can turn them on through the other one.
 
 Your computer tells servers apart by the SSH host keys their profiles pin. A server copied from another together with its host keys can look like the same backend: messages may arrive from only one of them, and `off` on one turns off both. Give the copy its own SSH host keys and add its profile again.
 
@@ -213,7 +213,7 @@ dure profiles messages <A> relay <B>       # whether it holds
 dure profiles messages <A> relay <B> off   # withdraw it
 ```
 
-You give it as you give consent for a backend, at the Mac's prompt or by typing B's host in a terminal, and only while messages from both A and B are on. It goes one way: B to A is a relay of its own. A and B must be two backends, not two profiles of one.
+You give it as you give consent for a backend, at the Mac's prompt or by typing B's host in a terminal, and only while messages from both A and B are on. It goes one way: B to A is a relay of its own. A and B must be two backends, not two profiles of one. If you added one of the servers as two SSH hosts, the relay covers both profiles: an agent may name either, and `off` for either turns it off.
 
 An agent on A sends with `dure send --to-client --via <B> <agent-id> <text>`, naming B by your computer's profile ID for it and the agent there by its Agent ID; names on B aren't looked up. Your computer passes it to that agent through B's own delivery, and B writes the words itself: untrusted text that names the agent on A and your computer, answers and approves nothing, and says how to answer the same way. A terminal agent finds it in its inbox; a Chat agent gets it in a turn of its own and is never interrupted. A relayed message is never relayed again. A backend from before relays reports them unsupported.
 

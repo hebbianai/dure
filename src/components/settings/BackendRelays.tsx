@@ -20,6 +20,7 @@ import type { BackendStatus } from "@/lib/platform/backendStatus";
 import {
 	type BackendRelayLine,
 	type BackendRelayTarget,
+	messagesOnFor,
 	relayLinesOf,
 	relayTargetsOf,
 } from "@/lib/settings/backendRelays";
@@ -133,7 +134,9 @@ export function BackendRelays({
 		);
 		await onChanged();
 	};
-	const added = askFor(backend.profileId, targets);
+	// A relay is given for the profile that messages are on through.
+	const [source] = messagesOnFor(backend.profileId, consents).through;
+	const added = source && askFor(source.profileId, targets);
 	return (
 		<div
 			className="flex flex-col gap-1.5"

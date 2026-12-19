@@ -36,6 +36,7 @@ const links = vi.hoisted(() => ({
 		}),
 	),
 	remotePortsSupported: vi.fn(async () => true),
+	canRunBrowserOn: vi.fn(async (_profileId: string) => true),
 	resolveHostRoute: vi.fn(
 		async (
 			hostId: string,
@@ -62,6 +63,10 @@ vi.mock("@/lib/workspace/dock/openBrowserPanel", () => ({
 
 vi.mock("@/lib/ipc/dureBackendProfiles", () => ({
 	resolveSshHostDureBackendRouteAuthority: links.resolveHostRoute,
+}));
+
+vi.mock("@/lib/browser/browserAvailability", () => ({
+	canRunBrowserOn: links.canRunBrowserOn,
 }));
 
 vi.mock("@/lib/ssh/remotePortForwardLifecycle", () => ({
@@ -382,6 +387,45 @@ describe("structured terminal links", () => {
 			"http://127.0.0.1:8080/docs",
 		);
 		expect(links.openExternalUrl).not.toHaveBeenCalled();
+	});
+
+	it("opens localhost from a Host whose backend can't run the Browser in this computer's", async () => {
+		links.canRunBrowserOn.mockResolvedValueOnce(false);
+		const dock = {} as DockviewApi;
+		dockviewRegistry.set(DESKTOP, dock);
+		const viewport = await bootWithText(["http://127.0.0.1:8080/docs"], hostPane);
+
+		click(viewport, at(4));
+
+		await waitFor(() =>
+			expect(links.openBrowserPanelOn).toHaveBeenCalledExactlyOnceWith(
+				dock,
+				"http://localhost:18080/docs",
+				"local",
+			),
+		);
+		expect(links.canRunBrowserOn.mock.calls).toEqual([
+			["profile-host-rts"],
+			["local"],
+		]);
+		expect(links.openExternalUrl).not.toHaveBeenCalled();
+	});
+
+	it("opens a Host's forwarded page in the system's browser where this computer can't run the Browser", async () => {
+		links.canRunBrowserOn
+			.mockResolvedValueOnce(false)
+			.mockResolvedValueOnce(false);
+		dockviewRegistry.set(DESKTOP, {} as DockviewApi);
+		const viewport = await bootWithText(["http://127.0.0.1:8080/docs"], hostPane);
+
+		click(viewport, at(4));
+
+		await waitFor(() =>
+			expect(links.openExternalUrl).toHaveBeenCalledExactlyOnceWith(
+				"http://localhost:18080/docs",
+			),
+		);
+		expect(links.openBrowserPanelOn).not.toHaveBeenCalled();
 	});
 
 	it("says why a Host's page can't open here, and opens nothing", async () => {

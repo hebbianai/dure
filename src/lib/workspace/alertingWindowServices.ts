@@ -3,6 +3,7 @@
 // out first. A person may close main and go on in a torn-out window, and the
 // agents' alerts and the app icon's Needs you badge go on there.
 import { installAgentAttentionNotifier } from "@/lib/agents/agentAttentionNotifier";
+import { installAgentMuteSync } from "@/lib/agents/agentMuteSync";
 import { installAgentNoticeFeed } from "@/lib/agents/agentNoticeFeed";
 import { installAppIconBadge } from "@/lib/agents/appIconBadge";
 import { installManagedAgentSemanticObserverRuntime } from "@/lib/agents/managedAgentSemanticObserverRuntime";
@@ -18,6 +19,8 @@ interface AlertingWindowServices {
 	 * agents run on, and tells each server's own phone hub the person's alert
 	 * choices while that connection is open. */
 	installNoticeFeed(): () => void;
+	/** Keeps the app's mutes and each agent's backend in step. */
+	installMutes(): () => void;
 	/** Tells the backend's hub the alert rules it follows while the app is
 	 * closed. */
 	installAlertRules(): () => void;
@@ -36,6 +39,7 @@ const alertingWindowServices: AlertingWindowServices = {
 			choices.stop();
 		};
 	},
+	installMutes: () => installAgentMuteSync(),
 	installAlertRules: () => publishHubAlertRules(hubPublishAlertRules),
 	installAppIconBadge: () => installAppIconBadge(),
 	installHostObservation: () => installManagedAgentSemanticObserverRuntime(),
@@ -52,6 +56,8 @@ export function startAlertingWindowServices(
 		own(services.installAttentionNotifier());
 		// One window shows them, so a notice is shown once.
 		own(services.installNoticeFeed());
+		// A mute keeps these alerts quiet.
+		own(services.installMutes());
 		// The window the person changes them in may be the last one open, so
 		// the rules go from here, not from main alone.
 		own(services.installAlertRules());
