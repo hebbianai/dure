@@ -78,7 +78,9 @@ fn linked<T: ScreenKind + 'static, R: Runtime>(
     (
         T::PREFIX,
         Box::new(move |stream| {
-            answer_round_trip::<T>(stream, |question, within| trip.ask(question, within));
+            answer_round_trip::<T>(stream, |question, within, permission| {
+                trip.ask(question, within, permission)
+            });
         }),
     )
 }

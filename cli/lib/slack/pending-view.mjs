@@ -1,4 +1,4 @@
-import { buildPendingQuestionAnswers, isPendingPlanApproval, parsePendingPermissionPresentation, parsePendingQuestions, permissionFilesText } from "../contracts/agent-pending-presentation.mjs";
+import { buildPendingQuestionAnswers, pendingRequestText } from "../contracts/agent-pending-presentation.mjs";
 
 const plain = (text, limit) => ({ type: "plain_text", text: limit ? Array.from(text).slice(0, limit).join("") : text });
 const sections = (text, expand = false) => {
@@ -21,14 +21,7 @@ const NOT_DRAWN = new RegExp(String.raw`(${EMOJI}(?:\u200d${EMOJI})*|[0-9#*]\ufe
 /** Writes a character that Slack would not draw as its code. */
 const drawn = (text) => text.replace(NOT_DRAWN, (found, emoji) => emoji ?? `\\u{${found.codePointAt(0).toString(16)}}`);
 
-function permissionText({ permission, toolName, input, plan }) {
-  // The only title that Claude may give a plan is its tool's name.
-  const title = plan ? "Plan ready for review" : permission.title ?? "Permission requested";
-  return drawn([title, plan || title === toolName ? undefined : toolName,
-    plan ? "Approve the plan to let the agent start working." : undefined,
-    permission.description, permission.files && permissionFilesText(permission.files), permission.blockedPath, permission.decisionReason,
-    input === undefined ? undefined : JSON.stringify(input, null, 2)].filter(Boolean).join("\n\n"));
-}
+const permissionText = (presentation) => drawn(pendingRequestText(presentation));
 
 /** Whether the message shows everything that Allow would allow. */
 export function canAllow(presentation) {
@@ -40,17 +33,6 @@ function allowLabel({ permission, plan }) {
   return permission.allowScope === "turn" ? "Allow for this turn" : "Allow once";
 }
 
-export function pendingPresentation(request) {
-  if (request.kind === "question") return { kind: request.kind, questions: parsePendingQuestions(request.payload) };
-  const { input, presentation } = request.payload ?? {};
-  const permission = parsePendingPermissionPresentation(request.payload);
-  // The input says it already.
-  if (permission.description !== undefined && permission.description === input?.command) delete permission.description;
-  const toolName = request.payload?.toolName ?? presentation?.toolName;
-  return { kind: request.kind, permission, input, ...(typeof toolName === "string" ? { toolName } : {}),
-    ...(isPendingPlanApproval(request.payload) ? { plan: true } : {}) };
-}
-
 export function canAnswerQuestions(presentation) {
   return presentation.questions?.length > 0 && !presentation.questions.some((question) => question.isSecret);
 }
@@ -58,15 +40,11 @@ export function canAnswerQuestions(presentation) {
 export function pendingMessage(entry, attempts) {
   const { presentation, key } = entry;
   const isPermission = presentation.kind === "permission";
-  const { permission, questions } = presentation;
-  let body;
+  const { questions } = presentation;
+  let body = pendingRequestText(presentation);
   if (isPermission) {
     const characters = Array.from(permissionText(presentation));
     body = characters.length > MAX_REQUEST_CHARACTERS ? `${characters.slice(0, MAX_REQUEST_CHARACTERS).join("")}…` : characters.join("");
-  } else {
-    body = questions?.map((question) => [question.question, ...question.options.map((option) =>
-      `• ${option.label}${option.description ? ` — ${option.description}` : ""}`)].join("\n")).join("\n\n") ??
-      "Dure could not display this question.";
   }
   const delivered = attempts.findLast((attempt) => attempt.state === "delivered" && (!entry.completion || attempt.intent.idempotencyKey === entry.completion.idempotencyKey));
   const latest = attempts.at(-1);

@@ -30,14 +30,14 @@ export const HOST_INSTALL_BACKUP = ROLLBACK.slice("$HOME/".length);
  * interleave with it. The install, its rollback and the readiness check that
  * follows each hold it, and the rollback and the check act only on the run
  * that wrote the backup, by the token the client gave it. */
-const HOST_LOCK = `${INSTALL_CACHE}.lock`;
+export const HOST_LOCK = `${INSTALL_CACHE}.lock`;
 const RUN_TOKEN = /^[0-9a-f]{32}$/;
 /** A tar entry the install unpacks: relative path segments, nothing the
  * host's shell would read. */
 const PAYLOAD_ENTRY = /^(\.\/)?[A-Za-z0-9_-][A-Za-z0-9._-]*(\/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$/;
 /** How the install's lock step exits while another computer holds the host
  * lock. flock's own errors exit otherwise, and read as a plain failure. */
-const HOST_BUSY_EXIT = 75;
+export const HOST_BUSY_EXIT = 75;
 /** What each script that follows the install starts with: its run, then the
  * lock, which it waits for while another computer installs. */
 function lockedFor(token, waitSeconds) {

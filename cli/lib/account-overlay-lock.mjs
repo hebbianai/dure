@@ -31,8 +31,14 @@ export function acquireAccountOverlayLock({ dureHome, name, label, timeoutMs = L
   if (!directory.isDirectory() || directory.uid !== process.getuid()) {
     throw new Error(`refusing untrusted ${label} lock directory: ${lockDirectory}`);
   }
+  return holdFileLock(lockPath, { label, timeoutMs, busy: `${label} is busy; try again: ${lockPath}` }) ?? (() => {});
+}
+
+/** Holds the flock(2) lock on `lockPath`, alone, and returns what gives it
+ * back. Throws with the words of `busy` after `timeoutMs`. Null without
+ * flock(1), which a Linux account may not have: then nothing is locked. */
+export function holdFileLock(lockPath, { label, timeoutMs, busy }) {
   const flags = fs.constants.O_RDWR | fs.constants.O_CREAT | fs.constants.O_NOFOLLOW;
-  const busy = () => new Error(`${label} is busy; try again: ${lockPath}`);
   if (process.platform === "darwin") {
     // O_EXLOCK takes the same flock(2) lock the sync holds.
     const deadline = Date.now() + timeoutMs;
@@ -43,7 +49,7 @@ export function acquireAccountOverlayLock({ dureHome, name, label, timeoutMs = L
       } catch (error) {
         if (error?.code !== "EAGAIN" && error?.code !== "EWOULDBLOCK") throw error;
       }
-      if (Date.now() >= deadline) throw busy();
+      if (Date.now() >= deadline) throw new Error(busy);
       Atomics.wait(LOCK_POLL, 0, 0, 25);
     }
   }
@@ -56,9 +62,8 @@ export function acquireAccountOverlayLock({ dureHome, name, label, timeoutMs = L
   });
   if (locked.status === 0) return () => fs.closeSync(descriptor);
   fs.closeSync(descriptor);
-  // Without flock(1) the installer keeps its previous unlocked behaviour.
-  if (locked.error?.code === "ENOENT") return () => {};
-  if (locked.status === 1) throw busy();
+  if (locked.error?.code === "ENOENT") return null;
+  if (locked.status === 1) throw new Error(busy);
   throw new Error(`could not lock ${label}: ${locked.error?.message ?? locked.stderr.trim()}`);
 }
 

@@ -904,6 +904,7 @@ describe("Dure backend status CLI", () => {
           probed: 63,
           unprobed: 35,
         },
+        resourcePressure: { oneMinuteLoad: null, logicalCores: null },
         durationMs: 182,
         reasonCodes: ["hmux_probe_deadline_exhausted"],
       }),
@@ -970,6 +971,23 @@ describe("Dure backend status CLI", () => {
       );
     },
   );
+
+  test.each([
+    ["critical", "computer load: critical (12.0 on 4 cores; dure ls --backend local shows the CPU each session uses)"],
+    ["unavailable", "computer load: unknown"],
+  ])("says in words that %s pressure is the computer's load", (level, line) => {
+    const report = JSON.parse(
+      run(fixture(), "status", { payload: payloadForResource(level) }).stdout,
+    );
+    expect(formatBackendStatus(report).split("\n")).toContain(`  ${line}`);
+  });
+
+  test("names the sessions' CPU only when the computer is busy", () => {
+    const report = JSON.parse(run(fixture(), "status").stdout);
+    expect(formatBackendStatus(report).split("\n")).toContain(
+      "  computer load: normal (1.0 on 4 cores)",
+    );
+  });
 
   test.each([
     "wrong-schema",

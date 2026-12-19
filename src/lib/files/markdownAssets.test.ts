@@ -31,6 +31,33 @@ describe("resolveMarkdownAssetPath", () => {
 		expect(resolveMarkdownAssetPath("C:\\notes\\a.md", "D:/media/shot.png")).toBe("D:\\media\\shot.png");
 	});
 
+	const onShare = [
+		"\\\\server\\share\\x.png",
+		"%5C%5Cserver%5Cshare%5Cx.png",
+		"/\\server/share/x.png",
+		"/%5Cserver/share/x.png",
+		"/%2Fserver/share/x.png",
+		"\\\\%3F\\UNC\\server\\share\\x.png",
+		"%5C%3F%3F%5CUNC%5Cserver%5Cshare%5Cx.png",
+		"\\\\.\\UNC\\server\\share\\x.png",
+	];
+
+	it.each([...onShare, "//server/share/x.png", "file://server/share/x.png"])("reads no image on another share: %s", (reference) => {
+		for (const document of ["C:\\notes\\a.md", "\\\\?\\C:\\notes\\a.md", "\\\\server\\other\\a.md", "\\\\other\\share\\a.md"]) {
+			expect(resolveMarkdownAssetPath(document, reference)).toBeUndefined();
+		}
+	});
+
+	it("reads the images on the document's own share", () => {
+		const document = "\\\\server\\share\\docs\\a.md";
+		expect(resolveMarkdownAssetPath(document, "shots/x.png")).toBe("\\\\server\\share\\docs\\shots\\x.png");
+		expect(resolveMarkdownAssetPath(document, "\\\\server\\share\\x.png")).toBe("\\\\server\\share\\x.png");
+		expect(resolveMarkdownAssetPath(document, "/%5CServer/share/x.png")).toBe("\\\\Server\\share\\x.png");
+		expect(resolveMarkdownAssetPath("\\\\?\\UNC\\server\\share\\a.md", "../../../other/data/x.png")).toBeUndefined();
+		expect(resolveMarkdownAssetPath("\\\\?\\C:\\notes\\a.md", "x.png")).toBe("\\\\?\\C:\\notes\\x.png");
+		expect(resolveMarkdownAssetPath("C:\\notes\\a.md", "%5C%5C%3F%5CC:%5Cnotes%5Cx.png")).toBe("\\\\?\\C:\\notes\\x.png");
+	});
+
 	it("keeps a remote home prefix for the remote shell to expand", () => {
 		expect(resolveMarkdownAssetPath("~/notes/a.md", "img/shot.png")).toBe("~/notes/img/shot.png");
 		expect(resolveMarkdownAssetPath("~/a.md", "../shared/shot.png")).toBe("~/../shared/shot.png");

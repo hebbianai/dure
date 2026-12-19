@@ -851,6 +851,7 @@ async fn hub_message(
             intent,
             Duration::from_secs(10),
             origin,
+            dure_phone_hub::permission::Asks::Reads,
         )
     })
     .await

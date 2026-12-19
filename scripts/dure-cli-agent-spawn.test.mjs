@@ -30,6 +30,7 @@ import {
   succeededStructuredReceipt,
   worktree,
 } from "./fixtures/agent-spawn-receipts.mjs";
+import { listen, localBackendServer, managedLocalCatalog } from "./fixtures/local-backend.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { collectAgentRun } from "../cli/lib/agent-run.mjs";
 import { leadRunPrompt } from "../cli/lib/lead-run-prompt.mjs";
@@ -266,9 +267,32 @@ describe("agent spawn query contract", () => {
       "with dure accounts remove.");
     expect(refused("credential_overlay_unwritable")).toContain("Dure couldn't write the account's settings files.");
     expect(refused("credential_overlay_home_unreadable")).toContain("settings file has a mistake in it");
+    expect(refused("credential_overlay_io")).toContain("read and enter");
+    expect(refused("credential_overlay_source_untrusted")).toContain("backend user owns them");
     expect(refused("provider_credential_profile_unavailable")).toBe("Dure agent spawn unavailable: " +
       "provider_credential_profile_unavailable\nthe backend rejected the request");
   });
+
+  it.each(["credential_overlay_wrong_type", "credential_overlay_wrong_target"])(
+    "explains a blocked account in text and JSON for %s", async (code) => {
+      const report = await collectAgentSpawnQuery({
+        action: "status",
+        idempotencyKey: "spawn-request-1",
+        backend: { profile: profile() },
+        requestBackend: async () => {
+          throw new BackendTransportError("backend_transport_remote_error", {
+            details: { code, message: "private locator" },
+          });
+        },
+      });
+      expect(report.error.remoteCode).toBe(code);
+      expect(report.error.message).toContain("dure accounts add PROVIDER --name NEW_NAME");
+      expect(report.error.message).toContain("Leave it intact");
+      expect(report.error.message).toContain("omit --idempotency-key or use a new key");
+      expect(formatAgentSpawnQuery(report)).toContain(report.error.message);
+      expect(JSON.stringify(report)).not.toContain("private locator");
+    },
+  );
 
   it("presents a completed structured Run through the provider-neutral client route", async () => {
     const requests = [];
@@ -1600,6 +1624,7 @@ async function installUnreachableAppFixture(root, capabilities) {
 async function installClientControlFixture(
   root,
   {
+    reply,
     error: clientError = null,
     result: clientResult = null,
     interactionPreference,
@@ -1621,9 +1646,14 @@ async function installClientControlFixture(
         authorization: request.headers.authorization,
         body: JSON.parse(source),
       });
-      response.writeHead(clientError ? 409 : 200, {
+      const answer = reply?.(requests.at(-1));
+      response.writeHead(answer?.status ?? (clientError ? 409 : 200), {
         "Content-Type": "application/json",
       });
+      if (answer) {
+        response.end(JSON.stringify(answer.body));
+        return;
+      }
       if (request.url === "/agent/launch-preference" && interactionPreference !== undefined) {
         response.end(JSON.stringify({ ok: true, schemaVersion: 1, interactionPreference }));
         return;
@@ -2189,6 +2219,69 @@ describe("dure run and spawn CLI", () => {
     expect(replayedObservations[2].request.body.agentName).toBe(
       replayedObservations[0].request.body.agentName,
     );
+  });
+
+  it("starts once on the named account and lists the Run when the app answers again", async () => {
+    const root = temporaryRoot();
+    const { profile, socketPath } = managedLocalCatalog(root, [
+      "account_recovery.v1", "agent_spawn.preview.v2", "agent_spawn.apply", "agent_spawn.presentation_project.v1",
+    ], { backendId: "fixture" });
+    const applied = succeededNativeReceipt();
+    const backend = localBackendServer(profile, ({ operation, body }) => {
+      if (operation === "provider_recovery.get") {
+        return { schemaVersion: 1, profiles: [{ schemaVersion: 1, providerId: body.providerId,
+          referenceId: "work", credentialGeneration: "generation-2" }] };
+      }
+      if (operation === "agent_spawn.preview") {
+        const { includePresentationProject, ...intent } = body;
+        const preview = canonicalNativeReceipt(intent);
+        preview.plan.request.executionProfile = intent.executionProfile;
+        applied.plan = preview.plan;
+        const { projectId, rootId, repositoryId } = preview.plan.authority;
+        return { schemaVersion: 1, receipt: preview, ...(includePresentationProject
+          ? { presentationProject: { projectId, rootId, repositoryId, root } } : {}) };
+      }
+      return { schemaVersion: 1, receipt: applied };
+    });
+    const agents = [];
+    const app = await installClientControlFixture(root, {
+      capabilities: ["agent.launch_account_v1", "agent.launch_preference_v1", "agent.run_background_v1"],
+      reply({ url, body }) {
+        if (url === "/agent/launch-account" || url === "/agent/launch-preference") {
+          return { status: 504, body: { ok: false, error: {
+            code: "frontend_timeout", deliveryState: "claimed", message: "Dure claimed but did not complete the pane request",
+          } } };
+        }
+        if (url === "/agent/run-background") {
+          agents.push(body);
+          return { status: 200, body: { ok: true, agent: { agentId: body.agentId, sessionId: body.sessionId } } };
+        }
+      },
+    });
+    try {
+      await listen(backend.server, socketPath);
+      const result = await runCliAsync(root, [
+        "run", prompt, "--project", "dure", "--provider", "codex", "--account", "work", "--no-parent",
+        "--worktree", "codex-1", "--base-commit", "a".repeat(40), "--idempotency-key", "slow-app", "--json",
+      ], { HOME: root, HMUX_DISCOVERY_ROOT: join(root, "discovery"),
+        HMUX_SESSION_ID: "source-session", HMUX_WORKSPACE_ID: "source-workspace" });
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      const { summary, registration } = JSON.parse(result.stdout);
+      expect(summary).toMatchObject({ state: "succeeded", presentation: "opened" });
+      expect(registration.state).toBe("registered");
+      expect(backend.requests.map(({ operation }) => operation)).toEqual([
+        "provider_recovery.get", "agent_spawn.preview", "agent_spawn.apply",
+      ]);
+      const executionProfile = { kind: "credential_reference", reference_id: "work", credential_generation: "generation-2" };
+      expect(backend.requests[1].body).toMatchObject({ executionProfile, interactionPreference: "native_cli" });
+      expect(app.requests.map(({ url }) => url)).toEqual([
+        "/agent/launch-account", "/agent/launch-preference", "/agent/run-background", "/hmux/attach",
+      ]);
+      expect(agents).toMatchObject([{ agentId: summary.agentId, sessionId: summary.sessionId, executionProfile }]);
+    } finally {
+      await app.close();
+      await new Promise((resolve) => backend.server.close(resolve));
+    }
   });
 
   // #908: a running app whose listener closed every connection stopped each

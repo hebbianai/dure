@@ -29,6 +29,8 @@ Use the project file explorer to open a file in the built-in editor. Keep it bes
 
 You can also open a file straight from terminal output. Hold **⌘** (**Ctrl** on Windows and Linux) and click a path such as `src/app.ts:12:3`: it opens in the built-in editor at that line, from the machine the pane runs on, so a path in an SSH pane opens on that host. Relative paths resolve against the pane's working folder. **⌘**-click a web address to open it in your browser, or add **Shift** to open a local file with its default app. In an SSH pane, a `localhost`, `127.0.0.1` or `0.0.0.0` address names the host. It opens in a Browser pane, which runs on Apple Silicon Macs: on that host when it is one and a configured SSH backend serves it, otherwise on this computer, through a forward of the port. On Linux and on an Intel Mac, the forwarded page opens in your browser. Dure forwards only ports your own processes listen on. Add **Shift** to open the address as it is, in your browser on this computer. While you hold the key, the path or address under the pointer is underlined, so you can see what a click opens.
 
+In Chat, a link to a file in an agent's message opens the same way with a plain click: in the built-in editor, at its line when the link names one, from the machine the agent runs on. An agent on a server can hand you a report this way. The link needs a Space to open in, so in an agent's large window and on your phone it is plain text.
+
 ## Paste images or drop files
 
 Paste an image into an agent terminal or drop files from Finder. Dure prepares file paths for the terminal; in an SSH pane it uploads the files first and inserts their remote paths. The provider decides whether and how it can use those attachments.

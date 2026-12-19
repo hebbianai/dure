@@ -15,6 +15,7 @@
 //! 짓는 쪽은 폰이다 — 누름은 폰에서 일어난 사건이라 다른 쪽은 이름 지을 수 없다.
 
 use super::roundtrip::{Deliver, deliver_or};
+use crate::permission::PhonePermission;
 use dure_hub_protocol::start_agent::HubStartAgentResult;
 use serde::Serialize;
 
@@ -40,8 +41,12 @@ pub struct StartAgentRequest {
 pub type StartAgentSink = dyn Deliver<StartAgentRequest, HubStartAgentResult>;
 
 /// 띄우는 것은 화면이다 — 저널과 스폰 사가가 거기 있다(모듈 머리말).
-pub fn answer(sink: Option<&StartAgentSink>, request: StartAgentRequest) -> HubStartAgentResult {
-    deliver_or(sink, request, |_| {
+pub fn answer(
+    sink: Option<&StartAgentSink>,
+    request: StartAgentRequest,
+    permission: &PhonePermission,
+) -> HubStartAgentResult {
+    deliver_or(sink, request, permission, |_| {
         HubStartAgentResult::refused_with_code(
             "This desktop cannot launch agents",
             "screen_unreachable",

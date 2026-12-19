@@ -1,0 +1,287 @@
+//! A background agent's question or approval that outlives the turn it was
+//! asked in (#2705). As Claude Code 2.1.351 was recorded doing: a background
+//! agent asks while the main turn runs, the turn ends while that dialog
+//! stands (its Stop names the agent among the work it leaves), and the person
+//! answers in the terminal. The program then reports `working` until the
+//! agent's work ends, which can take minutes, and no hook runs in between.
+//! The agent rests beside that work: its prompt takes a message.
+use super::super::super::provider_prompt::REPORT_DELAY;
+use super::question::{ask_question, question_dialog};
+use super::*;
+
+/// How the person answers in the terminal.
+#[derive(Clone, Copy, Debug)]
+enum Answer {
+    /// Enter on the option the pointer is on.
+    Enter,
+    /// The key of an option, such as `1` to allow or `2` to deny.
+    Key(&'static str),
+    /// Escape, which denies.
+    Escape,
+}
+
+const ANSWERS: [Answer; 4] = [
+    Answer::Enter,
+    Answer::Key("1"),
+    Answer::Key("2"),
+    Answer::Escape,
+];
+
+impl Answer {
+    fn press(self, replay: &mut TerminalReplay) {
+        match self {
+            Self::Enter => {
+                replay.record_controller_key_input();
+                replay
+                    .record_controller_submit(
+                        SubmitWrite::OrdinaryEnter,
+                        ProgramStatusRead::Settled,
+                    )
+                    .unwrap();
+            }
+            Self::Key(key) => {
+                replay.record_controller_key_input();
+                replay
+                    .record_controller_draft_edit(
+                        ControllerDraftEdit::inserted(key),
+                        ProgramStatusRead::Settled,
+                    )
+                    .unwrap();
+            }
+            Self::Escape => escape(replay),
+        }
+    }
+}
+
+/// How the end of the main turn reaches the Host.
+#[derive(Clone, Copy, Debug)]
+enum TurnEnd {
+    /// In order, as event 4.
+    InOrder,
+    /// After another agent's tool call, event 5, that began after it.
+    Overtaken,
+}
+
+/// A background agent's tool call, as event `sequence`.
+fn agents_tool_call(replay: &mut TerminalReplay, sequence: u64) {
+    let mut call = working();
+    call.background_work = true;
+    replay
+        .apply_agent_state_report(event(sequence, call))
+        .unwrap();
+}
+
+/// The end of the main turn, which leaves its background work running.
+fn turn_end() -> AgentStateReportObservation {
+    let mut stopped = state_report(
+        AgentRuntimeActivity::Waiting,
+        AgentRuntimeAttention::None,
+        false,
+    );
+    stopped.background_work = true;
+    stopped
+}
+
+/// The main turn ends beside the work it leaves, as event 4.
+fn turn_ends_beside_work(replay: &mut TerminalReplay, end: TurnEnd) {
+    if matches!(end, TurnEnd::Overtaken) {
+        agents_tool_call(replay, 5);
+    }
+    replay
+        .apply_agent_state_report(event(4, turn_end()))
+        .unwrap();
+}
+
+/// In a turn, a background agent asks to run command 3 (events 2 and 3), and
+/// the turn ends while the program shows that dialog.
+fn asked_by_an_agent_that_outlives_the_turn(end: TurnEnd) -> TerminalReplay {
+    let mut replay = in_a_turn();
+    agents_tool_call(&mut replay, 2);
+    ask(&mut replay, 3);
+    replay.ingest_output(&dialog_of(3)).unwrap();
+    assert_asks(&replay, 3);
+    turn_ends_beside_work(&mut replay, end);
+    assert_asks(&replay, 3);
+    replay
+}
+
+/// The program closed the dialog at `left` and works on. The agent rests
+/// beside its background work: no turn of its own runs, and nothing waits
+/// for the person. A turn the answer began, had the dialog closed before it,
+/// is reported within `REPORT_DELAY`; until then a sender's prompt waits for
+/// that report, and after it the prompt takes one.
+fn assert_rests_beside_its_work(
+    replay: &mut TerminalReplay,
+    left: Instant,
+    answer_submits: bool,
+    case: &str,
+) {
+    assert_asks_nothing(replay, AgentRuntimeActivity::Working, case);
+    assert!(
+        replay.agent_runtime_state().unwrap().background_work,
+        "{case}"
+    );
+    assert!(!replay.has_open_provider_prompt(), "{case}");
+    replay
+        .expire_agent_runtime_state(left + REPORT_DELAY - Duration::from_millis(1))
+        .unwrap();
+    let before = if answer_submits {
+        AgentPromptAdmission::Refused
+    } else {
+        AgentPromptAdmission::Eligible
+    };
+    assert_eq!(admission(replay), before, "{case}");
+    replay
+        .expire_agent_runtime_state(left + REPORT_DELAY)
+        .unwrap();
+    assert!(!replay.has_pending_controller_input(), "{case}");
+    assert_eq!(admission(replay), AgentPromptAdmission::Eligible, "{case}");
+    assert!(!replay.is_semantically_quiescent(), "{case}");
+}
+
+/// The recorded order, whichever way the person answers and in whichever
+/// order the turn's end arrives.
+#[test]
+fn an_answer_after_the_turn_ended_leaves_the_agent_resting_beside_its_work() {
+    for end in [TurnEnd::InOrder, TurnEnd::Overtaken] {
+        for answer in ANSWERS {
+            let case = format!("{end:?}, {answer:?}");
+            let mut replay = asked_by_an_agent_that_outlives_the_turn(end);
+            answer.press(&mut replay);
+            let left = Instant::now();
+            replay.ingest_output_at(WORKING, left).unwrap();
+            let submits = !matches!(answer, Answer::Escape);
+            assert_rests_beside_its_work(&mut replay, left, submits, &case);
+        }
+    }
+}
+
+/// The agent asks again once the first answer let it go on: the second
+/// request is raised over its own dialog, and its answer leaves the agent
+/// resting beside its work as the first did.
+#[test]
+fn an_agent_that_asks_twice_after_the_turn_ended() {
+    let mut replay = asked_by_an_agent_that_outlives_the_turn(TurnEnd::InOrder);
+    Answer::Enter.press(&mut replay);
+    let left = Instant::now();
+    replay.ingest_output_at(WORKING, left).unwrap();
+    assert_rests_beside_its_work(&mut replay, left, true, "the first");
+
+    agents_tool_call(&mut replay, 6);
+    ask(&mut replay, 7);
+    replay.ingest_output(&dialog_of(7)).unwrap();
+    assert_asks(&replay, 7);
+    Answer::Enter.press(&mut replay);
+    let left = Instant::now();
+    replay.ingest_output_at(WORKING, left).unwrap();
+    assert_rests_beside_its_work(&mut replay, left, true, "the second");
+}
+
+/// A question a background agent asks goes the same way as its approval.
+#[test]
+fn a_question_answered_after_the_turn_ended() {
+    let mut replay = in_a_turn();
+    agents_tool_call(&mut replay, 2);
+    ask_question(&mut replay, 3);
+    replay.ingest_output(&question_dialog()).unwrap();
+    assert_eq!(
+        replay.agent_runtime_state().unwrap().attention,
+        AgentRuntimeAttention::InputRequired
+    );
+    turn_ends_beside_work(&mut replay, TurnEnd::InOrder);
+    Answer::Enter.press(&mut replay);
+    let left = Instant::now();
+    replay.ingest_output_at(WORKING, left).unwrap();
+    assert_rests_beside_its_work(&mut replay, left, true, "a question");
+}
+
+/// The answer began a turn after all, as one does when the dialog closed
+/// just before the key reached the program: that turn's report comes in
+/// time, and the agent works on it, its prompt closed.
+#[test]
+fn a_turn_the_answer_began_is_awaited() {
+    let mut replay = asked_by_an_agent_that_outlives_the_turn(TurnEnd::InOrder);
+    Answer::Enter.press(&mut replay);
+    let left = Instant::now();
+    replay.ingest_output_at(WORKING, left).unwrap();
+    let mut begins = working();
+    begins.causality = Some(AgentStateReportCausality {
+        sequence: 6,
+        work_id: Some("turn-2".into()),
+    });
+    replay.apply_agent_state_report(begins).unwrap();
+    replay
+        .expire_agent_runtime_state(left + REPORT_DELAY)
+        .unwrap();
+    let state = replay.agent_runtime_state().unwrap();
+    assert_eq!(
+        (state.activity, state.background_work),
+        (AgentRuntimeActivity::Working, false)
+    );
+    assert_eq!(admission(&replay), AgentPromptAdmission::Refused);
+}
+
+/// An earlier turn's end, overtaken by the events of the turn the agent
+/// asked in, says nothing of that turn: it still runs once the answer is in.
+#[test]
+fn an_earlier_turns_overtaken_end_leaves_the_turn_running() {
+    let (mut replay, _) = provider_at_its_prompt();
+    replay
+        .apply_agent_state_report(event(2, working()))
+        .unwrap();
+    replay.ingest_output(WORKING).unwrap();
+    agents_tool_call(&mut replay, 3);
+    ask(&mut replay, 4);
+    replay.ingest_output(&dialog_of(4)).unwrap();
+    assert_asks(&replay, 4);
+    let mut earlier = turn_end();
+    earlier.causality = Some(AgentStateReportCausality {
+        sequence: 1,
+        work_id: Some("turn-0".into()),
+    });
+    replay.apply_agent_state_report(earlier).unwrap();
+    Answer::Enter.press(&mut replay);
+    replay.ingest_output(WORKING).unwrap();
+    assert_asks_nothing(&replay, AgentRuntimeActivity::Working, "earlier end");
+    assert!(!replay.agent_runtime_state().unwrap().background_work);
+}
+
+/// The turn's end arrives after the person answered, overtaken by the
+/// agent's next tool call, while the program still shows the dialog: the
+/// answer lets that work go on all the same.
+#[test]
+fn an_end_that_arrives_after_the_answer() {
+    let mut replay = in_a_turn();
+    agents_tool_call(&mut replay, 2);
+    ask(&mut replay, 3);
+    replay.ingest_output(&dialog_of(3)).unwrap();
+    agents_tool_call(&mut replay, 5);
+    Answer::Enter.press(&mut replay);
+    replay
+        .apply_agent_state_report(event(4, turn_end()))
+        .unwrap();
+    let left = Instant::now();
+    replay.ingest_output_at(WORKING, left).unwrap();
+    assert_rests_beside_its_work(&mut replay, left, true, "a late end");
+}
+
+/// A Stop hook kept the turn going: its end, overtaken by the turn's next
+/// tool call and the approval that call asks for, says nothing of what the
+/// approval lets go on, which is the turn itself.
+#[test]
+fn an_end_the_turn_went_on_from() {
+    let mut replay = in_a_turn();
+    replay
+        .apply_agent_state_report(event(3, working()))
+        .unwrap();
+    ask(&mut replay, 4);
+    replay.ingest_output(&dialog_of(4)).unwrap();
+    replay
+        .apply_agent_state_report(event(2, turn_end()))
+        .unwrap();
+    assert_asks(&replay, 4);
+    Answer::Enter.press(&mut replay);
+    replay.ingest_output(WORKING).unwrap();
+    assert_asks_nothing(&replay, AgentRuntimeActivity::Working, "the turn went on");
+    assert!(!replay.agent_runtime_state().unwrap().background_work);
+}

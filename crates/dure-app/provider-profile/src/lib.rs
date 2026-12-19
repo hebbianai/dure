@@ -91,7 +91,7 @@ use dure_app::provider_credential_environment_policy_v1;
 use fs2::FileExt;
 use hmux_runtime_contract::ProviderStateEnvironment;
 use kept_settings::{SettingsFile, SettingsKeeper};
-use overlay_topology::{SharedEntries, SharedEntry};
+pub use overlay_topology::check_provider_profile_links;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
@@ -1133,12 +1133,30 @@ fn canonical_entry_exists(path: &Path) -> Result<bool, String> {
 }
 
 fn require_canonical_entry(path: &Path, expected_directory: bool) -> Result<(), String> {
-    let metadata = std::fs::symlink_metadata(path).map_err(|error| {
-        typed_error(
-            "credential_overlay_source_untrusted",
-            format!("inspect canonical entry: {error}"),
-        )
-    })?;
+    inspect_canonical_entry(path, expected_directory)?
+        .map(|_| ())
+        .ok_or_else(|| {
+            typed_error(
+                "credential_overlay_source_untrusted",
+                "canonical entry is missing",
+            )
+        })
+}
+
+fn inspect_canonical_entry(
+    path: &Path,
+    expected_directory: bool,
+) -> Result<Option<std::fs::Metadata>, String> {
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(typed_error(
+                "credential_overlay_io",
+                format!("inspect canonical entry: {error}"),
+            ));
+        }
+    };
     let valid = if expected_directory {
         metadata.is_dir() && !metadata.file_type().is_symlink()
     } else {
@@ -1150,85 +1168,7 @@ fn require_canonical_entry(path: &Path, expected_directory: bool) -> Result<(), 
             "canonical entry has an unexpected type or owner",
         ));
     }
-    Ok(())
-}
-
-fn existing_canonical_directory(
-    canonical: &Path,
-    relative_path: &Path,
-) -> Result<Option<PathBuf>, String> {
-    let mut source = canonical.to_path_buf();
-    let mut has_component = false;
-    for component in relative_path.components() {
-        let std::path::Component::Normal(name) = component else {
-            return Err(typed_error(
-                "credential_overlay_policy_invalid",
-                "shared tooling path must be relative",
-            ));
-        };
-        has_component = true;
-        source.push(name);
-        match std::fs::symlink_metadata(&source) {
-            Ok(_) => require_canonical_entry(&source, true)?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => {
-                return Err(typed_error(
-                    "credential_overlay_io",
-                    format!("inspect canonical shared tooling path: {error}"),
-                ));
-            }
-        }
-    }
-    if !has_component {
-        return Err(typed_error(
-            "credential_overlay_policy_invalid",
-            "shared tooling path must not be empty",
-        ));
-    }
-    Ok(Some(source))
-}
-
-fn ensure_directory_symlink(
-    source: &Path,
-    destination: &Path,
-    transaction: &mut OverlayTransaction,
-    fault: &mut FaultInjection,
-) -> Result<SharedEntry, String> {
-    require_canonical_entry(source, true)?;
-    match std::fs::symlink_metadata(destination) {
-        Ok(metadata) => {
-            if !metadata.file_type().is_symlink() {
-                return Ok(SharedEntry::Blocked("credential_overlay_wrong_type"));
-            }
-            let target = std::fs::read_link(destination).map_err(|error| {
-                typed_error(
-                    "credential_overlay_io",
-                    format!("read shared directory target: {error}"),
-                )
-            })?;
-            Ok(if target == source {
-                SharedEntry::Shared
-            } else {
-                SharedEntry::Blocked("credential_overlay_wrong_target")
-            })
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            std::os::unix::fs::symlink(source, destination).map_err(|error| {
-                typed_error(
-                    "credential_overlay_io",
-                    format!("create shared directory link: {error}"),
-                )
-            })?;
-            transaction.record_created(PublishedPath::observe(destination.to_path_buf())?);
-            sync_parent_directory(destination)?;
-            fault.after_mutation()?;
-            Ok(SharedEntry::Shared)
-        }
-        Err(error) => Err(typed_error(
-            "credential_overlay_io",
-            format!("inspect shared directory entry: {error}"),
-        )),
-    }
+    Ok(Some(metadata))
 }
 
 fn ensure_overlay_parent_directories(
@@ -1258,48 +1198,6 @@ fn ensure_overlay_parent_directories(
         }
     }
     Ok(())
-}
-
-fn ensure_append_hardlink(
-    source: &Path,
-    destination: &Path,
-    transaction: &mut OverlayTransaction,
-    fault: &mut FaultInjection,
-) -> Result<SharedEntry, String> {
-    require_canonical_entry(source, false)?;
-    let canonical_inode = std::fs::metadata(source)
-        .map(|metadata| (metadata.dev(), metadata.ino()))
-        .map_err(|error| {
-            typed_error(
-                "credential_overlay_io",
-                format!("inspect canonical append file: {error}"),
-            )
-        })?;
-    match std::fs::symlink_metadata(destination) {
-        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
-            Ok(SharedEntry::Blocked("credential_overlay_wrong_type"))
-        }
-        Ok(metadata) if (metadata.dev(), metadata.ino()) != canonical_inode => {
-            Ok(SharedEntry::Blocked("credential_overlay_wrong_target"))
-        }
-        Ok(_) => Ok(SharedEntry::Shared),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            std::fs::hard_link(source, destination).map_err(|error| {
-                typed_error(
-                    "credential_overlay_io",
-                    format!("create shared append hard link: {error}"),
-                )
-            })?;
-            transaction.record_created(PublishedPath::observe(destination.to_path_buf())?);
-            sync_parent_directory(destination)?;
-            fault.after_mutation()?;
-            Ok(SharedEntry::Shared)
-        }
-        Err(error) => Err(typed_error(
-            "credential_overlay_io",
-            format!("inspect shared append entry: {error}"),
-        )),
-    }
 }
 
 fn atomic_sync_regular_file(
@@ -1627,54 +1525,12 @@ fn prepare_reviewed_overlay(
     )?;
     let mut transaction = OverlayTransaction::default();
     overlay_topology::reserve_reviewed_sources(&canonical, policy)?;
-    let mut shared = SharedEntries::default();
-    for name in policy.shared_directories {
-        let source = canonical.join(name);
-        shared.record(
-            name,
-            ensure_directory_symlink(
-                &source,
-                &account_directory.join(name),
-                &mut transaction,
-                &mut fault,
-            )?,
-        );
-    }
-    for name in policy.shared_tooling_directories {
-        let relative_path = Path::new(name);
-        let Some(source) = existing_canonical_directory(&canonical, relative_path)? else {
-            continue;
-        };
-        ensure_overlay_parent_directories(
-            &account_directory,
-            relative_path,
-            &mut transaction,
-            &mut fault,
-        )?;
-        shared.record(
-            name,
-            ensure_directory_symlink(
-                &source,
-                &account_directory.join(relative_path),
-                &mut transaction,
-                &mut fault,
-            )?,
-        );
-    }
-    for name in policy.append_files {
-        let source = canonical.join(name);
-        shared.record(
-            name,
-            ensure_append_hardlink(
-                &source,
-                &account_directory.join(name),
-                &mut transaction,
-                &mut fault,
-            )?,
-        );
-    }
-    // A refusal drops the transaction, which unpublishes this call's links.
-    shared.refuse_blocked()?;
+    overlay_topology::SharedEntries::inspect(&canonical, &account_directory, policy)?.publish(
+        &canonical,
+        &account_directory,
+        &mut transaction,
+        &mut fault,
+    )?;
     let unrefreshed = match refresh_spawn_files(
         home,
         &canonical,
