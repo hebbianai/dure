@@ -1,0 +1,154 @@
+// `dure backend releases`: the Dure releases installed on this computer, why
+// each one stays, and the removal of the unused ones. `dure backend install`
+// and `update` run the removal on the host and report it in the same words.
+
+import { BACKEND_COMMANDS } from "./backend-commands-help.mjs";
+import { commandUsage } from "./command-help.mjs";
+import {
+  InstalledReleasesError,
+  installedReleaseStore,
+  listInstalledReleases,
+  removeUnusedReleases,
+} from "./installed-releases.mjs";
+import { refreshApprovedIntegrations } from "./orchestration-integration-dependency.mjs";
+import { ReleaseUseUnknownError } from "./release-uses.mjs";
+import { formatBytes } from "./storage-command.mjs";
+
+const API_VERSION = "dure.releases/v1";
+const PROVIDERS = Object.freeze({ claude: "Claude", codex: "Codex" });
+
+/** What a use says to a person, by how many things name the release. */
+const USES = Object.freeze({
+  current: () => "the installed release",
+  command: () => "a command in ~/.local/bin",
+  backend_record: () => "the backend's records",
+  install_backup: () => "an install that can still be undone",
+  published_file: () => "a hook Dure published",
+  provider_settings: () => "Claude's or Codex's settings",
+  project_settings: () => "a project's settings",
+  process: (count) => `${count} running process${count === 1 ? "" : "es"}`,
+  session: () => "a session",
+});
+
+const usesText = (uses) =>
+  uses.map(({ use, by }) => (Object.hasOwn(USES, use) ? USES[use](by.length) : use)).join(", ");
+const sizeText = (bytes) => (bytes === null ? "size unknown" : formatBytes(bytes));
+const count = (number, noun) => `${number} ${noun}${number === 1 ? "" : "s"}`;
+
+/** Why a provider's integration was not moved to this release. */
+const NOT_MOVED = Object.freeze({
+  needs_approval: () => "stays on its older release: it was changed, or this release asks for more. To approve this one",
+  unreadable: () => "could not be read. To set it up again",
+  failed: (reason) => `could not be moved to this release (${reason}). To try again`,
+});
+
+/** The lines that say what a cleanup did. `there` is for one that ran on
+ * another computer. */
+export function releaseCleanupLines(cleanup, { there = false } = {}) {
+  const at = there ? " there" : "";
+  const lines = [];
+  for (const { provider, state, reason, command } of cleanup.integrations) {
+    if (!Object.hasOwn(NOT_MOVED, state)) continue;
+    lines.push(`${PROVIDERS[provider] ?? provider}'s Dure integration${at} ${NOT_MOVED[state](reason)}: ${command}`);
+  }
+  if (cleanup.incomplete) {
+    return [...lines, `The cleanup of older Dure releases${at} did not finish: ${cleanup.incomplete}`];
+  }
+  if (cleanup.unknown !== null) lines.push(`No older Dure release was removed${at}: ${cleanup.unknown}`);
+  if (cleanup.removed.length > 0) {
+    const bytes = cleanup.removed.reduce((sum, release) => sum + (release.bytes ?? 0), 0);
+    lines.push(
+      `Removed ${count(cleanup.removed.length, "older Dure release")}${at}, ${formatBytes(bytes)}: ` +
+        cleanup.removed.map(({ version }) => version).join(", "),
+    );
+  }
+  for (const { version, uses } of cleanup.unknown === null ? cleanup.kept : []) {
+    if (!uses.some(({ use }) => use === "current")) lines.push(`Dure ${version} stays${at}, used by ${usesText(uses)}`);
+  }
+  for (const id of cleanup.changed) lines.push(`${id} stays${at}: its files changed since Dure installed it`);
+  for (const name of cleanup.unrecognized) lines.push(`${name} stays${at}: it is not a Dure release of this account`);
+  for (const { id, path, reason } of cleanup.misplaced) {
+    const why = reason === null ? "" : ` and could not go back (${reason})`;
+    lines.push(`${id} is out of its place${at}${why}: ${path}. It is not deleted while anything uses it.`);
+  }
+  for (const { id, path, reason } of cleanup.unfinished) {
+    lines.push(`${id} is not deleted yet${at} (${reason}): ${path}. The next cleanup tries again.`);
+  }
+  return lines;
+}
+
+function formatList({ installRoot, releases, unrecognized }) {
+  const total = releases.reduce((sum, { bytes }) => sum + (bytes ?? 0), 0);
+  const unused = releases.filter(({ uses }) => uses.length === 0);
+  const width = Math.max(0, ...releases.map(({ id }) => id.length));
+  return [
+    `${count(releases.length, "Dure release")} in ${installRoot}, ${formatBytes(total)}`,
+    ...releases.map(
+      ({ id, bytes, uses }) =>
+        `  ${id.padEnd(width)}  ${sizeText(bytes).padStart(9)}  ${uses.length === 0 ? "unused" : usesText(uses)}`,
+    ),
+    ...unrecognized.map((name) => `  ${name.padEnd(width)}  not a Dure release of this account`),
+    ...(unused.length === 0 ? [] : ["Remove what is unused: dure backend releases prune --yes"]),
+  ].join("\n");
+}
+
+const listReport = (store) => ({
+  schemaVersion: 1,
+  apiVersion: API_VERSION,
+  kind: "dure.releases",
+  ...listInstalledReleases(store),
+});
+
+/** Move the approved integrations to this release, so that their settings no
+ * longer name an older one, then remove what nothing uses. */
+function cleanupReport(store, { cliScriptPath, channel }) {
+  const { homeDirectory } = store;
+  const integrations = refreshApprovedIntegrations({
+    cliScriptPath,
+    channel,
+    homeDirectory,
+    dureHome: store.dureHomes[0],
+  });
+  return {
+    schemaVersion: 1,
+    apiVersion: API_VERSION,
+    kind: "dure.releases.cleanup",
+    integrations,
+    ...removeUnusedReleases(store),
+  };
+}
+
+const formatCleanup = (cleanup) => releaseCleanupLines(cleanup).join("\n") || "No unused Dure releases.";
+
+function errorReport(error) {
+  return {
+    schemaVersion: 1,
+    apiVersion: API_VERSION,
+    kind: "dure.releases.error",
+    error: { code: error.code, message: error.message },
+  };
+}
+
+/** Exit 0 when it did what was asked, 1 when a cleanup left something it
+ * should have removed, 2 when it could not look. */
+export function runBackendReleasesCommand(opts, { cliScriptPath, channel, fail }) {
+  const [, action, ...rest] = opts.rest;
+  const prune = action === "prune";
+  if ((action !== undefined && !prune) || rest.length > 0 || opts.backendSpecified || (opts.yes && !prune)) {
+    fail(`Usage: ${commandUsage(BACKEND_COMMANDS, "releases")}`);
+  }
+  let report;
+  try {
+    const store = installedReleaseStore({ cliScriptPath });
+    // Without --yes a prune only shows what it would remove.
+    report = prune && opts.yes ? cleanupReport(store, { cliScriptPath, channel }) : listReport(store);
+  } catch (error) {
+    if (!(error instanceof InstalledReleasesError || error instanceof ReleaseUseUnknownError)) throw error;
+    if (opts.json) process.stdout.write(`${JSON.stringify(errorReport(error))}\n`);
+    else process.stderr.write(`${error.message}\n`);
+    return 2;
+  }
+  const cleanup = report.kind === "dure.releases.cleanup";
+  process.stdout.write(`${opts.json ? JSON.stringify(report) : cleanup ? formatCleanup(report) : formatList(report)}\n`);
+  return cleanup && (report.unknown !== null || report.misplaced.length + report.unfinished.length > 0) ? 1 : 0;
+}

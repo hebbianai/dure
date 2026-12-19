@@ -20,6 +20,7 @@
 //! 소켓을 여는 한 곳에만 남는다. 두 벌을 쓰게 되면
 //! 그때부터 "직결에서는 되는데 릴레이에서만 안 되는" 부류가 생긴다.
 
+use crate::hub_store::HubEntry;
 use dure_hub_protocol::catalog::{self, CatalogError, HubCatalog, HUB_CATALOG_VERSION};
 use dure_hub_protocol::fingerprint;
 use dure_hub_protocol::frame;
@@ -857,6 +858,17 @@ pub fn redeem_offer(
         ),
         other => other.into(),
     })
+}
+
+/// A fresh pinned TLS connection to a paired computer, through its relay.
+pub(crate) fn dial(
+    entry: &HubEntry,
+) -> Result<rustls::StreamOwned<rustls::ClientConnection, TcpStream>, HubClientError> {
+    let relay = entry
+        .relay_endpoint
+        .as_deref()
+        .zip(entry.server_id.as_deref());
+    dial_tls(&entry.endpoint, relay, &entry.fingerprint)
 }
 
 pub(crate) fn dial_tls(

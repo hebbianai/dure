@@ -508,19 +508,22 @@ describe("hmux IPC", () => {
     });
   });
 
-  it("requires an explicit flag before forgetting an unreachable revoke record", async () => {
-    tauri.invoke.mockResolvedValue({ revoked: false, failures: [] });
+  it("names a removed phone and the servers to ask, and a code by no name", async () => {
+    tauri.invoke.mockResolvedValue(true);
 
     await hubDeviceRevoke("phone-1");
-    await hubDeviceRevoke("phone-1", true);
+    const server = { profileId: "box", name: "Build box", holds: true };
+    await hubDeviceRevoke("phone-1", "Pixel", [server]);
 
     expect(tauri.invoke).toHaveBeenNthCalledWith(1, "hub_device_revoke", {
       deviceId: "phone-1",
-      forgetUnreachable: false,
+      label: undefined,
+      servers: [],
     });
     expect(tauri.invoke).toHaveBeenNthCalledWith(2, "hub_device_revoke", {
       deviceId: "phone-1",
-      forgetUnreachable: true,
+      label: "Pixel",
+      servers: [server],
     });
   });
 });

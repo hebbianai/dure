@@ -68,7 +68,9 @@ pagination support return an explicit capability error.
 
 To see every configured backend at once, use `dure ls --all-backends [--json]`.
 The table gains a `BACKEND` column; JSON rows carry `backendProfileId`, and
-`backends[]` gives each backend's `status` and `error`. Exit status is 2 only
+`backends[]` gives each backend's `status` and `error`. Two profiles of one
+backend list its sessions once: the second profile's entry has `sameBackendAs`,
+the `backendProfileId` most of those rows carry. Exit status is 2 only
 when no backend answered, so check `backends[]` or `complete`: an unreachable
 backend's sessions are unobserved, not gone. Page one backend with
 `--backend ID --cursor`.
