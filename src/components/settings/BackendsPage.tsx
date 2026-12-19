@@ -53,7 +53,6 @@ import {
 	type PublicDocsSection,
 	publicDocsSectionUrl,
 } from "@/lib/platform/publicDocs";
-import { messagesOnThroughOther } from "@/lib/settings/backendRelays";
 import { momentLabel } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
 import type { SshHostConfig } from "@/types";
@@ -122,18 +121,11 @@ export function BackendsPage({
 			setSettingUp({ host: row.host, profileId: row.setup.profileId });
 		useBackendSetupRequestStore.setState({ hostId: null });
 	}, [asked, rows, settled]);
-	/** The name of the other Host whose row has this backend's messages on. */
-	const messagesOnFor = ({ profileId }: BackendStatus) => {
-		const other =
-			read.kind === "read"
-				? messagesOnThroughOther(profileId, read.consents, backends)
-				: undefined;
-		const row = rows.find(
-			(candidate) =>
-				candidate.kind === "backend" && candidate.backend.profileId === other,
-		);
-		return row?.host?.name ?? other;
-	};
+	/** The title of a backend's row. */
+	const nameOf = (profileId: string) =>
+		rows.find(
+			(row) => row.kind === "backend" && row.backend.profileId === profileId,
+		)?.host?.name ?? profileId;
 	return (
 		<>
 			<PageTitle
@@ -151,7 +143,7 @@ export function BackendsPage({
 						row.kind === "backend" ? (
 							<BackendRow
 								key={row.backend.profileId}
-								title={row.host?.name ?? row.backend.profileId}
+								title={nameOf(row.backend.profileId)}
 								backend={row.backend}
 								host={row.host}
 								appVersion={appVersion}
@@ -165,7 +157,7 @@ export function BackendsPage({
 										<BackendMessages
 											backend={row.backend}
 											read={read}
-											onFor={messagesOnFor(row.backend)}
+											nameOf={nameOf}
 											onChanged={reload}
 										/>
 										<BackendRelays
@@ -178,7 +170,7 @@ export function BackendsPage({
 								)}
 								<BackendLaunchFeatures
 									backend={row.backend}
-									name={row.host?.name ?? row.backend.profileId}
+									name={nameOf(row.backend.profileId)}
 								/>
 							</BackendRow>
 						) : (

@@ -7,9 +7,16 @@ import { removeDureBackendProfile } from "@/lib/ipc/dureBackendActions";
 import {
 	type HostBackend,
 	hostBackend,
+	hostNamedByBackend,
 	listDureBackendProfilesIfAny,
 } from "@/lib/ipc/dureBackendProfiles";
+import { readClientLinkConsents } from "@/lib/ipc/dureClientLinkConsents";
 import { recheckBackends } from "@/lib/platform/backendCompatibilityStore";
+import { messagesOnFor } from "@/lib/settings/backendRelays";
+import {
+	forgetMessagesStopped,
+	noteMessagesStopped,
+} from "@/lib/settings/stoppedMessages";
 import { classifyTerminalPaneHost } from "@/lib/terminal/paneHostIdentity";
 import { desktopLayoutSnapshot } from "@/lib/workspace/desktop/desktopLifecycle";
 import {
@@ -127,16 +134,64 @@ export async function sshHostHasBackendProfile(hostId: string): Promise<boolean>
 	return (await hostBackendProfileId(hostId, host)) !== undefined;
 }
 
+/** The other profiles of `profileId`'s backend, while messages from there are
+ * on through it alone: they stop for all of them with it. Nothing while they
+ * aren't, or when this computer's backend doesn't say. */
+async function messagesStoppedWith(
+	profileId: string,
+): Promise<readonly string[] | undefined> {
+	try {
+		const { through, others } = messagesOnFor(
+			profileId,
+			await readClientLinkConsents(),
+		);
+		return through.length === 1 && through[0].profileId === profileId
+			? others
+			: undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/** The names of the other Hosts that messages stop for too when SSH Host
+ * `hostId` is removed, or nothing when its removal stops none. */
+export async function messagesStoppedWithHost(
+	hostId: string,
+): Promise<readonly string[] | undefined> {
+	const hosts = useStore.getState().sshHosts;
+	const profileId = await hostBackendProfileId(
+		hostId,
+		hosts.find((candidate) => candidate.id === hostId),
+	);
+	const stopped =
+		profileId === undefined ? undefined : await messagesStoppedWith(profileId);
+	if (!stopped) return undefined;
+	const profiles = await listDureBackendProfilesIfAny().catch(() => []);
+	return stopped.map((other) => {
+		const profile = profiles.find(({ id }) => id === other);
+		return (
+			(profile && hostNamedByBackend(profile, profiles, hosts))?.name ?? other
+		);
+	});
+}
+
 /** Takes the removed Host's backend profile out of this computer's backend
  * profiles, with its link to the Host, as the catalog says now; the backend
- * on the host keeps running. Answers the CLI's refusal, or nothing when it
+ * on the host keeps running. The rows of the other Hosts whose messages stop
+ * with it say so from then on. Answers the CLI's refusal, or nothing when it
  * went, was gone already or there was none. */
 export async function forgetSshHostBackendProfile(
 	plan: SshHostRemovalPlan,
 ): Promise<{ readonly code: string; readonly message: string } | undefined> {
 	const profileId = await hostBackendProfileId(plan.hostId, plan.scope.host);
 	if (profileId === undefined) return undefined;
+	const stopped = await messagesStoppedWith(profileId);
 	const outcome = await removeDureBackendProfile(profileId);
+	if (outcome.kind !== "refused") {
+		forgetMessagesStopped([profileId]);
+		if (stopped)
+			noteMessagesStopped(stopped, plan.scope.host?.name ?? profileId);
+	}
 	recheckBackends();
 	return outcome.kind === "refused" &&
 		outcome.code !== "backend_profiles_selection_not_found"

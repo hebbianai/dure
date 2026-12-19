@@ -882,7 +882,7 @@ describe("BackendsPage with SSH Hosts", () => {
 		).toBeTruthy();
 	});
 
-	it("turns one backend's messages on from only one of two Hosts it is set up for", async () => {
+	it("names the other Host on each of two rows that reach one backend, whose messages are on", async () => {
 		const twin = sshHost("ssh-build-2", "Build 2", { host: build.host });
 		const second = testDureBackendProfile("build-2", "ssh", {
 			target: {
@@ -902,6 +902,7 @@ describe("BackendsPage with SSH Hosts", () => {
 					grantedVia: "presence",
 					grantedAtMs: 1,
 					holds: true,
+					alsoFor: ["build-2"],
 				},
 			],
 			relays: null,
@@ -920,11 +921,10 @@ describe("BackendsPage with SSH Hosts", () => {
 		const line = (profileId: string) =>
 			row(profileId)?.querySelector("[data-backend-messages]");
 
-		expect(line("build")?.textContent).toContain(
-			"Agents there may message any of your agents.",
-		);
-		expect(line("build-2")?.textContent).toBe(
-			"Messages from this backend are on for Build box. To turn them on here, turn them off there first.",
+		expect(line("build")?.textContent).toContain("Agents there may message any of your agents.");
+		expect(line("build")?.textContent).toContain("Also on for Build 2 (same backend).");
+		expect(line("build-2")?.textContent).toContain(
+			"Messages from this backend are on, through Build box.",
 		);
 	});
 

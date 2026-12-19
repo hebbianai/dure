@@ -57,19 +57,32 @@ export function pinnedCopy(name, keys) {
   return keys.map(({ keyType, blob }) => `${name} ${keyType} ${blob}\n`).join("");
 }
 
-/**
- * How many lines of a copy's bytes pin something a connection could trust:
- * any but a blank one, a comment, or a key marked `@revoked`. A key Dure
- * stops trusting stays in a copy as a comment naming it (#2232).
- */
-export function pinnedKeyCount(source) {
+/** The lines of a copy's bytes that pin something a connection could trust, in
+ * words: any but a blank one, a comment, or a key marked `@revoked`. A key
+ * Dure stops trusting stays in a copy as a comment naming it (#2232). */
+function pinningLines(source) {
   return Buffer.from(source)
     .toString("utf8")
     .split(/\r?\n/)
-    .filter((line) => {
-      const trimmed = line.trim();
-      return trimmed !== "" && !trimmed.startsWith("#") && trimmed.split(/\s+/)[0] !== "@revoked";
-    }).length;
+    .map((line) => line.trim())
+    .filter((line) => line !== "" && !line.startsWith("#"))
+    .map((line) => line.split(/\s+/))
+    .filter(([first]) => first !== "@revoked");
+}
+
+/** How many lines of a copy's bytes pin something a connection could trust. */
+export function pinnedKeyCount(source) {
+  return pinningLines(source).length;
+}
+
+/** The host keys a copy's bytes pin, in one order whatever theirs is, or null
+ * where a line isn't as `pinnedCopy` writes it, such as a certificate
+ * authority: a server could then prove a key that isn't named. */
+export function pinnedHostKeys(source) {
+  const lines = pinningLines(source);
+  return lines.every((line) => line.length === 3 && !/^[@|*]/.test(line[0]))
+    ? [...new Set(lines.map(([, keyType, blob]) => `${keyType} ${blob}`))].sort()
+    : null;
 }
 
 /** Whether a copy's bytes pin anything a connection could trust. */

@@ -1109,47 +1109,7 @@ mod tests {
                 .windows(2)
                 .any(|pair| { pair == ["-c", "notify=[\"/fixture/managed-codex-notify.sh\"]"] })
         );
-        assert!(
-            plan.arguments
-                .iter()
-                .any(|value| value == "--dangerously-bypass-hook-trust")
-        );
-        assert!(
-            plan.arguments
-                .windows(2)
-                .any(|pair| pair == ["-c", "features.hooks=true"])
-        );
-        assert!(
-            plan.arguments
-                .iter()
-                .any(|value| value.starts_with("hooks.SessionStart=")
-                    && value.contains("startup|resume|clear"))
-        );
-        assert!(
-            plan.arguments
-                .iter()
-                .any(|value| value.starts_with("hooks.UserPromptSubmit=")
-                    && value.contains("managed-codex-notify.sh"))
-        );
-        assert!(
-            plan.arguments
-                .iter()
-                .any(|value| value.starts_with("hooks.Interrupt=")
-                    && value.contains("managed-codex-notify.sh"))
-        );
-        assert!(
-            !plan
-                .arguments
-                .iter()
-                .any(|value| value.starts_with("hooks.Stop=")
-                    && value.contains("managed-codex-notify.sh"))
-        );
-        assert!(
-            !plan
-                .arguments
-                .iter()
-                .any(|value| value.starts_with("hooks.state="))
-        );
+        assert!(!plan.arguments.iter().any(|value| value.contains("hook")));
         assert!(
             !plan
                 .arguments

@@ -22,6 +22,10 @@ import {
 } from "@/lib/ipc/dureClientLinkConsents";
 import type { BackendStatus } from "@/lib/platform/backendStatus";
 import {
+	noteMessagesStopped,
+	useStoppedMessagesStore,
+} from "@/lib/settings/stoppedMessages";
+import {
 	BackendMessages,
 	type ClientLinkConsentsRead,
 	useClientLinkConsents,
@@ -76,14 +80,15 @@ const given = {
 function show(
 	read: ClientLinkConsentsV1 | ClientLinkConsentsRead,
 	shown: BackendStatus = backend,
-	onFor?: string,
 ) {
 	const onChanged = vi.fn(async () => {});
 	render(
 		<BackendMessages
 			backend={shown}
 			read={"kind" in read ? read : { kind: "read", consents: read }}
-			onFor={onFor}
+			nameOf={(profileId) =>
+				profileId === "build-box-lan" ? "Build LAN" : profileId
+			}
 			onChanged={onChanged}
 		/>,
 	);
@@ -112,20 +117,143 @@ afterEach(() => {
 });
 
 describe("BackendMessages", () => {
-	it("says which Host of the same backend has its messages on, and offers no second turn on", () => {
-		show(consents("presence"), backend, "Build box");
-		const line = document.querySelector("[data-backend-messages]");
-		expect(line?.textContent).toBe(
-			"Messages from this backend are on for Build box. To turn them on here, turn them off there first.",
+	it("says which other Host has this backend's messages on, and turns them off from here too", async () => {
+		vi.mocked(removeClientLinkConsent).mockResolvedValue({ othersStopped: false });
+		const twin = { ...given, profileId: "build-box-lan", alsoFor: ["build-box"] };
+		// Its own consent that lapsed isn't what counts.
+		for (const own of [[], [{ ...given, holds: false }]]) {
+			show(consents("presence", [...own, twin]));
+			const line = document.querySelector("[data-backend-messages]");
+			expect(line?.getAttribute("data-backend-messages")).toBe("through");
+			const said = [...(line?.querySelectorAll("p > span") ?? [])];
+			expect(said.map((span) => span.textContent)).toEqual([
+				"Messages from this backend are on, through Build LAN.",
+				"Agents there may message your agents that started a Run or sent a message there.",
+				"Turning them off here turns them off for Build LAN too. They also stop if Build LAN is removed.",
+			]);
+			expect(line?.querySelector(".whitespace-nowrap")?.textContent).toBe("Build LAN");
+			expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual([
+				t("settings.backends.messages.turnOff"),
+			]);
+			await act(async () => fireEvent.click(screen.getByRole("button")));
+			expect(removeClientLinkConsent).toHaveBeenLastCalledWith("build-box");
+			cleanup();
+		}
+	});
+
+	it("names every other Host of the backend, and that removing one of two that have them on stops nothing", () => {
+		const of = (profileId: string, ...alsoFor: string[]) => ({ ...given, profileId, alsoFor });
+		const said = (...entries: ClientLinkConsentsV1["consents"]) => {
+			show(consents("presence", entries));
+			const text = document.querySelector("[data-backend-messages]")?.textContent;
+			cleanup();
+			return text;
+		};
+		const three = said(of("build-box-lan", "build-box", "build-box-vpn"));
+		expect(three).toContain(
+			"Turning them off here turns them off for Build LAN, build-box-vpn too. They also stop if Build LAN is removed.",
 		);
-		expect(line?.querySelector(".whitespace-nowrap")?.textContent).toBe("Build box");
-		expect(screen.queryByRole("button")).toBeNull();
+		const two = said(
+			of("build-box-lan", "build-box", "build-box-vpn"),
+			of("build-box-vpn", "build-box", "build-box-lan"),
+		);
+		expect(two).toContain("Messages from this backend are on, through Build LAN, build-box-vpn.");
+		expect(two).toContain("Turning them off here turns them off for Build LAN, build-box-vpn too.");
+		expect(two).not.toContain("is removed");
+	});
+
+	it("names the other Hosts that its own messages are on for", () => {
+		const said = (alsoFor: readonly string[]) => {
+			show(consents("presence", [{ ...given, alsoFor }]));
+			const text = document.querySelector("[data-backend-messages]")?.textContent;
+			cleanup();
+			return text;
+		};
+		expect(said([])).not.toContain("same backend");
+		expect(said(["build-box-lan"])).toContain(
+			"Also on for Build LAN (same backend). Turning them off here turns them off there too.",
+		);
+		expect(said(["build-box-lan", "build-box-vpn"])).toContain(
+			"Also on for Build LAN, build-box-vpn (same backend).",
+		);
+	});
+
+	it("says that another Host has them on where a backend doesn't name it", async () => {
+		vi.mocked(askClientLinkConsent).mockRejectedValue(
+			refused("client_link_consent_same_backend"),
+		);
+		show(consents("presence"));
+		fireEvent.click(screen.getByRole("button", { name: t("settings.backends.messages.turnOn") }));
+		await act(async () =>
+			fireEvent.click(
+				screen.getByRole("button", { name: t("settings.backends.messages.presence.continue") }),
+			),
+		);
+		expect(screen.getByRole("dialog").textContent).toContain(
+			"Messages from this backend are already on for another Host. Turn them off there first. Nothing was changed. Dure opened no prompt. If this Mac shows one, cancel it.",
+		);
+	});
+
+	it.each([
+		["busy with another request", () => refused("client_link_consent_busy"), () => t("settings.backends.messages.failed.busy")],
+		["lost", lost, () => `${t("settings.backends.messages.failed.transport")} If this Mac shows a prompt, cancel it.`],
+	])("doesn't say that no prompt opened when the answer is %s", async (_why, failure, said) => {
+		vi.mocked(askClientLinkConsent).mockRejectedValue(failure());
+		show(consents("presence"));
+		fireEvent.click(screen.getByRole("button", { name: t("settings.backends.messages.turnOn") }));
+		await act(async () =>
+			fireEvent.click(
+				screen.getByRole("button", { name: t("settings.backends.messages.presence.continue") }),
+			),
+		);
+		const error = [...(screen.getByRole("dialog").querySelectorAll("*") ?? [])].find(
+			(element) => element.textContent === said(),
+		);
+		expect(error).toBeTruthy();
+	});
+
+	it("says why messages stopped when the Host they were on through was removed, until they are on again", async () => {
+		noteMessagesStopped(["build-box"], "Build LAN");
+		const line = () => document.querySelector("[data-backend-messages]")?.textContent;
+		show(consents("presence"));
+		expect(line()).toBe(
+			"Messages stopped when Build LAN was removed. Agents there can't message your agents.Turn on…",
+		);
 		cleanup();
-		// A consent of its own that lapsed can still be taken back.
-		show(consents("presence", [{ ...given, holds: false }]), backend, "Build box");
-		expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual([
-			t("settings.backends.messages.turnOff"),
-		]);
+		// On through a third Host, whose consent is for this one too.
+		vi.mocked(readClientLinkConsents).mockResolvedValue(
+			consents("presence", [
+				{ ...given, profileId: "build-box-vpn", alsoFor: ["build-box"] },
+			]),
+		);
+		const { result } = renderHook(() => useClientLinkConsents());
+		await waitFor(() => expect(result.current.read.kind).toBe("read"));
+		expect(useStoppedMessagesStore.getState().hosts).toEqual({});
+		show(consents("presence"));
+		expect(line()).toContain(t("settings.backends.messages.off"));
+		expect(line()).not.toContain("Build LAN");
+	});
+
+	it.each([
+		["presence", askClientLinkConsent, "settings.backends.messages.presence.continue"],
+		["terminal", putClientLinkConsent, "settings.backends.messages.terminal.confirm"],
+	] as const)("names the Host a second consent is refused for, asked at the %s", async (asks, ask, confirm) => {
+		vi.mocked(ask).mockRejectedValue(
+			new DureBackendRequestError(
+				"client_link_consent_same_backend",
+				"refused",
+				{ kind: "operation", disposition: "terminal" },
+				{ throughProfileId: "build-box-lan" },
+			),
+		);
+		show(consents(asks));
+		fireEvent.click(screen.getByRole("button", { name: t("settings.backends.messages.turnOn") }));
+		const host = document.querySelector("[data-backend-messages-host]");
+		if (host) fireEvent.change(host, { target: { value: "build.example.test" } });
+		await act(async () => fireEvent.click(screen.getByRole("button", { name: t(confirm) })));
+		expect(screen.getByRole("dialog").textContent).toContain(
+			"Messages from this backend are already on, through Build LAN. Turn them off there first. Nothing was changed.",
+		);
 	});
 
 	it("says when agents there can't message yours, and offers to turn it on", () => {
