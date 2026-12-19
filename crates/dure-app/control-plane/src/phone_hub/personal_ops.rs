@@ -1,0 +1,312 @@
+//! The local operations on this backend's personal workspace (#2651), the
+//! subsystem's one capability, `team.v1`:
+//!
+//! - `team.status`: whether the workspace is on, and which it is.
+//! - `team.personal_switch`: turns it on or off. Off is never refused.
+//! - `team.personal_query` and `team.personal_command`: one query or command
+//!   of the core's, as its person's or as one of this backend's agents'.
+//!
+//! They are served by the backend that holds the phone hub's host lock, as
+//! the hosted organizations are, and reach nothing of those: the team link,
+//! the team switch and the hosted list never see the personal workspace, and
+//! these operations never see a hosted organization.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use dure_app::{AgentIdV1, DomainStore as _};
+use dure_team::host::{Command, Query};
+use dure_team::id::{AgentRef, HomeId};
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+
+use super::{PhoneHubService, switch_not_kept};
+use crate::caller_agent_claim::CallerAgentClaimV1;
+use crate::team::{Decided, Opened, PersonalError, PersonalWorkspace, Who};
+use crate::{BackendDispatchError, ServiceState};
+
+pub(crate) const STATUS: &str = "team.status";
+pub(crate) const SWITCH: &str = "team.personal_switch";
+pub(crate) const QUERY: &str = "team.personal_query";
+pub(crate) const COMMAND: &str = "team.personal_command";
+
+pub(crate) const OPERATIONS: [&str; 4] = [STATUS, SWITCH, QUERY, COMMAND];
+
+pub(crate) async fn dispatch(
+    state: &ServiceState,
+    operation: &str,
+    body: &Value,
+) -> Result<Value, BackendDispatchError> {
+    match operation {
+        STATUS => {
+            parse::<StatusRequest>(body)?;
+            let (workspace, unsaved) = state.phone_hub.personal().await?;
+            Ok(status(&workspace, unsaved).await)
+        }
+        SWITCH => {
+            let request: SwitchRequest = parse(body)?;
+            let (workspace, unsaved) = state.phone_hub.switch_personal(request.on).await?;
+            Ok(status(&workspace, unsaved).await)
+        }
+        QUERY => {
+            let request: QueryRequest = parse(body)?;
+            let (opened, home) = opened(state).await?;
+            let who = match &request.agent {
+                Some(claim) => Who::Agent(this_backends(state, claim).await?),
+                None => Who::Person {
+                    present: BTreeSet::new(),
+                },
+            };
+            let asked = opened.ask(&home, who, request.query).await;
+            Ok(decided(
+                asked.map_err(personal_error)?,
+                |answer| json!({ "schemaVersion": 1, "answer": answer }),
+            ))
+        }
+        COMMAND => {
+            let request: CommandRequest = parse(body)?;
+            let (opened, home) = opened(state).await?;
+            let who = match &request.agent {
+                Some(claim) => Who::Agent(this_backends(state, claim).await?),
+                None => Who::Person {
+                    present: present(state, &opened, &home, &request.command).await?,
+                },
+            };
+            let ran = opened.run(&home, who, request.command).await;
+            Ok(decided(
+                ran.map_err(personal_error)?,
+                |reply| json!({ "schemaVersion": 1, "reply": reply }),
+            ))
+        }
+        _ => Err(BackendDispatchError::terminal("team_operation_unknown")),
+    }
+}
+
+impl PhoneHubService {
+    /// The personal workspace of this hosting, and whether turning it off
+    /// is still to be kept.
+    async fn personal(&self) -> Result<(Arc<PersonalWorkspace>, bool), BackendDispatchError> {
+        let hosting = self.hosting.lock().await;
+        let hosting = hosting.as_ref().ok_or_else(not_hosted)?;
+        Ok((Arc::clone(&hosting.personal), hosting.unsaved.personal))
+    }
+
+    /// Keeps what the person chose for their personal workspace, and has it
+    /// follow. Off is never refused: it lets go of the workspace also when
+    /// it can't be kept, and the next backend is told so when it can.
+    async fn switch_personal(
+        &self,
+        on: bool,
+    ) -> Result<(Arc<PersonalWorkspace>, bool), BackendDispatchError> {
+        let mut hosting = self.hosting.lock().await;
+        let hosting = hosting.as_mut().ok_or_else(not_hosted)?;
+        self.switch
+            .keep_stopped(&hosting.lock, &mut hosting.unsaved);
+        let kept = self.switch.choose_personal(&hosting.lock, on);
+        hosting.unsaved.personal = !on && kept.is_err();
+        if hosting.unsaved.personal {
+            self.stopped_unsaved.notify_one();
+        }
+        if !on || kept.is_ok() {
+            hosting.personal.set(on).await;
+        }
+        kept.map_err(switch_not_kept)?;
+        Ok((Arc::clone(&hosting.personal), hosting.unsaved.personal))
+    }
+}
+
+/// Whether the workspace is on, and, while it is, which organization it is
+/// and who its person is there. On, it is opened, and founded the first
+/// time.
+async fn status(workspace: &PersonalWorkspace, unsaved: bool) -> Value {
+    let mut personal = json!({ "on": false });
+    if workspace.on().await {
+        personal = match workspace.opened().await {
+            Ok(opened) => json!({
+                "on": true,
+                "organizationId": opened.organization,
+                "person": opened.person,
+            }),
+            // Turned off meanwhile.
+            Err(PersonalError::Off) => json!({ "on": false }),
+            Err(error) => json!({ "on": true, "unavailable": error.to_string() }),
+        };
+    }
+    json!({ "schemaVersion": 1, "personal": personal, "unsaved": unsaved })
+}
+
+/// The workspace, open, and this backend as the home of its agents.
+async fn opened(state: &ServiceState) -> Result<(Opened, HomeId), BackendDispatchError> {
+    // The backend's own data scope names it as the home of its agents: it
+    // is the one id this backend's data has wherever it runs.
+    let home = HomeId::new(state.scope_id.as_str())
+        .map_err(|_| BackendDispatchError::from("team_storage_failed: no home id"))?;
+    let (workspace, _) = state.phone_hub.personal().await?;
+    let opened = workspace.opened().await.map_err(personal_error)?;
+    Ok((opened, home))
+}
+
+/// The agent a request's process says it runs as, when this backend runs
+/// it. A request that names another is refused, and never taken as its
+/// person's: only one that names none is.
+async fn this_backends(
+    state: &ServiceState,
+    claim: &CallerAgentClaimV1,
+) -> Result<AgentRef, BackendDispatchError> {
+    let unknown = || {
+        BackendDispatchError::terminal("team_agent_unknown")
+            .with_message("only an agent of this backend speaks in its personal workspace")
+    };
+    let agent_id = claim.agent(state).await.ok_or_else(unknown)?;
+    let agent = AgentRef::new(agent_id.as_str()).map_err(|_| unknown())?;
+    if !here(state, &agent).await? {
+        return Err(unknown());
+    }
+    Ok(agent)
+}
+
+/// The agents of this backend that a person's command names, each known to
+/// be here now: the one it registers, or the one it seats or opens a direct
+/// conversation with. An agent this backend does not run is not, so the
+/// home refuses it (`unknown_agent`): agents of other backends stay out of
+/// version 1 (lead ruling on #2651).
+async fn present(
+    state: &ServiceState,
+    opened: &Opened,
+    home: &HomeId,
+    command: &Command,
+) -> Result<BTreeSet<AgentRef>, BackendDispatchError> {
+    let named = match command {
+        Command::RegisterAgent { agent, .. } => Some(agent.clone()),
+        Command::SeatAgent { agent: seated, .. } | Command::OpenDm { with: seated, .. } => opened
+            .agent_of(home, seated)
+            .await
+            .map_err(personal_error)?,
+        _ => None,
+    };
+    let mut present = BTreeSet::new();
+    if let Some(agent) = named
+        && here(state, &agent).await?
+    {
+        present.insert(agent);
+    }
+    Ok(present)
+}
+
+/// Whether this backend runs the agent it names so.
+async fn here(state: &ServiceState, agent: &AgentRef) -> Result<bool, BackendDispatchError> {
+    let Ok(agent_id) = AgentIdV1::new(agent.as_str()) else {
+        return Ok(false);
+    };
+    let record = state
+        .store
+        .agent(&agent_id)
+        .await
+        .map_err(|error| BackendDispatchError::from(format!("team_storage_failed: {error}")))?;
+    Ok(record.is_some())
+}
+
+/// What a request came to. A refusal is an answer, not a failure.
+fn decided<T>(decided: Decided<T>, done: impl FnOnce(T) -> Value) -> Value {
+    match decided {
+        Decided::Done(done_with) => done(done_with),
+        Decided::Refused(refusal) => json!({ "schemaVersion": 1, "refused": refusal }),
+        Decided::RefusedAtHome(refusal) => {
+            json!({ "schemaVersion": 1, "refusedAtHome": refusal })
+        }
+    }
+}
+
+fn personal_error(error: PersonalError) -> BackendDispatchError {
+    match error {
+        PersonalError::Off => BackendDispatchError::terminal("team_personal_off")
+            .with_message("the personal workspace is off on this backend"),
+        PersonalError::Closed | PersonalError::Store(dure_team_sqlite::StoreError::Closed) => {
+            not_hosted()
+        }
+        PersonalError::Unavailable(why) => {
+            BackendDispatchError::from(format!("team_personal_unavailable: {why}"))
+        }
+        PersonalError::Store(error) => {
+            BackendDispatchError::from(format!("team_storage_failed: {error}"))
+        }
+        PersonalError::Storage(error) => {
+            BackendDispatchError::from(format!("team_storage_failed: {error}"))
+        }
+    }
+}
+
+fn not_hosted() -> BackendDispatchError {
+    BackendDispatchError::from(
+        "team_not_hosted: this backend does not hold the phone hub's host lock now",
+    )
+}
+
+fn parse<T: DeserializeOwned + Versioned>(body: &Value) -> Result<T, BackendDispatchError> {
+    serde_json::from_value::<T>(body.clone())
+        .ok()
+        .filter(|request| request.schema_version() == 1)
+        .ok_or_else(|| BackendDispatchError::terminal("team_request_invalid"))
+}
+
+trait Versioned {
+    fn schema_version(&self) -> u16;
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct StatusRequest {
+    schema_version: u16,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SwitchRequest {
+    schema_version: u16,
+    on: bool,
+}
+
+/// A query, as its person's, or as the agent its process says it runs as.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct QueryRequest {
+    schema_version: u16,
+    query: Query,
+    #[serde(default)]
+    agent: Option<CallerAgentClaimV1>,
+}
+
+/// A command, as its person's, or as the agent its process says it runs as.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CommandRequest {
+    schema_version: u16,
+    command: Command,
+    #[serde(default)]
+    agent: Option<CallerAgentClaimV1>,
+}
+
+impl Versioned for StatusRequest {
+    fn schema_version(&self) -> u16 {
+        self.schema_version
+    }
+}
+
+impl Versioned for SwitchRequest {
+    fn schema_version(&self) -> u16 {
+        self.schema_version
+    }
+}
+
+impl Versioned for QueryRequest {
+    fn schema_version(&self) -> u16 {
+        self.schema_version
+    }
+}
+
+impl Versioned for CommandRequest {
+    fn schema_version(&self) -> u16 {
+        self.schema_version
+    }
+}

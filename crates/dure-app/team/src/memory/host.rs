@@ -16,10 +16,11 @@ use crate::conversation::{
 };
 use crate::file::Upload;
 use crate::host::{
-    Among, Answer, Caller, Change, Command, Deliver, Disk, Dispatch, FEATURES, Founded, Founding,
-    Greeted, Host, HostFacts, HostFrame, IdSource, JoinerFrame, LogEntry, Notice, Outcome, Query,
-    Refusal, Reply, Route, SearchCursor, Served, announce, decide, dispatch, forgotten, found,
-    freeze, greeted, log_keeps, opened, serve_command, serve_join, serve_query, swept,
+    Among, Answer, Caller, Change, Command, Deliver, Disk, Dispatch, FEATURES, Founded,
+    FoundedPersonal, Founding, Greeted, Host, HostFacts, HostFrame, IdSource, JoinerFrame,
+    LogEntry, Notice, Outcome, Query, Refusal, Reply, Route, SearchCursor, Served, announce,
+    decide, dispatch, forgotten, found, found_personal, freeze, greeted, log_keeps, opened,
+    serve_command, serve_join, serve_query, swept,
 };
 use crate::id::{
     AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, Handle, HomeId, InviteId, LimitKind,
@@ -254,6 +255,21 @@ impl MemoryHost {
         Ok(founded)
     }
 
+    /// Founds the personal organization of one person ([`found_personal`]),
+    /// as a backend founds its own.
+    pub fn found_personal(
+        &mut self,
+        policy: &Policy,
+        now_ms: i64,
+        name: &str,
+    ) -> Result<FoundedPersonal, Refusal> {
+        let mut ids = self.ids.clone();
+        let founded = found_personal(&self.hosting(policy), &mut ids, now_ms, name)?;
+        self.ids = ids;
+        self.apply(founded.changes.clone());
+        Ok(founded)
+    }
+
     /// Counts a connection opened with the key of `device`, and says how
     /// often one was.
     pub fn greeted(&mut self, policy: &Policy, device: &DeviceId) -> Result<u64, Refusal> {
@@ -445,6 +461,10 @@ impl MemoryHost {
                 Change::Found(charter) => {
                     self.policy
                         .add_organization(self.organization.clone(), charter.facts());
+                    let scope = Scope::Organization(self.organization.clone());
+                    if let Some((person, facts)) = charter.person(&scope) {
+                        self.policy.add_principal(person, facts);
+                    }
                     self.charter = Some(charter);
                 }
                 Change::Freeze { number } => {

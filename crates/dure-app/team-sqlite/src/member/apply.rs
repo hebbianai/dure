@@ -8,6 +8,7 @@ use dure_team::id::{OrgId, PrincipalId};
 use dure_team::identity;
 use dure_team::member::{Charter, Device, Invite, Join, Person};
 use dure_team::principal::{OrganizationKind, PrincipalFacts, Standing};
+use dure_team::resource::Scope;
 use rusqlite::{Connection, params};
 
 use super::row::gone_columns;
@@ -24,9 +25,9 @@ pub(crate) fn write(
     let writer = Writer { connection };
     match change {
         Change::Found(charter) => writer.found(organization, charter),
-        Change::AddPerson { facts, person } => writer
-            .add_principal(&person.id, facts)
-            .and_then(|()| writer.add_person(person)),
+        Change::AddPerson { facts, person } => {
+            add_principal(connection, &person.id, facts).and_then(|()| writer.add_person(person))
+        }
         Change::AddDevice(device) => writer.put_device(device),
         // A change to a row the rules read in the same state: one that is not
         // there refuses the whole transition, as the in-memory host does.
@@ -43,15 +44,32 @@ pub(crate) fn write(
             let values = params![by.as_str(), json(entry)?, name(hash)?];
             sql::SUPERSEDE.write_one(connection, values)
         }
-        Change::AddInvite { facts, invite } => writer
-            .add_principal(&PrincipalId::of_invite(&invite.id), facts)
-            .and_then(|()| writer.put_invite(sql::ADD_INVITE, invite)),
+        Change::AddInvite { facts, invite } => {
+            add_principal(connection, &PrincipalId::of_invite(&invite.id), facts)
+                .and_then(|()| writer.put_invite(sql::ADD_INVITE, invite))
+        }
         Change::PutInvite(invite) => writer.put_invite(sql::PUT_INVITE, invite),
         Change::SetJoin { principal, join } => writer.set_join(principal, join),
         Change::TurnAway(person) => writer.end_standing(person),
         Change::Forget(person) => writer.forget(person),
         _ => Err(StoreError::Conflict("not a membership change")),
     }
+}
+
+/// Puts a principal on record: a person, an invite or an agent.
+pub(crate) fn add_principal(
+    connection: &Connection,
+    id: &PrincipalId,
+    facts: &PrincipalFacts,
+) -> Result<(), StoreError> {
+    let values = params![
+        id.as_str(),
+        facts.kind.as_str(),
+        name(&facts.standing)?,
+        facts.owner.as_ref().map(PrincipalId::as_str),
+        facts.expires_at_ms,
+    ];
+    sql::ADD_PRINCIPAL.write_one(connection, values)
 }
 
 struct Writer<'a> {
@@ -68,18 +86,13 @@ impl Writer<'_> {
             charter.name,
             charter.root.as_str(),
         ];
-        sql::FOUND.write_one(self.connection, values)
-    }
-
-    fn add_principal(&self, id: &PrincipalId, facts: &PrincipalFacts) -> Result<(), StoreError> {
-        let values = params![
-            id.as_str(),
-            facts.kind.as_str(),
-            name(&facts.standing)?,
-            facts.owner.as_ref().map(PrincipalId::as_str),
-            facts.expires_at_ms,
-        ];
-        sql::ADD_PRINCIPAL.write_one(self.connection, values)
+        sql::FOUND.write_one(self.connection, values)?;
+        // A personal organization's charter makes its one person.
+        let scope = Scope::Organization(organization.clone());
+        match charter.person(&scope) {
+            Some((person, facts)) => add_principal(self.connection, &person, &facts),
+            None => Ok(()),
+        }
     }
 
     fn add_person(&self, person: &Person) -> Result<(), StoreError> {

@@ -14,6 +14,7 @@ use rusqlite::functions::FunctionFlags;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, MAIN_DB, OpenFlags, OptionalExtension, TransactionBehavior, params};
 
+use crate::agent;
 use crate::error::StoreError;
 use crate::member;
 use crate::row;
@@ -37,6 +38,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("frozen.sql"),
     include_str!("audit_about.sql"),
     include_str!("freeze_number.sql"),
+    include_str!("agent/schema.sql"),
 ];
 
 /// Makes the file for a new organization, with `first` writing what it
@@ -179,7 +181,8 @@ fn connect(path: &Path) -> Result<Connection, StoreError> {
         })
     })?;
     // Each statement is prepared once, for as long as the file is open.
-    connection.set_prepared_statement_cache_capacity(sql::ALL.len() + member::statement::ALL.len());
+    let statements = sql::ALL.len() + member::statement::ALL.len() + agent::statement::ALL.len();
+    connection.set_prepared_statement_cache_capacity(statements);
     Ok(connection)
 }
 

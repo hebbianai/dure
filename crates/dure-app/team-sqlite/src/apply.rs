@@ -9,6 +9,7 @@ use dure_team::policy::{RelationRow, Subject};
 use dure_team::resource::{ResourceRef, Scope};
 use rusqlite::{Connection, params};
 
+use crate::agent;
 use crate::error::StoreError;
 use crate::member;
 use crate::row::{self, bound};
@@ -148,12 +149,10 @@ impl Writer<'_> {
             // the rest of what was stored.
             Change::Alert(_) => Ok(()),
 
-            Change::AddAgent { .. } | Change::SetManagers { .. } => {
-                Err(StoreError::NotKept("agents"))
-            }
-            Change::AddDelivery(_) | Change::SettleDelivery { .. } => {
-                Err(StoreError::NotKept("deliveries"))
-            }
+            Change::AddAgent { .. }
+            | Change::SetManagers { .. }
+            | Change::AddDelivery(_)
+            | Change::SettleDelivery { .. } => agent::write(self.connection, change),
             Change::PutUpload(_) | Change::DropUpload { .. } => Err(StoreError::NotKept("files")),
             Change::SetNotifications { .. } | Change::Mute { .. } => {
                 Err(StoreError::NotKept("notification choices"))
