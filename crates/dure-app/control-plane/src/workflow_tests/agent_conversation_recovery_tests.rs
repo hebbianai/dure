@@ -406,6 +406,10 @@ pub(super) struct RelaunchingRuntime {
     on_older_hosts: std::sync::Mutex<Vec<AgentInteractionBindingV1>>,
     /// Each move mark, in order: true when a move begins, false when it ends.
     move_marks: std::sync::Mutex<Vec<bool>>,
+    /// Whether it moves Chats between hosts, as Claude's runtime does.
+    moves_between_hosts: AtomicBool,
+    /// Whether the next stop is refused, as the Host refuses a busy Query.
+    refuse_next_stop: AtomicBool,
 }
 
 impl RelaunchingRuntime {
@@ -473,6 +477,10 @@ impl structured_provider_runtime::StructuredProviderRuntime for RelaunchingRunti
         self.move_marks.lock().unwrap().last() == Some(&true)
     }
 
+    fn moves_between_hosts(&self) -> bool {
+        self.moves_between_hosts.load(Ordering::SeqCst)
+    }
+
     fn open(
         &self,
         _request: structured_provider_runtime::StructuredProviderOpenRequestV1,
@@ -521,6 +529,14 @@ impl structured_provider_runtime::StructuredProviderRuntime for RelaunchingRunti
         transition: &'a AgentRuntimeTransitionRecordV1,
     ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, ()> {
         Box::pin(async move {
+            if self.refuse_next_stop.swap(false, Ordering::SeqCst) {
+                return Err(
+                    structured_provider_runtime::StructuredProviderRuntimeErrorV1::new(
+                        structured_provider_runtime::StructuredProviderRuntimeErrorKindV1::SourceBusy,
+                        "relaunching_runtime_source_busy",
+                    ),
+                );
+            }
             let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } =
                 &transition.intent.source_authority
             else {
@@ -597,6 +613,8 @@ fn use_relaunching_runtime(
         credential_unavailable: AtomicBool::new(credential_unavailable),
         on_older_hosts: std::sync::Mutex::new(Vec::new()),
         move_marks: std::sync::Mutex::new(Vec::new()),
+        moves_between_hosts: AtomicBool::new(true),
+        refuse_next_stop: AtomicBool::new(false),
     });
     let mut runtimes = structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
     runtimes
@@ -915,6 +933,61 @@ async fn a_message_in_the_middle_of_a_move_is_delivered_once_after_it() {
     for task in loops {
         task.abort();
     }
+}
+
+/// A Chat the Host refused, as when it is busy, moves on a later try
+/// (#2553): each try is its own attempt, so the refused one doesn't stand in
+/// for it.
+#[tokio::test]
+async fn a_refused_move_moves_on_a_later_try() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    for task in loops {
+        task.abort();
+    }
+    runtime.refuse_next_stop.store(true, Ordering::SeqCst);
+    let refused = crate::chat_host_move::move_if_quiet(&state, runtime.as_ref(), &binding).await;
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 0);
+    // A later minute.
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+
+    let moved = crate::chat_host_move::move_if_quiet(&state, runtime.as_ref(), &binding)
+        .await
+        .unwrap();
+
+    assert!(moved);
+    assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 1);
+}
+
+/// The sweep at a backend's start leaves alone a hibernated Chat of a
+/// runtime that doesn't move Chats, whose hibernation writes no session row
+/// of its own (#2553).
+#[tokio::test]
+async fn the_sweep_leaves_other_runtimes_hibernated_chats_alone() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    session_started(&state, &binding).await;
+    for task in loops {
+        task.abort();
+    }
+    runtime.moves_between_hosts.store(false, Ordering::SeqCst);
+    let selection = state
+        .store
+        .agent_runtime_selection(&binding.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    crate::chat_host_move::hibernate_for_move(&state, &selection, &binding)
+        .await
+        .unwrap();
+
+    crate::chat_host_move::settle_interrupted_moves(&state)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        newest_session_row(&state, &binding).await.unwrap().0,
+        dure_app::AgentTimelineLifecycleStateV1::SessionReady
+    );
 }
 
 /// A Chat with a turn running stays on the older build's host, however long

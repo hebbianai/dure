@@ -67,6 +67,16 @@ pub(crate) async fn hibernate(
         return Err("agent_runtime_hibernate_request_invalid".into());
     }
     let _guard = state.agent_operations.acquire(&body.agent_id).await;
+    hibernate_locked(state, attempt_id, body).await
+}
+
+/// [`hibernate`], for a caller that holds the Agent's operation lock: one
+/// that hibernates and wakes in one go (#2553).
+pub(crate) async fn hibernate_locked(
+    state: &ServiceState,
+    attempt_id: &str,
+    body: HibernateBodyV1,
+) -> Result<AgentRuntimeProjectionInspectObservationV1, crate::BackendDispatchError> {
     if !state.is_mutation_authority() {
         return Err("recovering: backend authority is switching generations".into());
     }
@@ -184,6 +194,15 @@ pub(crate) async fn wake(
         return Err("agent_runtime_wake_request_invalid".into());
     }
     let _guard = state.agent_operations.acquire(&body.agent_id).await;
+    wake_locked(state, attempt_id, body).await
+}
+
+/// [`wake`], for a caller that holds the Agent's operation lock.
+pub(crate) async fn wake_locked(
+    state: &ServiceState,
+    attempt_id: &str,
+    body: WakeBodyV1,
+) -> Result<AgentRuntimeProjectionInspectObservationV1, crate::BackendDispatchError> {
     if !state.is_mutation_authority() {
         return Err("recovering: backend authority is switching generations".into());
     }

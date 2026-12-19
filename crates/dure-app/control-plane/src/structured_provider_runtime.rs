@@ -210,6 +210,12 @@ pub(crate) trait StructuredProviderRuntime: Send + Sync {
         false
     }
 
+    /// Whether this runtime moves Chats between hosts, and so may leave one
+    /// hibernated without the row that says its session ended (#2553).
+    fn moves_between_hosts(&self) -> bool {
+        false
+    }
+
     /// Lets go of this runtime's providers before the backend ends, leaving
     /// them running for the next backend, until `deadline` (#2467). Those it
     /// doesn't let go of end with the process, as before.
@@ -598,6 +604,10 @@ impl StructuredProviderRuntime for ClaudeStructuredRuntimeManager<SqliteDomainSt
 
     fn is_moving(&self, binding: &AgentInteractionBindingV1) -> bool {
         ClaudeStructuredRuntimeManager::is_moving(self, binding)
+    }
+
+    fn moves_between_hosts(&self) -> bool {
+        true
     }
 
     fn workspace_move_availability(&self) -> Result<(), StructuredProviderRuntimeErrorV1> {
