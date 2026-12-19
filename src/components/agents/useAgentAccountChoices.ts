@@ -47,7 +47,8 @@ const NONE: AccountChoices = { choices: [], choiceOf: (id) => id };
  * The account control's choices for `agent` in its `project` (see
  * `agentAccountChoices`): on a remote backend, the logins it registered on
  * its host, observed each time `open` turns on; everywhere else, this
- * computer's `accounts`. Every surface that switches an Agent's account
+ * computer's `accounts`, with what this computer's backend observed of
+ * their logins, also each time `open` turns on. Every surface that switches an Agent's account
  * (pane toolbars, the Work view, the large window) offers these.
  */
 export function useAgentAccountChoices(
@@ -66,9 +67,16 @@ export function useAgentAccountChoices(
 		open,
 		observe: true,
 	});
+	// An Agent on this computer: its backend says which of this computer's
+	// logins the provider refused (#2658); their numbers stay this computer's.
+	const own = useBackendLogins(
+		backendProfileId ? undefined : "local",
+		agent.provider,
+		{ open, observe: true },
+	);
 	return useMemo(() => {
 		const pool = !backendProfileId
-			? appAccountChoices(agent.provider, accounts)
+			? appAccountChoices(agent.provider, accounts, own.registry)
 			: remote.registry
 				? registryLoginChoices(agent.provider, remote.registry)
 				: NONE;
@@ -111,6 +119,7 @@ export function useAgentAccountChoices(
 		accounts,
 		agent.provider,
 		backendProfileId,
+		own.registry,
 		remote.registry,
 		remote.loading,
 		remote.failed,
