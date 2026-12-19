@@ -227,7 +227,7 @@ pub(crate) struct BackendUpdateError {
     releases: Option<RefusedReleases>,
     /// How far a removal of a backend got, for its row to say.
     #[serde(skip_serializing_if = "Option::is_none")]
-    removal: Option<StoppedRemoval>,
+    removal: Option<Box<StoppedRemoval>>,
 }
 
 /// A removal of a backend that didn't go through.
@@ -769,17 +769,19 @@ fn checked(report: Report) -> BackendSetupCheck {
 fn cli_refusal(action: BackendAction, error: ReportError) -> BackendUpdateError {
     let a_line = |text: &String| text.len() <= 512 && !text.chars().any(char::is_control);
     BackendUpdateError {
-        removal: (action == BackendAction::RemoveBackend).then(|| StoppedRemoval {
-            step: error
-                .step
-                .as_deref()
-                .and_then(|step| known_stage(REMOVAL_PROGRESS, step)),
-            reason: error.reason.filter(|reason| valid_token(reason)),
-            lost: error
-                .lost
-                .into_iter()
-                .filter(|part| valid_token(&part.what) && part.command.iter().all(a_line))
-                .collect(),
+        removal: (action == BackendAction::RemoveBackend).then(|| {
+            Box::new(StoppedRemoval {
+                step: error
+                    .step
+                    .as_deref()
+                    .and_then(|step| known_stage(REMOVAL_PROGRESS, step)),
+                reason: error.reason.filter(|reason| valid_token(reason)),
+                lost: error
+                    .lost
+                    .into_iter()
+                    .filter(|part| valid_token(&part.what) && part.command.iter().all(a_line))
+                    .collect(),
+            })
         }),
         releases: error
             .releases
