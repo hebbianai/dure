@@ -217,7 +217,7 @@ async function executeExistingTargetIntent(
 	try {
 		exactExistingTarget(intent, resolveAgents());
 	} catch (error) {
-		completeDelegateOnceIntent(intent.idempotencyKey, dependencies.storage);
+		await completeDelegateOnceIntent(intent.idempotencyKey, dependencies.storage);
 		throw error;
 	}
 	let call: Awaited<
@@ -230,12 +230,12 @@ async function executeExistingTargetIntent(
 		);
 	} catch (error) {
 		if (isTerminalOperationFailure(error)) {
-			completeDelegateOnceIntent(intent.idempotencyKey, dependencies.storage);
+			await completeDelegateOnceIntent(intent.idempotencyKey, dependencies.storage);
 		}
 		throw error;
 	}
 	if (!intent.target?.context) {
-		intent = recordExistingDelegateTargetContext(
+		intent = await recordExistingDelegateTargetContext(
 			intent,
 			persistedTargetContext(call.receipt),
 			dependencies.storage,
@@ -243,14 +243,14 @@ async function executeExistingTargetIntent(
 		try {
 			exactExistingTarget(intent, resolveAgents());
 		} catch (error) {
-			completeDelegateOnceIntent(intent.idempotencyKey, dependencies.storage);
+			await completeDelegateOnceIntent(intent.idempotencyKey, dependencies.storage);
 			throw error;
 		}
 	}
 	const persisted = intent.target?.context;
 	const observed = persistedTargetContext(call.receipt);
 	if (!persisted || !samePersistedTargetContext(persisted, observed)) {
-		completeDelegateOnceIntent(intent.idempotencyKey, dependencies.storage);
+		await completeDelegateOnceIntent(intent.idempotencyKey, dependencies.storage);
 		throw new Error(
 			t("workflows.delegation.selectedAgentDispatchGenerationChanged"),
 		);
@@ -260,7 +260,7 @@ async function executeExistingTargetIntent(
 	try {
 		exactExistingTarget(intent, resolveAgents());
 	} catch (error) {
-		completeDelegateOnceIntent(intent.idempotencyKey, dependencies.storage);
+		await completeDelegateOnceIntent(intent.idempotencyKey, dependencies.storage);
 		throw error;
 	}
 	const identity = assignmentIdentity(intent.idempotencyKey);
@@ -279,7 +279,7 @@ async function executeExistingTargetIntent(
 		).receipt;
 	} catch (error) {
 		if (isTerminalOperationFailure(error)) {
-			completeDelegateOnceIntent(intent.idempotencyKey, dependencies.storage);
+			await completeDelegateOnceIntent(intent.idempotencyKey, dependencies.storage);
 		}
 		throw error;
 	}
@@ -287,7 +287,7 @@ async function executeExistingTargetIntent(
 	const agent = dependencies.projectExistingTarget
 		? dependencies.projectExistingTarget(intent, context, receipt)
 		: projectExistingTarget(intent, context);
-	completeDelegateOnceIntent(intent.idempotencyKey, dependencies.storage);
+	await completeDelegateOnceIntent(intent.idempotencyKey, dependencies.storage);
 	return agent;
 }
 
@@ -302,7 +302,7 @@ async function executeIntent(
 			dependencies.resolveRouteAuthority ??
 			(() => resolveSelectedDureBackendRouteAuthority("local"))
 		)();
-		intent = recordDelegateOnceRouteAuthority(
+		intent = await recordDelegateOnceRouteAuthority(
 			intent,
 			authority,
 			dependencies.storage,
@@ -326,7 +326,7 @@ async function executeIntent(
 					stopFence: intent.coordinator.stopFence,
 				},
 			);
-			intent = recordDelegateOnceBinding(
+			intent = await recordDelegateOnceBinding(
 				intent,
 				identity.bindingGeneration,
 				dependencies.storage,
@@ -337,7 +337,7 @@ async function executeIntent(
 			// authority's terminal refusal unlocks a new logical operation.
 			if (isTerminalOperationFailure(error)) {
 				try {
-					completeDelegateOnceIntent(
+					await completeDelegateOnceIntent(
 						intent.idempotencyKey,
 						dependencies.storage,
 					);
@@ -377,13 +377,13 @@ async function executeIntent(
 		});
 	} catch (error) {
 		if (isTerminalOperationFailure(error)) {
-			completeDelegateOnceIntent(intent.idempotencyKey, dependencies.storage);
+			await completeDelegateOnceIntent(intent.idempotencyKey, dependencies.storage);
 		}
 		throw error;
 	}
 
 	if (receipt.status === "start_failed") {
-		completeDelegateOnceIntent(intent.idempotencyKey, dependencies.storage);
+		await completeDelegateOnceIntent(intent.idempotencyKey, dependencies.storage);
 		throw new DureWorkflowError(
 			receipt.startErrorCode ?? "workflow_start_failed",
 			t("workflows.delegation.workerStartFailed", {
@@ -432,7 +432,7 @@ async function executeIntent(
 		worker = projected;
 	}
 
-	completeDelegateOnceIntent(intent.idempotencyKey, dependencies.storage);
+	await completeDelegateOnceIntent(intent.idempotencyKey, dependencies.storage);
 	if (!dependencies.projectWorker) {
 		// 복구가 사용자의 현재 desktop을 바꾸지 않게, 이미 마운트된 대상에만 연다.
 		openAgentPanel(intent.desktopId, worker);
@@ -444,7 +444,7 @@ export async function delegateOnceFromAgent(
 	input: NewDelegateOnceIntent,
 	dependencies: DelegateOnceRuntimeDependencies = {},
 ): Promise<Agent> {
-	const intent = beginDelegateOnceIntent(input, dependencies.storage);
+	const intent = await beginDelegateOnceIntent(input, dependencies.storage);
 	return executeIntent(intent, dependencies);
 }
 

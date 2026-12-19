@@ -248,8 +248,12 @@ export function QuickDispatchOverlay({
 		setEffort(null);
 	};
 
-	const dismissFailure = (intentId: string) => {
-		completeQuickDispatchIntent(intentId);
+	const dismissFailure = async (intentId: string) => {
+		try {
+			await completeQuickDispatchIntent(intentId);
+		} catch (cause) {
+			console.error("[quickDispatch] failed to dismiss intent", cause);
+		}
 		setJournalIntents(readQuickDispatchIntents());
 	};
 
@@ -340,7 +344,7 @@ export function QuickDispatchOverlay({
 
 		let intent: QuickDispatchIntentV1;
 		try {
-			intent = beginQuickDispatchIntent(
+			intent = await beginQuickDispatchIntent(
 				{
 					promptText: text,
 					attachmentPaths,
@@ -362,14 +366,19 @@ export function QuickDispatchOverlay({
 			// commit-verify mismatch) — surface a translated message rather
 			// than the raw internal error code.
 			console.error("[quickDispatch] failed to journal intent", cause);
+			if (submissionRef.current !== submission) return;
 			submissionRef.current = null;
 			setInlineError(t("agents.quickDispatch.storageFailed"));
 			return;
 		}
 
-		attachmentSave.clear();
+		// The request is saved now, so it runs, even if this dialog was closed
+		// while it was being saved. Another one may be open by then.
 		onDispatched?.();
-		onClose();
+		if (submissionRef.current === submission) {
+			attachmentSave.clear();
+			onClose();
+		}
 		track("quick_dispatch_used");
 		void runQuickDispatch(intent);
 	};
@@ -719,7 +728,7 @@ function IntentJournalRows({
 	intents: readonly QuickDispatchIntentV1[];
 	retryingIntentId: string | null;
 	onRetry: (intent: QuickDispatchIntentV1) => Promise<void>;
-	onDismiss: (intentId: string) => void;
+	onDismiss: (intentId: string) => Promise<void>;
 }) {
 	return intents.map((intent) =>
 		intent.state === "pending" ? (
@@ -781,7 +790,7 @@ function FailedIntentRow({
 	intent: QuickDispatchIntentV1;
 	retrying: boolean;
 	onRetry: (intent: QuickDispatchIntentV1) => Promise<void>;
-	onDismiss: (intentId: string) => void;
+	onDismiss: (intentId: string) => Promise<void>;
 }) {
 	// An agent that already started with an unconfirmed prompt (for example,
 	// behind a folder-trust dialog) must not be re-dispatched blindly.
@@ -802,7 +811,7 @@ function FailedIntentRow({
 				type="button"
 				className="shrink-0 text-meta text-destructive underline underline-offset-2"
 				disabled={retrying}
-				onClick={() => onDismiss(intent.intentId)}
+				onClick={() => void onDismiss(intent.intentId)}
 			>
 				{t("agents.quickDispatch.dismissFailure")}
 			</button>
