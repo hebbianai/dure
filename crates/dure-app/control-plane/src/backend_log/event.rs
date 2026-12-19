@@ -2,17 +2,18 @@
 //!
 //! Every event is in the catalogue at the end of this file. Its name and the
 //! names of its fields are written there, and a field's type is one of the
-//! [`LogField`]s below. No text is among them: not a `String`, a `&str`, a
-//! path or an error. So a call that passes text from anywhere does not
-//! compile, and no prompt, answer, token, path, host or account name reaches
-//! the log. The trait is sealed, so whoever wants another type has to change
-//! this file, and a review of this file decides what the log can hold.
+//! [`LogField`]s below. No text from run time is among them: not a `String`, a
+//! `&str`, a path or an error. So a call that passes text from anywhere does
+//! not compile, and no prompt, answer, token, path, host or account name
+//! reaches the log. The trait is sealed, so whoever wants another type has to
+//! change this file, and a review of this file decides what the log can hold.
 //!
 //! To add an event, add it to the catalogue. To add a set of codes, name each
 //! one in `log_codes!`. One of Dure's own IDs needs a type of its own that
 //! only takes the shape Dure gives that ID.
 
-use std::panic::Location;
+use std::fmt;
+use std::panic::{Location, PanicHookInfo};
 use std::path::{Component, Path};
 use std::time::Duration;
 
@@ -125,18 +126,53 @@ fn source_file(path: &str) -> String {
     } else if path.starts_with("/rustc") {
         names.get(2..)
     } else {
-        // `registry/src/<index>/<crate>` and `git/checkouts/<name>/<commit>`.
-        after(&["registry", "src"], 1).or_else(|| after(&["git", "checkouts"], 2))
+        // `registry/src/<index>/<crate>`, `git/checkouts/<name>/<commit>` and
+        // Rust's own sources, where they are installed.
+        after(&["registry", "src"], 1)
+            .or_else(|| after(&["git", "checkouts"], 2))
+            .or_else(|| after(&["rustlib", "src", "rust"], 0))
     };
     known
         .unwrap_or_else(|| &names[names.len().saturating_sub(1)..])
         .join("/")
 }
 
+impl fmt::Display for CodePlace {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}:{}", self.file, self.line)
+    }
+}
+
 impl sealed::Sealed for CodePlace {}
 impl LogField for CodePlace {
     fn value(&self) -> Value {
-        format!("{}:{}", self.file, self.line).into()
+        self.to_string().into()
+    }
+}
+
+/// What a panic said, when that is a text written in the program's source.
+/// Rust hands such a message over as a `&'static str`, and as a `String` once
+/// anything was put into it. Those can carry data and make none of these.
+/// `expect` gives a `String` whatever its text, so there the place has to do.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FixedMessage(&'static str);
+
+impl FixedMessage {
+    /// The only way to one.
+    pub fn of(panic: &PanicHookInfo<'_>) -> Option<Self> {
+        let message = panic.payload().downcast_ref::<&'static str>()?;
+        Some(Self(message))
+    }
+
+    pub(crate) fn text(self) -> &'static str {
+        self.0
+    }
+}
+
+impl sealed::Sealed for FixedMessage {}
+impl LogField for FixedMessage {
+    fn value(&self) -> Value {
+        self.0.into()
     }
 }
 
@@ -260,8 +296,9 @@ log_codes! {
 }
 
 log_events! {
-    /// This backend panicked at a place in its code.
-    backend_panicked(place: Option<CodePlace>);
+    /// This backend panicked at a place in its code. `message` is there only
+    /// when it is a text of the program's own.
+    backend_panicked(place: Option<CodePlace>, message: Option<FixedMessage>);
 
     /// An earlier backend ended without a word, as after a kill, a crash
     /// below its own code or a power loss. `ran_for` is up to its last sign.
@@ -334,6 +371,10 @@ mod tests {
             ),
             (
                 "/rustc/abc/library/core/src/option.rs",
+                "library/core/src/option.rs",
+            ),
+            (
+                "/home/jane/.rustup/toolchains/1.97/lib/rustlib/src/rust/library/core/src/option.rs",
                 "library/core/src/option.rs",
             ),
             (

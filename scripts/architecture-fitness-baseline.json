@@ -119,7 +119,7 @@
     "src/components/settings/AppearancePage.test.tsx": 12,
     "src/components/settings/GeneralPage.test.tsx": 4,
     "src/components/settings/MacosPermsPage.test.tsx": 6,
-    "src/components/settings/MobileConnectivityPage.test.tsx": 9,
+    "src/components/settings/MobileConnectivityPage.test.tsx": 8,
     "src/components/settings/NotificationsPage.test.tsx": 6,
     "src/components/settings/NumberField.test.tsx": 8,
     "src/components/settings/ProvidersPage.test.tsx": 6,

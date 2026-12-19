@@ -16,16 +16,18 @@ import {
   ORCHESTRATION_PAYLOAD_NAMES,
   readDureCliIdentity,
 } from "./orchestration-integration-bundle.mjs";
-import { PROVIDERS, targetFor } from "./orchestration-integration-target.mjs";
-import { LAUNCH_ORCHESTRATION_PROVIDERS, integrationReceiptOf, mcpRelay } from "./orchestration-launch-integration.mjs";
+import { integrationReceiptOf, mcpRelay } from "./orchestration-launch-integration.mjs";
+import {
+  RECEIPT,
+  orchestrationIntegrationProviders,
+  selectedProviders,
+  targetFor,
+} from "./orchestration-integration-target.mjs";
 export {
   orchestrationPayloadIdentity,
   validateOrchestrationPayloadIdentity,
 } from "./orchestration-integration-bundle.mjs";
 
-/** The providers with Dure's durable inbox, installed or launch-delivered. */
-export const ORCHESTRATION_INTEGRATION_PROVIDERS = Object.freeze([...Object.keys(PROVIDERS), ...LAUNCH_ORCHESTRATION_PROVIDERS]);
-const RECEIPT = "install-receipt.json";
 const MCP_NAME = "dure-orchestration";
 // The desktop app's Claude shared-state sync replace-writes the global Claude
 // config while it holds this flock (lock_profile in
@@ -56,27 +58,6 @@ const PUBLIC_RECEIPT_KEYS = new Set([
   "capabilities",
   "globalConfigurationApproved",
 ]);
-
-function selectedProviders(provider) {
-  if (provider === undefined) return Object.entries(PROVIDERS);
-  if (LAUNCH_ORCHESTRATION_PROVIDERS.includes(provider)) {
-    throw new Error(`${provider} gets its orchestration integration with each launch Dure makes; there is nothing to install`);
-  }
-  if (!Object.hasOwn(PROVIDERS, provider)) throw new Error(`unsupported provider: ${provider}`);
-  return [[provider, PROVIDERS[provider]]];
-}
-
-/** Install receipts that can configure `provider` for a shell in
- * `workspaceRoot`: the workspace-scoped install first, then the global one. */
-export function orchestrationIntegrationReceiptPaths({ provider, homeDirectory, workspaceRoot }) {
-  if (provider === undefined) throw new Error("provider is required");
-  const [[name, adapter]] = selectedProviders(provider);
-  return [false, true].map((global) =>
-    path.join(
-      targetFor({ provider: name, adapter, homeDirectory, global, workspaceRoot }).installRoot,
-      RECEIPT,
-    ));
-}
 
 function readReceipt(target, expected, payload) {
   const receiptPath = path.join(target.installRoot, RECEIPT);
@@ -178,7 +159,7 @@ export function isOrchestrationIntegrationReceipt(receipt) {
     !Array.isArray(receipt) &&
     Object.keys(receipt).length === PUBLIC_RECEIPT_KEYS.size &&
     Object.keys(receipt).every((key) => PUBLIC_RECEIPT_KEYS.has(key)) &&
-    Object.keys(PROVIDERS).includes(receipt.provider) &&
+    orchestrationIntegrationProviders().includes(receipt.provider) &&
     new Set(["current", "outdated", "missing", "invalid", "removed"]).has(
       receipt.status,
     ) &&
@@ -1011,6 +992,9 @@ function snapshotFiles(paths) {
 function restoreFiles(snapshots) {
   for (const [filePath, snapshot] of snapshots) {
     if (snapshot.exists) {
+      // One that never changed needs no write, which a full disk would refuse
+      // before the rest is put back.
+      if (fs.existsSync(filePath) && fs.readFileSync(filePath).equals(snapshot.content)) continue;
       writeFileAtomic(filePath, snapshot.content, snapshot.mode);
     } else if (fs.existsSync(filePath)) {
       fs.rmSync(filePath);

@@ -33,6 +33,9 @@ use crate::{
 pub const LAUNCH_REASON_ENVIRONMENT: &str = "DURE_HUB_LAUNCH_REASON";
 
 const RUNS_DIRECTORY: &str = "hub-runs";
+/// In place of a panic's message that can carry data. Builds from before that
+/// rule need some text there.
+const MESSAGE_NOT_KEPT: &str = "message not kept";
 const RECORD_SCHEMA_VERSION: u16 = 1;
 const RETAINED_RECORDS: usize = 32;
 const MAX_RECORD_BYTES: u64 = 16 * 1024;
@@ -122,7 +125,12 @@ pub(crate) struct HubExitRecordV1 {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct HubPanicRecordV1 {
     pub(crate) at_ms: i64,
+    /// A text of the program's own, or [`MESSAGE_NOT_KEPT`]. A build that
+    /// doesn't set `fixed_message` yet wrote whatever the panic said.
     pub(crate) message: String,
+    /// Whether `message` is the panic's, and a text of the program's own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) fixed_message: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) location: Option<String>,
 }
@@ -257,18 +265,14 @@ impl HubRunRecorder {
         let Ok(at_ms) = now_ms() else {
             return;
         };
-        let payload = info.payload();
-        let message = payload
-            .downcast_ref::<&str>()
-            .map(|message| (*message).to_owned())
-            .or_else(|| payload.downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "panic payload is not text".into());
+        let message = event::FixedMessage::of(info);
         record.last_panic = Some(HubPanicRecordV1 {
             at_ms,
-            message: bounded_text(&message),
+            message: bounded_text(message.map_or(MESSAGE_NOT_KEPT, event::FixedMessage::text)),
+            fixed_message: message.is_some(),
             location: info
                 .location()
-                .map(|location| bounded_text(&format!("{}:{}", location.file(), location.line()))),
+                .map(|location| bounded_text(&event::CodePlace::from(location).to_string())),
         });
         let _ = self.persist(&record);
     }
@@ -804,6 +808,74 @@ mod tests {
                 .join(record_file_name(1_000, ended.process_id))
                 .exists()
         );
+    }
+
+    /// Rust hands a message over as a fixed text only when nothing was put
+    /// into it. The rule of #2570 rests on that, so it is checked here.
+    #[test]
+    fn a_panic_keeps_its_place_and_only_a_text_of_the_programs_own() {
+        let home = backend_root();
+        let recorder = Arc::new(
+            HubRunRecorder::start(home.path(), "local-v1-current", "build-1", launch()).unwrap(),
+        );
+        let this_thread = std::thread::current().id();
+        let panicked = Arc::clone(&recorder);
+        let previous_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if std::thread::current().id() == this_thread {
+                panicked.record_panic(info);
+            } else {
+                previous_hook(info);
+            }
+        }));
+        let crash = |crash: &dyn Fn()| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(crash)).unwrap_err();
+            fs::read_to_string(&recorder.path).unwrap()
+        };
+        let secret = String::from("sk-a-token\u{20ac}");
+        let nothing = || std::hint::black_box(None::<()>);
+        let fixed = crash(&|| panic!("a text of our own"));
+        let built: [&dyn Fn(); 7] = [
+            &|| panic!("could not use {secret}"),
+            &|| nothing().expect(&secret),
+            // Nothing is put into this one, but Rust doesn't say so.
+            &|| nothing().expect("a text of our own"),
+            &|| nothing().ok_or(&secret).unwrap(),
+            &|| assert_eq!(secret, ""),
+            // Rust puts the whole text into this one's message.
+            &|| drop(secret[..secret.len() - 1].to_owned()),
+            &|| std::panic::panic_any(secret.clone()),
+        ];
+        let built = built.map(crash);
+        // This test's own failures are to be seen again.
+        drop(std::panic::take_hook());
+
+        let kept = |source: &str| {
+            assert!(!source.contains("sk-a-token"), "{source}");
+            let record: HubRunRecordV1 = serde_json::from_str(source).unwrap();
+            let panic = record.last_panic.unwrap();
+            let place = panic.location.unwrap();
+            // Cutting a text panics in Rust's own library.
+            let known = ["control-plane/src/hub_run_record.rs:", "library/core/src/"];
+            assert!(
+                known.iter().any(|known| place.starts_with(known)),
+                "{place}"
+            );
+            (panic.message, panic.fixed_message)
+        };
+        assert_eq!(kept(&fixed), ("a text of our own".into(), true));
+        for source in &built {
+            assert_eq!(kept(source), (MESSAGE_NOT_KEPT.into(), false));
+        }
+    }
+
+    /// A record an earlier build wrote can hold any message, and says nothing
+    /// of it.
+    #[test]
+    fn a_message_of_an_earlier_build_is_no_fixed_one() {
+        let kept: HubPanicRecordV1 =
+            serde_json::from_str(r#"{"atMs":1,"message":"could not use sk-a-token"}"#).unwrap();
+        assert!(!kept.fixed_message);
     }
 
     #[test]

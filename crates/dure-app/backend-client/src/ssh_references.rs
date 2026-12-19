@@ -11,7 +11,7 @@ use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 use tempfile::TempDir;
 
-use super::pinned_keys::{PinnedKey, keys_under};
+use super::pinned_keys::{PinnedKey, every_key_under, keys_under};
 use super::{
     DureBackendTransportError, FileIdentity, MAX_SSH_REFERENCE_CATALOG_BYTES, ProfileAuth,
     ProfileTransport, ProfileTrust, SelectedProfile, SshReferences, pinned_keys, ssh_route,
@@ -389,6 +389,23 @@ fn link_identity(root: &Path, path: &Path) -> Result<PathBuf, DureBackendTranspo
 pub fn pinned_keys_of(
     selected: &SelectedProfile,
 ) -> Result<Vec<PinnedKey>, DureBackendTransportError> {
+    keys_of(selected, keys_under)
+}
+
+/// Every key the server of `selected` could prove, or none where its copy
+/// doesn't say ([`every_key_under`]).
+pub fn every_pinned_key_of(
+    selected: &SelectedProfile,
+) -> Result<Vec<PinnedKey>, DureBackendTransportError> {
+    keys_of(selected, every_key_under)
+}
+
+/// What `read` finds in `selected`'s copy under the name its `ssh` looks up,
+/// from the bytes the copy's digest is of.
+fn keys_of(
+    selected: &SelectedProfile,
+    read: fn(&[u8], &str) -> Vec<PinnedKey>,
+) -> Result<Vec<PinnedKey>, DureBackendTransportError> {
     let (ProfileTransport::Ssh { host, port, .. }, Some(references)) =
         (&selected.profile.transport, &selected.ssh_references)
     else {
@@ -396,7 +413,7 @@ pub fn pinned_keys_of(
     };
     let copy = read_exact_material(&references.known_hosts_file, &|_: &Path| {})?;
     let name = ssh_route::profile_known_hosts_name(host, *port);
-    Ok(keys_under(&copy, &name))
+    Ok(read(&copy, &name))
 }
 
 #[cfg(test)]
