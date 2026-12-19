@@ -269,6 +269,15 @@ impl Opened {
         refused_as_unavailable(planned.await.map_err(PersonalError::Store)?)
     }
 
+    /// Where the host has one delivery now.
+    #[cfg(test)]
+    pub(crate) async fn delivery_state(&self, delivery: &DeliveryId) -> Option<DeliveryState> {
+        let delivery = delivery.clone();
+        self.look(move |facts| facts.delivery(&delivery).map(|found| found.state))
+            .await
+            .expect("read")
+    }
+
     /// Keeps what was planned, once what it gives to inboxes was handed on:
     /// the home's records and what the host hears, in one transaction. A
     /// settlement the host refuses is not kept, and the rest is: what the

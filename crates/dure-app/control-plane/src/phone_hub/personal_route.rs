@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use agent_orchestration::domain::{ChannelOrigin, InteractionSender, SenderOrigin};
 use dure_app::{AgentIdV1, DomainStore as _};
-use dure_team::id::{AgentRef, HomeId, TurnId};
+use dure_team::id::{AgentRef, DeliveryId, HomeId, OrgId, TurnId};
 use futures_util::future::BoxFuture;
 use sha2::{Digest, Sha256};
 
@@ -374,6 +374,15 @@ async fn agent_name(state: &ServiceState, agent: &AgentRef) -> String {
     named.map_or_else(|| agent.as_str().to_owned(), |record| record.display_name)
 }
 
+/// The IDs the Message of one delivery takes, in either kind of inbox.
+pub(crate) fn mention_ids(organization: &OrgId, delivery: &DeliveryId) -> InboxMessageIds {
+    let key = digest(&[organization.as_str(), delivery.as_str()]);
+    InboxMessageIds {
+        interaction_id: format!("message.team-mention.{key}"),
+        input_id: format!("team-mention-{key}"),
+    }
+}
+
 /// The Message a mention is: where it was written, how to answer there, and
 /// its text, quoted. Its IDs are its delivery's.
 fn message(opened: &Opened, mention: &Mention, author: &Author) -> InboxMessage {
@@ -383,7 +392,6 @@ fn message(opened: &Opened, mention: &Mention, author: &Author) -> InboxMessage 
         item.conversation.as_str(),
         item.delivery.as_str(),
     );
-    let key = digest(&[organization, delivery]);
     let place = mention
         .channel
         .as_ref()
@@ -412,10 +420,7 @@ fn message(opened: &Opened, mention: &Mention, author: &Author) -> InboxMessage 
         by_owner: item.by_owner,
     };
     InboxMessage {
-        ids: InboxMessageIds {
-            interaction_id: format!("message.team-mention.{key}"),
-            input_id: format!("team-mention-{key}"),
-        },
+        ids: mention_ids(&opened.organization, &item.delivery),
         title,
         markdown,
         from: Some(InteractionSender::from_origin(SenderOrigin::Channel(
