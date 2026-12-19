@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   mkdirSync,
@@ -302,5 +302,22 @@ export function runSessionCli(root, hmux, args, extraEnvironment = {}) {
       DURE_HMUX_BIN: hmux,
       ...extraEnvironment,
     },
+  });
+}
+
+/** `runSessionCli` without blocking this process, for a test whose backend
+ * answers from it. */
+export function runSessionCliAsync(root, hmux, args) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath,
+      [cliPath, ...args, "--deadline-ms", String(FUNCTIONAL_DEADLINE_MS)], {
+        env: { PATH: process.env.PATH, DURE_APP_CHANNEL: "stable", DURE_HOME: root, DURE_HMUX_BIN: hmux },
+      });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => { stdout += chunk; });
+    child.stderr.on("data", (chunk) => { stderr += chunk; });
+    child.on("error", reject);
+    child.on("close", (status) => resolve({ status, stdout, stderr }));
   });
 }

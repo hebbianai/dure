@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import {
   existsSync,
   mkdtempSync,
@@ -8,7 +7,6 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   hmuxSession,
@@ -16,9 +14,10 @@ import {
   installHmuxStub,
   installRemoteBackendFixture,
   runSessionCli,
+  runSessionCliAsync,
   writeRegistry,
 } from "./lib/dure-session-test-fixture.mjs";
-import { FUNCTIONAL_DEADLINE_MS, sshBackendProfile } from "./lib/dure-cli-ssh-fixture.mjs";
+import { sshBackendProfile } from "./lib/dure-cli-ssh-fixture.mjs";
 import { trustGatedNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
 import { listen, localBackendServer, managedLocalCatalog } from "./fixtures/local-backend.mjs";
 import { LocalBackendError } from "../cli/lib/local-backend-error.mjs";
@@ -1307,23 +1306,6 @@ function requestedOperations(remote) {
 
 function rowOf(stdout, sessionId) {
   return stdout.trim().split("\n").find((line) => line.startsWith(`${sessionId}\t`)).split("\t");
-}
-
-// The listing must not block this process: the backend answers from here.
-function runSessionCliAsync(root, hmux, args) {
-  const cliPath = fileURLToPath(new URL("../cli/dure.mjs", import.meta.url));
-  return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath,
-      [cliPath, ...args, "--deadline-ms", String(FUNCTIONAL_DEADLINE_MS)], {
-        env: { PATH: process.env.PATH, DURE_APP_CHANNEL: "stable", DURE_HOME: root, DURE_HMUX_BIN: hmux },
-      });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (chunk) => { stdout += chunk; });
-    child.stderr.on("data", (chunk) => { stderr += chunk; });
-    child.on("error", reject);
-    child.on("close", (status) => resolve({ status, stdout, stderr }));
-  });
 }
 
 function localAgent(id) {

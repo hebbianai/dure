@@ -9,7 +9,8 @@ import { collectSessionQuery } from "../cli/lib/session-query.mjs";
 import { AGENT_SPAWN_CONVERSATION_OBSERVATION_CAPABILITY, collectAgentSpawnQuery } from "../cli/lib/agent-spawn-query.mjs";
 import { readDelegatedWorkflow } from "../cli/lib/workflow-completion.mjs";
 import { receipt, succeededNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
-import { hmuxSession, hostGeneration, installHmuxStub, installRemoteBackendFixture, writeRegistry } from "./lib/dure-session-test-fixture.mjs";
+import { listen, localBackendServer, managedLocalCatalog } from "./fixtures/local-backend.mjs";
+import { hmuxSession, hostGeneration, installHmuxStub, installRemoteBackendFixture, runSessionCliAsync, writeRegistry } from "./lib/dure-session-test-fixture.mjs";
 
 const roots = [];
 const cli = path.resolve(import.meta.dirname, "../cli/dure.mjs");
@@ -360,23 +361,51 @@ const chatConversation = (turnCompletedSequence) => ({
   state: "observed", interactionSessionId: "chat-a", timelineEpoch: "timeline-a",
   activity: "working", attention: "none", quiescent: false, turnCompletedSequence,
 });
+const chatRow = hmuxSession(1, { agentRuntimeState: null, chatRuntime: { ...chatConversation("3"), agentId: "agent-a",
+  name: "a", lifecycle: "running", executionProfile: { kind: "provider_default" } } });
+const chatResults = {
+  "agent_spawn.list": { schemaVersion: 1, runs: [chatRun], nextCursor: null },
+  "agent_spawn.status": { schemaVersion: 1, receipt: { operationId: "spawn-a" }, conversation: chatConversation("3") },
+};
+const chatCapabilities = ["sessions.show", "agent_spawn.list", "agent_spawn.status", AGENT_SPAWN_CONVERSATION_OBSERVATION_CAPABILITY];
 const chatBackend = { profile: { id: "local", transport: { kind: "local" },
   expected: { capabilities: [AGENT_SPAWN_CONVERSATION_OBSERVATION_CAPABILITY] } } };
 
 test("an exact Session a Chat runtime runs in waits for its agent's next finished turn", async () => {
   const findChatAgent = vi.fn(async () => ({ agentId: "agent-a" }));
-  // The first reads the runtime the agent runs on; the wait starts from the second.
   const { result, querySession } = observe([snapshot()], {
     localBackend: async () => chatBackend, findChatAgent,
     listRuns: async () => ({ page: { runs: [chatRun], nextCursor: null } }),
-    observeRun: sequence(["3", "3", "3", "4"].map(chatConversation)),
+    observeRun: sequence(["3", "3", "4"].map(chatConversation)),
   });
   expect(await result).toMatchObject({ state: "completed", exitCode: 0, backendId: "local",
     target: { agentId: "agent-a", operationId: "spawn-a", afterTurnSequence: "3" },
     observation: { turnCompletedSequence: "4" } });
   expect(findChatAgent).toHaveBeenCalledExactlyOnceWith({ sessionId: "session-1", workspaceId: "workspace-1" },
-    { backend: chatBackend, deadlineMs: 2500 });
-  expect(querySession).not.toHaveBeenCalled();
+    { backend: chatBackend, deadlineMs: 2000 });
+  expect(querySession).toHaveBeenCalledTimes(1);
+});
+
+test("a terminal Session's baseline is read before the backend says it runs no Chat runtime", async () => {
+  let readsBefore;
+  const findChatAgent = vi.fn(async () => {
+    readsBefore = querySession.mock.calls.length;
+    return { agentId: null };
+  });
+  const { result, querySession } = observe([snapshot(), snapshot({ count: "1", revision: "2" })],
+    { localBackend: async () => chatBackend, findChatAgent });
+  expect(await result).toMatchObject({ state: "completed", target: { afterTurn: "0" }, observation: { turnCompletedCount: "1" } });
+  expect(readsBefore).toBe(1);
+  expect(findChatAgent).toHaveBeenCalledTimes(1);
+});
+
+test("a wait its Host cannot answer says that the backend did not say whether a Chat runtime runs there", async () => {
+  const silent = snapshot();
+  silent.session.runtime.agentRuntimeState = null;
+  const { result } = observe([silent], { localBackend: async () => chatBackend,
+    findChatAgent: async () => ({ error: { code: "backend_transport_timeout" } }) });
+  expect(await result).toMatchObject({ exitCode: 2, error: { code: "wait_response_unavailable" },
+    diagnostic: { reason: "response_observation_missing", chatRuntimeUnknown: "backend_transport_timeout" } });
 });
 
 test.each([
@@ -403,23 +432,36 @@ test("a terminal's turn cursor resumes its Host's wait without asking about a Ch
   expect(findChatAgent).not.toHaveBeenCalled();
 });
 
-// No --backend and no DURE_BACKEND_PROFILE: the Run records come from the default backend.
+test("the real CLI finds the Chat agent of an exact Session through this machine's recorded backend", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-wait-"));
+  roots.push(root);
+  // The Host's own row never names the Chat runtime; only the backend's does.
+  const hmux = installHmuxStub(root, hmuxSession(1, { agentRuntimeState: null }));
+  const { profile, socketPath } = managedLocalCatalog(root, chatCapabilities);
+  const { server, requests } = localBackendServer(profile, ({ operation }) =>
+    chatResults[operation] ?? { schemaVersion: 1, session: chatRow });
+  await listen(server, socketPath);
+  try {
+    const result = await runSessionCliAsync(root, hmux, ["wait", "session-1", "--workspace", "workspace-1", "--timeout", "0", "--json"]);
+    expect(result.status, result.stdout + result.stderr).toBe(124);
+    expect(JSON.parse(result.stdout)).toMatchObject({ backendId: "local", error: { code: "wait_timeout" },
+      target: { agentId: "agent-a", operationId: "spawn-a", afterTurnSequence: "3" }, observation: { turnCompletedSequence: "3" } });
+    expect(requests.map((request) => request.operation)).toEqual(["sessions.show", "agent_spawn.list", "agent_spawn.status"]);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+// Without --backend and DURE_BACKEND_PROFILE the Run records come from the default backend.
 test.each([
-  ["Agent ID on the default backend", ["agent-a"], []],
-  ["name on the default backend", ["a"], []],
-  ["exact Session on a named backend", ["session-1", "--workspace", "workspace-1", "--backend", "remote-build"], ["sessions.show"]],
-])("the real CLI finds a chat-runtime Run by its %s without the app", (_, target, lookups) => {
+  ["Agent ID on the default backend", ["agent-a"], ["agent_spawn.status"]],
+  ["name on the default backend", ["a"], ["agent_spawn.status"]],
+  // Its Host is read through the backend too, as for any Session.
+  ["exact Session on a named backend", ["session-1", "--workspace", "workspace-1", "--backend", "remote-build"], ["sessions.show", "sessions.show"]],
+])("the real CLI finds a chat-runtime Run by its %s without the app", (_, target, reads) => {
   const { root } = fixture();
   fs.unlinkSync(path.join(root, "agents.json"));
-  const row = hmuxSession(1, { agentRuntimeState: null, chatRuntime: { ...chatConversation("3"), agentId: "agent-a",
-    name: "a", lifecycle: "running", executionProfile: { kind: "provider_default" } } });
-  const remote = installRemoteBackendFixture(root, [row], {
-    capabilities: ["sessions.show", "agent_spawn.list", "agent_spawn.status", AGENT_SPAWN_CONVERSATION_OBSERVATION_CAPABILITY],
-    results: {
-      "agent_spawn.list": { schemaVersion: 1, runs: [chatRun], nextCursor: null },
-      "agent_spawn.status": { schemaVersion: 1, receipt: { operationId: "spawn-a" }, conversation: chatConversation("3") },
-    },
-  });
+  const remote = installRemoteBackendFixture(root, [chatRow], { capabilities: chatCapabilities, results: chatResults });
   const result = spawnSync(process.execPath, [cli, "wait", ...target, "--timeout", "0", "--json"], {
     encoding: "utf8", timeout: 10000,
     env: {
@@ -436,5 +478,5 @@ test.each([
     observation: { turnCompletedSequence: "3" },
   });
   const requests = fs.readFileSync(remote.requestLog, "utf8").trim().split("\n").map(JSON.parse);
-  expect(requests.map((request) => request.operation)).toEqual([...lookups, "agent_spawn.list", "agent_spawn.status", "agent_spawn.status"]);
+  expect(requests.map((request) => request.operation).sort()).toEqual(["agent_spawn.list", "agent_spawn.status", ...reads]);
 });
