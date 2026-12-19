@@ -482,13 +482,8 @@ impl HostFacts for Facts<'_> {
         self.found(Err(StoreError::NotKept("search index")))
     }
 
-    fn agent_principal(
-        &self,
-        owner: &PrincipalId,
-        home: &HomeId,
-        agent: &AgentRef,
-    ) -> Option<PrincipalId> {
-        self.found(agent::agent_principal(self.connection, owner, home, agent))
+    fn agent_principal(&self, home: &HomeId, agent: &AgentRef) -> Option<PrincipalId> {
+        self.found(agent::agent_principal(self.connection, home, agent))
     }
 
     fn agent_home(&self, principal: &PrincipalId) -> Option<(HomeId, AgentRef)> {

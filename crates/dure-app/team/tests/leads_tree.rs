@@ -292,6 +292,28 @@ fn nobody_seats_an_agent_that_is_not_theirs() {
     assert_eq!(seats(&world), 1);
 }
 
+/// One agent stands once: an agent someone else has here is not made anew
+/// for another person whose backend names it, so no mention wakes it twice.
+#[test]
+fn an_agent_another_person_has_here_is_not_registered_for_them() {
+    let Tree {
+        mut world, lead, ..
+    } = tree();
+    let register = Command::RegisterAgent {
+        agent: agent("lead"),
+        managers: Vec::new(),
+    };
+    let before = world.host.written();
+    let theo = caller_at("prn-theo", "home-mina");
+    assert_eq!(
+        world.host.run(&world.policy, &theo, &register),
+        Err(Refusal::Denied(DenyReason::Reserved))
+    );
+    assert_eq!(world.host.written(), before);
+    let at = support::world::home("home-mina");
+    assert_eq!(world.host.agent_principal(&at, &agent("lead")), Some(lead));
+}
+
 #[test]
 fn only_a_member_on_a_device_of_the_organization_registers_an_agent() {
     let mut world = World::harbor();
@@ -432,12 +454,8 @@ fn an_agent_is_never_known_without_the_agents_above_it() {
             .run(&world.policy, &mina, &register("other", &[&bot])),
         Err(Refusal::NotAManager)
     );
-    let mine = support::world::principal("prn-mina");
     let at = support::world::home("home-mina");
-    assert_eq!(
-        world.host.agent_principal(&mine, &at, &agent("other")),
-        None
-    );
+    assert_eq!(world.host.agent_principal(&at, &agent("other")), None);
 
     // Registering it again as it is names the same principal and writes
     // nothing.
