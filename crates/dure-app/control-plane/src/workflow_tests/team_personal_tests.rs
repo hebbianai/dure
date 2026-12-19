@@ -7,6 +7,7 @@ use dure_team::host::{Command, Query};
 use dure_team::id::{AgentRef, ClientId, PrincipalId, ResourceId};
 use std::sync::Weak;
 
+use super::native_session_lookup_tests::seed_native_owner;
 use super::*;
 
 const TEAM: &str = "team.v1";
@@ -275,6 +276,49 @@ async fn only_an_agent_this_backend_runs_comes_into_the_workspace() {
     add(&state, "agent-lead", &conversation).await;
     let posted = command(&state, Some("agent-lead"), &hello).await.unwrap();
     assert_eq!(posted["reply"]["reply"], "posted", "{posted}");
+}
+
+/// A terminal speaks as the agent bound to its Session. One no agent is
+/// bound to, the person's own shell, speaks as the person, as a request that
+/// names nobody does. A Session two agents are bound to names neither, and
+/// is refused rather than taken as the person's.
+#[tokio::test]
+async fn a_terminal_speaks_as_its_agent_and_the_persons_own_shell_as_the_person() {
+    let (_root, state) = turned_on().await;
+    seed_native_owner(&state, "agent-lead", "lead-session", "lead-workspace").await;
+    let conversation = notes(&state).await;
+    let lead = add(&state, "agent-lead", &conversation).await;
+    let from = |session: &str, id: &str| {
+        json!({
+            "schemaVersion": 1,
+            "command": post(&conversation, "hello", id),
+            "agent": { "session": { "sessionId": session, "workspaceId": "lead-workspace" } },
+        })
+    };
+    for (session, id) in [("lead-session", "c-lead"), ("shell-session", "c-shell")] {
+        let posted = request(&state, "team.personal_command", from(session, id))
+            .await
+            .unwrap();
+        assert_eq!(posted["reply"]["reply"], "posted", "{posted}");
+    }
+    let person = status(&state).await["personal"]["person"].clone();
+    let read = query(&state, None, &latest(&conversation)).await.unwrap();
+    let authors: Vec<Value> = read["answer"]["with"]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|message| message["author"].clone())
+        .collect();
+    assert_eq!(authors, [json!(lead), person]);
+
+    seed_native_owner(&state, "agent-other", "lead-session", "lead-workspace").await;
+    let both = request(
+        &state,
+        "team.personal_command",
+        from("lead-session", "c-both"),
+    )
+    .await;
+    assert_eq!(refused(both), "team_agent_unknown");
 }
 
 /// What only a backend says on its own, who manages an agent and what

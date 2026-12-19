@@ -25,6 +25,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::{PhoneHubService, switch_not_kept};
+use crate::agent_runtime_session_lookup::session_owners;
 use crate::caller_agent_claim::CallerAgentClaimV1;
 use crate::team::{Decided, Opened, PersonalError, PersonalWorkspace, Who};
 use crate::{BackendDispatchError, ServiceState};
@@ -55,8 +56,8 @@ pub(crate) async fn dispatch(
         QUERY => {
             let request: QueryRequest = parse(body)?;
             let (workspace, opened, home) = opened(state).await?;
-            let who = match &request.agent {
-                Some(claim) => Who::Agent(this_backends(state, claim).await?),
+            let who = match speaker(state, request.agent.as_ref()).await? {
+                Some(agent) => Who::Agent(agent),
                 None => Who::Person {
                     present: BTreeSet::new(),
                 },
@@ -73,8 +74,8 @@ pub(crate) async fn dispatch(
         COMMAND => {
             let request: CommandRequest = parse(body)?;
             let (workspace, opened, home) = opened(state).await?;
-            let who = match &request.agent {
-                Some(claim) => Who::Agent(this_backends(state, claim).await?),
+            let who = match speaker(state, request.agent.as_ref()).await? {
+                Some(agent) => Who::Agent(agent),
                 None => Who::Person {
                     present: present(state, &opened, &home, &request.command).await?,
                 },
@@ -169,9 +170,40 @@ async fn failed(workspace: &PersonalWorkspace, error: PersonalError) -> BackendD
     personal_error(error)
 }
 
+/// Who a request speaks as: the agent its process says it runs as, or
+/// `None` for the person. A request that names no agent is the person's,
+/// and so is one from a terminal no agent is bound to, the person's own
+/// shell: the local socket checks the user only, so either could leave the
+/// claim out (#2651's design, "One limit"). Any other claim must name an
+/// agent this backend runs, and is refused, never taken as the person's: a
+/// Session two agents are bound to, or one the store can't say of, too.
+async fn speaker(
+    state: &ServiceState,
+    claim: Option<&CallerAgentClaimV1>,
+) -> Result<Option<AgentRef>, BackendDispatchError> {
+    let Some(claim) = claim else {
+        return Ok(None);
+    };
+    if unbound_terminal(state, claim).await {
+        return Ok(None);
+    }
+    this_backends(state, claim).await.map(Some)
+}
+
+/// Whether a claim names only a Session, and the store says no agent's
+/// binding names it.
+async fn unbound_terminal(state: &ServiceState, claim: &CallerAgentClaimV1) -> bool {
+    let (None, Some(session)) = (&claim.agent_id, &claim.session) else {
+        return false;
+    };
+    claim.is_valid()
+        && session_owners(state, &session.session_id, Some(&session.workspace_id), 1)
+            .await
+            .is_some_and(|owners| owners.is_empty())
+}
+
 /// The agent a request's process says it runs as, when this backend runs
-/// it. A request that names another is refused, and never taken as its
-/// person's: only one that names none is.
+/// it. A request that names another is refused.
 async fn this_backends(
     state: &ServiceState,
     claim: &CallerAgentClaimV1,
