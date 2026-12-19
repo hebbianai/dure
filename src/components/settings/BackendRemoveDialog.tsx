@@ -304,7 +304,8 @@ function RemoveFrame({
 	return (
 		<Dialog open onOpenChange={(open) => !open && onClose()}>
 			<DialogContent
-				className="sm:max-w-lg"
+				// Scrolls as a whole, so the button comes after all it confirms.
+				className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg"
 				showCloseButton={false}
 				data-backend-remove-dialog={state}
 			>
