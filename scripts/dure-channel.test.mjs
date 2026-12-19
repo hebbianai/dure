@@ -4,6 +4,7 @@ import {
   backendModuleCommand,
   runBackendModuleCommand,
 } from "../cli/lib/backend-module-commands.mjs";
+import { BackendProfileError } from "../cli/lib/backend-profiles.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 
 const profile = { id: "local" };
@@ -201,5 +202,58 @@ describe("dure channel", () => {
     const answers = backend(error);
     expect(await runChannelCommand(["list"], { ...answers, environment: {} })).toBe(2);
     expect(answers.errorOutput.mock.calls[0][0]).toMatch(/^This backend is too old for dure channel \(team\.v1\)\./u);
+  });
+
+  it("posts what follows a lone -- as text, even what looks like an option", async () => {
+    const posted = { schemaVersion: 1, reply: { reply: "posted", seq: 5 } };
+    const answers = backend(page([[notes, 0]]), posted);
+    const args = ["post", "notes", "--", "--force", "broke", "it", "--help"];
+    expect(await runChannelCommand(args, { ...answers, environment: {} })).toBe(0);
+    expect(sent(answers.requestBackend, 1).body.command.body).toBe("--force broke it --help");
+    expect(() => parseChannelCommand(["post", "notes", "--force"])).toThrow(/^Unknown option --force\./u);
+  });
+
+  it("says a post's request id when its answer didn't come back, and none before it was sent", async () => {
+    const lost = () => new BackendTransportError("backend_transport_timeout");
+    const answers = backend(page([[notes, 0]]), lost());
+    expect(await runChannelCommand(["post", "notes", "hi"], { ...answers, environment: {} })).toBe(2);
+    expect(answers.errorOutput.mock.calls[0][0]).toMatch(
+      / It may have been posted: send it again with --request-id cli-request-1 to post it once\.$/u,
+    );
+
+    const json = backend(page([[notes, 0]]), lost());
+    expect(await runChannelCommand(["post", "notes", "hi", "--json"], { ...json, environment: {} })).toBe(2);
+    const { error } = JSON.parse(json.output.mock.calls[0][0]);
+    expect(error).toMatchObject({ code: "backend_transport_timeout", requestId: "cli-request-1" });
+
+    const unlisted = backend(lost());
+    expect(await runChannelCommand(["post", "notes", "hi", "--json"], { ...unlisted, environment: {} })).toBe(2);
+    expect(JSON.parse(unlisted.output.mock.calls[0][0]).error.requestId).toBeUndefined();
+  });
+
+  it("names the agents a post didn't reach and the limit that stopped it", async () => {
+    const notDelivered = [
+      { agent: "p-lead", limit: "conversation.agent_run" },
+      { agent: "p-docs", limit: "conversation.agent_run" },
+    ];
+    const posted = { schemaVersion: 1, reply: { reply: "posted", seq: 6, notDelivered } };
+    const answers = backend(page([[notes, 0]]), posted);
+    expect(await runChannelCommand(["post", "notes", "@all"], { ...answers, environment: {} })).toBe(0);
+    expect(answers.output).toHaveBeenCalledExactlyOnceWith(
+      "Posted message 6 in #notes. 2 agents it names were not reached: a limit stopped it (conversation.agent_run).",
+    );
+
+    const json = backend(page([[notes, 0]]), posted);
+    expect(await runChannelCommand(["post", "notes", "@all", "--json"], { ...json, environment: {} })).toBe(0);
+    expect(JSON.parse(json.output.mock.calls[0][0]).notDelivered).toEqual(notDelivered);
+  });
+
+  it("names a backend that isn't there as such, not as one it couldn't reach", async () => {
+    const answers = backend();
+    answers.resolveBackend.mockResolvedValue({ error: new BackendProfileError("backend_profiles_selection_not_found") });
+    const args = ["list", "--backend", "typo", "--json"];
+    expect(await runChannelCommand(args, { ...answers, environment: {} })).toBe(2);
+    expect(answers.requestBackend).not.toHaveBeenCalled();
+    expect(JSON.parse(answers.output.mock.calls[0][0]).error.code).toBe("backend_profiles_selection_not_found");
   });
 });

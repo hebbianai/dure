@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { backendRequestErrorReport } from "./backend-request-failure.mjs";
+import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { backendUpdateAdvice } from "./backend-release-record.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
@@ -28,8 +28,9 @@ add agents in the app's Channels view.
 Run in an agent's own shell or terminal, a command speaks as that agent, which
 must have been added; anywhere else it speaks as you. list shows the channels
 the speaker reads. CHANNEL is a channel's name, with or without #, or its id.
---reply-to N posts in the thread of message N. A post sent again with the same
---request-id is posted once.
+After a lone --, the rest is TEXT, even what looks like an option. --reply-to N
+posts in the thread of message N. A post sent again with the same --request-id
+is posted once; a post that may not have gone through says its request id.
 
 Exit status: 0 done, 2 refused or failed.`;
 
@@ -55,6 +56,10 @@ export function parseChannelCommand(args) {
   const positional = [];
   for (let index = 0; index < rest.length; index += 1) {
     const argument = rest[index];
+    if (argument === "--") {
+      positional.push(...rest.slice(index + 1));
+      break;
+    }
     if (argument === "--help" || argument === "-h") return { action: "help" };
     if (argument === "--json") {
       if (options.json) throw usage("--json was given twice.");
@@ -120,6 +125,10 @@ export async function runChannelCommand(
     return 0;
   }
   let backend;
+  // A post's key, so that sending it again posts it once; said when the post
+  // may have gone through but its answer didn't come back.
+  const requestId = command.action === "post" ? (command.requestId ?? newRequestId()) : undefined;
+  let sent = false;
   try {
     backend = await resolveBackend({
       backend: command.backend,
@@ -150,7 +159,7 @@ export async function runChannelCommand(
         { output, errorOutput },
       );
     }
-    const requestId = command.requestId ?? newRequestId();
+    sent = true;
     const posted = await run({
       do: "post",
       conversation: found.conversation.id,
@@ -160,19 +169,36 @@ export async function runChannelCommand(
     });
     const answer = decided(posted);
     if (answer.refused) return refused(answer.refused, command, { output, errorOutput, requestId });
-    const seq = answer.done.seq;
+    const { seq, notDelivered = [] } = answer.done;
     if (command.json) {
-      output(JSON.stringify({ channel: channelJson({ conversation: found.conversation }), seq, requestId }));
+      output(JSON.stringify({
+        channel: channelJson({ conversation: found.conversation }),
+        seq,
+        requestId,
+        ...(notDelivered.length > 0 ? { notDelivered } : {}),
+      }));
     } else {
-      output(`Posted message ${seq} in #${found.conversation.name ?? found.conversation.id}.`);
+      output(`Posted message ${seq} in #${found.conversation.name ?? found.conversation.id}.${missedText(notDelivered)}`);
     }
     return 0;
   } catch (error) {
-    const report = backendRequestErrorReport(error, backend?.profile);
-    if (command.json) output(JSON.stringify(report));
-    else errorOutput(errorText(report.error, backend?.profile));
+    const failure = backendRequestFailure(error, backend?.profile);
+    if (command.json) {
+      output(JSON.stringify({ error: { ...failure, ...(sent ? { requestId } : {}) } }));
+    } else {
+      const again = sent ? ` It may have been posted: send it again with --request-id ${requestId} to post it once.` : "";
+      errorOutput(`${errorText(failure, backend?.profile)}${again}`);
+    }
     return 2;
   }
+}
+
+/** The agents a post named and didn't reach, and the limits that stopped it. */
+function missedText(notDelivered) {
+  if (notDelivered.length === 0) return "";
+  const limits = [...new Set(notDelivered.map((missed) => missed.limit))].join(", ");
+  const agents = notDelivered.length === 1 ? "1 agent it names was" : `${notDelivered.length} agents it names were`;
+  return ` ${agents} not reached: a limit stopped it (${limits}).`;
 }
 
 /** Every channel the speaker reads, page by page, or why not. */
