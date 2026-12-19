@@ -451,3 +451,68 @@ describe("dure skills update requires --global", () => {
 		expect(!existsSync(receiptsDir) || readdirSync(receiptsDir).length === 0).toBe(true);
 	});
 });
+
+// Before the subcommands had their own help, `--help` was an argument like any
+// other: `dure skills remove dure --help` removed the skill.
+describe("dure skills <subcommand> --help", () => {
+	function homeWithEditedSkill() {
+		const home = makeTempHome();
+		markProviderPresent(home, "claude");
+		expect(runCli(["skills", "install", "dure", "--global"], home).status).toBe(0);
+		const target = installedFileFor(home, "claude", "dure");
+		writeFileSync(target, "edited by hand\n");
+		return { home, target };
+	}
+
+	it.each([
+		["remove", "dure", "--help"],
+		["remove", "dure", "-h"],
+		["update", "dure", "--global", "--help"],
+		["update", "--all", "--global", "--help"],
+		["install", "dure", "--global", "--help"],
+		["install", "--global", "--help"],
+	].map((args) => ({ args })))("$args prints help and changes nothing in the home folder", ({ args }) => {
+		const { home, target } = homeWithEditedSkill();
+
+		const result = runCli(["skills", ...args], home);
+
+		expect(result.status).toBe(0);
+		expect(result.stdout).toMatch(new RegExp(`^Usage:\n  dure skills ${args[0]} `));
+		expect(readFileSync(target, "utf8")).toBe("edited by hand\n");
+		expect(existsSync(receiptFileFor(home, "claude", "dure"))).toBe(true);
+		expect(readdirSync(join(home, ".claude", "skills"))).toEqual(["dure"]);
+	});
+
+	it("install --help writes nothing into the folder it runs in", () => {
+		const cwd = makeTempCwd();
+
+		for (const args of [["--help"], ["dure", "--help"]]) {
+			const result = runCli(["skills", "install", ...args], makeTempHome(), cwd);
+			expect(result.status).toBe(0);
+			expect(result.stdout).toMatch(/^Usage:\n {2}dure skills install /);
+		}
+
+		expect(readdirSync(cwd)).toEqual([]);
+	});
+});
+
+describe("dure skills with more arguments than it takes", () => {
+	it.each([
+		["remove", "dure", "dure-cli"],
+		["update", "dure", "dure-cli", "--global"],
+		["install", "dure", "dure-cli", "--global"],
+	].map((args) => ({ args })))("$args is refused before it changes the first one", ({ args }) => {
+		const home = makeTempHome();
+		markProviderPresent(home, "claude");
+		expect(runCli(["skills", "install", "dure", "--global"], home).status).toBe(0);
+		const target = installedFileFor(home, "claude", "dure");
+		writeFileSync(target, "edited by hand\n");
+
+		const result = runCli(["skills", ...args], home);
+
+		expect(result.status).toBe(2);
+		expect(result.stderr).toMatch(new RegExp(`^Usage: dure skills ${args[0]} `));
+		expect(result.stdout).toBe("");
+		expect(readFileSync(target, "utf8")).toBe("edited by hand\n");
+	});
+});

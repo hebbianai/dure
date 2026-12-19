@@ -308,3 +308,34 @@ describe("dure skills get", () => {
 		expect(() => runCli(["skills", "get", ...args], { ...isolated(), stdio: "pipe" })).toThrow();
 	});
 });
+
+// The table's own text, so a note filed under the wrong subcommand shows.
+describe("dure skills help", () => {
+	const NOTES = {
+		get: "also when an installed copy is older",
+		states: "outdated",
+		separate: "dure integration install",
+		folder: "Without --global, install copies one skill",
+		providers: "then install creates the folder",
+		first: "It doesn't install a skill for the first time",
+		removes: "edited or not",
+	};
+
+	it.each([
+		{ name: "get", has: ["get"] },
+		{ name: "list", has: ["separate"] },
+		{ name: "path", has: [] },
+		{ name: "status", has: ["states", "separate"] },
+		{ name: "install", has: ["folder", "providers"] },
+		{ name: "update", has: ["states", "first"] },
+		{ name: "remove", has: ["removes"] },
+	])("$name --help holds only the notes about it: $has", ({ name, has }) => {
+		const [, ...paragraphs] = runCli(["skills", name, "--help"]).trim().split("\n\n");
+		const notes = paragraphs.join("\n\n");
+		for (const [key, text] of Object.entries(NOTES)) {
+			if (has.includes(key)) expect(notes).toContain(text);
+			else expect(notes).not.toContain(text);
+		}
+		expect(paragraphs).toHaveLength(has.length);
+	});
+});
