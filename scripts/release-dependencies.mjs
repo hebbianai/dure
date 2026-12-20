@@ -1,10 +1,14 @@
 #!/usr/bin/env node
-// Compiled third-party crates that one release of main hands to the next
-// (#2866). A release builds on a fresh VM, where Cargo would compile every
-// crate again, though the dependencies rarely change. A release of main keeps
-// their Cargo outputs as an artifact of its own run, and the next release
-// starts from them: Cargo compiles the release's own crates, and the
-// dependencies that changed.
+// Compiled crates that one release of main hands to the next (#2866). A
+// release builds on a fresh VM, where Cargo would compile every crate again,
+// though most of them rarely change. A release of main keeps its Cargo outputs
+// as an artifact of its own run, with the commit they were built from, and the
+// next release starts from them: Cargo compiles what changed since.
+//
+// A fresh checkout gives every file a new time, which Cargo takes for a
+// change. So the files that are the same as at that commit get an old time
+// first; the others keep theirs. Without the commit, every file keeps its
+// checkout time, and Cargo compiles all of Dure's own crates again.
 //
 // Only an artifact of a release.yml dispatch on protected main that built its
 // workflow commit is used, never a cache entry: any job that runs on main can
@@ -12,12 +16,13 @@
 // run's artifacts.
 //
 //   find <artifact>                 the newest such run that keeps it, as step outputs
-//   pack <archive> <workspace>...   the third-party units the workspaces' own crates use, as a tar archive
-//   unpack <archive> <workspace>... the archive into their Cargo targets, whole targets or none
+//   pack <archive> <workspace>...   the units the workspaces' builds use and their commit, as a tar archive
+//   unpack <archive> <workspace>... the archive into their Cargo targets, whole targets or none, then the files' times
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
 import { gitHubApi } from "./lib/github-api.mjs";
 import { mainReleaseRunRefusal, releaseSelectionReader } from "./lib/release-version-floor.mjs";
 
@@ -34,12 +39,16 @@ const ARTIFACT = /^release-dependencies-[a-z0-9_-]+$/;
 // build-script folders so, its compiled files with an extension after that,
 // and a library's files with a lib prefix.
 const UNIT_ENTRY = /^(.+)-([0-9a-f]{16})(?:\..*)?$/;
+// The archive's record of the commit its units were built from.
+const RECORD = "release-dependencies.json";
+const COMMIT = /^[0-9a-f]{40}$/;
+// What a file the same as at that commit is given: older than every unit.
+const SETTLED = new Date("2000-01-01T00:00:00Z");
 
 /**
  * The names a workspace's own crates give their Cargo outputs: every package
  * that comes from a path, by Cargo.lock, and every target of a member, by
- * `cargo metadata --no-deps`. Cargo recompiles those for each release anyway,
- * as its checkout is new.
+ * `cargo metadata --no-deps`.
  */
 export function ownCrateNames({ lockfile, metadata }) {
   const names = new Set();
@@ -94,45 +103,109 @@ function fingerprintHash(number) {
 function unitFingerprints(folder) {
   const hashes = [];
   const dependencies = [];
+  const targets = [];
+  let time = 0;
   for (const file of fs.readdirSync(folder).filter((name) => name.endsWith(".json"))) {
-    const hash = fs.readFileSync(path.join(folder, file.slice(0, -".json".length)), { encoding: "utf8", flag: "r" });
-    hashes.push(hash.trim());
+    const hashFile = path.join(folder, file.slice(0, -".json".length));
+    hashes.push(fs.readFileSync(hashFile, "utf8").trim());
+    targets.push(file.slice(0, -".json".length));
+    time = Math.max(time, fs.statSync(hashFile).mtimeMs);
     const list = /"deps":\[((?:\[[^\]]*\],?)*)\]/.exec(fs.readFileSync(path.join(folder, file), "utf8"))?.[1] ?? "";
     for (const [, number] of list.matchAll(/\[\d+,"[^"]*",(?:true|false),(\d+)\]/g)) dependencies.push(fingerprintHash(number));
   }
-  return { hashes, dependencies };
+  return { hashes, dependencies, targets: targets.sort().join(" "), time };
+}
+
+/** The files a rustc dep-info file names, as written: relative to the workspace, or whole. */
+export function depInfoFiles(text) {
+  const files = new Set();
+  for (const line of text.split("\n")) {
+    if (line.startsWith("#")) continue;
+    const colon = line.search(/:(?:\s|$)/);
+    if (colon < 0) continue;
+    for (const file of line.slice(colon + 1).trim().split(/(?<!\\) +/)) {
+      if (file !== "") files.add(file.replaceAll("\\ ", " "));
+    }
+  }
+  return files;
 }
 
 /**
- * The entries of the third-party units under `targets`, relative to `root`,
- * that the workspaces' own crates were built from, directly or through other
- * units, by Cargo's fingerprints. Own crates' units are compiled by every
- * release and never kept, so the ones present are this build's: what they
- * don't reach, such as a version an update replaced or the outputs of an
- * earlier toolchain, is left behind, with final programs, bundles and
- * incremental state.
+ * Whether Cargo would take one of the workspace's own units as built from its
+ * files as they are now, as it would when they are unchanged: none that rustc
+ * read for it is newer than the start of its compilation, the time Cargo gives
+ * its dep-info file. A file changed during the build, even back to what the
+ * commit holds, makes Cargo compile the unit again, and so leaves it out. A
+ * build script's run has no dep-info file: Cargo itself compares what the
+ * script watches with the time of its output.
+ */
+function builtFromCurrentFiles(root, unit) {
+  if (unit.targets.split(" ").every((name) => name.startsWith("run-"))) return true;
+  const fingerprint = path.join(root, unit.profile, ".fingerprint", `${unit.crate}-${unit.id}`);
+  const starts = fs.readdirSync(fingerprint).filter((name) => name.startsWith("dep-"));
+  if (starts.length === 0) return false;
+  const start = Math.min(...starts.map((name) => fs.statSync(path.join(fingerprint, name)).mtimeMs));
+  const lists = [];
+  for (const folder of ["deps", "build"]) {
+    const units = path.join(root, unit.profile, folder);
+    if (!isDirectory(units)) continue;
+    for (const entry of fs.readdirSync(units)) {
+      if (UNIT_ENTRY.exec(entry)?.[2] !== unit.id) continue;
+      const file = path.join(units, entry);
+      if (entry.endsWith(".d")) lists.push(file);
+      else if (isDirectory(file))
+        lists.push(...fs.readdirSync(file).filter((name) => name.endsWith(".d")).map((name) => path.join(file, name)));
+    }
+  }
+  if (lists.length === 0) return false;
+  for (const list of lists) {
+    for (const file of depInfoFiles(fs.readFileSync(list, "utf8"))) {
+      const time = fs.statSync(path.resolve(root, unit.workspace, file), { throwIfNoEntry: false })?.mtimeMs;
+      if (time === undefined || time > start) return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * The entries of the units under `targets`, relative to `root`, that the
+ * workspaces' builds use, by Cargo's fingerprints. They start from the newest
+ * unit of each target of an own crate in each profile: Cargo gives a crate a
+ * new unit only when its version, features or dependencies change, so an older
+ * one is left from before such a change. With what those were built from,
+ * directly or through other units, that is all a build used; a version an
+ * update replaced, the outputs of an earlier toolchain, final programs,
+ * bundles and incremental state are left behind. So is an own unit Cargo would
+ * compile again (see builtFromCurrentFiles).
  */
 export function dependencyEntries(root, targets, own) {
   const units = [];
   const byHash = new Map();
-  for (const profile of targets.flatMap((target) => profileFolders(root, target))) {
-    const fingerprints = path.join(root, profile, ".fingerprint");
-    for (const name of fs.readdirSync(fingerprints).sort()) {
-      const match = UNIT_ENTRY.exec(name);
-      const folder = path.join(fingerprints, name);
-      if (!match || !isDirectory(folder)) continue;
-      let fingerprint;
-      try {
-        fingerprint = unitFingerprints(folder);
-      } catch {
-        continue;
+  for (const target of targets) {
+    for (const profile of profileFolders(root, target)) {
+      const fingerprints = path.join(root, profile, ".fingerprint");
+      for (const name of fs.readdirSync(fingerprints).sort()) {
+        const match = UNIT_ENTRY.exec(name);
+        const folder = path.join(fingerprints, name);
+        if (!match || !isDirectory(folder)) continue;
+        let fingerprint;
+        try {
+          fingerprint = unitFingerprints(folder);
+        } catch {
+          continue;
+        }
+        const unit = { profile, workspace: path.dirname(target), crate: match[1], id: match[2], own: isOwn(match[1], own), ...fingerprint };
+        units.push(unit);
+        for (const hash of fingerprint.hashes) byHash.set(hash, unit);
       }
-      const unit = { profile, id: match[2], own: isOwn(match[1], own), ...fingerprint };
-      units.push(unit);
-      for (const hash of fingerprint.hashes) byHash.set(hash, unit);
     }
   }
-  const reached = new Set(units.filter((unit) => unit.own));
+  const newest = new Map();
+  for (const unit of units) {
+    const key = `${unit.profile}\0${unit.crate}\0${unit.targets}`;
+    if (unit.own && !(newest.get(key)?.time >= unit.time)) newest.set(key, unit);
+  }
+  const reached = new Set(newest.values());
   const pending = [...reached];
   while (pending.length > 0) {
     for (const hash of pending.pop().dependencies) {
@@ -145,7 +218,7 @@ export function dependencyEntries(root, targets, own) {
   }
   const kept = new Map();
   for (const unit of reached) {
-    if (unit.own) continue;
+    if (unit.own && !builtFromCurrentFiles(root, unit)) continue;
     if (!kept.has(unit.profile)) kept.set(unit.profile, new Set());
     kept.get(unit.profile).add(unit.id);
   }
@@ -164,6 +237,18 @@ export function dependencyEntries(root, targets, own) {
   return entries.sort();
 }
 
+function git(root, args) {
+  return execFileSync("git", args, {
+    cwd: root,
+    encoding: "utf8",
+    env: withoutLocalGitOverrides(),
+    maxBuffer: 256 * 1024 * 1024,
+    stdio: ["ignore", "pipe", "pipe"],
+    timeout: 120_000,
+  });
+}
+const paths = (output) => output.split("\0").filter(Boolean);
+
 function workspaceNames(root, workspace) {
   const manifest = path.join(root, workspace, "Cargo.toml");
   const metadata = JSON.parse(
@@ -177,35 +262,104 @@ function workspaceNames(root, workspace) {
   return ownCrateNames({ lockfile: fs.readFileSync(path.join(root, workspace, "Cargo.lock"), "utf8"), metadata });
 }
 
-/** Writes the third-party units the workspaces' own crates use to `archive`; returns how many entries it holds. */
+/**
+ * Writes the units the workspaces' builds use to `archive`, with the commit
+ * they were built from and the files that differed from it then; returns how
+ * many entries it holds.
+ */
 export function pack(archive, workspaces, { root = process.cwd(), names = workspaceNames } = {}) {
   const own = new Set(workspaces.flatMap((workspace) => [...names(root, workspace)]));
   const entries = dependencyEntries(root, workspaces.map((workspace) => `${workspace}/target`), own);
   if (entries.length === 0) {
-    console.log("No compiled third-party crates to keep");
+    console.log("No compiled crates to keep");
     return 0;
   }
+  const record = {
+    commit: git(root, ["rev-parse", "HEAD"]).trim(),
+    changed: paths(git(root, ["diff", "--name-only", "-z", "--no-renames", "HEAD"])),
+  };
   fs.mkdirSync(path.dirname(archive), { recursive: true });
-  const list = `${archive}.list`;
-  fs.writeFileSync(list, `${entries.join("\n")}\n`);
+  const listing = fs.mkdtempSync(`${archive}.`);
   try {
-    execFileSync("tar", ["-cf", archive, "-C", root, "-T", list], { stdio: "inherit" });
+    fs.writeFileSync(path.join(listing, RECORD), `${JSON.stringify(record)}\n`);
+    fs.writeFileSync(path.join(listing, "entries"), `${entries.join("\n")}\n`);
+    execFileSync("tar", ["-cf", archive, "-C", root, "-T", path.join(listing, "entries")], { stdio: "inherit" });
+    execFileSync("tar", ["-rf", archive, "-C", listing, RECORD], { stdio: "inherit" });
   } finally {
-    fs.rmSync(list, { force: true });
+    fs.rmSync(listing, { recursive: true, force: true });
   }
   const megabytes = Math.round(fs.statSync(archive).size / (1024 * 1024));
-  console.log(`Kept ${entries.length} entries of compiled third-party crates in ${megabytes} MB`);
+  console.log(`Kept ${entries.length} entries of compiled crates in ${megabytes} MB, built from ${record.commit}`);
   return entries.length;
 }
 
 /**
- * Puts `archive` into the workspaces' Cargo targets, which must not exist yet.
- * An archive with anything outside them is refused whole. It is extracted
- * beside the archive first, and each target moves into place only once all of
- * it is there, so a failed or stopped extraction leaves no target behind:
- * Cargo then compiles every crate, as without it.
+ * Gives every tracked file under `root` that is the same as when the archive's
+ * units were built an old time, so Cargo takes it as unchanged; returns how
+ * many. The same means: not changed between the archive's commit and this
+ * checkout, not changed in this checkout, and not among the files that
+ * differed from that commit when the units were built. Every other file keeps
+ * its checkout time, and Cargo compiles what reads it. Without a record, or
+ * with a commit this checkout cannot be compared with, every file keeps its
+ * time.
  */
-export function unpack(archive, workspaces, { root = process.cwd(), run = execFileSync } = {}) {
+export function settleFileTimes(root, record, { log = console.log, fetch = true } = {}) {
+  const commit = record?.commit;
+  if (
+    typeof commit !== "string" ||
+    !COMMIT.test(commit) ||
+    !Array.isArray(record.changed) ||
+    !record.changed.every((file) => typeof file === "string")
+  ) {
+    log("Every file keeps its checkout time: the archive does not say which commit its units were built from");
+    return 0;
+  }
+  let top;
+  let changed;
+  let files;
+  try {
+    top = git(root, ["rev-parse", "--show-toplevel"]).trim();
+    // Only the checkout whose top `root` is: never a repository around it.
+    if (top !== fs.realpathSync(root)) throw new Error(`${root} is not the top of a checkout`);
+    try {
+      git(top, ["cat-file", "-e", `${commit}^{commit}`]);
+    } catch (error) {
+      // A shallow checkout, as a Linux job's is, has only its own commit.
+      if (!fetch || git(top, ["rev-parse", "--is-shallow-repository"]).trim() !== "true") throw error;
+      git(top, ["fetch", "--quiet", "--no-tags", "--depth=1", "origin", commit]);
+    }
+    changed = new Set([
+      ...record.changed,
+      ...paths(git(top, ["diff", "--name-only", "-z", "--no-renames", commit, "HEAD"])),
+      ...paths(git(top, ["diff", "--name-only", "-z", "--no-renames", "HEAD"])),
+    ]);
+    files = paths(git(top, ["ls-files", "-z", "--full-name"]));
+  } catch {
+    log(`Every file keeps its checkout time: this checkout cannot be compared with ${commit}`);
+    return 0;
+  }
+  let settled = 0;
+  for (const file of files) {
+    if (changed.has(file)) continue;
+    const absolute = path.join(top, file);
+    const stat = fs.lstatSync(absolute, { throwIfNoEntry: false });
+    if (!stat || stat.isDirectory()) continue;
+    fs.lutimesSync(absolute, SETTLED, SETTLED);
+    settled++;
+  }
+  log(`${settled} files are as at ${commit} and keep the old time; ${changed.size} changed since keep their checkout time`);
+  return settled;
+}
+
+/**
+ * Puts `archive` into the workspaces' Cargo targets, which must not exist yet,
+ * then gives the unchanged files their old time (see settleFileTimes). An
+ * archive with anything outside them but its record is refused whole. It is
+ * extracted beside the archive first, and each target moves into place only
+ * once all of it is there, so a failed or stopped extraction leaves no target
+ * behind: Cargo then compiles every crate, as without it.
+ */
+export function unpack(archive, workspaces, { root = process.cwd(), run = execFileSync, settle = settleFileTimes } = {}) {
   const targets = workspaces.map((workspace) => `${workspace}/target`);
   const present = targets.filter((target) => fs.existsSync(path.join(root, target)));
   if (present.length > 0) {
@@ -216,12 +370,20 @@ export function unpack(archive, workspaces, { root = process.cwd(), run = execFi
     .split("\n")
     .filter(Boolean);
   const outside = members.find(
-    (member) => member.split("/").includes("..") || !targets.some((target) => member.startsWith(`${target}/`)),
+    (member) =>
+      member !== RECORD &&
+      (member.split("/").includes("..") || !targets.some((target) => member.startsWith(`${target}/`))),
   );
   if (outside !== undefined) throw new Error(`the archive holds ${outside}, outside the Cargo targets`);
   const staging = fs.mkdtempSync(path.join(path.dirname(path.resolve(archive)), "unpacked-"));
+  let record = null;
   try {
     run("tar", ["-xf", archive, "-C", staging], { stdio: "inherit" });
+    try {
+      record = JSON.parse(fs.readFileSync(path.join(staging, RECORD), "utf8"));
+    } catch {
+      record = null;
+    }
     for (const target of targets) {
       if (!fs.existsSync(path.join(staging, target))) continue;
       fs.mkdirSync(path.dirname(path.join(root, target)), { recursive: true });
@@ -230,7 +392,8 @@ export function unpack(archive, workspaces, { root = process.cwd(), run = execFi
   } finally {
     fs.rmSync(staging, { recursive: true, force: true });
   }
-  console.log(`Unpacked ${members.length} entries of compiled dependencies`);
+  console.log(`Unpacked ${members.length} entries of compiled crates`);
+  settle(root, record);
   return true;
 }
 

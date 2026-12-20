@@ -277,8 +277,8 @@ function toolingAfterCrateRename(value) {
   const inventory = path.join(tooling, RELEASE_CARGO_INVENTORY_PATH);
   const renamed = fs
     .readFileSync(inventory, "utf8")
-    .replace('"terminal-core-ghostty"', '"terminal-core-ghostty-renamed"');
-  expect(renamed).toContain("terminal-core-ghostty-renamed");
+    .replace('"hmux-runtime"', '"hmux-runtime-renamed"');
+  expect(renamed).toContain("hmux-runtime-renamed");
   fs.writeFileSync(inventory, renamed);
   return path.join(tooling, "scripts/release-public.mjs");
 }
