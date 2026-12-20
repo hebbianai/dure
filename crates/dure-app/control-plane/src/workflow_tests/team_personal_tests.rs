@@ -126,6 +126,8 @@ pub(super) fn post(conversation: &ResourceId, body: &str, id: &str) -> Command {
         mentions: Vec::new(),
         attachments: Vec::new(),
         client_id: client(id),
+        ask: None,
+        answers: None,
         signed: None,
     }
 }

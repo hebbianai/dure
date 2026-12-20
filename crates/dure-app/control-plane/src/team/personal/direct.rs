@@ -78,6 +78,8 @@ impl Opened {
             mentions: Vec::new(),
             attachments: Vec::new(),
             client_id,
+            ask: None,
+            answers: None,
             signed: None,
         };
         Ok(match self.run(home, Who::Agent(agent), post).await? {

@@ -53,6 +53,8 @@ fn post(body: &str, id: &str) -> Command {
         mentions: Vec::new(),
         attachments: Vec::new(),
         client_id: client(id),
+        ask: None,
+        answers: None,
         signed: None,
     }
 }
@@ -66,6 +68,8 @@ fn naming(named: &PrincipalId, id: &str) -> Command {
         mentions: vec![named.clone()],
         attachments: Vec::new(),
         client_id: client(id),
+        ask: None,
+        answers: None,
         signed: None,
     }
 }

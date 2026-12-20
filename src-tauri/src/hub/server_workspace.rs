@@ -188,7 +188,8 @@ fn reading(query: Query) -> Result<Query, TeamError> {
 
 /// Whether `command` is one that answering takes: plain words of the
 /// person's in one conversation, and how far they read there. A post's fields are all named, so
-/// that one the core adds is decided here.
+/// that one the core adds is decided here: it neither asks nor answers a question until a
+/// server's questions are shown (#2825).
 fn answers(command: &Command) -> bool {
     match command {
         Command::MarkRead { .. } => true,
@@ -199,6 +200,8 @@ fn answers(command: &Command) -> bool {
             mentions,
             attachments,
             client_id: _,
+            ask: None,
+            answers: None,
             signed,
         } => thread.is_none() && mentions.is_empty() && attachments.is_empty() && signed.is_none(),
         _ => false,

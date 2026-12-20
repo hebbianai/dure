@@ -1,6 +1,7 @@
 //! Writing what the rules decided. Nothing is decided here: a change that
 //! does not fit what is stored fails, and the transaction with it.
 
+use dure_team::ask::{Ask, AskState};
 use dure_team::audit::{AuditEntry, Denial, verify};
 use dure_team::conversation::{Conversation, Message, SignedAs, set_reaction};
 use dure_team::host::{Change, Happened, log_keeps};
@@ -66,6 +67,15 @@ impl Writer<'_> {
                     signed
                 ];
                 sql::EDIT_MESSAGE.write_one(self.connection, values)
+            }
+            Change::SetAsk {
+                conversation,
+                seq,
+                ask,
+            } => {
+                let values = params![conversation.as_str(), bound(*seq), row::json(ask)?];
+                sql::SET_ASK.write_one(self.connection, values)?;
+                self.keep_open(conversation, *seq, Some(ask))
             }
             Change::DeleteMessage {
                 conversation,
@@ -256,8 +266,13 @@ impl Writer<'_> {
             message.device.as_ref().map(|device| device.as_str()),
             message.sent_at_ms.as_ref().map(row::json).transpose()?,
             message.signed.as_ref().map(row::json).transpose()?,
+            message.ask.as_ref().map(row::json).transpose()?,
+            message.answers.as_ref().map(row::json).transpose()?,
         ];
         sql::ADD_MESSAGE.write_one(self.connection, values)?;
+        if message.ask.is_some() {
+            self.keep_open(&message.conversation, message.seq, message.ask.as_ref())?;
+        }
         message.mentions.iter().try_for_each(|mentioned| {
             let values = mention(mentioned, &message.conversation, message.seq);
             sql::ADD_MENTION.write_one(self.connection, values)
@@ -280,8 +295,27 @@ impl Writer<'_> {
         let signed = signed.map(row::json).transpose()?;
         let values = params![conversation.as_str(), bound(seq), deleted_at_ms, signed];
         sql::DELETE_MESSAGE.write_one(self.connection, values)?;
+        self.keep_open(conversation, seq, None)?;
         agent::forget_text(self.connection, conversation, seq)?;
         home::forget_text(self.connection, conversation, seq)
+    }
+
+    /// Keeps whether the question a message asks waits for the person: one row
+    /// while it is open, and none once it is settled or gone.
+    fn keep_open(
+        &self,
+        conversation: &ResourceId,
+        seq: u64,
+        ask: Option<&Ask>,
+    ) -> Result<(), StoreError> {
+        let place = params![conversation.as_str(), bound(seq)];
+        match ask.filter(|ask| ask.state == AskState::Open) {
+            Some(ask) => {
+                let values = params![conversation.as_str(), bound(seq), ask.question.by_ms];
+                sql::OPEN_ASK.write_one(self.connection, values)
+            }
+            None => sql::CLOSE_ASK.write(self.connection, place).map(drop),
+        }
     }
 
     /// Appends what happened, and drops what no watcher goes on from any more.

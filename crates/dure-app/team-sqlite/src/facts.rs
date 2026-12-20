@@ -470,6 +470,12 @@ impl HostFacts for Facts<'_> {
         self.found(sql::MESSAGE.one(self.connection, values, row::message))
     }
 
+    fn open_asks(&self, conversation: &ResourceId, limit: usize) -> Vec<u64> {
+        let values = params![conversation.as_str(), bound(limit)];
+        let seq = |row: &rusqlite::Row<'_>| row::number(row, "seq");
+        self.found(sql::OPEN_ASKS.many(self.connection, values, seq))
+    }
+
     fn message_by_client(&self, author: &PrincipalId, client_id: &ClientId) -> Option<Message> {
         let values = [author.as_str(), client_id.as_str()];
         self.found(sql::MESSAGE_BY_CLIENT.one(self.connection, values, row::message))

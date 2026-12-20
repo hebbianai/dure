@@ -50,10 +50,16 @@ impl Foreign<'_> {
             not_delivered,
             reactions,
             attachments,
+            ask,
+            answers,
             device: _,
             sent_at_ms,
             signed: _,
         } = message;
+        // A server's questions are shown once their words are held to what
+        // a card shows (#2825). Until then its message shows its words.
+        *ask = None;
+        *answers = None;
         *body = cut(self.words(author, body), MAX_BODY_BYTES);
         *created_at_ms = self.past(*created_at_ms);
         *edited_at_ms = edited_at_ms.map(|at_ms| self.past(at_ms));
@@ -76,9 +82,12 @@ impl Foreign<'_> {
                 with,
                 newest,
                 unread,
+                asking,
                 last_read_seq: _,
             } = row;
             *unread = (*unread).min(MOST_UNREAD);
+            // Its questions are not shown yet, so its row waits for none.
+            *asking = 0;
             with.truncate(MOST_IN_A_ROW);
             for party in with {
                 let Party {
@@ -398,6 +407,7 @@ mod tests {
         let mut page: RecentPage = serde_json::from_value(json!({
             "organizationId": "org-1", "kinds": ["dm"], "items": [{
                 "conversation": "cnv-1", "kind": "dm", "unread": u64::MAX, "lastReadSeq": 3,
+                "asking": 3,
                 "with": vec![json!({ "principal": "prn-agent", "kind": "agent" }); 5_000],
             }],
         }))
@@ -409,6 +419,22 @@ mod tests {
         reader.recent(&mut page);
         assert_eq!(page.items[0].unread, MOST_UNREAD);
         assert_eq!(page.items[0].with.len(), MOST_IN_A_ROW);
+        assert_eq!(
+            page.items[0].asking, 0,
+            "a server's questions aren't shown yet"
+        );
+    }
+
+    /// A server's message shows its words, and no card yet (#2825).
+    #[test]
+    fn a_server_s_question_and_answer_show_as_words() {
+        let ask = json!({"response": {"kind": "select", "minSelections": 1, "maxSelections": 1,
+            "options": [{"id": "a", "label": "Alpha"}, {"id": "b", "label": "Beta"}]},
+            "state": "open"});
+        let answers = json!({"seq": 1, "value": {"kind": "select", "optionIds": ["a"]}});
+        let shown = shown(message("Which?", json!({ "ask": ask, "answers": answers })));
+        assert_eq!(shown.body, "Which?");
+        assert_eq!((shown.ask, shown.answers), (None, None));
     }
 
     /// A limit does end later than now.

@@ -131,6 +131,8 @@ impl Mentioned {
             mentions,
             attachments: Vec::new(),
             client_id: client(id),
+            ask: None,
+            answers: None,
             signed: None,
         };
         let posted = command(&self.state, None, &post).await.unwrap();
@@ -749,6 +751,8 @@ async fn a_word_in_a_direct_conversation_is_answered_with_dure_notify() {
         mentions: Vec::new(),
         attachments: Vec::new(),
         client_id: client("c-direct"),
+        ask: None,
+        answers: None,
         signed: None,
     };
     command(&mentioned.state, None, &post).await.unwrap();

@@ -223,6 +223,8 @@ pub(crate) fn message(row: &Row<'_>) -> Result<Message, StoreError> {
         reactions: decoded(row, "reactions")?,
         // No file is kept, so no message that carries one was stored.
         attachments: Vec::new(),
+        ask: maybe_decoded(row, "ask")?,
+        answers: maybe_decoded(row, "answers")?,
         device: maybe_token(row, "device")?,
         sent_at_ms: maybe_decoded(row, "sent_at_ms")?,
         signed: maybe_decoded(row, "signed")?,

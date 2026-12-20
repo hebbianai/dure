@@ -43,6 +43,7 @@ features! {
     RETENTION = "retention.v1",
     SEARCH = "search.v1",
     MESSAGES_READ = "messages.read.v1",
+    CONVERSATIONS_ASK = "conversations.ask.v1",
 }
 
 /// What a host of this build offers a team. An app shows no control for what is
@@ -85,6 +86,7 @@ pub const PERSONAL_FEATURES: &[&str] = &[
     MESSAGES_READ,
     AGENTS,
     CONVERSATIONS_RECENT,
+    CONVERSATIONS_ASK,
 ];
 
 fn offered<'r>(
@@ -139,6 +141,8 @@ impl Command {
                 thread,
                 mentions,
                 attachments,
+                ask,
+                answers,
                 signed,
                 ..
             } => {
@@ -146,6 +150,7 @@ impl Command {
                     (thread.is_some(), THREADS),
                     (!mentions.is_empty(), MENTIONS_PEOPLE),
                     (!attachments.is_empty(), FILES),
+                    (ask.is_some() || answers.is_some(), CONVERSATIONS_ASK),
                     (signed.is_some(), SIGNATURES),
                 ];
                 let more = more.into_iter().filter(|(relies, _)| *relies);
@@ -159,6 +164,7 @@ impl Command {
             Self::React { .. } => vec![REACTIONS],
             Self::MarkRead { .. } => vec![READ_STATE],
             Self::Moderate { .. } => vec![MODERATION],
+            Self::SetAsk { .. } => vec![CONVERSATIONS_ASK],
             Self::SetLimit { limit, .. } => {
                 let counts = counted_by(limit);
                 std::iter::once(LIMITS).chain(counts).collect()
