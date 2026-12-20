@@ -38,7 +38,7 @@ export interface WorkConversationList<A extends ListAgent = ListAgent> {
 export const RESTING_SHOWN = 8;
 
 /** An agent among all backends': two may have the same id. */
-export function agentKey(profile: string, agentId: string): string {
+function agentKey(profile: string, agentId: string): string {
 	return `${profile}\n${agentId}`;
 }
 
