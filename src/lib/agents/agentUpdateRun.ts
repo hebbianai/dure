@@ -109,6 +109,9 @@ export const AGENT_UPDATE_RETRY_MS = 60_000;
 /** How long the agent the run stops at waits before it is looked at again
  * although its Host reported nothing new. */
 export const AGENT_UPDATE_CHECK_MS = 10_000;
+/** How often the restart of an agent that was asked may be refused for no
+ * known reason before its row ends. */
+const AGENT_UPDATE_REFUSALS = 3;
 
 const IDLE: AgentUpdateRunState = {
 	rows: [],
@@ -138,6 +141,8 @@ const takenKey = ({ agentId, toVersion }: AgentUpdateCandidate) =>
 /** Agents the person wants asked to end their background work, until the run
  * has asked them. */
 const askRequests = new Set<string>();
+/** How often each of them was refused its restart for no known reason. */
+const refusals = new Map<string, number>();
 /** Agents that didn't get the message to start again, with their session and
  * its Host's revision then, and whether that Host `held` it. */
 const untold = new Map<
@@ -171,7 +176,7 @@ function setRow(agentId: string, rowState: AgentUpdateRowState): void {
 /** What a row says of `outcome`, beside what the agent was asked: background
  * work it was asked to end, or a restart it wasn't told of. The agent ends
  * its work for the restart, so one refused for no known reason, which may
- * pass, is tried again. */
+ * pass, is tried again, but not without end. */
 function withAsk(
 	deps: AgentUpdateDependencies,
 	agent: AgentUpdateCandidate,
@@ -185,8 +190,12 @@ function withAsk(
 		outcome.message === "" &&
 		(asked || askRequests.has(agent.agentId)) &&
 		deps.host(agent.agentId).session === agent.sessionId
-	)
-		return { kind: "waiting", reason: null, message: "" };
+	) {
+		const refused = (refusals.get(agent.agentId) ?? 0) + 1;
+		refusals.set(agent.agentId, refused);
+		if (refused < AGENT_UPDATE_REFUSALS)
+			return { kind: "waiting", reason: "trying_again", message: "" };
+	}
 	return outcome.kind === "updated" && untold.has(agent.agentId)
 		? { kind: "updated", untold: true }
 		: outcome;
@@ -224,15 +233,15 @@ async function askToFinish(
 }
 
 /** The next agent to ask: one the person wants asked, that the backend holds
- * back for its background work. One with unsent text, or that the backend
- * gave no known reason for, is asked later; any other request is done with. */
+ * back for its background work. One with unsent text, or refused for no known
+ * reason, is asked later; any other request is done with. */
 function nextAsk(): AgentUpdateRow | undefined {
 	for (const agentId of askRequests) {
 		const row = state.rows.find((one) => one.agentId === agentId);
 		if (row && waitsForBackgroundWork(row.state)) return row;
 		if (
 			row?.state.kind !== "waiting" ||
-			(row.state.reason !== null &&
+			(row.state.reason !== "trying_again" &&
 				row.state.reason !== "controller_input_pending")
 		)
 			askRequests.delete(agentId);
@@ -476,7 +485,10 @@ function take(
 				},
 			]),
 	);
-	for (const agentId of fresh.keys()) heldBack.delete(agentId);
+	for (const agentId of fresh.keys()) {
+		heldBack.delete(agentId);
+		refusals.delete(agentId);
+	}
 	const listed = new Set(state.rows.map((row) => row.agentId));
 	if (fresh.size > 0) {
 		setState({
@@ -674,6 +686,7 @@ export function resetAgentUpdateRunForTest(): void {
 	startAgainRequests.clear();
 	takenByItself.clear();
 	askRequests.clear();
+	refusals.clear();
 	untold.clear();
 	lastLook.clear();
 	wentOn.clear();

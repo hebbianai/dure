@@ -805,5 +805,6 @@ export const agents: Record<string, string> = {
 	"agents.update.askOne": "Demander à 1 de terminer",
 	"agents.update.askMany": "Demander à {count} de terminer",
 	"agents.update.state.asked": "Invité à terminer son travail en arrière-plan. Attend qu’il le fasse.",
-	"agents.update.state.updatedUntold": "Mis à jour. Dites-lui de reprendre son travail en arrière-plan.",
+	"agents.update.state.tryingAgain": "Redémarrage refusé. Nouvel essai en cours.",
+	"agents.update.state.updatedUntold": "Mis à jour. Dure lui dit de reprendre son travail en arrière-plan.",
 };

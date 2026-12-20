@@ -33,6 +33,9 @@ describe("Update agents texts", () => {
 		expect(waits("agent_background_work")).toBe(
 			`${sentence(t("agents.update.state.backgroundWork"))} ${t("agents.update.refreshNow")}`,
 		);
+		expect(waits("trying_again")).toBe(
+			t("agents.update.state.tryingAgain"),
+		);
 		expect(waits("asked_to_finish")).toBe(
 			`${sentence(t("agents.update.state.asked"))} ${t("agents.update.refreshNow")}`,
 		);

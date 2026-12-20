@@ -42,6 +42,9 @@ export type AgentUpdateWaitReason =
 	/** Not a backend code: background work holds the agent, and it was asked
 	 * to end it for this release (`agentUpdateAsk`). */
 	| "asked_to_finish"
+	/** Not a backend code: the restart of an agent asked to end its work was
+	 * refused for no known reason, and the run tries it again. */
+	| "trying_again"
 	/** Not backend codes: the person queued an account switch or a move to
 	 * Chat for when the agent rests. That restarts it on the installed
 	 * release itself, and a restart first would undo it. */
@@ -62,7 +65,7 @@ export type AgentUpdateRowState =
 	| { kind: "ready"; scheduled: boolean }
 	| { kind: "updating" }
 	/** `untold`: it was asked to end its background work for the restart, and
-	 * the message to start it again was refused so far. */
+	 * the message to start it again didn't reach it so far. */
 	| { kind: "updated"; untold?: true }
 	/** `message` stands in for a reason this client does not know: a
 	 * sentence of the app's, or none. */

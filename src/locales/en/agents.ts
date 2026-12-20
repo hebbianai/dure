@@ -805,5 +805,6 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.update.askOne": "Ask 1 to finish",
 	"agents.update.askMany": "Ask {count} to finish",
 	"agents.update.state.asked": "Asked to end its background work. Waits until it does.",
-	"agents.update.state.updatedUntold": "Updated. Tell it to start its background work again.",
+	"agents.update.state.tryingAgain": "Restart refused. Trying again.",
+	"agents.update.state.updatedUntold": "Updated. Dure tells it to start its background work again.",
 };

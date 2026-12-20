@@ -19,6 +19,7 @@ const WAIT_TEXT: Record<AgentUpdateWaitReason, string> = {
 	scheduled_beside_unknown: "agents.update.state.unknownWork",
 	scheduled_tasks: "agents.update.state.scheduledTasks",
 	asked_to_finish: "agents.update.state.asked",
+	trying_again: "agents.update.state.tryingAgain",
 	account_switch_pending: "agents.update.state.accountSwitch",
 	chat_move_pending: "agents.update.state.chatMove",
 };

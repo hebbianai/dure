@@ -806,5 +806,6 @@ export const agents: Record<string, string> = {
 	"agents.update.askOne": "1 件に終了を依頼",
 	"agents.update.askMany": "{count} 件に終了を依頼",
 	"agents.update.state.asked": "バックグラウンド作業を終えるよう依頼しました。終わるまで待ちます。",
-	"agents.update.state.updatedUntold": "更新済み。バックグラウンド作業を再開するよう伝えてください。",
+	"agents.update.state.tryingAgain": "再起動が拒否されました。もう一度試します。",
+	"agents.update.state.updatedUntold": "更新済み。バックグラウンド作業を再開するよう Dure が伝えます。",
 };
