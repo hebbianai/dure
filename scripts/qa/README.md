@@ -54,9 +54,11 @@ recorded. The runners do the same for theirs.
 ## Which smoke for which change
 
 "Apple silicon" below means the command builds Hmux with the Ghostty terminal
-core, so it needs a Mac with Apple silicon: elsewhere the step that prepares the
-core's proof stops and says so (see
+core for macOS, so it needs a Mac with Apple silicon: elsewhere the step that
+prepares the core's proof stops and says so (see
 [without a Mac with Apple silicon](../../CONTRIBUTING.md#without-a-mac-with-apple-silicon)).
+Single Hmux crates can be
+[tested on Linux x86_64](../../CONTRIBUTING.md#hmux-tests-on-linux).
 Every smoke through the app runner builds it.
 
 | Change | Package scripts | Runs on | Needs |

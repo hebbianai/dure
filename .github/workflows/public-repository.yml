@@ -661,8 +661,8 @@ jobs:
     name: Hmux checks
     needs: [plan, macos-turn]
     if: ${{ needs.plan.outputs.run_hmux_checks == 'true' }}
-    # The terminal-state tests and lints link the exact-pin Ghostty core, whose
-    # pinned build inputs carry a macOS ARM64 Zig. Linux cannot prepare it.
+    # The terminal-state tests link the exact-pin Ghostty core for macOS, which
+    # only a Mac prepares and runs. Its lints also run in `linux-lints`.
     runs-on: macos-15
     # A green run takes about 20 minutes, at most 31. The merge queue merges
     # nothing while the entry at its front waits for this job, so a hang stops
