@@ -521,7 +521,7 @@ describe("dure notify for an agent, whose message is kept (#2651)", () => {
       const args = ["The plan", "--json", ...files.flatMap((file) => ["--file", file])];
       expect(await refused.run(args, { DURE_AGENT_ID: "agent-1" })).toBe(2);
       const error = JSON.parse(refused.output.stderr).error;
-      expect(error.code).toBe("notify_file_invalid");
+      expect(error.code).toBe("notify_message_invalid");
       expect(error.message).toContain(says);
       expect(refused.backendRequests).toEqual([]);
     }
@@ -544,7 +544,7 @@ describe("dure notify for an agent, whose message is kept (#2651)", () => {
       answer: uploads({ end: () => ({ refused: { refused: "invalid_file", why: "secret" } }) }) });
     expect(await secret.run(["The plan", "--file", plan, "--json"], agent)).toBe(1);
     const refused = JSON.parse(secret.output.stderr).error;
-    expect(refused.code).toBe("notify_file_refused");
+    expect(refused.code).toBe("notify_files_unsent");
     expect(refused.message).toContain("invalid_file: secret");
     expect(secret.backendRequests.map((request) => request.operation)).not.toContain("phone_hub.notify");
     expect(secret.appRequests).toEqual([]);
@@ -563,9 +563,9 @@ describe("dure notify for an agent, whose message is kept (#2651)", () => {
     expect(waits.output.stderr).toContain("Rate limited");
 
     // An upload that fails partway is let go of, not left to take room.
-    const broken = withBackend({ capabilities: both, answer: uploads({ part: refusedBy("team_upload_part_invalid") }) });
+    const broken = withBackend({ capabilities: both, answer: uploads({ part: refusedBy("team_request_invalid") }) });
     expect(await broken.run(["The plan", "--file", plan, "--json"], agent)).toBe(1);
-    expect(JSON.parse(broken.output.stderr).error.code).toBe("team_upload_part_invalid");
+    expect(JSON.parse(broken.output.stderr).error.code).toBe("team_request_invalid");
     expect(broken.backendRequests.map((request) => request.body.do ?? request.operation))
       .toEqual(["begin", "part", "cancel"]);
     expect(broken.backendRequests.at(-1).body.upload).toBe("upload-1");

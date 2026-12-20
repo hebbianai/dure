@@ -272,20 +272,20 @@ async fn an_upload_is_kept_only_as_its_beginning_said() {
         .unwrap();
     let id = &begun["upload"];
     let skipped = part(&state, id, 4, PLAN).await;
-    assert_eq!(refused(skipped), "team_upload_part_invalid");
+    assert_eq!(refused(skipped), "team_request_invalid");
     let mut longer = PLAN.to_vec();
     longer.push(b'!');
     let past = part(&state, id, 0, &longer).await;
-    assert_eq!(refused(past), "team_upload_part_invalid");
+    assert_eq!(refused(past), "team_request_invalid");
     // As many bytes as it named, and other ones.
     let mut other = PLAN.to_vec();
     other[0] = b'x';
     part(&state, id, 0, &other).await.unwrap();
-    assert_eq!(refused(end(&state, id).await), "team_upload_mismatch");
+    assert_eq!(refused(end(&state, id).await), "team_request_invalid");
     // Ended, it is gone.
-    assert_eq!(refused(end(&state, id).await), "team_upload_unknown");
+    assert_eq!(refused(end(&state, id).await), "team_upload_lost");
     let late = part(&state, id, 0, PLAN).await;
-    assert_eq!(refused(late), "team_upload_unknown");
+    assert_eq!(refused(late), "team_upload_lost");
 
     // Eight come in at once, and one let go of makes room for the next.
     let mut coming = Vec::new();
@@ -300,7 +300,7 @@ async fn an_upload_is_kept_only_as_its_beginning_said() {
     assert_eq!(cancel(&state, &coming[0]).await["cancelled"], true);
     assert_eq!(cancel(&state, &coming[0]).await["cancelled"], false);
     let gone = part(&state, &coming[0], PLAN.len(), b"").await;
-    assert_eq!(refused(gone), "team_upload_unknown");
+    assert_eq!(refused(gone), "team_upload_lost");
     let ninth = begin(&state, None, Some(&direct), "plan.png", PLAN, "u-ninth").await;
     coming[0] = ninth.unwrap()["upload"].clone();
     for upload in &coming {
@@ -315,7 +315,7 @@ async fn an_upload_is_kept_only_as_its_beginning_said() {
     let again = again.unwrap()["upload"].clone();
     assert_ne!(before, again);
     let gone = part(&state, &before, 0, PLAN).await;
-    assert_eq!(refused(gone), "team_upload_unknown");
+    assert_eq!(refused(gone), "team_upload_lost");
     // Only the one still coming in holds bytes: the one it replaced let go.
     let opened = crate::phone_hub::personal_ops::opened_at_home(&state).await;
     let kept = kept_files(&opened);
@@ -334,7 +334,7 @@ async fn an_upload_is_kept_only_as_its_beginning_said() {
     let repeated = part(&state, &again, 0, head).await.unwrap();
     assert_eq!(repeated["received"], head.len());
     let across = part(&state, &again, 1, head).await;
-    assert_eq!(refused(across), "team_upload_part_invalid");
+    assert_eq!(refused(across), "team_request_invalid");
     part(&state, &again, head.len(), tail).await.unwrap();
     let ended = end(&state, &again).await.unwrap();
     assert_eq!(ended["reply"]["reply"], "uploaded", "{ended}");
