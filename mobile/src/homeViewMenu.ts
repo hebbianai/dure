@@ -59,7 +59,6 @@ const FIELDS: readonly [SpacesShowItem, string][] = [
 	["environment", "spaces.pane.environment"],
 	["space", "common.space"],
 	["branch", "spaces.pane.branch"],
-	["machine", "spaces.pane.machine"],
 	["details", "spaces.pane.details"],
 	["gitStatus", "spaces.pane.gitStatus"],
 ];

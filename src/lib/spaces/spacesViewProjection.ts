@@ -455,6 +455,7 @@ export function visibleSpacesRowMetadata(
 			? row.computer
 			: selected.has("machine") && facets.machine.label;
 	return [
+		...(machine ? [{ field: "machine" as const, value: machine }] : []),
 		...(selected.has("environment")
 			? [{ field: "environment" as const, value: facets.environment }]
 			: []),
@@ -464,6 +465,5 @@ export function visibleSpacesRowMetadata(
 		...(selected.has("branch") && facets.branch
 			? [{ field: "branch" as const, value: facets.branch }]
 			: []),
-		...(machine ? [{ field: "machine" as const, value: machine }] : []),
 	];
 }

@@ -65,10 +65,7 @@ describe("mobile Show settings", () => {
 	it.each<{ groupBy: SpacesGrouping; hidden: string[] }>([
 		{ groupBy: "space", hidden: ["common.space"] },
 		{ groupBy: "environment", hidden: ["spaces.pane.environment"] },
-		{
-			groupBy: "location",
-			hidden: ["spaces.pane.environment", "spaces.pane.machine"],
-		},
+		{ groupBy: "location", hidden: ["spaces.pane.environment"] },
 	])(
 		"omits Show controls already stated by $groupBy",
 		({ groupBy, hidden }) => {

@@ -843,7 +843,7 @@ describe("empty home", () => {
         .querySelector(".home__empty")?.textContent;
 
     expect(text({})).toContain(t("home.awaiting.one", { computer: "studio" }));
-    expect(text(ONE_DESKTOP)).toContain(t("spaces.empty.noMatches"));
+    expect(text(ONE_DESKTOP)).toContain(t("home.filtered"));
   });
 
   /** A remembered desktop stays selectable without exposing stale row counts. */

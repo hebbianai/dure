@@ -312,6 +312,7 @@ body {
   border: 1px solid var(--line);
   background: var(--surface);
   color: var(--text);
+  font-family: inherit;
   font-size: calc(15 * var(--type));
 }
 
@@ -1922,6 +1923,10 @@ html[data-scan="on"] .view {
   text-wrap: balance;
 }
 
+.home__empty .button {
+  margin-top: 8px;
+}
+
 /* ── Pull to refresh ────────────────────────────────────────────────────────
  *
  * The redesign takes away the freshness line, which was also the only refresh
@@ -2180,8 +2185,10 @@ img.session-row__provider { filter: grayscale(1); border-radius: 3px; }
 }
 .session-row__text--mono { font-family: var(--font-mono); }
 .home__list { flex: none; gap: 2px; padding: 0 12px; }
-.session-row__field { display: flex; align-items: center; gap: 4px; min-width: 0; flex-shrink: 0; max-width: 100%; }
-.session-row__field:last-child { flex-shrink: 1; }
+.session-row__field { display: flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; }
+/* The last field gives way first, then those before it; the server never. */
+.session-row__field:last-child { flex-shrink: 1000; }
+.session-row__server { flex-shrink: 0; }
 /* The detail is one element wearing both classes, and text-overflow needs a
    block to draw its ellipsis in — a flex container clips the text flat
    (2026-09-15 승연: "folderBrow" cut without a mark). */

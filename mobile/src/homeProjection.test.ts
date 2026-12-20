@@ -494,10 +494,58 @@ it("combines filters and resets a no-match view", () => {
 	clickIn("source", "claude");
 	expect(titles()).toEqual([]);
 	expect(document.querySelector(".home__empty")?.textContent).toContain(
-		t("spaces.empty.noMatches"),
+		t("home.filtered"),
 	);
 	click(t("spaces.pane.resetFilters"));
 	expect(titles()).toEqual(["one", "two"]);
+});
+
+/** #2823: what a filter names can go, as a server's copy does once its
+ * repository has one heading. */
+it("leads out of filters that hide every session, from the empty home itself", () => {
+	const viewOptions = loadHomeViewOptions();
+	model = {
+		...model,
+		viewOptions: {
+			...viewOptions,
+			groupBy: "repository",
+			filters: { ...viewOptions.filters, repository: ["project:gone"] },
+		},
+	};
+	draw();
+	expect(titles()).toEqual([]);
+	const empty = document.querySelector(".home__empty");
+	expect(empty?.textContent).toContain(t("home.filtered"));
+	empty?.querySelector("button")?.click();
+	expect(titles()).toEqual(["one", "two"]);
+	expect(loadHomeViewOptions().filters.repository).toEqual([]);
+});
+
+it("heads a repository on several computers once, and its rows name their server", () => {
+	const [one, two, three] = model.hubs[0].sessions;
+	const server = {
+		...three,
+		presentation: { ...three.presentation, projectId: "p1", projectName: "Dure" },
+	};
+	model = {
+		...model,
+		hubs: [{ ...model.hubs[0], sessions: [one, two, server] }],
+		viewOptions: {
+			...loadHomeViewOptions(),
+			groupBy: "repository",
+			visibleFields: [],
+			showSpaces: false,
+		},
+	};
+	draw();
+	expect(
+		[...document.querySelectorAll(".tab")].map((node) => node.textContent),
+	).toEqual(["Dure"]);
+	expect(
+		[...document.querySelectorAll(".session-row")].map(
+			(row) => row.querySelector(".session-row__meta")?.textContent,
+		),
+	).toEqual([undefined, undefined, t("agents.row.runsOn", { location: "remote" })]);
 });
 
 it("uses the hub presentation when the preferred attach route is direct SSH", () => {

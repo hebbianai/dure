@@ -180,10 +180,10 @@ describe("Spaces facet projection", () => {
 		expect(
 			visibleSpacesRowMetadata(rows[1], fields, { spaceHeading: false, showSpaces: true }),
 		).toEqual([
+			{ field: "machine", value: "builder" },
 			{ field: "environment", value: "ssh" },
 			{ field: "space", value: "Review" },
 			{ field: "branch", value: "agent/review" },
-			{ field: "machine", value: "builder" },
 		]);
 		// Under a space heading — in the repository tree as much as the space
 		// tree — the row does not repeat the space.
@@ -194,9 +194,9 @@ describe("Spaces facet projection", () => {
 				showSpaces: true,
 			}),
 		).toEqual([
+			{ field: "machine", value: "builder" },
 			{ field: "environment", value: "ssh" },
 			{ field: "branch", value: "agent/review" },
-			{ field: "machine", value: "builder" },
 		]);
 		// A folded repository's lone focused row has no space heading over it.
 		expect(
@@ -223,8 +223,8 @@ describe("Spaces facet projection", () => {
 				showSpaces: true,
 			}),
 		).toEqual([
-			{ field: "branch", value: "agent/review" },
 			{ field: "machine", value: "builder" },
+			{ field: "branch", value: "agent/review" },
 		]);
 		// A location heading is "host · path": machine and environment both.
 		expect(
@@ -245,8 +245,8 @@ describe("Spaces facet projection", () => {
 				groupBy: "repository",
 			}),
 		).toEqual([
-			{ field: "branch", value: "agent/review" },
 			{ field: "machine", value: "builder" },
+			{ field: "branch", value: "agent/review" },
 		]);
 		// Once only, with Machine chosen too, and not under a heading that
 		// names the machine already.

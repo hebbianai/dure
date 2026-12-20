@@ -14,7 +14,7 @@ import { t } from "./i18n";
 import { dureWordmark } from "./logo";
 import type { RestSighting } from "@/lib/agents/agentIdle";
 import type { TreeFold } from "@/lib/agents/relations/endedFold";
-import type { SpacesViewOptions } from "@/lib/spaces/spacesViewOptions";
+import { EMPTY_SPACES_FILTERS, hasActiveSpacesFilters, type SpacesViewOptions } from "@/lib/spaces/spacesViewOptions";
 import iconList from "./assets/icon-list.svg";
 import { loadHomeViewOptions } from "./homeViewPreferences";
 import {
@@ -324,7 +324,7 @@ export function renderHomeScreen(model: CensusModel, actions: CensusActions): HT
   body.append(list);
   if (!pins.length && !selected?.rows.length && !folds.length) {
     const hidden = projected.hidden > 0 ? t("세션 {count}개가 모두 사이드바 밖에 있습니다 — 노트북 앱에서 데스크탑에 올려 둔 것이 여기 보입니다", { count: projected.hidden }) : undefined;
-    const filtered = Object.values(options.filters).some(values => values.length);
+    const filtered = hasActiveSpacesFilters(options.filters);
     // A filter hides nothing while no session has been read.
     const unread = !model.census.length && model.hubs.every((hub) => hub.sessions.length === 0);
     // Sessions on a computer this version can't read may be running. With no
@@ -337,8 +337,11 @@ export function renderHomeScreen(model: CensusModel, actions: CensusActions): HT
         ? awaitingBody(model, model.unread.awaiting)
         : emptyBody(
             model,
-            unreadable ? t("home.phoneUpdate.empty") : filtered ? t("spaces.empty.noMatches") : hidden,
+            unreadable ? t("home.phoneUpdate.empty") : filtered ? t("home.filtered") : hidden,
             startable,
+            filtered && !unreadable
+              ? () => actions.changeView?.({ ...options, filters: EMPTY_SPACES_FILTERS })
+              : undefined,
           ),
     );
   }
@@ -403,7 +406,12 @@ function foldToggle(kind: TreeFold, count: number, open: boolean, toggle: () => 
  * paired computer lists in a format this version can't read: an agent started
  * there would not show either.
  */
-function emptyBody(model: CensusModel, note: string | undefined, startable: boolean): HTMLElement {
+function emptyBody(
+  model: CensusModel,
+  note: string | undefined,
+  startable: boolean,
+  resetFilters: (() => void) | undefined,
+): HTMLElement {
   const block = element("div", "home__empty");
   // The Dure mark, not `loader()`. This screen has finished asking; a spinner
   // here would say it is still fetching the list it just finished fetching.
@@ -427,11 +435,19 @@ function emptyBody(model: CensusModel, note: string | undefined, startable: bool
         : t("{hub}에 연결됨.", { hub: connected }),
     ),
   );
-  if (startable) {
+  if (startable && !resetFilters) {
     body.append(element("br"));
     body.append(element("span", undefined, t("+를 눌러 에이전트를 시작하세요.")));
   }
   block.append(body);
+  // One can name a project or a computer that is listed no more, so the way
+  // back stands here and not only in the view menu.
+  if (resetFilters) {
+    const reset = element("button", "button", t("spaces.pane.resetFilters"));
+    reset.type = "button";
+    reset.addEventListener("click", resetFilters);
+    block.append(reset);
+  }
   return block;
 }
 
