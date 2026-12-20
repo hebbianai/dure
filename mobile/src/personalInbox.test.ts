@@ -279,8 +279,37 @@ describe("personalInbox", () => {
 		keeps = true;
 		now += 60_000;
 		inbox.observe([LAPTOP, SERVER], { [LAPTOP.id]: hub() }, {});
-		await taken();
+		await settle();
 		expect(asked()).toBe(2);
 		expect([...texts(inbox)].sort()).toEqual(["Ready on the server.", "Tests pass."]);
+	});
+
+	it("keeps what it read of a place that says it has nothing, and shows it once it answers", async () => {
+		let now = 5_000;
+		inbox.dispose();
+		inbox = createPersonalInbox({ query, watch, storage: localStorage, changed, now: () => now });
+		let server: unknown = said("Ready on the server.");
+		query.mockImplementation(async (place: string) => (place === SERVER.id ? server : said("Tests pass.")));
+		const both = ["Ready on the server.", "Tests pass."];
+		const shown = () => [...texts(inbox)].sort();
+		inbox.observe([LAPTOP, SERVER], { [LAPTOP.id]: hub() }, {});
+		await taken();
+		expect(shown()).toEqual(both);
+		// The app had not learned its servers yet.
+		server = { failed: "remote_unsupported" };
+		await inbox.read(SERVER.id);
+		expect(shown()).toEqual(["Tests pass."]);
+		expect(JSON.stringify({ ...localStorage })).toContain("Ready on the server.");
+		// Asked again while out of reach, it is still not shown as such.
+		server = { failed: "unavailable" };
+		now += 120_000;
+		inbox.observe([LAPTOP, SERVER], { [LAPTOP.id]: hub() }, {});
+		await settle();
+		expect(inbox.sources().map((source) => source.id)).toEqual([LAPTOP.id]);
+		server = said("Ready on the server.");
+		now += 120_000;
+		inbox.observe([LAPTOP, SERVER], { [LAPTOP.id]: hub() }, {});
+		await settle();
+		expect(shown()).toEqual(both);
 	});
 });

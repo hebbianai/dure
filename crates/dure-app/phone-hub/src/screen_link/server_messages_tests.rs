@@ -42,11 +42,11 @@ impl ServerMessages for Server {
         _: Duration,
         _: Asks<'_>,
     ) -> Result<Value, BackendFailure> {
+        let asked = (host_id.to_string(), operation.to_string(), body);
+        self.asked.lock().unwrap().push(asked);
         if self.keeps_none {
             return Err(not_served());
         }
-        let asked = (host_id.to_string(), operation.to_string(), body);
-        self.asked.lock().unwrap().push(asked);
         Ok(said())
     }
 
@@ -238,14 +238,16 @@ fn a_phone_tells_a_server_out_of_reach_from_one_with_nothing_to_show() {
         });
         let (screen, ended) = hub.attach(Arc::new(Desktop(Arc::clone(&server), knows)));
         assert_eq!(ask(), none, "knows {knows}");
-        assert_eq!(server.asked(), []);
+        // An app from before this is never asked; a server that keeps nothing says so.
+        assert_eq!(server.asked().len(), usize::from(knows), "knows {knows}");
         drop(screen);
         let _ = ended.recv_timeout(Duration::from_secs(5));
     }
 }
 
-/// With no message on this computer, a phone is offered them once an app is
-/// there that can ask its servers. This computer's own backend stays unasked.
+/// With no message on this computer, a phone is offered them also while no app
+/// is there: it then hears that a server can't be reached, and keeps what it
+/// read of it. This computer's own backend stays unasked.
 #[test]
 fn messages_are_offered_where_only_a_server_may_have_some() {
     let hub = Hub::hosting();
@@ -255,10 +257,73 @@ fn messages_are_offered_where_only_a_server_may_have_some() {
             .unwrap()
             .personal
     };
-    assert_eq!(offered(), None);
+    assert_eq!(offered(), Some(HubPersonal::SERVED));
     let server = Arc::new(Server::default());
     let (_screen, _) = hub.attach(Arc::new(Desktop(server, true)));
     assert_eq!(offered(), Some(HubPersonal::SERVED));
     let own = answered(&phones, query(BOX_ID), &list());
     assert_eq!(own, failed(PersonalFailure::RemoteUnsupported));
+}
+
+/// A server that runs only chat agents is in no row of this computer's: the app
+/// knows it by its backend, and is asked all the same.
+#[test]
+fn a_server_known_only_to_the_app_is_asked_through_it() {
+    let hub = Hub::hosting();
+    let server = Arc::new(Server::default());
+    let (_screen, _) = hub.attach(Arc::new(Desktop(Arc::clone(&server), true)));
+    let phones = phones(&hub);
+    let answer = answered(&phones, query("chats-only"), &list());
+    assert_eq!(answer, HubPersonalAnswer::result(said()));
+    let asked = server.asked();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].0, "chats-only");
+}
+
+/// However many phones watch a server, the app follows it once: each phone
+/// hears each change, the app's watch is let go once the last phone went, and
+/// when it ends, every phone's ends.
+#[test]
+fn phones_that_watch_one_server_share_the_apps_watch_of_it() {
+    let hub = Hub::hosting();
+    let server = Arc::new(Server::default());
+    let (_screen, _) = hub.attach(Arc::new(Desktop(Arc::clone(&server), true)));
+    let phones = phones(&hub);
+    let watch = || {
+        let mut phone = phones.ask(HubRequest::PersonalWatchV1 {
+            box_id: REMOTE_BOX.into(),
+        });
+        assert_eq!(
+            read_watch_event(&mut phone).map(|event| event.signal),
+            Ok(WatchSignal::Watching)
+        );
+        phone
+    };
+    let (mut first, mut second) = (watch(), watch());
+    let tell = server.watches.lock().unwrap().pop().expect("a watch");
+    assert!(
+        server.watches.lock().unwrap().is_empty(),
+        "one watch of the server"
+    );
+    assert!(tell.changed());
+    for phone in [&mut first, &mut second] {
+        let heard = read_watch_event(phone).map(|event| event.signal);
+        assert_eq!(heard, Ok(WatchSignal::Changed));
+    }
+    drop(tell);
+    for phone in [&mut first, &mut second] {
+        assert!(
+            read_watch_event(phone).is_err(),
+            "it ended with the server's"
+        );
+    }
+
+    let (third, fourth) = (watch(), watch());
+    let tell = server.watches.lock().unwrap().pop().expect("a new watch");
+    drop((third, fourth));
+    let until = Instant::now() + Duration::from_secs(10);
+    while tell.changed() {
+        assert!(Instant::now() < until, "the app's watch was let go");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }

@@ -37,8 +37,10 @@ interface Entry {
 	away: boolean;
 	/** Reads that failed in a row. */
 	failures: number;
-	/** When it said that it keeps no messages, which it may still say: it is
-	 *  shown nowhere, and neither asked nor watched until a while has passed. */
+	/** When it said, or was last asked whether, it still has nothing to show:
+	 *  it shows nowhere, and is neither watched nor asked again until a while
+	 *  has passed. What was kept of it stays, as it may have said so only
+	 *  because the app had not yet learned its servers. */
 	none?: number;
 	kept?: Kept;
 	rows: readonly TeamRecentConversation[];
@@ -106,8 +108,13 @@ export function createPersonalInbox(options: {
 		const landed = (answer: unknown, none = false) => {
 			if (!current()) return;
 			entry.reading = false;
-			if (none) return keepsNone(id, entry);
+			if (none) return setAside(id, entry);
 			const rows = readRows(answer);
+			// One set aside shows again once it answers, and not as out of reach.
+			if (!rows && entry.none !== undefined) return void entry.landed?.();
+			const aside = entry.none !== undefined;
+			entry.none = undefined;
+			if (aside) hold(id, entry);
 			entry.failures = rows ? 0 : entry.failures + 1;
 			entry.away = !rows;
 			if (rows) {
@@ -136,17 +143,12 @@ export function createPersonalInbox(options: {
 		);
 	}
 
-	/** It keeps no messages, or nothing between asks for them: what was kept of
-	 * it goes, and it is not watched for now. */
-	function keepsNone(id: string, entry: Entry): void {
+	/** It has nothing to show (`Entry.none`). */
+	function setAside(id: string, entry: Entry): void {
 		entry.none = now();
 		entry.failures = 0;
 		entry.away = false;
 		entry.again = false;
-		const had = entry.kept !== undefined;
-		entry.kept = undefined;
-		entry.rows = [];
-		if (had) keep();
 		hold(id, entry);
 		options.changed(id);
 		entry.landed?.();
@@ -223,8 +225,8 @@ export function createPersonalInbox(options: {
 				const entry = entries.get(id) ?? enter(id, label);
 				entry.label = label;
 				if (entry.none !== undefined && now() - entry.none >= ASKED_AGAIN_MS) {
-					entry.none = undefined;
-					hold(id, entry);
+					entry.none = now();
+					read(id, entry);
 				}
 				const lost = hub ? !hub.reachable : Boolean(failed[hubId]);
 				hear(id, entry, lost ? "lost" : hub ? "listed" : "nothing");
@@ -257,7 +259,7 @@ export function createPersonalInbox(options: {
 		},
 		sources: () =>
 			[...entries].flatMap(([id, entry]) =>
-				entry.kept
+				entry.kept && entry.none === undefined
 					? [
 							{
 								id,

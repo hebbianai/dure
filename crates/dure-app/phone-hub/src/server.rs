@@ -158,7 +158,7 @@ pub(super) struct ServedHub<'a> {
     pub personal: Option<&'a Arc<dyn super::personal::PersonalBackend>>,
     /// The way to the messages servers keep: the open app. None: no server's
     /// are served.
-    pub server_messages: Option<&'a Arc<super::screen_link::hub::HubLink>>,
+    pub server_messages: Option<&'a Arc<super::screen_link::server_messages::ServerLink>>,
     pub terminal_widths: Option<&'a Arc<TerminalWidths>>,
     /// The home a phone browses and launches agents in. None opens no folder.
     pub home: Option<&'a std::path::Path>,
@@ -196,7 +196,8 @@ impl ServedHub<'_> {
     /// Who keeps what the agents of `box_id` say to the person (#2824): this
     /// box's own backend, given as `own`, or a server's. One of its own that
     /// keeps nothing yet is not asked, since a question would make it a place to
-    /// keep it in.
+    /// keep it in. Any other box goes to the app, which alone knows which
+    /// servers have a backend: the layout names some only by their sessions.
     pub(super) fn messages_of(
         &self,
         own: &Arc<dyn super::personal::PersonalBackend>,
@@ -205,31 +206,26 @@ impl ServedHub<'_> {
         match self.box_route(box_id) {
             conversation::BoxRoute::Local if own.has_any() => Ok(Arc::clone(own)),
             conversation::BoxRoute::Local => Err(PersonalFailure::RemoteUnsupported),
-            conversation::BoxRoute::Remote => {
-                let link = self
+            conversation::BoxRoute::Remote | conversation::BoxRoute::Unknown => {
+                let servers = self
                     .server_messages
                     .ok_or(PersonalFailure::RemoteUnsupported)?;
                 Ok(Arc::new(
                     super::screen_link::server_messages::ScreenMessages::new(
-                        Arc::clone(link),
+                        Arc::clone(servers),
                         box_id,
                     ),
                 ))
             }
-            conversation::BoxRoute::Unknown => Err(PersonalFailure::InvalidRequest),
         }
     }
 
-    /// Whether a phone has any messages to ask for here: this box's own, or a
-    /// server's that the open app can ask. Which server keeps some is heard by
-    /// asking it.
+    /// Whether a phone may ask for messages here: this box's own, or those of
+    /// servers, which the open app asks. Said also while the app is closed, so
+    /// a phone keeps what it read of a server and says it can't be reached.
     pub(super) fn has_messages(&self) -> bool {
-        self.personal.is_some_and(|own| {
-            own.has_any()
-                || self
-                    .server_messages
-                    .is_some_and(|link| link.serves(super::screen_link::wire::SERVER_MESSAGES))
-        })
+        self.personal
+            .is_some_and(|own| own.has_any() || self.server_messages.is_some())
     }
 }
 
@@ -261,7 +257,7 @@ pub struct HubServices {
     pub(crate) agent_chats: Option<Arc<dyn super::agent_chat::AgentChatSink>>,
     /// The side that keeps what this box's agents say to the person.
     pub(crate) personal: Option<Arc<dyn super::personal::PersonalBackend>>,
-    pub(crate) server_messages: Option<Arc<super::screen_link::hub::HubLink>>,
+    pub(crate) server_messages: Option<Arc<super::screen_link::server_messages::ServerLink>>,
     pub(crate) terminal_widths: Option<Arc<TerminalWidths>>,
     /// The home a phone browses and launches agents in.
     pub(crate) home: Option<PathBuf>,
@@ -553,7 +549,9 @@ impl HubServices {
     /// attached to `link` reaches.
     #[must_use]
     pub fn serving_server_messages(mut self, link: &Arc<super::screen_link::hub::HubLink>) -> Self {
-        self.server_messages = Some(Arc::clone(link));
+        self.server_messages = Some(Arc::new(
+            super::screen_link::server_messages::ServerLink::new(Arc::clone(link)),
+        ));
         self
     }
 

@@ -6,20 +6,23 @@
 //! signs in to the server, and checks what goes there and what comes back as it
 //! does for its own windows. Without the app nothing is asked.
 //!
-//! [`ScreenMessages`] is the hub's half, and [`answer_request`] and
-//! [`answer_watch`] are the app's.
+//! [`ScreenMessages`] is the hub's half, over the one [`ServerLink`] all of
+//! this hub's phones share, and [`answer_request`] and [`answer_watch`] are the
+//! app's.
 
 use super::chats::{followed, result, tell, tell_changes, unanswered};
 use super::hub::HubLink;
 use super::screen::read_question;
 use super::wire::{self, ServerMessagesRequest, ServerMessagesWatchRequest};
-use crate::agent_chat::{BackendFailure, ChatChanges};
+use crate::agent_chat::{BackendFailure, ChangeTeller, ChatChanges};
 use crate::permission::Asks;
 use crate::personal::{PersonalBackend, not_served};
 use dure_hub_protocol::frame;
+use dure_hub_protocol::watch::{Change, Changes};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::os::unix::net::UnixStream;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 /// What a phone may ask of a server. Files are not among it yet.
@@ -29,18 +32,25 @@ const ASKED: [&str; 3] = [
     "team.personal_open",
 ];
 
-/// The messages of the agents on one server, as the attached app reaches them.
-pub struct ScreenMessages {
+/// How many servers this hub's phones may follow at once. Each holds one of the
+/// link's request streams, which their chats and terminals need too.
+const MOST_FOLLOWED: usize = 8;
+/// How soon a server's watch is let go after the last phone that followed it.
+const LOOK_AGAIN: Duration = Duration::from_secs(1);
+
+/// The attached app's way to what servers keep, for every phone of this hub. A
+/// server is followed once, however many phones watch it.
+pub struct ServerLink {
     link: Arc<HubLink>,
-    host_id: String,
+    followed: Mutex<HashMap<String, Weak<Followed>>>,
 }
 
-impl ScreenMessages {
+impl ServerLink {
     #[must_use]
-    pub fn new(link: Arc<HubLink>, host_id: &str) -> Self {
+    pub fn new(link: Arc<HubLink>) -> Self {
         Self {
             link,
-            host_id: host_id.to_string(),
+            followed: Mutex::default(),
         }
     }
 
@@ -51,6 +61,142 @@ impl ScreenMessages {
             return Err(not_served());
         }
         Ok(())
+    }
+
+    fn followed(&self) -> MutexGuard<'_, HashMap<String, Weak<Followed>>> {
+        let mut followed = self.followed.lock().unwrap_or_else(PoisonError::into_inner);
+        followed.retain(|_, server| server.upgrade().is_some_and(|server| server.follows()));
+        followed
+    }
+
+    /// A phone's watch of `host_id`: the one this hub follows it by, or a new one.
+    fn follow(&self, host_id: &str, within: Duration) -> Result<ChatChanges, BackendFailure> {
+        self.served(wire::SERVER_MESSAGES_WATCH)?;
+        let following = {
+            let followed = self.followed();
+            if followed.len() >= MOST_FOLLOWED && !followed.contains_key(host_id) {
+                return Err(BackendFailure::screen_unreachable());
+            }
+            followed.get(host_id).and_then(Weak::upgrade)
+        };
+        if let Some(server) = following {
+            return Ok(server.listener());
+        }
+        // Not under the lock: the app may take a while to reach the server.
+        let opened = Followed::start(self.watch(host_id, within)?)?;
+        let server = match self.followed().entry(host_id.to_string()) {
+            // Another phone's came first: this one is let go, unheard.
+            std::collections::hash_map::Entry::Occupied(theirs) => theirs.get().upgrade(),
+            std::collections::hash_map::Entry::Vacant(place) => {
+                place.insert(Arc::downgrade(&opened));
+                None
+            }
+        };
+        Ok(server.unwrap_or(opened).listener())
+    }
+
+    fn watch(&self, host_id: &str, within: Duration) -> Result<ChatChanges, BackendFailure> {
+        let question = |within_ms| {
+            let request = ServerMessagesWatchRequest {
+                host_id: host_id.to_string(),
+                within_ms,
+            };
+            frame::encode(&request, wire::MAX_REQUEST_BYTES)
+        };
+        let until = Instant::now() + within;
+        let (answer, stream) = self
+            .link
+            .ask(
+                wire::SERVER_MESSAGES_WATCH,
+                until,
+                Asks::Reads,
+                question,
+                wire::MAX_CHAT_ANSWER_BYTES,
+            )
+            .map_err(unanswered)?;
+        result(answer)?;
+        followed(stream)
+    }
+}
+
+/// One server's watch, told to each phone that follows it. It is let go once
+/// the last of them went, and when it ends, theirs end.
+struct Followed {
+    /// None once the server's watch ended.
+    listeners: Mutex<Option<Vec<ChangeTeller>>>,
+}
+
+impl Followed {
+    fn start(server: ChatChanges) -> Result<Arc<Self>, BackendFailure> {
+        let followed = Arc::new(Self {
+            listeners: Mutex::new(Some(Vec::new())),
+        });
+        let held = Arc::downgrade(&followed);
+        std::thread::Builder::new()
+            .name("server-messages".to_string())
+            .spawn(move || Self::tell_on(&server, &held))
+            .map_err(|_| BackendFailure::screen_unreachable())?;
+        Ok(followed)
+    }
+
+    fn tell_on(server: &ChatChanges, held: &Weak<Self>) {
+        loop {
+            let change = server.next(LOOK_AGAIN);
+            let Some(followed) = held.upgrade() else {
+                return;
+            };
+            match change {
+                Change::Changed => followed.changed(),
+                Change::Silent => {}
+                Change::Ended => return followed.end(),
+            }
+        }
+    }
+
+    fn listeners(&self) -> MutexGuard<'_, Option<Vec<ChangeTeller>>> {
+        self.listeners
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn follows(&self) -> bool {
+        self.listeners().is_some()
+    }
+
+    fn changed(&self) {
+        if let Some(listeners) = self.listeners().as_mut() {
+            listeners.retain(ChangeTeller::changed);
+        }
+    }
+
+    fn end(&self) {
+        self.listeners().take();
+    }
+
+    /// A phone's watch of it, which holds it while it lasts.
+    fn listener(self: Arc<Self>) -> ChatChanges {
+        ChatChanges::told(|teller| {
+            if let Some(listeners) = self.listeners().as_mut() {
+                listeners.push(teller);
+            }
+            self
+        })
+    }
+}
+
+/// The messages of the agents on one server, as the attached app reaches them.
+pub struct ScreenMessages {
+    servers: Arc<ServerLink>,
+    host_id: String,
+}
+
+impl ScreenMessages {
+    #[must_use]
+    pub fn new(servers: Arc<ServerLink>, host_id: &str) -> Self {
+        Self {
+            servers,
+            host_id: host_id.to_string(),
+        }
     }
 }
 
@@ -70,7 +216,7 @@ impl PersonalBackend for ScreenMessages {
         if !ASKED.contains(&operation) {
             return Err(not_served());
         }
-        self.served(wire::SERVER_MESSAGES)?;
+        self.servers.served(wire::SERVER_MESSAGES)?;
         // The app sends a server only what its own core knows every word of, and
         // no core knows this one yet: this computer's leaves it unread too.
         if let Some(command) = body.get_mut("command").and_then(Value::as_object_mut) {
@@ -87,6 +233,7 @@ impl PersonalBackend for ScreenMessages {
         };
         let until = Instant::now() + within;
         let (answer, _) = self
+            .servers
             .link
             .ask(
                 wire::SERVER_MESSAGES,
@@ -100,27 +247,7 @@ impl PersonalBackend for ScreenMessages {
     }
 
     fn changes(&self, within: Duration) -> Result<ChatChanges, BackendFailure> {
-        self.served(wire::SERVER_MESSAGES_WATCH)?;
-        let question = |within_ms| {
-            let request = ServerMessagesWatchRequest {
-                host_id: self.host_id.clone(),
-                within_ms,
-            };
-            frame::encode(&request, wire::MAX_REQUEST_BYTES)
-        };
-        let until = Instant::now() + within;
-        let (answer, stream) = self
-            .link
-            .ask(
-                wire::SERVER_MESSAGES_WATCH,
-                until,
-                Asks::Reads,
-                question,
-                wire::MAX_CHAT_ANSWER_BYTES,
-            )
-            .map_err(unanswered)?;
-        result(answer)?;
-        followed(stream)
+        self.servers.follow(&self.host_id, within)
     }
 }
 
