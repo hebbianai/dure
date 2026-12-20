@@ -465,22 +465,19 @@ impl Notices {
 
     /// The best of what the apps `told` answered within [`RECEIPT_WAIT`]: one
     /// that showed it first. `not_sent` when no app was told, `unconfirmed`
-    /// when none answered.
+    /// when none showed it and one has not answered.
     async fn desktop(&self, told: Option<Told<'_>>) -> DesktopReceipt {
         let Some(mut told) = told else {
             return DesktopReceipt::not_sent("no_app");
         };
         let _ = tokio::time::timeout(RECEIPT_WAIT, told.receiver.wait_for(|left| *left == 0)).await;
-        let answers = self
-            .feed()
-            .waits
-            .remove(&told.id)
-            .map(|wait| wait.answers)
-            .unwrap_or_default();
-        answers
-            .iter()
-            .find(|answer| answer.status == "shown")
-            .or_else(|| answers.first())
+        let wait = self.feed().waits.remove(&told.id);
+        let (silent, answers) = wait.map_or((true, Vec::new()), |wait| {
+            (!wait.awaiting.is_empty(), wait.answers)
+        });
+        let shown = answers.iter().find(|answer| answer.status == "shown");
+        shown
+            .or_else(|| answers.first().filter(|_| !silent))
             .cloned()
             .unwrap_or_else(DesktopReceipt::unconfirmed)
     }

@@ -279,6 +279,19 @@ async fn an_app_that_never_answers_costs_three_seconds_and_is_named_so() {
     assert_eq!(started.elapsed(), RECEIPT_WAIT);
 }
 
+/// One app that did not show it does not speak for another that has not
+/// answered: that one may have shown it.
+#[tokio::test(start_paused = true)]
+async fn a_silent_app_leaves_what_another_did_not_show_unconfirmed() {
+    let home = tempfile::tempdir().unwrap();
+    let notices = notices(home.path());
+    let (muted, _muted_events) = notices.join().unwrap();
+    let (_silent, _silent_events) = notices.join().unwrap();
+    let told = notices.tell(&event("n.1"));
+    answered(&notices, "n.1", &muted, "not_sent", Some("muted"));
+    assert_eq!(notices.desktop(told).await, DesktopReceipt::unconfirmed());
+}
+
 /// The notify request never waits on an app's socket: one that does not read
 /// its queue is sent nothing more, and nothing waits for it.
 #[tokio::test]

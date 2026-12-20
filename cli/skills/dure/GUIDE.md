@@ -1659,9 +1659,11 @@ minute, and 100 a day; past that, an agent's message is still kept, without a
 notification. So is one from a muted agent, or while notifications are off: do
 not retry or route around a mute. The command exits 0 when the message was kept
 or shown, and 1 when neither. `--json` prints the receipt: `status`
-(`delivered`, `kept` for kept without a notification, `not_delivered` or
+(`delivered`, `kept` for kept with no notification known of, `not_delivered` or
 `rate_limited`), `alerted`, `kept` (where the message is kept, or `null` with
-the reason in `notKept`), `agent`, `desktop.status` and `phone.status`. A
+the reason in `notKept`), `agent`, `desktop.status` and `phone.status`. Desktop
+`unconfirmed` means the app was told and has not said whether it showed the
+message, which it may have: do not send it again. A
 `queued` phone part means this computer took it for the phone; past the
 phone's own limits (about 100 a day, 10 at once from one computer) it arrives
 late or not at all.
