@@ -2412,11 +2412,12 @@ mod tests {
     }
 
     /// A pick of a Codex Chat's model and effort starts its next turn, and
-    /// what Codex says that turn runs at is recorded once (#2718): by its
+    /// what Codex says that turn runs at is recorded (#2718): by its
     /// rollout's `turn_context` at the turn's end where nothing said it
-    /// before, by `thread/settings/updated` where Codex sends that.
+    /// before, by `thread/settings/updated` where Codex sends that, and
+    /// again at each turn's end, so the newest stays near the timeline's end.
     #[tokio::test]
-    async fn a_pick_starts_the_next_turn_and_what_codex_runs_is_recorded_once() {
+    async fn a_pick_starts_the_next_turn_and_what_codex_runs_is_recorded() {
         let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
         let socket_path = temporary.path().join("app.sock");
         let listener = UnixListener::bind(&socket_path).unwrap();
@@ -2542,6 +2543,7 @@ mod tests {
             recorded,
             [
                 json!({ "model": "gpt-5.5", "effort": "low" }),
+                json!({ "model": "gpt-5.4", "effort": "high" }),
                 json!({ "model": "gpt-5.4", "effort": "high" }),
             ]
         );

@@ -404,8 +404,7 @@ where
                     projection.observe_turn_lifecycle(turn_id, state, provider_turn.as_ref());
                 }
                 // What the turn ran at, where Codex didn't say it as it began.
-                let recorded = self.recorded_turn_settings().await;
-                mutations.extend(self.thread_settings_mutation(recorded, observed_at_ms)?);
+                mutations.extend(self.turn_end_settings_mutation(observed_at_ms).await?);
             }
             method if TEXT_DELTA_METHODS.contains(&method) => {
                 let item_id = field_string(params, "itemId")?;

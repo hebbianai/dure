@@ -12,6 +12,8 @@ use super::*;
 /// takes a pick with the next turn writes it, so a composer that finds it
 /// offers a pick during a turn and shows one waiting until Codex runs it
 /// (`observedTurnSettings` in `src/lib/agents/chat/observedRuntimeFacts.ts`).
+/// It is written as news comes and again at each turn's end, so the newest
+/// stays among the rows a composer holds.
 pub(super) const TURN_SETTINGS_EVIDENCE_KIND: &str = "turn_settings";
 
 /// The model and effort a Codex thread runs at, as Codex spells them.
@@ -98,12 +100,35 @@ where
         observed: Option<CodexThreadSettings>,
         observed_at_ms: i64,
     ) -> Result<Option<AgentTimelineMutationV1>, AgentProviderCommandErrorV1> {
+        self.settings_evidence(observed, false, observed_at_ms)
+    }
+
+    /// At a turn's end, what it ran at: as its rollout records it when the
+    /// turn should have run at settings Codex had not said it runs, else
+    /// as Codex last said. Written even when it is no news.
+    pub(super) async fn turn_end_settings_mutation(
+        &self,
+        observed_at_ms: i64,
+    ) -> Result<Option<AgentTimelineMutationV1>, AgentProviderCommandErrorV1> {
+        let observed = match self.recorded_turn_settings().await {
+            Some(recorded) => Some(recorded),
+            None => locked(&self.thread_settings).clone(),
+        };
+        self.settings_evidence(observed, true, observed_at_ms)
+    }
+
+    fn settings_evidence(
+        &self,
+        observed: Option<CodexThreadSettings>,
+        repeat: bool,
+        observed_at_ms: i64,
+    ) -> Result<Option<AgentTimelineMutationV1>, AgentProviderCommandErrorV1> {
         let Some(observed) = observed else {
             return Ok(None);
         };
         {
             let mut last = locked(&self.thread_settings);
-            if last.as_ref() == Some(&observed) {
+            if !repeat && last.as_ref() == Some(&observed) {
                 return Ok(None);
             }
             *last = Some(observed.clone());
@@ -135,11 +160,11 @@ where
         )
     }
 
-    /// At a turn's end, what the turn ran at, as Codex's rollout records it,
-    /// when it should have run at settings other than the ones Codex last
-    /// said: every Codex records it, 0.128 sends no `thread/settings/updated`.
-    /// Otherwise the rollout isn't read.
-    pub(super) async fn recorded_turn_settings(&self) -> Option<CodexThreadSettings> {
+    /// What the turn ran at, as Codex's rollout records it, when it should
+    /// have run at settings other than the ones Codex last said: every Codex
+    /// records it, 0.128 sends no `thread/settings/updated`. Otherwise the
+    /// rollout isn't read.
+    async fn recorded_turn_settings(&self) -> Option<CodexThreadSettings> {
         let unconfirmed = locked(&self.thread_settings)
             .as_ref()
             .is_none_or(|observed| observed.differs_from(&self.turn_settings()));
