@@ -2,6 +2,8 @@ use super::*;
 use sqlx::Connection;
 
 #[cfg(test)]
+mod shape;
+#[cfg(test)]
 mod steps;
 #[cfg(test)]
 mod tests;

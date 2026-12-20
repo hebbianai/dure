@@ -197,6 +197,28 @@ impl TerminalReplay {
         }
     }
 
+    /// Whether the prompt shows again after the person's Enter that holds
+    /// the keys, empty or with what they typed there since: once every look
+    /// for `TURNLESS_SUBMIT_SETTLE` saw it, the hold ends
+    /// (`settle_person_enter`).
+    pub(super) fn person_enter_sees_prompt(&self) -> bool {
+        self.person_enter_line_start().is_some()
+    }
+
+    /// Where the line starts at the prompt that shows again after the
+    /// person's Enter, empty or with what they typed there since.
+    fn person_enter_line_start(&self) -> Option<LineAnchor> {
+        let enter = self.person_enter.as_ref()?;
+        let typed_since = self.has_unsubmitted_controller_draft();
+        let row = self.cursor_row().ok()?;
+        self.line_view
+            .line_start_after_enter(&row, enter.pressed_at.as_ref())
+            .filter(|start| {
+                row.line_from(start)
+                    .is_some_and(|line| typed_since || line.chars() == 0)
+            })
+    }
+
     /// Looks for the prompt after a person's Enter, once per periodic tick,
     /// and ends the hold once it is back. What the keys since have typed is
     /// read there from then on (`read_person_line`,
@@ -210,19 +232,11 @@ impl TerminalReplay {
             .program_rests()
             .then(|| self.program_status.busy_reports());
         let typed_since = self.has_unsubmitted_controller_draft();
-        let row = self.cursor_row();
+        let line_start = self.person_enter_line_start();
         let Some(enter) = &mut self.person_enter else {
             return;
         };
         enter.rested_after = enter.rested_after.or(rests);
-        let line_start = row.ok().and_then(|row| {
-            self.line_view
-                .line_start_after_enter(&row, enter.pressed_at.as_ref())
-                .filter(|start| {
-                    row.line_from(start)
-                        .is_some_and(|line| typed_since || line.chars() == 0)
-                })
-        });
         if enter
             .prompt_back
             .seen_for(line_start.is_some(), TURNLESS_SUBMIT_SETTLE, now)

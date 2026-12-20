@@ -316,6 +316,8 @@ export const agents: Record<string, string> = {
 	"agents.runtime.cancelPendingSettings": "Annuler les modifications en attente",
 	"agents.runtime.pendingSettingsFailed": "Impossible d’appliquer les réglages. Sélectionnez à nouveau ou annulez.",
 	"agents.runtime.switchFailed": "Impossible de confirmer le changement d’environnement. Réessayez pour récupérer l’état actuel de la session.",
+	"agents.runtime.busyRefused": "Inchangé : il était occupé",
+	"agents.runtime.busyRefusedDetail": "L’agent était occupé, ce choix n’a donc pas été appliqué. Choisissez à nouveau quand il sera libre.",
 	"agents.runtime.viewLabel": "Vue",
 	"agents.runtime.switchesWhenIdle": "Bascule une fois inactif",
 	"agents.runtime.chatWhenIdleTitle": "Passe au Chat à la fin du tour en cours. Rien n’est abandonné.",

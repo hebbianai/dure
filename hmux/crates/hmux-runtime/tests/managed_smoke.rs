@@ -58,6 +58,10 @@ mod held_fresh_prompt;
 mod person_enter;
 
 #[cfg(feature = "terminal-state-stream")]
+#[path = "managed_smoke/own_enter_wait.rs"]
+mod own_enter_wait;
+
+#[cfg(feature = "terminal-state-stream")]
 #[path = "managed_smoke/provider_limit.rs"]
 mod provider_limit;
 

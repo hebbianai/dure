@@ -288,6 +288,11 @@ fn text_typed_between_two_dialogs_waits_for_its_own_report() {
     Answer::Enter.press(&mut replay);
     let left = Instant::now();
     replay.ingest_output_at(WORKING, left).unwrap();
+    assert_eq!(
+        replay.agent_prompt_admission(&while_working_prompt_target()),
+        AgentPromptAdmission::Refused,
+        "leaving the dialog settles no text the Host counted"
+    );
     replay
         .expire_agent_runtime_state(left + 3 * REPORT_DELAY)
         .unwrap();
@@ -385,6 +390,83 @@ fn an_end_that_arrives_after_the_answer() {
     let left = Instant::now();
     replay.ingest_output_at(WORKING, left).unwrap();
     assert_rests_beside_its_work(&mut replay, left, true, "a late end");
+}
+
+/// The turn's end arrives once the program left the dialog, overtaken by the
+/// agent's next tool call: the answer let that work go on all the same.
+#[test]
+fn an_end_that_arrives_after_the_dialog_closed() {
+    for answer in ANSWERS {
+        let case = format!("{answer:?}");
+        let mut replay = in_a_turn();
+        agents_tool_call(&mut replay, 2);
+        ask(&mut replay, 3);
+        replay.ingest_output(&dialog_of(3)).unwrap();
+        agents_tool_call(&mut replay, 5);
+        answer.press(&mut replay);
+        let left = Instant::now();
+        replay.ingest_output_at(WORKING, left).unwrap();
+        replay
+            .apply_agent_state_report(event(4, turn_end()))
+            .unwrap();
+        let submits = !matches!(answer, Answer::Escape);
+        assert_rests_beside_its_work(&mut replay, left, submits, &case);
+    }
+}
+
+/// A Stop hook kept the turn going, and the end of that continuation
+/// overtook the first Stop while it settles: that later end counts the turn
+/// and says what is left, as when the two arrive in order.
+#[test]
+fn an_overtaken_end_leaves_a_later_end_to_settle() {
+    let mut replay = in_a_turn();
+    let counted = replay.agent_runtime_state().unwrap().turn_completed_count;
+    let mut ends = state_report(
+        AgentRuntimeActivity::Waiting,
+        AgentRuntimeAttention::None,
+        true,
+    );
+    ends.turn_completion_id = Some("turn-1".into());
+    let now = Instant::now();
+    replay
+        .apply_agent_state_report_at(event(3, ends), now)
+        .unwrap();
+    replay
+        .apply_agent_state_report_at(event(2, turn_end()), now)
+        .unwrap();
+    replay
+        .expire_agent_runtime_state(now + Duration::from_secs(1))
+        .unwrap();
+    let state = replay.agent_runtime_state().unwrap();
+    assert_eq!(
+        (state.activity, state.turn_completed_count),
+        (AgentRuntimeActivity::Waiting, counted + 1)
+    );
+}
+
+/// No dialog stands when the turn ends: the agent rests beside the work it
+/// left, in whichever order that end arrives.
+#[test]
+fn a_turn_that_ends_beside_its_work_with_no_dialog() {
+    for end in [TurnEnd::InOrder, TurnEnd::Overtaken] {
+        let case = format!("{end:?}");
+        let mut replay = in_a_turn();
+        agents_tool_call(&mut replay, 2);
+        turn_ends_beside_work(&mut replay, end);
+        let state = replay.agent_runtime_state().unwrap();
+        assert_eq!(
+            (state.activity, state.background_work),
+            (AgentRuntimeActivity::Working, true),
+            "{case}"
+        );
+        assert_eq!(admission(&replay), AgentPromptAdmission::Eligible, "{case}");
+        // The agent's next tool call says nothing of the main turn.
+        agents_tool_call(&mut replay, 6);
+        assert!(
+            replay.agent_runtime_state().unwrap().background_work,
+            "{case}"
+        );
+    }
 }
 
 /// A Stop hook kept the turn going: its end, overtaken by the turn's next

@@ -37,6 +37,12 @@ const MAX_PENDING_SURFACE_EVENTS: usize = 64;
 const MAX_BUFFERED_SURFACE_STEPS_PER_PASS: usize = 64;
 const MAX_BUFFERED_SURFACE_PAYLOAD_BYTES_PER_PASS: usize =
     MAX_VIEWPORT_FRAME_BYTES + DEFAULT_MAX_FRAME_BYTES;
+/// How long a prompt the person sends from elsewhere waits for their own
+/// last Enter in the terminal to settle, at most. The Host settles an Enter
+/// that began no turn once its prompt shows again for three seconds, and an
+/// answer three seconds after its dialog closed; a turn the Enter began is
+/// reported within moments.
+const OWN_ENTER_WAIT: Duration = Duration::from_secs(6);
 /// Bounds of `agent_prompt_receipt_margin`.
 const AGENT_PROMPT_RECEIPT_MARGIN_MIN: Duration = Duration::from_millis(500);
 const AGENT_PROMPT_RECEIPT_MARGIN_MAX: Duration = Duration::from_secs(1);
@@ -1764,7 +1770,7 @@ impl TerminalSurfaceAttachment {
         timeout: Duration,
     ) -> Result<FreshAgentPromptDelivery, TerminalAgentPromptError> {
         let target = agent_prompt_input_intent::Target::FreshAgent(FreshAgentPromptTarget {});
-        let admission_wait_ms = fresh_agent_prompt_admission_wait_ms(timeout)?;
+        let admission_wait_ms = admission_wait_within(timeout, MAX_FRESH_ADMISSION_WAIT)?;
         let (terminal_epoch, input, selection) =
             self.send_agent_prompt_intent(prompt, target, admission_wait_ms, true, timeout)?;
         if let Some(input_receipt::Outcome::Refused(refused)) = input.outcome.as_ref() {
@@ -1785,7 +1791,7 @@ impl TerminalSurfaceAttachment {
         target: agent_prompt_input_intent::Target,
         timeout: Duration,
     ) -> Result<TerminalAgentPromptReceipt, TerminalAgentPromptError> {
-        let admission_wait_ms = fresh_agent_prompt_admission_wait_ms(timeout)?;
+        let admission_wait_ms = admission_wait_within(timeout, MAX_FRESH_ADMISSION_WAIT)?;
         self.send_agent_prompt_target_confirmed(prompt, target, admission_wait_ms, timeout)
     }
 
@@ -1797,7 +1803,8 @@ impl TerminalSurfaceAttachment {
         expected: &crate::ProviderConversationIdentitySeed,
         timeout: Duration,
     ) -> Result<TerminalAgentPromptReceipt, TerminalAgentPromptError> {
-        self.send_existing_agent_prompt_confirmed(prompt, expected, false, timeout)
+        let target = self.existing_conversation_target(expected, false);
+        self.send_existing_conversation_prompt_confirmed(prompt, target, timeout)
     }
 
     /// A message from another agent or an automation, such as an inbox wake,
@@ -1827,12 +1834,16 @@ impl TerminalSurfaceAttachment {
         self.send_existing_conversation_prompt_confirmed(prompt, target, timeout)
     }
 
-    /// A prompt to the conversation the provider reported. When the
-    /// provider's adapter declares that its prompt takes typed input while a
-    /// turn runs (`accepts_input_while_working`) and the Host negotiated
+    /// A prompt the person sends to the conversation the provider reported
+    /// from elsewhere than its terminal. When the provider's adapter declares
+    /// that its prompt takes typed input while a turn runs
+    /// (`accepts_input_while_working`) and the Host negotiated
     /// `agent_prompt_while_working_v1`, the Host also admits it during the
     /// turn while the program reports itself working, as typing in the
-    /// terminal would; otherwise only at a ready prompt.
+    /// terminal would; otherwise only at a ready prompt. Where all that holds
+    /// it back is the person's own last Enter in the terminal, the Host keeps
+    /// it until that Enter settles, within `timeout` (`OWN_ENTER_WAIT`);
+    /// an older Host refuses it at once.
     pub fn send_existing_agent_prompt_confirmed(
         &mut self,
         prompt: String,
@@ -1840,7 +1851,10 @@ impl TerminalSurfaceAttachment {
         accepts_input_while_working: bool,
         timeout: Duration,
     ) -> Result<TerminalAgentPromptReceipt, TerminalAgentPromptError> {
-        let target = self.existing_conversation_target(expected, accepts_input_while_working);
+        let target = ExistingConversationPromptTarget {
+            own_enter_wait_ms: admission_wait_within(timeout, OWN_ENTER_WAIT)?,
+            ..self.existing_conversation_target(expected, accepts_input_while_working)
+        };
         self.send_existing_conversation_prompt_confirmed(prompt, target, timeout)
     }
 
@@ -2645,20 +2659,23 @@ fn refuse_held_at_provider_limit(receipt: &InputReceipt) -> Result<(), ClientErr
     }
 }
 
-/// The Host's wait for a fresh prompt's start within the sender's
-/// `timeout`, leaving the receipt its margin.
-fn fresh_agent_prompt_admission_wait_ms(
+/// A fresh prompt's wait for its start: as long as the Host allows.
+const MAX_FRESH_ADMISSION_WAIT: Duration =
+    Duration::from_millis(MAX_AGENT_PROMPT_ADMISSION_WAIT_MS as u64);
+
+/// The Host's wait for a prompt's admission within the sender's `timeout`,
+/// leaving the receipt its margin, and at most `longest`.
+fn admission_wait_within(
     timeout: Duration,
+    longest: Duration,
 ) -> Result<u32, TerminalAgentPromptError> {
     let admission_wait = timeout
         .saturating_sub(agent_prompt_receipt_margin(timeout))
-        .min(Duration::from_millis(u64::from(
-            MAX_AGENT_PROMPT_ADMISSION_WAIT_MS,
-        )));
+        .min(longest);
     admission_wait.as_millis().try_into().map_err(|_| {
         TerminalAgentPromptError::not_written(ClientError::transport(
             "hmux_agent_prompt_deadline_invalid",
-            "fresh agent prompt admission wait overflowed",
+            "agent prompt admission wait overflowed",
         ))
     })
 }
