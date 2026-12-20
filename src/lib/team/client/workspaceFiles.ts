@@ -107,7 +107,9 @@ export function createWorkspaceFiles(calls: FileCalls) {
 				);
 				if ("refused" in part) return part;
 				const { data } = part;
-				if (offset + data.length > bytes.length || (part.more && data.length === 0)) return UNREADABLE;
+				// Only the last part is short: a backend that gave less at a time
+				// could go on for as long as it likes.
+				if (offset + data.length > bytes.length || (part.more && data.length < PART_BYTES)) return UNREADABLE;
 				bytes.set(data, offset);
 				offset += data.length;
 				more = part.more;

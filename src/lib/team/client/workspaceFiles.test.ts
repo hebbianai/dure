@@ -83,6 +83,12 @@ describe("a file of the person's", () => {
 		const steps = [
 			{ at: 1, answer: { refused: { refused: "denied" } }, reason: "denied" },
 			{ at: 1, answer: { upload: 7 }, reason: "unreadable" },
+			{
+				at: 1,
+				answer: { code: "team_refused", refusal: { refused: "invalid_file", why: "path" } },
+				fails: true,
+				reason: "invalid_file.path",
+			},
 			{ at: 2, answer: UNREACHED, fails: true, reason: "unavailable" },
 			{ at: 2, answer: { received: 1 }, reason: "unreadable" },
 			{ at: 3, answer: { code: "team_hosting_failed", because: "upload_lost" }, fails: true, reason: "hosting.upload_lost" },
@@ -118,7 +124,10 @@ describe("a file of the person's", () => {
 		for (const reason of ["hosting.upload_too_large", "invalid_file.too_large"])
 			expect(noticeKey(reason)).toBe("team.notice.fileTooLarge");
 		expect(noticeKey("invalid_file.no_bytes")).toBe("team.notice.fileEmpty");
-		for (const why of ["path", "hidden_character", "not_one_line", "too_long"])
+		for (const reason of ["member.storage", "disk_low"]) expect(noticeKey(reason)).toBe("team.notice.fileNoRoom");
+		expect(noticeKey("too_many_attachments")).toBe("team.notice.tooManyFiles");
+		expect(noticeKey("unknown_attachment")).toBe("team.notice.fileGone");
+		for (const why of ["path", "hidden_character", "control_character", "not_one_line", "too_long"])
 			expect(noticeKey(`invalid_file.${why}`)).toBe("team.notice.fileName");
 	});
 });
@@ -146,14 +155,15 @@ describe("a file a message carries", () => {
 			[attached(bytes, { bytes: MAX_FILE_BYTES + 1 })],
 			[attached(bytes), other],
 			[attached(bytes), { file: attached(bytes), data: "not base64!", more: false }],
-			// One that always says more would be asked for ever.
+			// Only the last part is short: one byte at a time would never end.
 			[attached(bytes), { file: attached(bytes), data: "", more: true }],
+			[attached(bytes), { file: attached(bytes), data: "AAAA", more: true }],
 		];
 		for (const [file, answer] of cases) {
 			const there = backend(bytes);
 			if (answer) there.calls.file.mockResolvedValue(answer);
 			expect(await there.files.read(at, file)).toEqual({ refused: { reason: "unreadable" } });
-			expect(there.calls.file.mock.calls.length).toBeLessThanOrEqual(2);
+			expect(there.calls.file.mock.calls.length).toBeLessThanOrEqual(answer ? 1 : 2);
 		}
 	});
 

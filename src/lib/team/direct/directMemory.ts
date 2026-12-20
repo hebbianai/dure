@@ -45,6 +45,8 @@ function readPost(value: unknown): KeptPost | undefined {
 	const mentions = Array.isArray(doc.mentions) ? doc.mentions.filter((id) => typeof id === "string") : [];
 	const answers = readAnswers(doc.answers);
 	const attachments = each(doc.attachments, readAttachment);
+	// Without a file it carried, only the person's word sends it.
+	const lostOne = Array.isArray(doc.attachments) && attachments.length < doc.attachments.length;
 	return {
 		conversation: doc.conversation,
 		clientId: doc.clientId,
@@ -54,7 +56,7 @@ function readPost(value: unknown): KeptPost | undefined {
 		...(attachments.length ? { attachments } : {}),
 		after: doc.after,
 		atMs: doc.atMs,
-		...(doc.notSent === true ? { notSent: true as const } : {}),
+		...(doc.notSent === true || lostOne ? { notSent: true as const } : {}),
 	};
 }
 

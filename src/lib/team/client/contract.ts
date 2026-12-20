@@ -840,7 +840,7 @@ export interface TeamUnsentChange {
  * one that is no message's. */
 export function keptChange(command: TeamCommand): TeamUnsentChange | undefined {
 	if (command.do === "post") {
-		const { conversation, clientId: message, thread, body, mentions } = command;
+		const { conversation, clientId: message, thread, body, mentions, answers, attachments } = command;
 		return {
 			conversation,
 			change: "post",
@@ -848,6 +848,8 @@ export function keptChange(command: TeamCommand): TeamUnsentChange | undefined {
 			...(thread === undefined ? {} : { thread }),
 			body,
 			...(mentions.length ? { mentions } : {}),
+			...(answers ? { answers } : {}),
+			...(attachments?.length ? { attachments } : {}),
 		};
 	}
 	if (command.do !== "edit" && command.do !== "delete") return undefined;
