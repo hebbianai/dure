@@ -2189,6 +2189,14 @@ describe("Run account switching", () => {
 });
 
 
+/** The backend's projection of an agent a committed move put in another project. */
+const movedToDestination = (f, sourceMove) => Object.assign(f.runtime.projectionContext, {
+  agent: { ...f.runtime.projectionContext.agent, workspaceId: "move-workspace" },
+  workspace: { workspaceId: "move-workspace", projectId: "destination", rootPath: "/destination" },
+  project: { projectId: "destination", rootPath: "/destination" },
+  workspaceMove: { operationId: "move-operation", committedSelectionRevision: 2, sourceRootPath: "/repo", ...sourceMove },
+});
+
 it("opens a committed moved Run at its authoritative destination while retaining spawn provenance", () => {
   const f = fixture();
   const original = structuredClone(f.receipt);
@@ -2198,12 +2206,7 @@ it("opens a committed moved Run at its authoritative destination while retaining
   const authority = f.runtime.receipt.authority.authority;
   authority.runtimeWorkspaceId = "move-workspace";
   authority.binding.sessionId = "move-session";
-  Object.assign(f.runtime.projectionContext, {
-    agent: { ...f.runtime.projectionContext.agent, workspaceId: "move-workspace" },
-    workspace: { workspaceId: "move-workspace", projectId: "destination", rootPath: "/destination" },
-    project: { projectId: "destination", rootPath: "/destination" },
-    workspaceMove: { operationId: "move-operation", committedSelectionRevision: 2, sourceRootPath: "/repo", sourceAuthority },
-  });
+  movedToDestination(f, { sourceAuthority });
   const projected = currentRunPresentationPlan({ receipt: f.receipt }, f.runtime);
   expect(projected.plan).toMatchObject({ workspaceId: "move-workspace", authority: { projectId: "destination" } });
   expect(projected.runtimeGeneration.sessionId).toBe("move-session");
@@ -2211,6 +2214,44 @@ it("opens a committed moved Run at its authoritative destination while retaining
   expect(f.receipt).toEqual(original);
   delete f.runtime.projectionContext.workspaceMove;
   expect(() => currentRunPresentationPlan({ receipt: f.receipt }, f.runtime)).toThrow();
+});
+
+it("opens a Chat moved to another project (#2905)", () => {
+  const chat = fixture();
+  chat.receipt = succeededStructuredReceipt();
+  const { plan } = chat.receipt;
+  const binding = { ...chat.receipt.completed.find((stage) => stage.stage === "structured_launch").evidence.binding,
+    providerConversationRef: "moved-conversation" };
+  Object.assign(chat.runtime.receipt, { agentId: plan.agentId, providerId: plan.request.providerId, selectionRevision: 2,
+    providerConversationRef: "moved-conversation", authority: { interactionProfile: "structured_protocol", binding } });
+  chat.runtime.projectionContext.agent = { ...chat.runtime.projectionContext.agent, agentId: plan.agentId,
+    providerId: plan.request.providerId };
+  movedToDestination(chat, { sourceStructuredBinding: binding });
+  expect(currentRunPresentationPlan({ receipt: chat.receipt }, chat.runtime)).toMatchObject({
+    interactionProfile: "structured_protocol", plan: { workspaceId: "move-workspace", authority: { projectId: "destination" } },
+    binding: { interactionSessionId: binding.interactionSessionId } });
+  // A move whose source is another agent is refused, Chat or terminal.
+  movedToDestination(chat, { sourceStructuredBinding: { ...binding, agentId: "agent-other" } });
+  expect(() => currentRunPresentationPlan({ receipt: chat.receipt }, chat.runtime)).toThrow(/project move/u);
+  const terminal = fixture();
+  const sourceAuthority = structuredClone(terminal.runtime.receipt.authority.authority);
+  Object.assign(sourceAuthority.binding, { agentId: "agent-other", providerConversationId: "conversation-1" });
+  movedToDestination(terminal, { sourceAuthority });
+  expect(() => currentRunPresentationPlan({ receipt: terminal.receipt }, terminal.runtime)).toThrow(/project move/u);
+});
+
+it("opens a moved agent whose conversation changed after the move (#2905)", () => {
+  // A conversation the agent began after the move (a cleared Claude session) is still this agent.
+  const terminal = fixture();
+  const sourceAuthority = structuredClone(terminal.runtime.receipt.authority.authority);
+  sourceAuthority.binding.providerConversationId = "conversation-at-move";
+  Object.assign(terminal.runtime.receipt, { selectionRevision: 3, launchIdempotencyKey: "move-launch",
+    providerConversationRef: "conversation-after-clear" });
+  Object.assign(terminal.runtime.receipt.authority.authority, { runtimeWorkspaceId: "move-workspace" });
+  terminal.runtime.receipt.authority.authority.binding.sessionId = "move-session";
+  movedToDestination(terminal, { sourceAuthority });
+  expect(currentRunPresentationPlan({ receipt: terminal.receipt }, terminal.runtime)).toMatchObject({
+    plan: { workspaceId: "move-workspace" }, providerConversationRef: "conversation-after-clear" });
 });
 
 describe("Agents without a Run record", () => {
