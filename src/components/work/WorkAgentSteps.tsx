@@ -15,47 +15,62 @@ import { nativeAgentChatOwnerKey } from "@/lib/agents/chat/nativeAgentChat";
 import { nativeAgentChatRest } from "@/lib/agents/chat/nativeAgentComposer";
 import { type NativeConversationRecordV1, nativeConversationRecord } from "@/lib/agents/nativeConversationView";
 import type { TeamListedConversation } from "@/lib/team/teamModel";
-import { latestTurnSteps } from "@/lib/work/agentTurnSteps";
+import { type AgentTurnStepsOf, turnSteps } from "@/lib/work/agentTurnSteps";
 import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
 import type { Agent } from "@/types";
 
 /** The row of the conversation's timeline that holds the fold, where it has
- * one. A new place is a new row, so a fold moved above the answer is closed. */
+ * one. A new place is a new row: the timeline follows a fold that a new
+ * message moved, and a fold moved above the answer is closed. */
 export function useWorkAgentStepsRow(listed: TeamListedConversation): TimelineExtraRow | undefined {
 	const steps = useWorkAgentSteps(listed);
 	const agentId = steps?.agentId;
 	const beforeSeq = steps?.place.at === "before" ? steps.place.seq : undefined;
+	const after = steps?.place.at === "end" ? steps.place.after : undefined;
 	return useMemo(
 		() =>
 			agentId === undefined
 				? undefined
-				: {
-						key: `agent-steps:${beforeSeq ?? "end"}`,
-						...(beforeSeq !== undefined ? { beforeSeq } : {}),
-						content: <WorkAgentSteps agentId={agentId} />,
-					},
-		[agentId, beforeSeq],
+				: beforeSeq !== undefined
+					? {
+							key: `agent-steps:before:${beforeSeq}`,
+							beforeSeq,
+							content: <WorkAgentSteps agentId={agentId} of="answer" />,
+						}
+					: {
+							key: `agent-steps:after:${after ?? "none"}`,
+							content: <WorkAgentSteps agentId={agentId} of="running" />,
+						},
+		[agentId, beforeSeq, after],
 	);
 }
 
-function WorkAgentSteps({ agentId }: { agentId: string }) {
+function WorkAgentSteps({ agentId, of }: { agentId: string; of: AgentTurnStepsOf }) {
 	const agent = useStoreAgent(agentId);
 	if (!agent) return null;
 	const target = agentSessionWindowTarget(agent);
 	return target?.kind === "chat" ? (
-		<ChatAgentSteps agent={agent} profile={target.profile} />
+		<ChatAgentSteps agent={agent} profile={target.profile} of={of} />
 	) : (
-		<NativeAgentSteps agent={agent} />
+		<NativeAgentSteps agent={agent} of={of} />
 	);
 }
 
-function ChatAgentSteps({ agent, profile }: { agent: Agent; profile: AgentStructuredInteractionProfileV1 }) {
+function ChatAgentSteps({
+	agent,
+	profile,
+	of,
+}: {
+	agent: Agent;
+	profile: AgentStructuredInteractionProfileV1;
+	of: AgentTurnStepsOf;
+}) {
 	// The window's shared lease on the session, as the pane and Work column.
 	const session = useAgentChatSession(agent.id, profile);
-	return <StepsFold page={session.page} />;
+	return <StepsFold page={session.page} of={of} />;
 }
 
-function NativeAgentSteps({ agent }: { agent: Agent }) {
+function NativeAgentSteps({ agent, of }: { agent: Agent; of: AgentTurnStepsOf }) {
 	// Read as the Work column reads the provider transcript, under the same
 	// owner key, so both show one conversation.
 	const { runtime, state } = useNativeAgentResponseState(agent);
@@ -66,6 +81,7 @@ function NativeAgentSteps({ agent }: { agent: Agent }) {
 			key={`${record.source.conversationId}:${record.terminalEpoch}`}
 			record={record}
 			chat={chat}
+			of={of}
 		/>
 	) : null;
 }
@@ -73,9 +89,11 @@ function NativeAgentSteps({ agent }: { agent: Agent }) {
 function NativeTranscriptSteps({
 	record,
 	chat,
+	of,
 }: {
 	record: NativeConversationRecordV1;
 	chat: NativeAgentChatState;
+	of: AgentTurnStepsOf;
 }) {
 	const live = record.kind === "live" ? record : undefined;
 	const { page } = useNativeAgentTranscriptPage({
@@ -88,11 +106,17 @@ function NativeTranscriptSteps({
 		busy: live?.runtime.activity === "working",
 		pending: live ? chat.livePending : undefined,
 	});
-	return <StepsFold page={page ?? undefined} />;
+	return <StepsFold page={page ?? undefined} of={of} />;
 }
 
-function StepsFold({ page }: { page: Pick<AgentTimelinePageV1, "rows" | "activeTurn"> | undefined }) {
-	const steps = useMemo(() => (page ? latestTurnSteps(page) : undefined), [page]);
+function StepsFold({
+	page,
+	of,
+}: {
+	page: Pick<AgentTimelinePageV1, "rows" | "activeTurn"> | undefined;
+	of: AgentTurnStepsOf;
+}) {
+	const steps = useMemo(() => (page ? turnSteps(page, of) : undefined), [page, of]);
 	if (!steps) return null;
 	return (
 		<div data-slot="work-agent-steps" className="grid grid-cols-[1.5rem_minmax(0,1fr)] gap-x-2.5 pt-2">

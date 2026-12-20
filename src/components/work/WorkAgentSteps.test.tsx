@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, fireEvent, render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
@@ -64,22 +64,27 @@ const listed = {
 } as unknown as TeamListedConversation;
 
 let ordinal = 0;
-function row(body: AgentTimelineItemBodyV1): AgentTimelineRowV1 {
+function row(body: AgentTimelineItemBodyV1, turnId = "t1"): AgentTimelineRowV1 {
 	ordinal += 1;
 	return {
 		cursor: { epoch: "timeline-1", sequence: ordinal },
-		item: { itemId: `item-${ordinal}`, turnId: "t1", clientMessageId: "m1", providerMessageId: null, body, createdAtMs: ordinal },
+		item: { itemId: `item-${ordinal}`, turnId, clientMessageId: `m-${turnId}`, providerMessageId: null, body, createdAtMs: ordinal },
 	};
 }
-const ran = (toolCallId: string) =>
-	row({ type: "tool", toolCallId, name: "Bash", state: "completed", input: { command: "pnpm test" }, output: null });
-const turn = () => ({
-	rows: [row({ type: "lifecycle", state: "turn_started", detail: null }), ran("a"), ran("b")],
+const ran = (toolCallId: string, command = "pnpm test", turnId = "t1") =>
+	row({ type: "tool", toolCallId, name: "Bash", state: "completed", input: { command }, output: null }, turnId);
+const started = (turnId = "t1") => row({ type: "lifecycle", state: "turn_started", detail: null }, turnId);
+const completed = (turnId = "t1") => row({ type: "lifecycle", state: "turn_completed", detail: null }, turnId);
+/** A turn still running: two commands so far. */
+const running = () => ({ rows: [started(), ran("a"), ran("b")], activeTurn: { turnId: "t1", clientMessageId: "m-t1" } });
+/** A turn that ran a command and answered the person. */
+const answered = () => ({
+	rows: [started(), ran("a"), ran("n", 'dure notify -- "Done."'), completed()],
 	activeTurn: null,
 });
 
 /** The conversation: who wrote each message, in order. */
-function shows(authors: string[], other: TeamPrincipal = helper) {
+function conversation(authors: string[], other: TeamPrincipal = helper) {
 	const messages = authors.map(
 		(author, index) => ({ id: `m${index + 1}`, seq: index + 1, author, createdAtMs: index + 1 }) as TeamMessage,
 	);
@@ -105,14 +110,16 @@ function shows(authors: string[], other: TeamPrincipal = helper) {
 			/>
 		);
 	}
-	render(
+	return (
 		<TeamChannelsProvider source={source}>
 			<Conversation />
-		</TeamChannelsProvider>,
+		</TeamChannelsProvider>
 	);
 }
+const shows = (authors: string[], other?: TeamPrincipal) => render(conversation(authors, other));
 
 const ranTwo = () => new RegExp(t("agents.chat.workRunMany", { count: 2 }), "i");
+const fold = () => document.querySelector<HTMLDetailsElement>("[data-slot=work-agent-steps] details");
 const order = () =>
 	[...document.body.querySelectorAll("p, [data-slot=work-agent-steps]")].map((node) =>
 		node.tagName === "P" ? node.textContent : "steps",
@@ -124,7 +131,7 @@ function agentIs(display: AgentDisplayState) {
 
 beforeEach(() => {
 	reads.kind = "chat";
-	reads.page = turn();
+	reads.page = running();
 	useStore.setState({ agents: [agentFixture({ id: "agent-helper", sessionId: "session-helper" })], agentActivity: {} });
 	agentIs("working");
 });
@@ -140,12 +147,30 @@ describe("the steps of the turn that answers the person", () => {
 		expect(document.querySelector("[data-slot=work-agent-steps]")?.textContent).toMatch(ranTwo());
 	});
 
-	it("stay above the agent's answer once it answered, closed", () => {
+	it("stay above the agent's answer once it answered, closed even if opened while it worked", () => {
+		const { rerender } = shows([viewer]);
+		fireEvent.click(fold()?.querySelector("summary") as HTMLElement);
+		expect(fold()?.open).toBe(true);
 		agentIs("waiting");
-		shows([viewer, helper.id, helper.id]);
+		reads.page = answered();
+		rerender(conversation([viewer, helper.id, helper.id]));
 		expect(order()).toEqual(["message 1", "steps", "message 2", "message 3"]);
-		const fold = document.querySelector<HTMLDetailsElement>("[data-slot=work-agent-steps] details");
-		expect(fold?.open).toBe(false);
+		expect(fold()?.open).toBe(false);
+	});
+
+	it("above the answer are the turn's that wrote it, not a turn the agent ran on its own after", () => {
+		agentIs("waiting");
+		const own = [started("t2"), ran("x", "pnpm lint", "t2"), completed("t2")];
+		reads.page = { rows: [...answered().rows, ...own], activeTurn: null };
+		shows([viewer, helper.id]);
+		expect(order()).toEqual(["message 1", "steps", "message 2"]);
+		expect(document.querySelector("[data-slot=work-agent-steps]")?.textContent).toMatch(ranTwo());
+	});
+
+	it("are not an ended turn's while the agent starts another the page doesn't hold yet", () => {
+		reads.page = answered();
+		shows([viewer, helper.id, viewer]);
+		expect(order()).toEqual(["message 1", "message 2", "message 3"]);
 	});
 
 	it("come from a terminal agent's own transcript too", () => {
@@ -166,7 +191,7 @@ describe("the steps of the turn that answers the person", () => {
 	});
 
 	it("are nowhere for a turn that ran no tool", () => {
-		reads.page = { rows: [row({ type: "lifecycle", state: "turn_started", detail: null })], activeTurn: null };
+		reads.page = { rows: [started()], activeTurn: { turnId: "t1", clientMessageId: "m-t1" } };
 		shows([viewer]);
 		expect(order()).toEqual(["message 1"]);
 	});
