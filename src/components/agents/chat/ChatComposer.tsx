@@ -22,6 +22,7 @@ import { QueuedNotice } from "@/components/agents/chat/ChatNotice";
 import { useComposerPalette } from "@/components/agents/chat/useComposerPalette";
 import { usePromptAttachments } from "@/components/agents/usePromptAttachments";
 import { useChatInputLatency } from "@/components/agents/chat/useChatInputLatency";
+import { useObservedTurnSettings } from "@/components/agents/chat/useObservedTurnSettings";
 import { useAgentLaunchControlsPresentation } from "@/components/agents/useAgentToolbarControls";
 import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
@@ -179,8 +180,18 @@ export function ChatComposer({
 	const [commandNotice, setCommandNotice] = useState<string | null>(null);
 	// The switch replaces the provider runtime; until the chat session has
 	// reconnected to the replacement, the whole composer treats it as one
-	// in-flight operation.
-	const replacementInFlight = launch?.switching === true;
+	// in-flight operation. One the runtime takes from its next turn replaces
+	// nothing (#2718).
+	// A pick its runtime takes in place keeps the pills and the draft; until
+	// the backend answers, which may be by a restart after all, nothing sends.
+	const switchInFlight = launch?.switching === true;
+	const replacementInFlight = switchInFlight && launch.switchingInPlace !== true;
+	const turnSettings = useObservedTurnSettings(
+		rows,
+		binding
+			? `${binding.interactionSessionId}:${binding.runtime.runtimeGeneration}:${binding.runtime.providerEpoch}`
+			: null,
+	);
 	const submissionInFlight =
 		authority !== null && submittingAuthority === authority;
 	// The Host the in-flight send's files are uploading to, by name.
@@ -283,7 +294,7 @@ export function ChatComposer({
 		if (
 			disabled ||
 			!mayEditDraft() ||
-			replacementInFlight ||
+			switchInFlight ||
 			submissionInFlight ||
 			session.retryTurnAvailable ||
 			(!text.trim() && attachments.length === 0)
@@ -735,13 +746,13 @@ export function ChatComposer({
 							observedModel={historyFacts.model}
 							catalog={historyFacts.catalog}
 							catalogSource={catalogSource}
-							busy={
-								disabled || draftMoving ||
-								replacementInFlight ||
+							busy={disabled || draftMoving || launch.switching}
+							turnRunning={
 								submissionInFlight ||
 								session.sending ||
 								Boolean(session.activeTurn)
 							}
+							turnSettings={turnSettings}
 						/>
 					)}
 					{replacementInFlight && launch && (
@@ -777,7 +788,7 @@ export function ChatComposer({
 						disabled={
 							disabled ||
 							draftMoving ||
-							replacementInFlight ||
+							switchInFlight ||
 							submissionInFlight ||
 							(!draft.trim() && attachments.length === 0) ||
 							session.sending ||

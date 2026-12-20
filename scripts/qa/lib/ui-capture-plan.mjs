@@ -31,6 +31,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 900, height: 1000 },
     about: "Settings → Backends with SSH Hosts; ?scene= opens Set up or Add Host",
   },
+  "chat-next-turn-settings": {
+    page: "scripts/qa/chat-next-turn-settings.fixture.html",
+    viewport: { width: 900, height: 560 },
+    scenes: ["waiting", "confirmed", "turn", "turn-picked", "narrow"],
+    about: "A Codex Chat that takes a pick of its model and effort from its next turn: a pick waiting, confirmed, and one made during a turn",
+  },
   "iphone-mirroring": {
     page: "scripts/qa/iphone-mirroring.fixture.html",
     viewport: { width: 440, height: 900 },

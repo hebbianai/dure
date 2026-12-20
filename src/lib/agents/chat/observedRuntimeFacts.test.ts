@@ -6,6 +6,7 @@ import {
 	observedProviderCatalog,
 	observedProviderExit,
 	observedSessionInit,
+	observedTurnSettings,
 } from "@/lib/agents/chat/observedRuntimeFacts";
 
 describe("observedProviderExit", () => {
@@ -214,6 +215,141 @@ describe("observedSessionInit", () => {
 			model: null,
 			permissionMode: null,
 		});
+	});
+});
+
+describe("observedTurnSettings", () => {
+	it("reads what the runtime said it runs last", () => {
+		expect(
+			observedTurnSettings(
+				page([
+					evidence("settings-1", 1, "turn_settings", {
+						phase: "ran",
+						model: "gpt-5.5",
+						effort: "low",
+					}),
+					evidence("settings-2", 2, "turn_settings", {
+						phase: "ran",
+						model: "gpt-5.4",
+						effort: null,
+					}),
+				]),
+			),
+		).toEqual({ model: "gpt-5.4", effort: null });
+	});
+
+	it("reads the newest turn that started with values the runtime hadn't said it runs, and whether its end came", () => {
+		const ran = (sequence: number, effort: string) =>
+			evidence(`ran-${sequence}`, sequence, "turn_settings", {
+				phase: "ran",
+				model: "gpt-5.4",
+				effort,
+			});
+		const started = evidence("started-2", 2, "turn_settings", {
+			phase: "started",
+			model: "gpt-5.4",
+			effort: "high",
+		});
+
+		// The turn runs: nothing has said what it ran.
+		expect(observedTurnSettings(page([ran(1, "low"), started]))).toEqual({
+			model: "gpt-5.4",
+			effort: "low",
+			started: { model: "gpt-5.4", effort: "high", ended: false },
+		});
+		// Its end said what it ran.
+		expect(
+			observedTurnSettings(page([ran(1, "low"), started, ran(3, "low")])),
+		).toEqual({
+			model: "gpt-5.4",
+			effort: "low",
+			started: { model: "gpt-5.4", effort: "high", ended: true },
+		});
+		// A page whose window starts at the turn: what runs is unknown.
+		expect(observedTurnSettings(page([started]))).toEqual({
+			model: null,
+			effort: null,
+			started: { model: "gpt-5.4", effort: "high", ended: false },
+		});
+		// A phase this reader doesn't know says nothing.
+		expect(
+			observedTurnSettings(
+				page([evidence("later", 1, "turn_settings", { phase: "asked", model: "gpt-5.4" })]),
+			),
+		).toBeUndefined();
+	});
+
+	it("is null for a session that reports none, and never reads other evidence", () => {
+		const ready: AgentTimelinePageV1["rows"][number] = {
+			cursor: { epoch: "timeline-1", sequence: 1 },
+			item: {
+				itemId: "ready",
+				turnId: null,
+				clientMessageId: null,
+				providerMessageId: null,
+				createdAtMs: 1,
+				body: { type: "lifecycle", state: "session_ready", detail: null },
+			},
+		};
+		expect(
+			observedTurnSettings(
+				page([
+					ready,
+					evidence("init", 2, "provider_session_initialized", {
+						model: "gpt-5.5",
+					}),
+				]),
+			),
+		).toBeNull();
+		expect(
+			observedTurnSettings(
+				page([
+					evidence("bad", 1, "turn_settings", { phase: "ran", model: 5, effort: "" }),
+				]),
+			),
+		).toEqual({ model: null, effort: null });
+	});
+
+	it("reads only the session the page shows last", () => {
+		const session = (
+			itemId: string,
+			sequence: number,
+			state: "session_ready" | "session_exited",
+		): AgentTimelinePageV1["rows"][number] => ({
+			cursor: { epoch: "timeline-1", sequence },
+			item: {
+				itemId,
+				turnId: null,
+				clientMessageId: null,
+				providerMessageId: null,
+				createdAtMs: sequence,
+				body: { type: "lifecycle", state, detail: null },
+			},
+		});
+		const reported = evidence("settings-1", 2, "turn_settings", {
+			phase: "ran",
+			model: "gpt-5.4",
+			effort: "high",
+		});
+
+		// A runtime that ended, or one that began since, has not said it.
+		expect(
+			observedTurnSettings(
+				page([session("ready-1", 1, "session_ready"), reported, session("exit", 3, "session_exited")]),
+			),
+		).toBeNull();
+		expect(
+			observedTurnSettings(
+				page([session("ready-1", 1, "session_ready"), reported, session("ready-2", 3, "session_ready")]),
+			),
+		).toBeNull();
+		// The session's own report, after it began, counts.
+		expect(
+			observedTurnSettings(page([session("ready-1", 1, "session_ready"), reported])),
+		).toEqual({ model: "gpt-5.4", effort: "high" });
+		// A page that holds neither, as a long turn leaves it, knows nothing.
+		expect(observedTurnSettings(page([]))).toBeUndefined();
+		expect(observedTurnSettings(undefined)).toBeUndefined();
 	});
 });
 

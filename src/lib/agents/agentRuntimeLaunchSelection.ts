@@ -46,6 +46,9 @@ export interface AgentRuntimeLaunchSelectionView {
 	readonly effort: string | null;
 	readonly permissionMode: DureProviderPermissionModeV1;
 	readonly switching: boolean;
+	/** The change in flight is one the running runtime takes from its next
+	 * turn: nothing restarts (#2718). */
+	readonly switchingInPlace?: boolean;
 	readonly error: string | null;
 	readonly errorMessage?: string;
 	readonly pending?: {
@@ -55,9 +58,12 @@ export interface AgentRuntimeLaunchSelectionView {
 	};
 	cancelPending?(): boolean;
 	applyPendingNow?(): Promise<void>;
+	/** `inPlace`: the change is one the running runtime takes from its next
+	 * turn, so nothing shows it restarting. The backend decides. */
 	switchSelection(
 		update: AgentRuntimeLaunchSelectionUpdateV1,
 		expected?: AgentRuntimeLaunchExpectation,
+		options?: { readonly inPlace?: boolean },
 	): Promise<PaneActionExecution>;
 	retryHydration(): void;
 	dismissError(): void;
