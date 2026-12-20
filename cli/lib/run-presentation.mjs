@@ -226,13 +226,12 @@ export function currentRunPresentationPlan(report, inspection) {
       !validProjectPath(context.project?.rootPath)) {
     fail("client_run_runtime_unavailable", "Inspect this Run's current runtime before opening it.");
   }
+  // It opens with the account, model and permission mode it has now (#2905).
   const selected = current.authority;
   const request = { ...projected.request, executionProfile: current.executionProfile,
     permissionMode: current.permissionMode };
-  if (selected?.interactionProfile !== projected.interactionProfile ||
-      !sameAgentExecutionProfile(current.executionProfile, projected.request.executionProfile) ||
-      current.permissionMode !== projected.request.permissionMode) {
-    fail("client_run_runtime_changed", "The Run's interaction or launch profile has changed; use its current runtime controls.");
+  if (selected?.interactionProfile !== projected.interactionProfile) {
+    fail("client_run_runtime_changed", "The Run's interaction profile has changed; use its current runtime controls.");
   }
   if (selected.interactionProfile === "structured_protocol") {
     const binding = selected.binding;

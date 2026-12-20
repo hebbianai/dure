@@ -11,7 +11,7 @@ import { collectRunsCommand, formatRunsCommand, parseRunsOptions, runsCommandExi
 import { collectRunAccountSwitch, formatRunAccountSwitch } from "../cli/lib/run-account-switch.mjs";
 import { AGENT_RUNTIME_PRESENTATION_CAPABILITY, agentRuntimePresentationRequest, APP_HOST_TARGET_FEATURE,
   currentRunPresentationPlan, presentAgentRuntime, registerAgentRunInBackground, RUN_BACKGROUND_CAPABILITY } from "../cli/lib/run-presentation.mjs";
-import { canonicalNativeReceipt, request as spawnRequest, succeededNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
+import { canonicalNativeReceipt, request as spawnRequest, succeededNativeReceipt, succeededStructuredReceipt } from "./fixtures/agent-spawn-receipts.mjs";
 import { runOf, sendBackend } from "./fixtures/send-backend.mjs";
 import { NATIVE_SESSION_RESOLVE_CAPABILITY } from "../cli/lib/run-agent-selection.mjs";
 import { retryWhileSourceBusy, withSourceBusyGuidance } from "../cli/lib/runtime-source-busy.mjs";
@@ -698,6 +698,28 @@ else { process.stderr.write("hmux: error: hmux_managed_rehost_unavailable: sourc
     f.runtime.receipt.launchIdempotencyKey = "rehost-successor";
     source.binding.agentId = "another-agent";
     expect(() => currentRunPresentationPlan(report, f.runtime)).toThrow();
+  });
+
+  it("opens a terminal or Chat Run with the account, model and permission mode it has now (#2905)", () => {
+    const now = { selectionRevision: 2, permissionMode: "auto_edit",
+      executionProfile: { kind: "credential_reference", reference_id: "work", credential_generation: "generation-2" } };
+    const terminal = fixture();
+    Object.assign(terminal.runtime.receipt, now);
+    const chat = fixture();
+    chat.receipt = succeededStructuredReceipt();
+    const binding = chat.receipt.completed.find((stage) => stage.stage === "structured_launch").evidence.binding;
+    Object.assign(chat.runtime.receipt, now, { authority: { interactionProfile: "structured_protocol",
+      binding: { ...binding, executionProfile: now.executionProfile } } });
+    for (const { receipt, runtime } of [terminal, chat]) {
+      const { plan } = receipt;
+      Object.assign(runtime.receipt, { agentId: plan.agentId, providerId: plan.request.providerId });
+      Object.assign(runtime.projectionContext.agent, { agentId: plan.agentId, providerId: plan.request.providerId,
+        workspaceId: plan.workspaceId });
+      runtime.projectionContext.workspace = { ...runtime.projectionContext.workspace, workspaceId: plan.workspaceId,
+        projectId: plan.authority.projectId, rootPath: "/repo" };
+      expect(currentRunPresentationPlan({ receipt }, runtime).request).toMatchObject({
+        permissionMode: "auto_edit", executionProfile: now.executionProfile });
+    }
   });
 });
 
