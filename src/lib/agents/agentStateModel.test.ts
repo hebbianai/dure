@@ -3,6 +3,7 @@ import {
   presentedAgentDisplayState,
   UNOBSERVED_AGENT_ACTIVITY,
   type AgentDisplayState,
+  hostTurnRuns,
   isAttentionTransition,
   resolveAgentState,
   SIGN_OUT_RECOVERY_GRACE_MS,
@@ -17,6 +18,25 @@ const SIGNED_OUT = {
   attentionId: "attention-7",
   startupGate: "login",
 } as const;
+
+describe("hostTurnRuns", () => {
+  it("is the provider's own turn: working, and not only on background work", () => {
+    expect(hostTurnRuns({ activity: "working" })).toBe(true);
+    expect(hostTurnRuns({ activity: "waiting" })).toBe(false);
+  });
+
+  /** A lead whose turn ended with child agents, shells, monitors or a
+   * scheduled wakeup still running reads working for hours; the Host
+   * admits a prompt there as at an idle prompt (#1203). */
+  it("is over when only background work runs after the turn ended", () => {
+    expect(hostTurnRuns({ activity: "working", backgroundWork: true })).toBe(
+      false,
+    );
+    expect(hostTurnRuns({ activity: "waiting", backgroundWork: true })).toBe(
+      false,
+    );
+  });
+});
 
 describe("resolveAgentState — 결정표", () => {
   // [heuristic, Host projection, expected]
@@ -66,6 +86,19 @@ describe("resolveAgentState — 결정표", () => {
         hmux: { lifecycle: "running", activity: "working", attention: "none" },
       },
       "working",
+    ],
+    [
+      "a turn that ended with background work left waits",
+      {
+        heuristic: "working",
+        hmux: {
+          lifecycle: "running",
+          activity: "working",
+          attention: "none",
+          backgroundWork: true,
+        },
+      },
+      "waiting",
     ],
     [
       "hmux approval attention → blocked",

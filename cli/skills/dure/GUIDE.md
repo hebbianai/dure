@@ -405,7 +405,8 @@ Outside a provable pane, the Run remains headless. A headless Run uses the
 provider's chat runtime when the host has one and has no Session; read it with
 `dure transcript <agent-id>`, inspect it with `dure runs show <agent-id>` and
 wait for its next finished turn with `dure wait <agent-id>`, not `dure read`. A local Run the connected app adopts stays a terminal
-session. If that exact Session
+session, unless `--runtime chat` asks for its chat runtime; the app lists either without a pane.
+If that exact Session
 is visible in multiple Spaces, specify `--space`; Dure will not guess. A pane
 failure never replays or stops a successful Run: `dure run` exits 3 with
 `presentation.state: failed`, and the agent keeps working headlessly, so do not
@@ -579,9 +580,10 @@ The backend protects busy turns and unsubmitted input. A switch does not resend
 failed work or enable automatic switching. When the Agent stopped on a failure, for
 example at a usage limit, the preview and the result say so and print the `dure send`
 that continues its work (`accountSwitch.lastTurnFailure`: `reason` and `continueWith`).
-A Terminal Agent whose account's limit or sign-in stopped its turn is told by its new
-session's first prompt to continue, and the result says so (`continued: true`); send
-the command only if it does not go on. Any other Agent stays idle until you send it.
+An Agent whose account's limit or sign-in stopped its turn is told to continue by its
+new session's first prompt, or in Chat by Dure's next message, and the result says so
+(`continued: true`); send the command only if it does not go on. Any other Agent stays
+idle until you send it.
 Codex in a terminal reports
 only a stop at its sign-in, so after any other failure read it with `dure read`. A busy refusal is `refused`: nothing
 changed, and `error.reasonCode` says why (`agent_working`, `agent_background_work`,
@@ -1635,7 +1637,13 @@ agent's pane, it is titled "Message from a command" and is shown but not kept.
 ```sh
 dure notify "Release v1.4 is published"
 dure notify "I need your decision on the schema migration; the options are in my pane" --json
+dure notify "The chart you asked for" --file ./chart.png
 ```
+
+`--file PATH` sends a file with your message, up to 10 of them, each a file
+you can read of at most 32 MiB; the person opens it in your conversation. A file
+the person sends you comes with their message as a path on this computer: open
+it there.
 
 Notify when the person has to act or would want to know now: a decision only
 they can make, a blocker you cannot clear, or the end of long work they are

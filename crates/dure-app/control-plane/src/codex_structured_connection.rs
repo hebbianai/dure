@@ -75,6 +75,7 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
     let (client, incoming) = JsonRpcSocketClient::connect(endpoint)
         .await
         .map_err(failed_at("connect"))?;
+    let client = client.with_patience(login.patience());
     // What arrives before the replies, as a busy turn's notifications and
     // those the connection driver kept while no backend was attached, is
     // taken out while the attach waits: a full incoming channel stops the
@@ -87,7 +88,7 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
             .await
             .map_err(failed_at("initialize"))?;
         let driver_thread_attach = supports_thread_attach(&initialized);
-        if let AttachLogin::Serves { home } = login {
+        if let AttachLogin::Serves { home, .. } = login {
             confirm_login(&client, &initialized, home).await?;
         }
         let configuration = client
@@ -161,7 +162,7 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
         // left behind reads its own folder only: the default home is another
         // login's.
         let provider_home = match login {
-            AttachLogin::Serves { home } => home
+            AttachLogin::Serves { home, .. } => home
                 .map(Path::to_path_buf)
                 .or_else(|| provider_state_directory(&binding.provider_id, None)),
             AttachLogin::StopsOnly { home } => Some(home.to_path_buf()),
@@ -548,7 +549,10 @@ mod tests {
                 &binding,
                 &socket_path,
                 temporary.path(),
-                AttachLogin::Serves { home: None },
+                AttachLogin::Serves {
+                    home: None,
+                    running: true,
+                },
                 &settings,
                 Arc::clone(&service),
             ),
@@ -606,7 +610,10 @@ mod tests {
             &binding,
             &socket_path,
             temporary.path(),
-            AttachLogin::Serves { home: None },
+            AttachLogin::Serves {
+                home: None,
+                running: true,
+            },
             &ProviderTurnSettings::new(ProviderPermissionModeV1::AutoEdit, None, None),
             service,
         )
@@ -617,6 +624,43 @@ mod tests {
         assert_eq!(refused.code, "managed_provider_launch_failed");
         // What the server answered `thread/start`.
         assert_eq!(refused.detail.as_deref(), Some("thread/start: unavailable"));
+    }
+
+    /// An app-server that says nothing gets longer when it was already
+    /// running than when it was just started (#2512).
+    #[tokio::test]
+    async fn a_running_app_server_gets_longer_to_answer() {
+        let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
+        tokio::time::pause();
+        for (running, waits) in [(false, 30), (true, 90)] {
+            let socket_path = temporary.path().join(format!("silent-{running}.sock"));
+            let listener = UnixListener::bind(&socket_path).unwrap();
+            let server = tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut socket = accept_async(stream).await.unwrap();
+                while let Some(Ok(_)) = socket.next().await {}
+            });
+            let asked = tokio::time::Instant::now();
+
+            let failed = attach(
+                &binding,
+                &socket_path,
+                temporary.path(),
+                AttachLogin::Serves {
+                    home: None,
+                    running,
+                },
+                &ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None),
+                Arc::clone(&service),
+            )
+            .await
+            .err()
+            .unwrap();
+
+            assert_eq!(failed.code, "managed_provider_launch_failed");
+            assert_eq!(asked.elapsed().as_secs(), waits, "running: {running}");
+            server.await.unwrap();
+        }
     }
 
     /// An attach whose app-server sends far more than the client's incoming
@@ -695,7 +739,10 @@ mod tests {
                 &binding,
                 &socket_path,
                 temporary.path(),
-                AttachLogin::Serves { home: None },
+                AttachLogin::Serves {
+                    home: None,
+                    running: true,
+                },
                 &settings,
                 Arc::clone(&service),
             ),
@@ -907,7 +954,10 @@ mod tests {
             &binding,
             &socket_path,
             temporary.path(),
-            AttachLogin::Serves { home: None },
+            AttachLogin::Serves {
+                home: None,
+                running: true,
+            },
             &settings,
             Arc::clone(&service),
         )

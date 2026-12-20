@@ -15,7 +15,6 @@ import * as git from "@/components/hub/useHubGitStatus";
 import * as diff from "@/components/hub/useHubFileDiff";
 import * as system from "@/lib/ipc/system";
 import { useHubSidebarLayout } from "@/components/hub/useHubSidebarLayout";
-import { useDiffBadges } from "@/lib/scm/status/diffBadgesStore";
 import { setAgentNotificationsMuted } from "@/lib/agents/agentNotificationMute";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 
@@ -73,7 +72,6 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 			projects: [project],
 			desktops: [],
 			sshHosts: [],
-			gitStatuses: {},
 			sessionTitle: {},
 			pinnedPanes: {},
 			sessionAgentRuntimeState: {},
@@ -212,25 +210,6 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 			detailSource: "activity",
 		});
 		useStore.setState({ sessionActivity: {} });
-	});
-
-	it("publishes changing Git observations without moving the session's placement", () => {
-		useDiffBadges.setState({ badges: {} });
-		const send = vi.fn();
-		renderHook(() => useHubSidebarLayout(send));
-		const before = lastSent(send).placements["hmux-1"];
-		expect(before.presentation?.git).toBeUndefined();
-		act(() => useDiffBadges.getState().setBadge(agent.id, {
-			added: 3, deleted: 1, binary: 0, files: 3,
-			committed: { added: 1, deleted: 0, binary: 0, files: 1 },
-			worktree: { added: 2, deleted: 1, binary: 0, files: 2 },
-			ahead: 1, behind: 6,
-		}));
-		const after = lastSent(send).placements["hmux-1"];
-		expect(after.presentation?.git).toEqual({ committed: 1, worktree: 2, ahead: 1, behind: 6 });
-		expect([after.desktop, after.project, after.order]).toEqual([before.desktop, before.project, before.order]);
-		act(() => useDiffBadges.getState().setBadge(agent.id, null));
-		expect(lastSent(send).placements["hmux-1"].presentation?.git).toBeUndefined();
 	});
 
 	/** #287: the account line is what lets a phone offer the switch, and it

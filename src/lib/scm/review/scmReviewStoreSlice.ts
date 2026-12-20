@@ -1,9 +1,7 @@
-// SCM review store slice — per-agent git polling snapshots (gitStatuses /
-// gitStatusErrors) and the volatile diff review comments collected per agent
-// worktree. Extracted from store.ts as a composition slice (precedent:
+// SCM review store slice — the volatile diff review comments collected per
+// agent worktree. Extracted from store.ts as a composition slice (precedent:
 // sessionRuntimeStoreSlice); implementations moved verbatim so update and
 // no-op semantics are unchanged.
-import { omitRecordKeys } from "@/lib/persistence/storeCollections";
 import {
 	createDiffComment,
 	type DiffComment,
@@ -11,18 +9,12 @@ import {
 	type NewDiffComment,
 	updateDiffCommentBody,
 } from "@/lib/scm/review/diffComments";
-import { planGitStatusUpdate } from "@/lib/scm/status/gitStatusEquality";
-import type { GitStatus } from "@/types";
 
 export interface ScmReviewStoreSlice {
-	gitStatuses: Record<string, GitStatus>;
-	gitStatusErrors: Record<string, string>;
 	/** diff 리뷰 코멘트 — 에이전트(워크트리)별. 모아서 에이전트에 회신한다.
 	 *  휘발(persist 제외 — 리뷰 세션 단위 임시 노트). */
 	diffComments: Record<string, DiffComment[]>;
 
-	setGitStatus: (agentId: string, s: GitStatus) => void;
-	setGitStatusError: (agentId: string, message?: string) => void;
 	/** diff 리뷰 코멘트 추가 — 생성된 코멘트를 돌려준다. */
 	addDiffComment: (input: NewDiffComment) => DiffComment;
 	/** 코멘트 본문 수정(edit-clears-sent). */
@@ -44,8 +36,6 @@ type SliceSet = (
 
 export function createScmReviewStoreSlice(set: SliceSet): ScmReviewStoreSlice {
 	return {
-		gitStatuses: {},
-		gitStatusErrors: {},
 		diffComments: {},
 
 		addDiffComment: (input) => {
@@ -91,27 +81,6 @@ export function createScmReviewStoreSlice(set: SliceSet): ScmReviewStoreSlice {
 						...s.diffComments,
 						[agentId]: markDeliveredMatching(list, snapshot, now),
 					},
-				};
-			}),
-		// 변화 없는 폴링 결과는 state 자신을 반환해 리스너 통지를 생략한다
-		// (5초 git 폴링의 무의미한 셀렉터 재실행·재렌더 차단) — lib/gitStatusEquality.
-		setGitStatus: (agentId, st) =>
-			set((s) => planGitStatusUpdate(s, agentId, st) ?? s),
-
-		setGitStatusError: (agentId, message) =>
-			set((s) => {
-				const next = message?.trim().slice(0, 500);
-				if (!next) {
-					return {
-						gitStatusErrors: omitRecordKeys(
-							s.gitStatusErrors,
-							new Set([agentId]),
-						),
-					};
-				}
-				if (s.gitStatusErrors[agentId] === next) return s;
-				return {
-					gitStatusErrors: { ...s.gitStatusErrors, [agentId]: next },
 				};
 			}),
 	};

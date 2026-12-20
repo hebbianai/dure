@@ -1,9 +1,9 @@
-import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
-import type { NativeAgentChatPendingPrompt } from "@/lib/agents/chat/nativeAgentChat";
 import {
-	hostPromptTakesMessage,
+	type AgentDisplayState,
 	hostTurnRuns,
-} from "@/lib/agents/hostPromptAdmission";
+} from "@/lib/agents/agentStateModel";
+import type { NativeAgentChatPendingPrompt } from "@/lib/agents/chat/nativeAgentChat";
+import { hostPromptTakesMessage } from "@/lib/agents/hostPromptAdmission";
 import type { AgentInputWhileWorking } from "@/lib/agents/providerInputWhileWorking";
 import { t } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";

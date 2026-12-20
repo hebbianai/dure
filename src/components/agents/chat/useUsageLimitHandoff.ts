@@ -20,6 +20,7 @@ import {
 	type UsageLimitHandoffDecision,
 } from "@/lib/agents/usageLimitHandoffPolicy";
 import {
+	switchResume,
 	type UsageLimitHandoffOutcome,
 	usageLimitHandoffState,
 } from "@/lib/agents/usageLimitHandoffState";
@@ -214,6 +215,7 @@ export function useUsageLimitHandoff({
 					outcome: {
 						...(fromName !== undefined ? { fromName } : {}),
 						toName: decision.targetName,
+						...switchResume(result),
 					},
 				});
 			setDecision(undefined);

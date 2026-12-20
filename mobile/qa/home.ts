@@ -6,9 +6,10 @@ import {
 	type CensusModel,
 } from "../src/censusView";
 import { keyAskKey } from "../src/homeKeyAsk";
+import { TALKS_FOLD } from "../src/homeTalks";
 import { needsYouKey } from "../src/homeNeedsYou";
 import type { HubKeyAsk } from "../src/keyAskWire";
-import { nextHomeRests } from "../src/homeProjection";
+import { homeRows, markedAgentId, nextHomeRests } from "../src/homeProjection";
 import { saveHomeViewOptions } from "../src/homeViewPreferences";
 import { savePhoneUpdateDismissal } from "../src/phoneUpdate";
 import { preserveHomeScroll } from "../src/homeScroll";
@@ -35,6 +36,7 @@ import {
 import { applyQaLanguage } from "./language";
 import { applyQaStore } from "./store";
 import { watchTextSize } from "../src/textSize";
+import { type TalksScenario, talksFixture } from "./talkFixture";
 
 // `?ended=none|few|many` picks how many agents ended, `&idle=none|few|many`
 // how many rest for over an hour (many is the founder's catchtype case) and
@@ -65,6 +67,9 @@ import { watchTextSize } from "../src/textSize";
 // `&keys=one|twice|both|unnamed|problem` has server keys wait on the person
 // (#1787): one to accept here, one the computer checks twice, both on two
 // computers, one with no label or asker, or one whose answer was refused.
+// `&talks=one|few|many|old` has agents that said something to the person
+// (#2824): one, three, 40 of which 12 wait, or some of a computer that can't
+// be reached. `&open=talks` shows all of them.
 // `&host=on|off|down|computer` pairs a full Host's own hub beside the computer
 // (#2247), which lists that Host's agents too: both answering, the computer
 // off, or the Host's hub out of reach and that account's rows from the phone's
@@ -187,12 +192,18 @@ let model: CensusModel = {
 			: {},
 	...(unreadable === "only" && { census: [], hubs: [] }),
 	unread: { awaiting: [], outdated },
+	said: talksFixture(
+		(query.get("talks") ?? "none") as TalksScenario,
+		homeRows(listing, Date.now()).rows.flatMap((row) => markedAgentId(row) ?? []),
+	),
 	// As a phone that has just read this listing once.
 	rests: nextHomeRests(new Map(), listing, Date.now()),
 	foldsOpen:
 		opened === null
 			? []
-			: (opened ? opened.split(",") : ["idle", "ended"]).map((kind) => `${kind}:${group}`),
+			: (opened ? opened.split(",") : ["idle", "ended"]).map((kind) =>
+					kind === TALKS_FOLD ? kind : `${kind}:${group}`,
+				),
 };
 const root = document.getElementById("home-qa")!;
 function draw(): void {

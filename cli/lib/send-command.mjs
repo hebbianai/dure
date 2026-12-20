@@ -16,7 +16,9 @@ import { backendProfileQueryContext } from "./backend-query-context.mjs";
 import { answerRoute, callerAsClient, identifyCaller, introduceCaller, messagesFromBackend } from "./client-introduction.mjs";
 import { isSendBackendUnavailable, requireSendBackend } from "./send-backend-refusal.mjs";
 import { extractToClient, formatToClient, sendToClient as sendToClientOutbox } from "./client-outbox-send.mjs";
-import { ambiguousSendTarget, findUnlistedTarget, sendThroughBackend } from "./send-unlisted-target.mjs";
+import {
+  ambiguousSendTarget, findListedChatAgent, findUnlistedTarget, registrationStateNow, sendThroughBackend,
+} from "./send-unlisted-target.mjs";
 
 const SEND_HELP = `dure send — Send text to an agent
 
@@ -72,7 +74,11 @@ one candidate, nothing is sent and the candidates are listed, the ones that run 
 A terminal Agent takes the text in the Session its backend runs it in now. A Chat agent, also named by the Session its chat runtime runs in, takes it in its
 conversation through its backend, never in that runtime's terminal, and the receipt reports
 sent, steered or queued only when the backend confirms it. For a Chat the app lists,
---no-enter edits a draft in the app and --window-label can select its window.
+--no-enter edits a draft in the app and --window-label can select its window. One whose
+list entry lacks its backend or conversation is read once by its Agent ID on the backend
+the list places it on (the app's own when it names none), and a submitted message goes
+there only if that backend runs it in a chat; a conversation the entry names must still
+be its current one.
 A Chat agent its backend finds dormant, as after idle hibernation, is
 woken through its backend's runtime wake first, with or without --track; if the backend
 does not wake it, nothing is sent and the error names why and what to do next. A stopped
@@ -84,11 +90,12 @@ When a local Agent's registered Session has exited after a restart or account sw
 for terminal input, Hmux reports its Host unreachable (hmux_endpoint_unavailable) with
 nothing written, send asks the backend for the Agent's current Session and delivers there
 once; a note on stderr names both Sessions and --json reports the Session used in target.
-Without a current Session, terminal input sends nothing
-(dure_send_session_exited or dure_send_session_unreachable) and the error names the
-registration and the Session the name matched, then Agents the app's list records on the
-same conversation and Agents with similar names; it does not show whether any of them
-runs now.
+Without a current Session nothing is sent, and the error names the registration and the
+Session the name matched. If the backend could not be read (dure_send_target_unreadable),
+or has the Agent dormant, restarting or in a chat (dure_send_target_unavailable), it says
+so and what to do next, such as the send that reaches its conversation with --backend. Otherwise (dure_send_session_exited or dure_send_session_unreachable)
+it names Agents the app's list records on the same conversation and Agents with similar
+names; it does not show whether any of them runs now.
 Messages after the recipient may include literal --help or -h text.
 Choose exactly one text source. Newlines and whitespace in file/stdin are preserved.
 Enter is sent by default; use --no-enter to insert without submitting.
@@ -447,50 +454,58 @@ async function deliveryRoute({ track, replaces, agent, text, terminalOnly, sendD
 /** The Agent the app's list names, as dure send reaches it: `{ agent }`, or
  * `{ refusal }`. One the list carries with an interaction profile is a Chat
  * agent here (`chat: true`), as one its backend found is
- * (send-unlisted-target.mjs); a profile that is not a whole Chat profile
- * reaches nothing, tracked or not. */
-function listedSendTarget(listed) {
+ * (send-unlisted-target.mjs). A profile that is not a whole Chat profile is
+ * read once by its exact Agent ID on the backend the list places it on
+ * (`findListed`, findListedChatAgent) before a submitted message; a draft
+ * lives in the app, which cannot show that entry, so it reaches nothing. */
+async function listedSendTarget(listed, { enter, findListed }) {
   if (typeof listed === "string" || listed.interactionProfile == null) return { agent: listed };
-  return listedChatConversation(listed) ? { agent: { ...listed, chat: true } }
+  if (listedChatConversation(listed)) return { agent: { ...listed, chat: true } };
+  return enter ? findListed(listed)
     : { refusal: sendTargetUnavailable(`${INVALID_STRUCTURED_PROJECTION} Nothing was sent.`) };
 }
 
 /** After a restart or account switch the app-written registry can still name
  * the predecessor until a running app re-projects it. Only a send that the
  * registered Session refused, with nothing written, because it exited or its
- * Hmux Host can't be reached, asks the backend where the Agent runs now; the
- * backend's binding, not the refusal, says the Agent moved. Unregistered
- * Session targets, remote bindings and idempotent broker input never follow;
- * a failed lookup keeps the original error. */
+ * Hmux Host can't be reached, asks the backend once, by the Agent's ID, where
+ * it runs now (currentAgentSessionSuccessor): the backend's binding, not the
+ * refusal, says the Agent moved. Unregistered Session targets, remote
+ * bindings and idempotent broker input never follow. Returns what the backend
+ * said, `{ current }` once the Session to send to is named, or null. */
 async function successorAfterRefusal(error, agent, opts, findSuccessor) {
   if (!isSessionUnavailable(error) || typeof agent === "string" ||
     opts.idempotencyKey !== undefined || !findSuccessor) {
     return null;
   }
-  let found = null;
+  let lookup = null;
   try {
-    found = await findSuccessor(agent);
+    lookup = await findSuccessor(agent);
   } catch {
     // The registered Session's own failure stays the answer.
   }
-  if (typeof found?.sessionId !== "string" || typeof found.workspaceId !== "string") return null;
+  if (!lookup?.current) return lookup;
+  const { sessionId, workspaceId } = lookup.current;
   process.stderr.write(
-    `${agentDisplayName(agent)} now runs in Session ${found.sessionId} ` +
-      `(workspace ${found.workspaceId}); the app's agent registry still lists ` +
+    `${agentDisplayName(agent)} now runs in Session ${sessionId} ` +
+      `(workspace ${workspaceId}); the app's agent registry still lists ` +
       `${agent.sessionId}. Sending to the current Session.\n`,
   );
-  return found;
+  return lookup;
 }
 
 /** The input `first()` sends, or, when the registered Session refused it as
  * unavailable, the input `successor(found)` sends to the Session the backend
- * binds the Agent to now. Either refusal names the registration it matched. */
+ * binds the Agent to now. Either refusal names the registration it matched;
+ * without a Session to follow, what the backend said of the Agent instead
+ * (registrationStateNow). */
 async function followingSuccessor(agent, { first, successor }, { registry, opts, findSuccessor }) {
   try {
     return await first();
   } catch (error) {
-    const found = await successorAfterRefusal(error, agent, opts, findSuccessor);
-    if (!found) throw sessionUnavailableFailure(error, registry, agent);
+    const lookup = await successorAfterRefusal(error, agent, opts, findSuccessor);
+    const found = lookup?.current;
+    if (!found) throw sessionUnavailableFailure(error, registry, agent, registrationStateNow(agent.id, lookup));
     try {
       return await successor(found);
     } catch (successorError) {
@@ -615,7 +630,8 @@ async function sendCommand(args, {
       backend, requestBackend, environment: elsewhere(backend) ? {} : environment,
     });
   }
-  const selected = found ?? listedSendTarget(listed);
+  const selected = found ?? await listedSendTarget(listed, { enter: opts.enter,
+    findListed: async (entry) => findListedChatAgent(entry, { backend: await backendOf(entry), requestBackend }) });
   if (selected.refusal) throw selected.refusal;
   const { agent } = selected;
   // What a failed Session lookup says of a target that names no Agent.

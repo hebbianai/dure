@@ -288,7 +288,7 @@ const SCHEDULED_PREVIEW = "Cron jobs and wakeups it scheduled do not hold the sw
  * admitted; only its exact command repeats one whose outcome is unknown. */
 const NEXT_STEPS = {
   preview: (report, reference, account) => [`Apply: ${switchCommandLine(reference, account, ...sharingFlag(report))}`,
-    ...formatLastTurnFailure(report.lastTurnFailure, { terminalAhead: report.target === "terminal" })],
+    ...formatLastTurnFailure(report.lastTurnFailure, { ahead: true })],
   not_agreed: (report, reference, account) => [
     `Apply and agree: ${switchCommandLine(reference, account, ...sharingFlag(report))}`],
   not_shared: (report, reference, account) => ["Nothing was stopped or switched.",
@@ -299,7 +299,7 @@ const NEXT_STEPS = {
       `Or wait and switch as soon as it is idle: ${switchCommandLine(reference, account, ...sharingFlag(report), "--when-idle")}`],
   waiting: (report) => [`Status: ${dureCommandLine(report.continuation.status)}`,
     "Running the switch again is not needed.",
-    ...formatLastTurnFailure(report.lastTurnFailure, { terminalAhead: report.target === "terminal" })],
+    ...formatLastTurnFailure(report.lastTurnFailure, { ahead: true })],
   unconfirmed: (report, reference) => [
     `Status: ${runCommandLine(reference, "show")}`,
     `Retry: ${dureCommandLine(report.continuation.retry)}`,

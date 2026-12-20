@@ -16,6 +16,7 @@ import {
 	type DureBackendResponse,
 } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
+import type { DureProviderPermissionModeV1 } from "@/lib/ipc/dureAgentRuntimeTypes";
 import {
 	isDureDomainIdV1,
 	isDureProviderConversationRefV1,
@@ -82,7 +83,8 @@ interface DureAgentRunResultBaseV1 {
 	workspaceId: string;
 	providerConversationRef: string | null;
 	worktree: AgentRunReceiptWorktree;
-	permissionMode: DureAgentRunPermissionModeV1;
+	/** The mode it has now; Plan is a runtime selection a Run can't start in. */
+	permissionMode: DureProviderPermissionModeV1;
 }
 
 export type DureAgentRunResultV1 = DureAgentRunResultBaseV1 &

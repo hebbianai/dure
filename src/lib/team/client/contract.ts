@@ -8,6 +8,7 @@
 import type { FoundPlaceConflict } from "@/lib/team/client/placeConflicts";
 import { readRecentPage, type TeamRecentPage, type TeamRecentPlace } from "@/lib/team/client/recentContract";
 import { readAnswers, readAsk } from "@/lib/team/client/askContract";
+import { readDelivery } from "@/lib/team/client/delivery";
 import { count, type Document, each, LATEST_MS, moment, record, text, texts } from "@/lib/team/client/wireReaders";
 import type {
 	ConversationId,
@@ -88,6 +89,8 @@ export type TeamCommand =
 			target?: TeamTarget;
 			/** In a direct conversation: the message it answers. */
 			answers?: TeamAnswers;
+			/** In a personal workspace: files that were sent there for it. */
+			attachments?: readonly TeamAttachment[];
 	  }
 	| {
 			do: "edit";
@@ -251,7 +254,7 @@ function readReaction(value: unknown): TeamReaction | undefined {
 	return doc && text(doc.emoji) && by ? { emoji: doc.emoji, by } : undefined;
 }
 
-function readAttachment(value: unknown): TeamAttachment | undefined {
+export function readAttachment(value: unknown): TeamAttachment | undefined {
 	const doc = record(value);
 	if (!doc || !text(doc.id) || !text(doc.name) || !text(doc.mediaType) || !count(doc.bytes))
 		return undefined;
@@ -294,6 +297,7 @@ function readMessage(value: unknown): TeamMessage | undefined {
 	const notDelivered = each(doc.notDelivered, readNotDelivered);
 	const ask = readAsk(doc.ask);
 	const answers = readAnswers(doc.answers);
+	const deliveries = each(doc.deliveries, readDelivery);
 	return {
 		id: doc.id,
 		conversation: doc.conversation,
@@ -317,6 +321,7 @@ function readMessage(value: unknown): TeamMessage | undefined {
 		...(notDelivered.length ? { notDelivered } : {}),
 		...(ask ? { ask } : {}),
 		...(answers ? { answers } : {}),
+		...(deliveries.length ? { deliveries } : {}),
 	};
 }
 
@@ -827,16 +832,18 @@ export interface TeamUnsentChange {
 	mentions?: readonly PrincipalId[];
 	/** The message a post answers. */
 	answers?: TeamAnswers;
-	/** The host was asked since and does not have it: only the person's word
-	 * sends it now. */
-	notSent?: true;
+	/** The files a post carries. */
+	attachments?: readonly TeamAttachment[];
+	/** For a post that did not go out and stays kept until the person lets go
+	 * of it: why. */
+	notSent?: TeamNotice;
 }
 
 /** What the device keeps of a change until the host answers it: nothing of
  * one that is no message's. */
 export function keptChange(command: TeamCommand): TeamUnsentChange | undefined {
 	if (command.do === "post") {
-		const { conversation, clientId: message, thread, body, mentions } = command;
+		const { conversation, clientId: message, thread, body, mentions, answers, attachments } = command;
 		return {
 			conversation,
 			change: "post",
@@ -844,6 +851,8 @@ export function keptChange(command: TeamCommand): TeamUnsentChange | undefined {
 			...(thread === undefined ? {} : { thread }),
 			body,
 			...(mentions.length ? { mentions } : {}),
+			...(answers ? { answers } : {}),
+			...(attachments?.length ? { attachments } : {}),
 		};
 	}
 	if (command.do !== "edit" && command.do !== "delete") return undefined;
@@ -873,7 +882,7 @@ export function readUnsent(value: unknown): readonly TeamUnsentChange[] {
 /** What trying every kept change again came to. */
 export interface TeamAgain {
 	answered: number;
-	/** The messages whose change the host refused, kept no longer, and why. */
+	/** The messages whose change the host refused, sent again no more, and why. */
 	refused: readonly { message: string; notice: TeamNotice }[];
 	/** Those still not sent: the first got no answer, and the rest wait. */
 	unsent: number;
