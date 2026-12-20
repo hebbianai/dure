@@ -89,7 +89,7 @@ async fn a_move_to_another_account_tells_the_new_session_to_continue_the_turn_it
             format!(
                 "Your previous turn stopped at a usage limit. Dure moved this conversation to \
                  another account, as requested; continue where you left off. {}",
-                agent_recovery::NATIVE_MOVE_ENDED
+                agent_recovery::ACCOUNT_MOVE_ENDED
             )
         );
     }

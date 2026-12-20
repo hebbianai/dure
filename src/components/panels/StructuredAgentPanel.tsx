@@ -64,7 +64,10 @@ import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePrese
 import type { StructuredAgentRuntimeProjectionGenerationV1 } from "@/lib/agents/agentRuntimeProjectionRecovery";
 import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
 import { latestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
-import { usageLimitHandoffState } from "@/lib/agents/usageLimitHandoffState";
+import {
+	switchResume,
+	usageLimitHandoffState,
+} from "@/lib/agents/usageLimitHandoffState";
 import {
 	providerLoginCmd,
 	supportsAccounts,
@@ -350,6 +353,7 @@ export function StructuredAgentPanel({
 						outcome: {
 							fromName: currentAccount?.name,
 							toName: targetAccount?.name ?? t("agents.account.defaultCli"),
+							...switchResume(result),
 						},
 					});
 				}
