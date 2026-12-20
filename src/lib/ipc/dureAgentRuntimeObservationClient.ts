@@ -83,12 +83,14 @@ export function createRuntimeObservationClient({
 			agentId,
 			expectedSourceRevision,
 			wakeAfterStop,
+			scheduledWorkHolds,
 			routeAuthority,
 		}) => {
 			const body = agentRuntimeHibernateBody({
 				agentId,
 				expectedSourceRevision,
 				wakeAfterStop,
+				scheduledWorkHolds,
 			});
 			if (!body) throw invalid();
 			return mutate(

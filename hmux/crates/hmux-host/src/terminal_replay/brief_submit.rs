@@ -101,6 +101,7 @@ impl TerminalReplay {
         let Some(SubmitNote {
             busy_reports: noted,
             standing: Standing::BeforeItsPrompt(brief),
+            ..
         }) = &mut self.submit_note
         else {
             return;

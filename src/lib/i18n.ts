@@ -96,6 +96,12 @@ export function listOf(items: readonly string[]): string {
 	return new Intl.ListFormat(currentLang(), { type: "conjunction" }).format(items);
 }
 
+/** Whole sentences one after another, as the language shown writes them: a
+ *  space between them, or none after the full stop Chinese and Japanese use. */
+export function sentences(items: readonly string[]): string {
+	return items.join(current === "zh" || current === "ja" ? "" : " ");
+}
+
 export function t(key: string, vars?: Record<string, string | number>): string {
   let s = catalogMessage(key, dictionaries[current], en);
   if (vars) {

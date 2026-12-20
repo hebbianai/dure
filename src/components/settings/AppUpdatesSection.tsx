@@ -1,5 +1,8 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { AgentUpdateSettingRow } from "@/components/agents/AgentUpdateSettingRow";
+import {
+	AgentUpdateAutomaticRow,
+	AgentUpdateSettingRow,
+} from "@/components/agents/AgentUpdateSettingRow";
 import { UpdateNoticeCard } from "@/components/common/UpdateNoticeCard";
 import {
 	SettingRow,
@@ -87,7 +90,14 @@ export function AppUpdatesSection() {
 				</p>
 			) : null}
 			{notice && <UpdateNoticeCard notice={notice} />}
-			{isMainWindow() ? <AgentUpdateSettingRow /> : null}
+			{isMainWindow() ? (
+				// Rows of their own, at the page's row gap: the section keeps its
+				// update lines close to the version.
+				<div className="mt-3 flex flex-col gap-6">
+					<AgentUpdateSettingRow />
+					<AgentUpdateAutomaticRow />
+				</div>
+			) : null}
 		</SettingsSection>
 	);
 }

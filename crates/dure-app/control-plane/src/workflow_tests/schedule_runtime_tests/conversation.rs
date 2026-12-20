@@ -286,7 +286,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for BackgroundWorkRu
         Box::pin(async {
             Ok(Some(
                 crate::hmux_session_inspection::AgentActivityEvidence {
-                    background_work: true,
+                    background_work: Some(true),
                     ..Default::default()
                 },
             ))

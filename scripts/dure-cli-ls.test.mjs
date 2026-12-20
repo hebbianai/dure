@@ -1848,6 +1848,35 @@ describe("dure ls shows what a Chat runtime's Agent is doing (#1791)", () => {
       ]);
   });
 
+  it("shows a Chat agent's background work after its turn as a terminal agent's (#2723)", () => {
+    const root = temporaryRoot();
+    const hmux = installHmuxStub(root, { error: "must not execute" }, { status: 77 });
+    const chat = (index, overrides) => hmuxSession(index, {
+      provider_id: "claude", agentRuntimeState: hostWaiting,
+      chatRuntime: chatRuntime({ agentId: `agent-chat-${index}`, ...overrides }),
+    });
+    const remote = installRemoteBackendFixture(root, [
+      chat(1, { backgroundWork: true }),
+      // Its provider says nothing runs, it can't say, or the backend predates the field.
+      chat(2, { activity: "waiting", backgroundWork: false }),
+      chat(3, { activity: "waiting" }),
+      // Background work rides only beside working, as on a terminal row.
+      chat(4, { activity: "waiting", backgroundWork: true }),
+      chat(5, { backgroundWork: "yes" }),
+    ]);
+    const env = remoteEnvironment(root, remote);
+
+    const table = runSessionCli(root, hmux, ["ls", "--backend", "remote-build"], env);
+    const json = runSessionCli(root, hmux, ["ls", "--backend", "remote-build", "--json"], env);
+
+    expect(table.status, `${table.stdout}\n${table.stderr}`).toBe(0);
+    expect([1, 2, 3, 4, 5].map((index) => rowOf(table.stdout, `session-${index}`)[ACTIVITY]))
+      .toEqual(["waiting+background", "waiting", "waiting", "waiting", "working"]);
+    expect(JSON.parse(json.stdout).sessions.map(({ chatRuntime: chat }) => [chat.activity, chat.backgroundWork]))
+      .toEqual([["working", true], ["waiting", false], ["waiting", undefined], ["waiting", undefined],
+        ["working", undefined]]);
+  });
+
   it("keeps the Host's state when the Chat runtime is malformed or the Session is not live", () => {
     const root = temporaryRoot();
     const hmux = installHmuxStub(root, { error: "must not execute" }, { status: 77 });
@@ -2013,7 +2042,9 @@ describe("dure ls and dure inspect say which Dure each session's Host runs (#269
     expect(rest).toContain(
       "1 live session runs a Host other than the installed Dure 0.2.149 (HOST). " +
         "A Host keeps the build it started with, and its bugs, until its session moves to a new Host. " +
-        "Preview moving an agent: dure hmux rehost --name <project/agent>",
+        "Preview moving an agent, between its turns where its backend can, " +
+          "and add --confirm-restart to do what the preview says: " +
+          "dure hmux rehost --name <project/agent>",
     );
   });
 
@@ -2051,7 +2082,7 @@ describe("dure ls and dure inspect say which Dure each session's Host runs (#269
     expect(text.status, `${text.stdout}\n${text.stderr}`).toBe(0);
     expect(text.stdout).toContain("\t0.2.136 (older)\t");
     expect(text.stdout).toMatch(
-      /\n1 live session runs a Host other than the installed Dure 0\.2\.149 \(HOST\)\. .* Preview moving an agent: dure hmux rehost --name dure\/worker\n/,
+      /\n1 live session runs a Host other than the installed Dure 0\.2\.149 \(HOST\)\. .* Preview moving an agent, between its turns where its backend can, and add --confirm-restart to do what the preview says: dure hmux rehost --name dure\/worker\n/,
     );
   });
 

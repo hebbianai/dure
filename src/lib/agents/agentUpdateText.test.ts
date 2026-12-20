@@ -7,7 +7,7 @@ import {
 	agentUpdateRowText,
 	agentUpdateStatusText,
 } from "@/lib/agents/agentUpdateText";
-import { t } from "@/lib/i18n";
+import { sentences, t } from "@/lib/i18n";
 
 const versions = { from: "0.2.142", to: "0.2.150" };
 
@@ -140,20 +140,57 @@ describe("Update agents texts", () => {
 		).toBe(t("agents.update.state.readyScheduled"));
 	});
 
-	it("counts a run's progress", () => {
-		expect(agentUpdateProgressText({ total: 5, updated: 2, waiting: 3 })).toBe(
-			t("agents.update.settings.progressMany", {
-				updated: 2,
+	it("counts a run's progress, each wait only when some agent has it", () => {
+		const progress = (updated: number, total: number) =>
+			t("agents.update.settings.progress", { updated, total });
+		expect(
+			agentUpdateProgressText({
 				total: 5,
+				updated: 2,
 				waiting: 3,
+				waitingForYou: 0,
 			}),
+		).toBe(
+			sentences([
+				progress(2, 5),
+				t("agents.update.settings.restsMany", { count: 3 }),
+			]),
 		);
-		expect(agentUpdateProgressText({ total: 5, updated: 4, waiting: 1 })).toBe(
-			t("agents.update.settings.progressOne", { updated: 4, total: 5 }),
+		expect(
+			agentUpdateProgressText({
+				total: 5,
+				updated: 3,
+				waiting: 1,
+				waitingForYou: 1,
+			}),
+		).toBe(
+			sentences([
+				progress(3, 5),
+				t("agents.update.settings.restsOne"),
+				t("agents.update.settings.forYouOne"),
+			]),
 		);
-		expect(agentUpdateProgressText({ total: 5, updated: 5, waiting: 0 })).toBe(
-			t("agents.update.settings.progressNone", { updated: 5, total: 5 }),
+		expect(
+			agentUpdateProgressText({
+				total: 5,
+				updated: 3,
+				waiting: 0,
+				waitingForYou: 2,
+			}),
+		).toBe(
+			sentences([
+				progress(3, 5),
+				t("agents.update.settings.forYouMany", { count: 2 }),
+			]),
 		);
+		expect(
+			agentUpdateProgressText({
+				total: 5,
+				updated: 5,
+				waiting: 0,
+				waitingForYou: 0,
+			}),
+		).toBe(progress(5, 5));
 	});
 
 	it("says where a run stands: before, going, stopped and done", () => {
@@ -196,7 +233,12 @@ describe("Update agents texts", () => {
 				true,
 				2,
 			),
-		).toBe(t("agents.update.settings.progressOne", { updated: 1, total: 3 }));
+		).toBe(
+			sentences([
+				t("agents.update.settings.progress", { updated: 1, total: 3 }),
+				t("agents.update.settings.restsOne"),
+			]),
+		);
 		expect(
 			status(
 				[row("docs-writer", { kind: "start_failed", cause: null }), waiting],

@@ -29,7 +29,7 @@ dure schedule --help
 
 If you also work on SSH backends, `dure ls --all-backends` lists the sessions on every configured backend in one table with a `BACKEND` column. A backend that can't be reached is reported with its error and doesn't hide the others. With `--json`, each session carries `backendProfileId`.
 
-`dure ls` and `dure inspect` also name the Dure release each session's Host runs, in the `HOST` column and as `hostBuild` with `--json`. A Host keeps the release it started with. After you update Dure, a session that was already running keeps that release, and every bug fixed since, until it moves to a new Host: its `HOST` says `(older)`, and a line below the table counts these sessions. `dure hmux rehost --name <project/agent>` previews moving one agent. Rows a backend lists (`--backend`, and `--all-backends` once backends are configured) name each Host's release without marking it, because a backend does not say which release it installs.
+`dure ls` and `dure inspect` also name the Dure release each session's Host runs, in the `HOST` column and as `hostBuild` with `--json`. A Host keeps the release it started with. After you update Dure, a session that was already running keeps that release, and every bug fixed since, until it moves to a new Host: its `HOST` says `(older)`, and a line below the table counts these sessions. `dure hmux rehost --name <project/agent>` previews moving one agent, between its turns where its backend can, and `--confirm-restart` does what the preview says. Rows a backend lists (`--backend`, and `--all-backends` once backends are configured) name each Host's release without marking it, because a backend does not say which release it installs.
 
 ## Wait for the agents you started
 
