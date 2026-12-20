@@ -208,6 +208,13 @@ pub(crate) fn rows_of(table: &str, columns: &[String]) -> String {
     format!("SELECT {} FROM {}", values.join(", "), quoted(table))
 }
 
+/// The text a value as SQLite quotes it holds, or `None` for one that isn't
+/// text (`NULL`, a number, a blob).
+pub(crate) fn text(quoted: &str) -> Option<String> {
+    let inner = quoted.strip_prefix('\'')?.strip_suffix('\'')?;
+    Some(inner.replace("''", "'"))
+}
+
 /// What the step to `version` says it did that the store right `after` it
 /// doesn't show: a table or column it drops that is still there, or a
 /// column it sets that isn't.
@@ -468,6 +475,7 @@ fn said_once(found: Vec<(u32, Vec<String>)>) -> Vec<String> {
     for (version, differences) in found {
         for difference in differences {
             match said.iter_mut().find(|(text, _)| *text == difference) {
+                Some((_, versions)) if versions.last() == Some(&version) => {}
                 Some((_, versions)) => versions.push(version),
                 None => said.push((difference, vec![version])),
             }
@@ -524,9 +532,18 @@ mod tests {
         INSERT INTO marks (id) VALUES (1);\n";
 
     #[test]
+    fn text_is_what_a_quoted_value_holds() {
+        assert_eq!(text("'it''s'").as_deref(), Some("it's"));
+        assert_eq!(text("''").as_deref(), Some(""));
+        assert_eq!(text("NULL"), None);
+        assert_eq!(text("12"), None);
+        assert_eq!(text("X'00'"), None);
+    }
+
+    #[test]
     fn a_difference_is_said_once_with_the_versions_it_came_from() {
         let found = vec![
-            (3, vec!["late".to_string()]),
+            (3, vec!["late".to_string(), "late".to_string()]),
             (1, vec!["gone".to_string(), "late".to_string()]),
             (2, vec!["late".to_string()]),
             (7, vec!["late".to_string()]),
