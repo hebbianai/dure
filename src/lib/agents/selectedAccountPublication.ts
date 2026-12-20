@@ -1,23 +1,23 @@
 /**
- * Tells this app's own backend which account each provider's new agents use,
- * so `dure run` starts on the same account while the app is closed. Only
- * account references leave the app; the backend keeps the last selection it
- * was sent.
+ * The native server gets the page's current launch decisions. The backend
+ * keeps the selected account references for Runs while the app is closed.
  */
 import { providerSupportsAccountProfiles } from "@/lib/agents/providerCredentials";
-import { providerAccountDirectoryName } from "@/lib/agents/providers";
+import { PROVIDER_IDS } from "@/lib/agents/providerCatalog";
 import {
 	publishDureSelectedAccounts,
 	registerDureProviderCredentialProfile,
 } from "@/lib/ipc/dureProviderCredentialProfile";
 import { frontendAppChannel } from "@/lib/platform/appChannel";
+import {
+	type AccountSelectionState,
+	cliRunAccountAnswers,
+	launchAccountRegistration,
+} from "@/lib/cli/cliRunAccount";
+import { publishCliLaunchAnswers } from "@/lib/ipc/cliLaunchAnswers";
+import { agentSpawnInteractionPreference } from "@/lib/workspace/pane/interfaceMode";
 import { useStore } from "@/store";
-import { type AccountProfile, PROVIDERS, type Provider } from "@/types";
-
-interface AccountSelectionState {
-	accounts: readonly AccountProfile[];
-	activeAccounts: Partial<Record<Provider, string>>;
-}
+import type { AccountProfile, Provider } from "@/types";
 
 interface SelectedAccountPublisherDependencies {
 	/** The current selection, or null while the saved one is not loaded. */
@@ -32,7 +32,7 @@ function selectedAccounts({
 	activeAccounts,
 }: AccountSelectionState): Partial<Record<Provider, string>> {
 	return Object.fromEntries(
-		(Object.keys(PROVIDERS) as Provider[]).flatMap((provider) => {
+		PROVIDER_IDS.flatMap((provider) => {
 			const accountId = activeAccounts[provider];
 			return accountId && providerSupportsAccountProfiles(provider)
 				? [[provider, accountId]]
@@ -47,37 +47,45 @@ function selectedAccounts({
 export function createSelectedAccountPublisher(
 	dependencies: SelectedAccountPublisherDependencies,
 ): () => Promise<void> {
+	return selectionPublisher(
+		dependencies.readState,
+		selectedAccounts,
+		async (state, selection) => {
+			const selected = state.accounts.filter(
+				(account) => selection[account.provider] === account.id,
+			);
+			const registrations = await Promise.allSettled(
+				selected.map(async (account) => dependencies.register(account)),
+			);
+			// An account that could not be registered is still the selected one: a
+			// Run then names it instead of starting on an earlier selection.
+			await dependencies.publish(selection);
+			const refused = registrations.find(
+				(registration) => registration.status === "rejected",
+			);
+			if (refused) throw refused.reason;
+		},
+	);
+}
+
+/** Each destination confirms its own last snapshot. A slow backend must
+ * never delay publication to the native server. */
+function selectionPublisher<State, Snapshot>(
+	readState: () => State | null,
+	project: (state: State) => Snapshot,
+	publish: (state: State, snapshot: Snapshot) => Promise<void>,
+) {
 	let confirmed: string | undefined;
 	let publishing = false;
-
-	const publish = async (
-		state: AccountSelectionState,
-		selection: Partial<Record<Provider, string>>,
-	) => {
-		const selected = state.accounts.filter(
-			(account) => selection[account.provider] === account.id,
-		);
-		const registrations = await Promise.allSettled(
-			selected.map(async (account) => dependencies.register(account)),
-		);
-		// An account that could not be registered is still the selected one: a
-		// Run then names it instead of starting on an earlier selection.
-		await dependencies.publish(selection);
-		const refused = registrations.find(
-			(registration) => registration.status === "rejected",
-		);
-		if (refused) throw refused.reason;
-	};
-
 	return async () => {
 		if (publishing) return;
 		publishing = true;
 		try {
 			let attempted: string | undefined;
 			for (;;) {
-				const state = dependencies.readState();
+				const state = readState();
 				if (!state) return;
-				const selection = selectedAccounts(state);
+				const selection = project(state);
 				const key = JSON.stringify(selection);
 				if (key === confirmed || key === attempted) return;
 				attempted = key;
@@ -85,7 +93,7 @@ export function createSelectedAccountPublisher(
 					await publish(state, selection);
 					confirmed = key;
 				} catch (error) {
-					// The backend may hold either selection now.
+					// The destination may hold either snapshot now.
 					confirmed = undefined;
 					console.warn("[selected accounts]", error);
 				}
@@ -100,18 +108,28 @@ export function createSelectedAccountPublisher(
  * publication again when the window is focused. */
 export function startSelectedAccountPublication(): () => void {
 	const appChannel = frontendAppChannel();
+	const readState = () =>
+		useStore.persist.hasHydrated() ? useStore.getState() : null;
+	const publishAnswers = selectionPublisher(
+		readState,
+		(state) => ({
+			...cliRunAccountAnswers(state),
+			interactionPreference:
+				agentSpawnInteractionPreference(state.uiPrefs) ?? null,
+		}),
+		(_, answers) => publishCliLaunchAnswers(answers),
+	);
 	const publishSelection = createSelectedAccountPublisher({
-		readState: () =>
-			useStore.persist.hasHydrated() ? useStore.getState() : null,
+		readState,
 		register: (account) =>
-			registerDureProviderCredentialProfile({
-				providerId: account.provider,
-				referenceId: account.id,
-				profileDirectoryName: providerAccountDirectoryName(account),
-			}),
-		publish: (accounts) => publishDureSelectedAccounts({ appChannel, accounts }),
+			registerDureProviderCredentialProfile(launchAccountRegistration(account)),
+		publish: (accounts) =>
+			publishDureSelectedAccounts({ appChannel, accounts }),
 	});
-	const publish = () => void publishSelection();
+	const publish = () => {
+		void publishAnswers();
+		void publishSelection();
+	};
 	const stopHydration = useStore.persist.onFinishHydration(publish);
 	const stopStore = useStore.subscribe((state, previous) => {
 		if (
@@ -119,6 +137,10 @@ export function startSelectedAccountPublication(): () => void {
 			state.accounts !== previous.accounts
 		)
 			publish();
+		else if (
+			state.uiPrefs.defaultAgentPane !== previous.uiPrefs.defaultAgentPane
+		)
+			void publishAnswers();
 	});
 	window.addEventListener("focus", publish);
 	publish();
