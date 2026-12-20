@@ -610,6 +610,32 @@ fn an_answer_lets_the_turn_that_works_again_go_on() {
     }
 }
 
+/// The turn its Stop hook kept going (event 4) asks (event 6), and the person
+/// denies it with Escape before the report of its tool call (event 5)
+/// arrived: that turn is over, and the agent rests beside the work its end
+/// (event 3) left. The report, arriving last, says nothing of what followed.
+#[test]
+fn a_late_report_of_a_turn_interrupted_since() {
+    let mut replay = after(&[(3, Around::End), (4, Around::OwnTurn)]);
+    replay.ingest_output(&dialog_of(6)).unwrap();
+    ask(&mut replay, 6);
+    escape(&mut replay);
+    idles(&mut replay);
+    let rests = |replay: &TerminalReplay| {
+        let state = replay.agent_runtime_state().unwrap();
+        assert_eq!(
+            (state.activity, state.background_work),
+            (AgentRuntimeActivity::Working, true)
+        );
+    };
+    rests(&replay);
+    replay
+        .apply_agent_state_report(event(5, working()))
+        .unwrap();
+    rests(&replay);
+    assert_eq!(admission(&replay), AgentPromptAdmission::Eligible);
+}
+
 /// The provider's own turn worked (event 3) before its end left a background
 /// agent running (event 4): that report, overtaken by the end or the agent's
 /// next tool call (event 5), says nothing of what follows the end, and the

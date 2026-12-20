@@ -47,9 +47,10 @@ pub(super) struct SubmittedOverTurn {
 
 /// The latest events, in order or overtaken, that said what the provider's
 /// own turn does, not only its background work: that it works, or that it
-/// stopped (`AgentStateReportObservation::stops_own_turn`). Hooks that
-/// overlap arrive in either order, and a background agent's tool call may
-/// overtake the begin of a turn, its end, or a turn its Stop hook kept going.
+/// stopped (`AgentStateReportObservation::stops_own_turn`, and an
+/// interrupted turn's rest, `remember_own_turn_rest`). Hooks that overlap
+/// arrive in either order, and a background agent's tool call may overtake
+/// the begin of a turn, its end, or a turn its Stop hook kept going.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) struct OwnTurnReports {
     worked_at: Option<u64>,
@@ -61,14 +62,15 @@ impl OwnTurnReports {
         let Some(incoming) = report.causality.as_ref() else {
             return;
         };
-        let at = if report.reports_own_turn_work() {
-            &mut self.worked_at
+        if report.reports_own_turn_work() {
+            self.worked_at = self.worked_at.max(Some(incoming.sequence));
         } else if report.stops_own_turn() {
-            &mut self.stopped_at
-        } else {
-            return;
-        };
-        *at = (*at).max(Some(incoming.sequence));
+            self.stopped(incoming.sequence);
+        }
+    }
+
+    fn stopped(&mut self, sequence: u64) {
+        self.stopped_at = self.stopped_at.max(Some(sequence));
     }
 }
 
@@ -214,9 +216,8 @@ impl TerminalReplay {
 
     /// Whether a report after event `sequence` said the provider's own turn
     /// works, not only its background work: a turn its Stop hook kept going,
-    /// or one that began since. Otherwise a turn end at `sequence` still says
-    /// what the provider itself does, as it would had it arrived in order,
-    /// and an Enter at `sequence` began no turn yet (`turnless_submit`).
+    /// or one that began since. Otherwise an Enter at `sequence` began no
+    /// turn yet (`turnless_submit`).
     pub(super) fn turn_work_reported_since(&self, sequence: u64) -> bool {
         self.own_turn_reports
             .worked_at
@@ -241,6 +242,16 @@ impl TerminalReplay {
     /// in order or overtaken (`OwnTurnReports`).
     pub(super) fn remember_own_turn_report(&mut self, report: &AgentStateReportObservation) {
         self.own_turn_reports.remember(report);
+    }
+
+    /// Remembers that the provider's own turn stopped after every event read
+    /// so far, though no report says so: the person interrupted it at a
+    /// prompt it asked, and Claude Code reports no end for that. A report of
+    /// that turn arriving later says nothing of what followed.
+    pub(super) fn remember_own_turn_rest(&mut self) {
+        if let Some(current) = self.report_causality.as_ref() {
+            self.own_turn_reports.stopped(current.sequence);
+        }
     }
 
     /// Whether `incoming` names the turn the reporter last began.

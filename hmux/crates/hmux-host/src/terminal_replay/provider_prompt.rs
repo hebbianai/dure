@@ -222,7 +222,7 @@ struct WaitingPrompt {
 }
 
 /// Whether the attention is a question or an approval.
-pub(super) fn asks(attention: AgentRuntimeAttention) -> bool {
+fn asks(attention: AgentRuntimeAttention) -> bool {
     matches!(
         attention,
         AgentRuntimeAttention::InputRequired | AgentRuntimeAttention::ApprovalRequired
@@ -909,6 +909,7 @@ impl TerminalReplay {
         if self.provider_prompt.episode == PromptEpisode::Left
             && status.state == ProgramStatusState::Idle
         {
+            self.remember_own_turn_rest();
             let (activity, background_work) = self.at_rest();
             published = self
                 .fold_asking_nothing(activity, background_work, now)?
