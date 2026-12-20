@@ -3,12 +3,14 @@ import { useCallback } from "react";
 import type { ShortcutOverrides } from "@/lib/settings/shortcutBindings";
 import { isTerminalFindShortcut } from "@/lib/terminal/interaction/terminalFind";
 import { terminalInputLatency } from "@/lib/terminal/interaction/terminalInputLatency";
-import { terminalEditingSequence } from "@/lib/terminal/interaction/terminalKeyBindings";
+import {
+	terminalEditingSequence,
+	terminalTakesKeydown,
+} from "@/lib/terminal/interaction/terminalKeyBindings";
 import type { TerminalInputFence } from "@/lib/terminal/state/terminalInputIntent";
 import {
 	encodeTerminalKeyIntent,
 	encodeTerminalTextIntent,
-	shouldSendTerminalKey,
 } from "@/lib/terminal/state/terminalInputIntent";
 import { detectDesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 
@@ -73,13 +75,11 @@ export function useStructuredTerminalKeyInput({
 			) {
 				return;
 			}
+			if (!terminalTakesKeydown(event.nativeEvent, shortcutOverrides)) return;
 			const editing = terminalEditingSequence(
 				event.nativeEvent,
 				shortcutOverrides,
 			);
-			if (editing === null && !shouldSendTerminalKey(event.nativeEvent)) {
-				return;
-			}
 			terminalInputLatency.markSemanticKeydownDecision(terminalId);
 			finishCompositionHandoff();
 			event.preventDefault();

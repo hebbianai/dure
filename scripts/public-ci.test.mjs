@@ -46,6 +46,7 @@ const workflow = parse(
 // Code job result -> the plan output that selects that job.
 const codeResults = {
   STORE_STEPS_RESULT: "RUN_CODE_CHECKS",
+  FRONTEND_TYPES_RESULT: "RUN_CODE_CHECKS",
   FRONTEND_RESULT: "RUN_CODE_CHECKS",
   SCRIPTS_VITEST_RESULT: "RUN_CODE_CHECKS",
   SCRIPTS_GROUPED_RESULT: "RUN_CODE_CHECKS",
@@ -59,6 +60,7 @@ const codeResults = {
   SAMPLER_RESULT: "RUN_SAMPLER_CHECKS",
   DEPENDENCY_ADVISORIES_RESULT: "RUN_CODE_CHECKS",
   HMUX_RESULT: "RUN_HMUX_CHECKS",
+  APP_LINTS_RESULT: "RUN_APP_CHECKS",
   APP_RESULT: "RUN_APP_CHECKS",
   DESKTOP_RESULT: "RUN_DESKTOP_CHECKS",
   RELAY_RESULT: "RUN_RELAY_CHECKS",
@@ -209,9 +211,11 @@ describe("public CI main pushes", () => {
     expect(giveWay.if).toBe("github.event_name == 'pull_request' && vars.PULL_REQUESTS_GIVE_WAY != 'off'");
     expect(giveWay.env).toEqual({ GH_TOKEN: "${{ github.token }}" });
     expect(workflow.jobs.plan.permissions).toEqual({ contents: "read", actions: "read", "pull-requests": "read" });
+    // The only other step with the token cancels the run, in a job that checks nothing out.
+    const [cancel] = workflow.jobs["stop-early"].steps;
     for (const [name, job] of Object.entries(workflow.jobs)) {
       for (const step of job.steps ?? []) {
-        if (![lookup, labels, cache, giveWay].includes(step)) expect(JSON.stringify(step), name).not.toContain("github.token");
+        if (![lookup, labels, cache, giveWay, cancel].includes(step)) expect(JSON.stringify(step), name).not.toContain("github.token");
       }
     }
     // Any lookup error fails the plan job: the step neither continues on error
@@ -771,8 +775,9 @@ describe("public CI workflow wiring", () => {
   });
 
   it("requires every other job, and its plan output, in the summary result", () => {
+    // The job that stops a run only runs once one of the others failed.
     expect([...summary.needs].sort()).toEqual(
-      Object.keys(workflow.jobs).filter((name) => name !== "public-repository").sort(),
+      Object.keys(workflow.jobs).filter((name) => !["public-repository", "stop-early"].includes(name)).sort(),
     );
     for (const name of summary.needs) {
       const key = `${name.toUpperCase().replaceAll("-", "_")}_RESULT`;
@@ -824,6 +829,32 @@ describe("public CI workflow wiring", () => {
     expect(toolchain).toBeLessThan(job.steps.indexOf(cache));
   });
 
+  it("stops a merge queue run once a job that compiles failed, from a job that runs none of the change's code", () => {
+    const job = workflow.jobs["stop-early"];
+    expect(job.needs).toEqual(["frontend-types", "linux-lints", "app-lints", "windows"]);
+    // It waits for no test: each of these jobs only compiles, checks types and lints.
+    for (const name of job.needs)
+      expect(workflow.jobs[name].steps.filter((step) => /\btest:(?!coverage)|:tests?\b(?!.*coverage)|cargo test/.test(step.run ?? "")).map((step) => step.run), name)
+        .toEqual(name === "frontend-types" ? ["pnpm design:coverage:test"] : []);
+    const runs = (eventName, failed) =>
+      runInNewContext(job.if.replace(/^\$\{\{\s*|\s*\}\}$/g, ""), { github: { event_name: eventName }, failure: () => failed });
+    expect(runs("merge_group", true)).toBe(true);
+    expect(runs("merge_group", false)).toBe(false);
+    // An author sees everything that fails, and main's runs are evidence.
+    for (const eventName of ["pull_request", "push", "workflow_dispatch"]) expect(runs(eventName, true), eventName).toBe(false);
+    // Only this job may write, and it checks nothing out.
+    expect(job.permissions).toEqual({ actions: "write" });
+    expect(job.steps).toEqual([
+      {
+        name: "Cancel this run",
+        env: { GH_TOKEN: "${{ github.token }}" },
+        run: 'gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY"',
+      },
+    ]);
+    const writers = Object.entries(workflow.jobs).filter(([, other]) => Object.values(other.permissions ?? {}).includes("write"));
+    expect(writers.map(([name]) => name)).toEqual(["stop-early"]);
+  });
+
   it("runs the parts of the app core gate side by side, which together are the whole gate", () => {
     const job = workflow.jobs.app;
     expect([job.needs].flat()).toEqual(["plan"]);
@@ -836,7 +867,11 @@ describe("public CI workflow wiring", () => {
       parts.map((part) => [`matrix.part == '${part}'`, `pnpm app:verify:${part}`]),
     );
     expect(job.steps.slice(-gates.length)).toEqual(gates);
-    expect(parts).toEqual(["tests", "backend-tests", "lints"]);
+    expect(parts).toEqual(["tests", "backend-tests"]);
+    const lints = workflow.jobs["app-lints"];
+    expect([lints.needs].flat()).toEqual(["plan"]);
+    expect(lints.if).toBe(job.if);
+    expect(lints.steps.at(-1)).toEqual({ name: "Lint app core", run: "pnpm app:verify:lints" });
     // The whole gate is the lints and every test. One part of the tests skips
     // exactly the names the other selects, over the same workspace, so each test,
     // a new one included, runs in one of them.
@@ -851,8 +886,8 @@ describe("public CI workflow wiring", () => {
     const backendTests = readFileSync(resolve(repositoryRoot, "crates/dure-app/control-plane/tests/default_checkpoint.rs"), "utf8");
     for (const name of selected) expect(backendTests).toMatch(new RegExp(`^mod ${name.replace(/::$/, "")};$`, "m"));
     const cache = job.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
-    // Both parts of the tests build the same and share one copy, which one of them saves.
-    expect(cache.if).toBe("matrix.part != 'lints'");
+    // Both parts build the same and share one copy, which one of them saves.
+    expect(cache.if).toBeUndefined();
     expect(cache.with).toEqual({
       workspaces: "crates/dure-app\n",
       "shared-key": "app-core",
@@ -1452,6 +1487,7 @@ describe("public CI required result", () => {
       expect(result.status, `${JSON.stringify(plan)}: ${result.stderr}`).toBe(0);
       for (const key of [
         "HMUX_RESULT",
+        "APP_LINTS_RESULT",
         "APP_RESULT",
         "DESKTOP_RESULT",
         "RELAY_RESULT",
@@ -1486,35 +1522,38 @@ describe("public CI frontend checks", () => {
   });
 
   it("checks god-file growth against the plan's comparison base with that base's history", () => {
-    const job = workflow.jobs.frontend;
+    const job = workflow.jobs["frontend-types"];
     const architecture = job.steps.find((step) => step.run === "pnpm architecture:check");
     expect(workflow.jobs.plan.outputs.comparison_base).toBe("${{ steps.plan.outputs.comparison_base }}");
     expect(architecture.env).toEqual({
       DURE_ARCHITECTURE_BASE_SHA: "${{ needs.plan.outputs.comparison_base }}",
     });
     const checkout = job.steps.find((step) => step.uses?.startsWith("actions/checkout@"));
-    for (const shard of job.strategy.matrix.shard) {
-      // Only the shard that runs the architecture check fetches full history.
-      const depth = evaluateExpression(checkout.with["fetch-depth"], { matrix: { shard } });
-      expect(depth, `shard ${shard}`).toBe(evaluateExpression(architecture.if, { matrix: { shard } }) ? "0" : "1");
-    }
+    // The test shards need no history.
+    expect(checkout.with["fetch-depth"]).toBe(0);
+    const shards = workflow.jobs.frontend.steps.find((step) => step.uses?.startsWith("actions/checkout@"));
+    expect(shards.with["fetch-depth"]).toBeUndefined();
   });
 
-  it("runs the same checks as verify:frontend across the shards, sharding only source tests", () => {
+  it("runs the same checks as verify:frontend in the types job and the shards, sharding only source tests", () => {
     const job = workflow.jobs.frontend;
+    const types = workflow.jobs["frontend-types"];
+    expect([types.needs, types.if]).toEqual([job.needs, job.if]);
     const shards = job.strategy.matrix.shard;
     expect(shards).toEqual(shards.map((_, index) => index + 1));
-    const gates = job.steps.filter(
-      (step) => step.run?.startsWith("pnpm ") && step.run !== "pnpm install --frozen-lockfile",
-    );
+    const gatesOf = ({ steps }) =>
+      steps.filter((step) => step.run?.startsWith("pnpm ") && step.run !== "pnpm install --frozen-lockfile");
+    const gates = gatesOf(job);
+    const staticGates = gatesOf(types);
+    expect(staticGates.map((step) => step.if).filter(Boolean)).toEqual([]);
     const sourceTests = `pnpm test:src --shard=\${{ matrix.shard }}/${shards.length}`;
     for (const step of gates) {
       // Every shard runs its slice of the source tests; shard 1 runs the rest.
       expect(step.if, step.run).toBe(step.run === sourceTests ? undefined : "matrix.shard == 1");
     }
     expect(
-      gates.map((step) => (step.run === sourceTests ? "test:src" : step.run.replace(/^pnpm /, ""))),
-    ).toEqual(checks("verify:frontend:implementation"));
+      [...staticGates, ...gates].map((step) => (step.run === sourceTests ? "test:src" : step.run.replace(/^pnpm /, ""))).toSorted(),
+    ).toEqual(checks("verify:frontend:implementation").toSorted());
   });
 });
 
