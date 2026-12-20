@@ -17,13 +17,21 @@ import type { ConversationId, PrincipalId, TeamAnswers } from "@/lib/team/teamMo
 
 /** How long a post may go out by itself after it was written. */
 export const RESEND_WITHIN_MS = 10 * 60_000;
-/** The most messages one lookup page asks for. */
+/** The most messages one lookup page asks for, and the most pages: a host may
+ * go on naming messages for as long as it is asked. */
 const PAGE = 50;
+const MOST_PAGES = 20;
+/** The most conversations whose newest message is remembered. */
+const MOST_REMEMBERED = 1_000;
 
 const NOT_SENT: TeamRefused = { refused: { reason: "not_sent" } };
 /** What a request comes to when no answer can be read for it: whether a post
  * arrived is then not known. */
-const NO_ANSWER: ReadonlySet<string> = new Set(["unavailable", "unreadable"]);
+const NO_ANSWER: ReadonlySet<string> = new Set(["unavailable", "unreadable", "host_error"]);
+/** Whether a host that was asked for a post may say more later: it was not
+ * reached, is busy, or can't read what it keeps now. */
+const mayYetSay = ({ refused: { reason } }: TeamRefused): boolean =>
+	NO_ANSWER.has(reason) || reason === "busy" || reason.startsWith("hosting.");
 
 type Post = Extract<TeamCommand, { do: "post" }>;
 /** What a kept post goes out again with. */
@@ -54,8 +62,9 @@ export interface KeptPost {
 	after: number;
 	/** When the person wrote it, by this computer's clock. */
 	atMs: number;
-	/** The host was asked and does not have it, and it goes out by itself no
-	 * more: it is too old, or the host refused it. */
+	/** The host was asked and does not have it, or would not say, and it goes
+	 * out by itself no more: it is too old, or the host refused it. Sent again
+	 * it keeps its client id, so one the host has after all stands once. */
 	notSent?: true;
 }
 
@@ -93,66 +102,79 @@ export function createPostSettling(kept: KeptPosts, host: Host, person: Principa
 	let settling: Promise<boolean> | undefined;
 
 	const inOrder = () => [...kept.list()].sort((a, b) => a.atMs - b.atMs);
+	const heldAs = (clientId: string) => kept.list().find((each) => each.clientId === clientId);
 
-	/** Sends `post` and lets go of it once the host answered. */
-	const send = async (post: KeptPost): Promise<TeamReply | TeamRefused> => {
+	/** Sends `post` and lets go of it once the host answered. `alone`: nobody
+	 * is at the composer it came from, so the words of one that is refused
+	 * stay here, unless the person took them back meanwhile. */
+	const send = async (post: KeptPost, alone = false): Promise<TeamReply | TeamRefused> => {
 		sending.add(post.clientId);
 		try {
 			const reply = await host.post(postOf(post));
 			if (unanswered(reply)) return NOT_SENT;
-			kept.drop(post.clientId);
+			if (!alone || !("refused" in reply)) kept.drop(post.clientId);
+			else if (heldAs(post.clientId)) kept.put({ ...post, notSent: true });
 			return reply;
 		} finally {
 			sending.delete(post.clientId);
 		}
 	};
 
-	/** Whether the host has `post`; nothing while it can't say. */
-	const arrived = async (post: KeptPost): Promise<boolean | undefined> => {
+	/** Whether the host has `post`: `later` while it may yet say, `untold`
+	 * when it will not. */
+	const lookUp = async (post: KeptPost): Promise<"there" | "missing" | "later" | "untold"> => {
 		let after = post.after;
-		for (;;) {
+		for (let page = 0; page < MOST_PAGES; page += 1) {
 			const answer = await host.query({
 				read: "timeline",
 				conversation: post.conversation,
 				range: { after },
 				limit: PAGE,
 			});
-			if ("refused" in answer || answer.answer !== "messages") return undefined;
-			if (answer.messages.some((each) => each.author === person && each.clientId === post.clientId)) return true;
-			if (!answer.more) return false;
+			if ("refused" in answer) return mayYetSay(answer) ? "later" : "untold";
+			if (answer.answer !== "messages") return "untold";
+			if (answer.messages.some((each) => each.author === person && each.clientId === post.clientId)) return "there";
+			if (!answer.more) return "missing";
 			const last = answer.messages.reduce((seq, each) => Math.max(seq, each.seq), after);
-			// A host that does not go on can't say.
-			if (last === after) return undefined;
+			if (last === after) break;
 			after = last;
 		}
+		return "untold";
 	};
 
-	const settleOne = async (post: KeptPost): Promise<boolean> => {
-		const there = await arrived(post);
-		if (there === undefined) return false;
-		if (there) {
+	const open = () => inOrder().filter((post) => !post.notSent && !sending.has(post.clientId));
+
+	const settleOne = async (asked: KeptPost): Promise<boolean> => {
+		const found = await lookUp(asked);
+		if (found === "later") return false;
+		// Meanwhile the person may have taken it back, or sent it themselves.
+		const post = open().find((each) => each.clientId === asked.clientId);
+		if (!post) return false;
+		if (found === "there") {
 			kept.drop(post.clientId);
 			return true;
 		}
 		const age = Date.now() - post.atMs;
 		// One from a later time than now was written by a clock that was wrong.
-		if (age >= 0 && age < RESEND_WITHIN_MS) {
-			const reply = await send(post);
-			if (reply === NOT_SENT) return false;
-			if (!("refused" in reply)) return true;
-		}
-		// Nobody is at the composer it came from: its words stay here.
+		const isNew = age >= 0 && age < RESEND_WITHIN_MS;
+		if (found === "missing" && isNew) return (await send(post, true)) !== NOT_SENT;
 		kept.put({ ...post, notSent: true });
 		return true;
 	};
 
-	const open = () => inOrder().filter((post) => !post.notSent && !sending.has(post.clientId));
-
 	return {
 		/** What was read of a conversation. */
 		read({ messages }: Pick<TeamMessagePage, "messages">) {
-			for (const { conversation, seq } of messages)
-				newest.set(conversation, Math.max(newest.get(conversation) ?? 0, seq));
+			for (const { conversation, seq } of messages) {
+				const known = newest.get(conversation) ?? 0;
+				// The one read last is the last to be forgotten.
+				newest.delete(conversation);
+				newest.set(conversation, Math.max(known, seq));
+			}
+			for (const conversation of newest.keys()) {
+				if (newest.size <= MOST_REMEMBERED) break;
+				newest.delete(conversation);
+			}
 		},
 		async post({ conversation, clientId, body, mentions, answers }: PlainPost): Promise<TeamReply | TeamRefused> {
 			const post: KeptPost = {
@@ -191,7 +213,7 @@ export function createPostSettling(kept: KeptPosts, host: Host, person: Principa
 				...(notSent ? { notSent } : {}),
 			})),
 		async tryAgain(message: string): Promise<TeamReply | TeamRefused | null> {
-			const post = kept.list().find((each) => each.clientId === message);
+			const post = heldAs(message);
 			return post ? send(post) : null;
 		},
 		async tryAllAgain(except: readonly ConversationId[]): Promise<TeamAgain> {

@@ -5,8 +5,8 @@
 //
 // Nothing here runs on a timer while a backend is there: one watch is held
 // for each, and only while the list shows in a window somebody sees. One that
-// can't be reached, or is from before it kept what its agents say, is asked
-// again with growing pauses.
+// can't be reached, is from before it kept what its agents say, or has nothing
+// from them yet, is asked again with growing pauses.
 import { backendFeedRetryDelayMs } from "@/lib/agents/backendProfileFeedWatch";
 import type { OpenedConversation, WorkspaceStatus } from "@/lib/ipc/backendWorkspace";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
@@ -30,6 +30,11 @@ const PAGE = 50;
 /** The most conversations of one backend the list holds. A server may go on
  * naming new ones for as long as it is asked. */
 const MOST = 1_000;
+/** The least time from one watch of a backend to the next. */
+const PACE_MS = 1_000;
+/** The longest until a backend that has nothing from its agents yet is asked
+ * again: their first message shows no later than this. */
+const FIRST_MESSAGE_MS = 10_000;
 
 /** A backend whose conversations are in the list. */
 export interface DirectSource {
@@ -96,8 +101,8 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 		| {
 				timer?: ReturnType<typeof setTimeout>;
 				unwatch?: () => void;
+				/** The reads of the list, one after another. */
 				turn: Promise<void>;
-				queued: boolean;
 				/** How often its status was asked: only the last word counts. */
 				asked: number;
 		  }
@@ -117,13 +122,13 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 	const hasMore = () => next !== undefined && rows.length < MOST;
 
 	/** Starts again from the backend's status after a while. */
-	const retry = (as: DirectSourceState) => {
+	const retry = (as: DirectSourceState, longestMs = Number.POSITIVE_INFINITY) => {
 		const mine = run;
 		if (!mine) return;
 		mine.unwatch?.();
 		mine.unwatch = undefined;
 		clearTimeout(mine.timer);
-		mine.timer = setTimeout(() => void open(), spread(backendFeedRetryDelayMs(failures)));
+		mine.timer = setTimeout(() => void open(), Math.min(spread(backendFeedRetryDelayMs(failures)), longestMs));
 		failures += 1;
 		become(as);
 	};
@@ -137,6 +142,7 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 			known: agents,
 			personName: options.personName,
 			kept: options.kept(profile),
+			paceMs: PACE_MS,
 			onAway: () => retry("unreachable"),
 		});
 		workspace = { organization, person, client };
@@ -154,24 +160,28 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 			workspace = undefined;
 			rows = [];
 			next = undefined;
-			return retry("ready");
+			return retry("ready", FIRST_MESSAGE_MS);
 		}
 		if (word.says !== "open") return retry(word.says);
 		const { client, organization } = enter(word.workspace);
-		// It starts with a gap, so the list is read at once.
+		// It starts with a gap, so the list is read at once. It is held again
+		// once that is done: a connection serves one request at a time.
 		mine.unwatch = client.watch(organization, () => read());
 	};
 	const ask = async (after?: TeamRecentPlace) => {
 		const mine = run;
-		if (!workspace) return undefined;
-		const { client, organization } = workspace;
+		const asked = workspace;
+		if (!mine || !asked) return undefined;
+		const { client, organization } = asked;
 		const answer = await client.query(organization, {
 			read: "recent",
 			kinds: ["dm"],
 			...(after ? { after } : {}),
 			limit: PAGE,
 		});
-		if (!mine || mine !== run) return undefined;
+		// What a workspace says that is not this backend's any more is not for
+		// this list.
+		if (mine !== run || asked !== workspace) return undefined;
 		if ("answer" in answer && answer.answer === "recent") return answer;
 		retry(notServed(answer) ? "old" : "unreachable");
 		return undefined;
@@ -184,33 +194,34 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 		if (before?.seq !== row.newest.seq || before.atMs >= row.newest.atMs) return row;
 		return { ...row, newest: { ...row.newest, atMs: before.atMs } };
 	};
-	/** Reads the newest page, one read at a time: what changes while one is
-	 * under way takes one more. */
-	const read = () => {
+	/** Reads the newest page. */
+	const read = async () => {
 		const mine = run;
-		if (!mine || mine.queued) return;
-		mine.queued = true;
+		if (!mine) return;
 		mine.turn = mine.turn.then(async () => {
-			mine.queued = false;
 			const page = await ask();
 			if (!page) return;
 			const items = page.items.map(asFirstSeen);
 			const end = page.next;
 			const inPage = new Set(items.map((item) => item.conversation));
-			// Beyond the page, what was read before still stands.
-			const older = end
-				? rows.filter((row) => row.newest.atMs <= end.atMs && !inPage.has(row.conversation))
-				: [];
+			// What changed stands above what did not. So beyond a page with a
+			// conversation that is as it was, what was read before still stands;
+			// beyond any other there may be more that is new.
+			const newest = new Map(rows.map((row) => [row.conversation, row.newest.seq]));
+			const joins = items.some((item) => newest.get(item.conversation) === item.newest.seq);
+			const older =
+				end && joins ? rows.filter((row) => row.newest.atMs <= end.atMs && !inPage.has(row.conversation)) : [];
 			if (older.length === 0) next = end;
 			rows = [...items, ...older].slice(0, MOST);
 			failures = 0;
 			if (rows.length > 0) options.shown(profile);
 			become("ready");
 		});
+		await mine.turn;
 	};
 	return {
 		start() {
-			run = { turn: Promise.resolve(), queued: false, asked: 0 };
+			run = { turn: Promise.resolve(), asked: 0 };
 			if (state !== "ready") become("reading");
 			void open();
 		},

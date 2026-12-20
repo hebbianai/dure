@@ -7,7 +7,7 @@ const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke, Channel: class {} }));
 
 import { directConversations, useDirectConversations } from "@/lib/team/direct/appDirectConversations";
-import { rememberedServers, rememberServer, useDirectMemory } from "@/lib/team/direct/directMemory";
+import { keptPostsOf, rememberedServers, rememberServer, useDirectMemory } from "@/lib/team/direct/directMemory";
 import { useStore } from "@/store";
 
 const ssh = (id: string, host: string) => ({
@@ -77,12 +77,49 @@ describe("this window's list of conversations with agents", () => {
 		expect(rememberedServers()).toEqual([]);
 	});
 
-	it("asks nothing once no screen shows it", async () => {
+	it("forgets no server and no unsent answer while no connection at all is read", async () => {
+		rememberServer("build");
+		keptPostsOf("build").put({ conversation: "c", clientId: "c-1", body: "B, please.", after: 0, atMs: 1 });
 		const hook = shown();
-		await vi.waitFor(() => expect(asked).toEqual(["local"]));
-		hook.unmount();
-		mocks.invoke.mockClear();
+		await vi.waitFor(() => expect(profiles(hook)).toEqual(["local", "build"]));
+		// What a catalog that can't be opened comes to, as a missing one does.
+		catalog = [];
 		await act(async () => useStore.setState({ sshHosts: [] }));
-		expect(mocks.invoke).not.toHaveBeenCalled();
+		expect(profiles(hook)).toEqual(["local", "build"]);
+		expect(rememberedServers()).toEqual(["build"]);
+		expect(keptPostsOf("build").list()).toHaveLength(1);
+	});
+
+	it("shows this computer's while the connections can't be read, and the servers' once they can", async () => {
+		rememberServer("build");
+		catalog = undefined;
+		const hook = shown();
+		await vi.waitFor(() => expect(profiles(hook)).toEqual(["local"]));
+		catalog = [HERE, ssh("build", "10.0.0.1")];
+		await vi.waitFor(() => expect(profiles(hook)).toEqual(["local", "build"]), { timeout: 5_000 });
+	});
+
+	it("asks nothing once no screen shows it, also of what could not be read", async () => {
+		vi.useFakeTimers();
+		try {
+			catalog = undefined;
+			const hook = shown();
+			const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+			await pass(0);
+			expect(asked).toEqual(["local"]);
+			// Both the backend and the connections are asked again on their own.
+			mocks.invoke.mockClear();
+			await pass(2_000);
+			expect(new Set(mocks.invoke.mock.calls.map(([command]) => command))).toEqual(
+				new Set(["dure_backend_profiles", "hub_personal"]),
+			);
+			hook.unmount();
+			mocks.invoke.mockClear();
+			await act(async () => useStore.setState({ sshHosts: [] }));
+			await pass(60 * 60_000);
+			expect(mocks.invoke).not.toHaveBeenCalled();
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });

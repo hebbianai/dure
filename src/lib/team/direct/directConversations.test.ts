@@ -33,6 +33,8 @@ function backend(name: string, rows: Row[] = []) {
 		calls: undefined as unknown as PersonalCalls,
 		/** The held watch tells of something new, or ends with the connection. */
 		tell: async (gap = false) => {
+			// One that answered just now is watched again a little later.
+			if (watches.length === 0) await vi.advanceTimersByTimeAsync(1_000);
 			const waiting = watches.splice(0);
 			for (const { resolve, reject } of waiting) {
 				if (there.down) reject(UNREACHED);
@@ -223,7 +225,7 @@ describe("the conversations with the person's agents", () => {
 		stop();
 	});
 
-	it("are read again when a backend tells of something new, once for what comes together", async () => {
+	it("are read again each time a backend tells of something new, and watched on only after that", async () => {
 		const build = backend("build", [{ conversation: "c", atMs: 20 }]);
 		const { made } = list({ build });
 		made.setSources(sources("build"));
@@ -234,6 +236,60 @@ describe("the conversations with the person's agents", () => {
 		await build.tell();
 		expect(made.getState().rows.map((row) => row.conversation)).toEqual(["d", "c"]);
 		expect(build.queries).toHaveLength(2);
+		// The connection is the read's own until it is answered.
+		const { query } = build.calls;
+		let answer = () => {};
+		build.calls.query = async (asked) => {
+			await new Promise<void>((resolve) => {
+				answer = resolve;
+			});
+			return query(asked);
+		};
+		build.rows = [{ conversation: "e", atMs: 60 }, ...build.rows];
+		await build.tell();
+		const { held } = build;
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(build.held).toBe(held);
+		answer();
+		await settle();
+		expect(made.getState().rows.map((row) => row.conversation)).toEqual(["e", "d", "c"]);
+		expect(build.held).toBe(held + 1);
+		stop();
+	});
+
+	it("leave none out when more changed at once than a page holds", async () => {
+		const named = (name: string, count: number, from: number) =>
+			Array.from({ length: count }, (_, at) => ({ conversation: `${name}${at}`, atMs: from - at }));
+		const build = backend("build", named("c", 60, 1_000));
+		const { made } = list({ build });
+		made.setSources(sources("build"));
+		const stop = made.watch();
+		await settle();
+		await made.more();
+		expect(made.getState()).toMatchObject({ more: false, rows: { length: 60 } });
+		build.rows = [...named("n", 70, 2_000), ...build.rows];
+		await build.tell(true);
+		expect(made.getState()).toMatchObject({ more: true, rows: { length: 50 } });
+		await made.more();
+		await made.more();
+		const names = made.getState().rows.map((row) => row.conversation);
+		expect(names).toEqual([...named("n", 70, 0), ...named("c", 60, 0)].map(({ conversation }) => conversation));
+		expect(made.getState().more).toBe(false);
+		stop();
+	});
+
+	it("are asked for at a pace of its own from a server that answers every watch at once", async () => {
+		const build = backend("build", [{ conversation: "c", atMs: 20 }]);
+		let cursor = 0;
+		build.calls.watch = vi.fn(async () => ({
+			answer: { answer: "watched", with: { gap: cursor === 0, events: [], cursor: `k${++cursor}` } },
+		}));
+		const { made } = list({ build });
+		made.setSources(sources("build"));
+		const stop = made.watch();
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(vi.mocked(build.calls.watch).mock.calls.length).toBeLessThanOrEqual(62);
+		expect(build.queries).toHaveLength(1);
 		stop();
 	});
 
@@ -248,8 +304,9 @@ describe("the conversations with the person's agents", () => {
 		expect(made.getState()).toMatchObject({ rows: [], sources: [{ state: "ready" }] });
 		// Asking more of it would make the workspace there.
 		expect(build.queries).toEqual([]);
+		await vi.advanceTimersByTimeAsync(60 * 60_000);
 		build.says = open;
-		await vi.advanceTimersByTimeAsync(5 * 60_000);
+		await vi.advanceTimersByTimeAsync(30_000);
 		expect(made.getState().rows.map((row) => row.conversation)).toEqual(["a"]);
 		stop();
 	});
@@ -387,6 +444,7 @@ describe("the conversations with the person's agents", () => {
 		stops[0]();
 		stops[0]();
 		await build.tell();
+		await vi.advanceTimersByTimeAsync(1_000);
 		expect(build.held).toBe(3);
 		stops[1]();
 		await build.tell();
@@ -554,6 +612,43 @@ describe("the conversations with the person's agents", () => {
 		expect(names).toHaveLength(60);
 		expect(names).not.toContain("c");
 		again();
+	});
+
+	it("take nothing a former workspace of the server still answers", async () => {
+		const build = backend(
+			"build",
+			Array.from({ length: 60 }, (_, at) => ({ conversation: `c${at}`, atMs: 1_000 - at })),
+		);
+		const { made } = list({ build });
+		made.setSources(sources("build"));
+		const stop = made.watch();
+		await settle();
+		const { query } = build.calls;
+		const late: (() => void)[] = [];
+		build.calls.query = async (asked) => {
+			const answered = await query(asked);
+			if ((asked as { after?: unknown }).after) await new Promise<void>((resolve) => late.push(resolve));
+			return answered;
+		};
+		const older = made.more();
+		await settle();
+		build.down = true;
+		await build.tell();
+		build.down = false;
+		build.says = { says: "open", workspace: { organization: "org-new", person: "prn-new" } };
+		build.rows = [{ conversation: "n", atMs: 5_000 }];
+		await vi.advanceTimersByTimeAsync(1_000);
+		const seen = new Set<string>();
+		made.subscribe(() => {
+			for (const row of made.getState().rows) seen.add(row.conversation);
+		});
+		for (const answer of late) answer();
+		await older;
+		await settle();
+		expect([...seen]).toEqual(["n"]);
+		expect(made.getState()).toMatchObject({ sources: [{ state: "ready" }], more: false });
+		expect(made.getState().rows.map((row) => row.conversation)).toEqual(["n"]);
+		stop();
 	});
 
 	it("give an unsent answer's words back once, for the box they came from", async () => {

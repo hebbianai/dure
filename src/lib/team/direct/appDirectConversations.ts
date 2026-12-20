@@ -2,9 +2,11 @@
 // (#2825), over the app's own backends.
 import { useEffect, useSyncExternalStore } from "react";
 import { noticeProfiles } from "@/lib/agents/agentNoticeFeed";
+import { backendFeedRetryDelayMs } from "@/lib/agents/backendProfileFeedWatch";
 import { t } from "@/lib/i18n";
 import { backendCalls, backendWorkspace, openBackendConversation } from "@/lib/ipc/backendWorkspace";
 import { listDureBackendProfilesIfAny } from "@/lib/ipc/dureBackendProfiles";
+import { spread } from "@/lib/team/client/pacing";
 import {
 	createDirectConversations,
 	type DirectConversations,
@@ -33,17 +35,23 @@ export function directConversations(): DirectConversations {
  * is called. */
 function followSources(list: DirectConversations): () => void {
 	let turn = 0;
+	let failures = 0;
+	let again: ReturnType<typeof setTimeout> | undefined;
 	const tell = async () => {
 		const mine = ++turn;
-		let profiles: Awaited<ReturnType<typeof listDureBackendProfilesIfAny>>;
-		try {
-			profiles = await listDureBackendProfilesIfAny();
-		} catch {
-			// Not read, so nothing is known to be gone: the list stays as it is.
-			return;
-		}
+		clearTimeout(again);
+		// None at all is also what connections that can't be opened come to, so
+		// no server is known to be gone then, and they are read again later.
+		const profiles = await listDureBackendProfilesIfAny().catch(() => []);
 		if (mine !== turn) return;
-		forgetServers(new Set(profiles.map(({ id }) => id)));
+		if (profiles.length > 0) {
+			failures = 0;
+			forgetServers(new Set(profiles.map(({ id }) => id)));
+		} else {
+			again = setTimeout(() => void tell(), spread(backendFeedRetryDelayMs(failures)));
+			failures += 1;
+			if (list.getState().sources.length > 0) return;
+		}
 		const state = useStore.getState();
 		list.setSources(
 			directSources({
@@ -60,6 +68,7 @@ function followSources(list: DirectConversations): () => void {
 	void tell();
 	return () => {
 		turn += 1;
+		clearTimeout(again);
 		unsubscribe();
 	};
 }

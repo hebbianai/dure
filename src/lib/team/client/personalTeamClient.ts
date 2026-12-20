@@ -61,11 +61,15 @@ export interface PersonalClientOptions {
 	visible?(): boolean;
 	/** Tells when the window is seen again; returns how it stops telling. */
 	onVisible?(seen: () => void): () => void;
-	/** A watch could not reach the host. It is tried again all the same. */
+	/** A watch could not reach the host, or it would not be watched at all. It
+	 * is tried again all the same. */
 	onAway?(): void;
 	/** Where the person's posts are kept until the host answers them. Without
 	 * it a post without an answer stays with whoever wrote it. */
 	kept?: KeptPosts;
+	/** The least time from one watch to the next, also when a host answers at
+	 * once with nothing. The gap that begins a watch is followed at once. */
+	paceMs?: number;
 	restartMs?: number;
 	maxRestartMs?: number;
 }
@@ -247,13 +251,16 @@ export function createPersonalTeamClient(
 			let gapBefore = false;
 			let timer: ReturnType<typeof setTimeout> | undefined;
 			let wait = restartMs;
-			/** Asked again after a while, longer each time until it answers. */
-			const later = () => {
-				if (stopped || timer !== undefined) return;
+			const after = (pauseMs: number) => {
 				timer = setTimeout(() => {
 					timer = undefined;
 					void next();
-				}, wait);
+				}, pauseMs);
+			};
+			/** Asked again after a while, longer each time until it answers. */
+			const later = () => {
+				if (stopped || timer !== undefined) return;
+				after(wait);
 				wait = Math.min(wait * 2, maxRestartMs);
 			};
 			const next = async () => {
@@ -261,25 +268,36 @@ export function createPersonalTeamClient(
 				// Unseen, it waits to be seen; what came meanwhile is read then.
 				if (!visible()) return;
 				running = true;
+				try {
+					await turn();
+				} finally {
+					running = false;
+				}
+				if (!stopped && timer === undefined) void next();
+			};
+			/** One watch and what is done with its page. A pause it leaves
+			 * behind comes before the next. */
+			const turn = async () => {
+				const from = performance.now();
 				let answered: unknown;
 				try {
 					answered = await calls.watch(cursor, WATCH_LIMIT);
 				} catch {
-					running = false;
 					if (stopped) return;
 					later();
 					return options.onAway?.();
 				}
-				running = false;
 				if (stopped) return;
 				const doc = record(answered);
 				const page = doc && doc.refused === undefined ? readHostWatched(doc.answer, mark) : UNREADABLE;
 				if ("refused" in page) {
 					// Watched anew from now on: the gap that starts it reads again,
 					// and is a first one.
+					const anew = cursor !== undefined;
 					cursor = undefined;
 					gapBefore = false;
-					return later();
+					later();
+					return anew ? undefined : options.onAway?.();
 				}
 				cursor = page.cursor;
 				// The host is there: what became of a post without an answer is
@@ -288,7 +306,8 @@ export function createPersonalTeamClient(
 				if (stopped) return;
 				const watched: TeamWatched = settled ? { ...page.watched, gap: true } : page.watched;
 				for (const told of watched.events) if ("message" in told) posts?.read({ messages: [told.message] });
-				if (watched.gap || watched.events.length > 0) onWatched(watched);
+				if (watched.gap || watched.events.length > 0) await onWatched(watched);
+				if (stopped) return;
 				// A first watch, or one that was away, starts with a gap. A host
 				// that answers one again and again is asked only after a while,
 				// longer each time, as after a failure. Only a page that is no
@@ -298,8 +317,10 @@ export function createPersonalTeamClient(
 				const again = gap && gapBefore;
 				gapBefore = gap;
 				if (again) return later();
-				if (!gap) wait = restartMs;
-				void next();
+				if (gap) return;
+				wait = restartMs;
+				const early = (options.paceMs ?? 0) - (performance.now() - from);
+				if (early > 0) after(early);
 			};
 			const stopSeeing = options.onVisible?.(() => void next()) ?? (() => {});
 			void next();
