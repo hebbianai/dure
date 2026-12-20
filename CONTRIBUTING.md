@@ -850,6 +850,11 @@ first.
   gets, and the `CURRENT_STORE_*_VERSION` constants in
   `crates/dure-app/src/domain_store.rs` take its number. In a team's store it is
   one more entry of `MIGRATIONS` in `team-sqlite/src/file.rs`.
+- A new app store is what the steps make of the oldest: the same versions, the
+  same SQL for every table, index, view and trigger, columns in the same order,
+  and the same rows. A test in `sqlite/src/schema/migration/shape.rs` makes
+  both, names each that differs and shows where. A team's store makes a new
+  file by running every step, so its two can't differ.
 - A step that is on main never changes, moves or goes away. A change to what it
   made is another step.
 - Each store's `store_steps` test fails while its list and its code differ, and

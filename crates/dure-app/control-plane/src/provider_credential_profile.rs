@@ -2048,6 +2048,33 @@ where
         }
     }
 
+    /// The folder registered for the account `execution_profile` names,
+    /// while it is in place under accounts/, whatever its sign-in or
+    /// generation: its provider keeps that account's conversations there.
+    /// `None` for the provider's own login, an account not registered here
+    /// or a folder that is gone. It only looks: nothing is prepared.
+    pub(crate) async fn registered_folder(
+        &self,
+        provider_id: &ProviderIdV1,
+        execution_profile: &AgentExecutionProfileV1,
+    ) -> Option<PathBuf> {
+        let AgentExecutionProfileV1::CredentialReference { reference_id, .. } = execution_profile
+        else {
+            return None;
+        };
+        let registered = self
+            .registered_reference(provider_id, reference_id)
+            .await
+            .ok()?;
+        observe_profile_directory(
+            &self.home,
+            &registered.profile_directory_name,
+            ProviderCredentialProfileErrorV1::Unavailable,
+        )
+        .ok()
+        .map(|folder| folder.canonical_path)
+    }
+
     /// Read one public execution-profile reference without accepting private
     /// legacy directory aliases from an external request.
     pub(crate) async fn registered_reference(

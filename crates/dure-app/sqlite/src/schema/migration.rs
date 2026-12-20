@@ -4,6 +4,8 @@ use sqlx::Connection;
 #[cfg(test)]
 mod old_stores;
 #[cfg(test)]
+mod shape;
+#[cfg(test)]
 pub(super) mod steps;
 #[cfg(test)]
 mod tests;
