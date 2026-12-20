@@ -14,8 +14,10 @@ const STALE_PLAN = "The session or the destination changed since this move was p
 /** An apply the backend refused before anything stopped with an answer that
  * ended its plan, in words; undefined for any other failure, whose outcome
  * the CLI can't know (#2662). That includes the agent's own login: the
- * backend checks it before the stop, but also after it admitted the move,
- * which it then finishes on its own once that login can be used. */
+ * backend prepares it before it admits a new move, and the same plan applies
+ * once that login can be used. But a retry of a move it already admitted, or
+ * an older backend, prepares it only after admission, and recovery then
+ * finishes the move once that login can be used. */
 function refusedApply(failure, { providerId, interactionProfile }) {
   const code = failure.remoteCode ?? failure.code;
   if (!endsAgentProjectMovePlan(code)) return undefined;

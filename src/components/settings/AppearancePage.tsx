@@ -31,6 +31,7 @@ import {
   normalizeTerminalLineHeight,
   TERMINAL_LINE_HEIGHT_STEP,
 } from "@/lib/terminal/renderer/terminalFont";
+import { usageProviderName, usageProviders } from "@/lib/usage/accountUsageProfiles";
 import {
   DEFAULT_UI_PREFS,
   useAppearancePageState,
@@ -43,7 +44,7 @@ const BUNDLED_FONT_VALUE = "Geist Mono Variable";
 export function AppearancePage() {
   // Pane spacing is adjustable in Pro.
   const interfaceMode = useInterfaceMode();
-  const { fontSize, setFontSize, ui, setUi } = useAppearancePageState();
+  const { accounts, fontSize, setFontSize, ui, setUi } = useAppearancePageState();
 
   // 이 기기에 실제로 설치된 글꼴을 읽어온다. 예전에는 7개를 하드코딩해서,
   // 그중 번들된 Geist Mono 말고는 설치돼 있어야만 먹었고 설치된 다른 글꼴은
@@ -224,16 +225,26 @@ export function AppearancePage() {
         </SettingsSection>
 
         <SettingsSection label={t("settings.appearance.section.statusBar")}>
-          <SettingRow
-            title={t("settings.appearance.claudeUsage.title")}
-            desc={t("settings.appearance.claudeUsage.desc")}
-          >
-            <Switch
-              checked={ui.showClaudeUsage}
-              aria-label={t("settings.appearance.claudeUsage.title")}
-              onCheckedChange={(v) => setUi({ showClaudeUsage: v })}
-            />
-          </SettingRow>
+          {usageProviders(accounts).map((provider) => {
+            const name = usageProviderName(provider);
+            const title = t("settings.appearance.usage.title", { provider: name });
+            const others = ui.hiddenUsageProviders.filter((p) => p !== provider);
+            return (
+              <SettingRow
+                key={provider}
+                title={title}
+                desc={t("settings.appearance.usage.desc", { provider: name })}
+              >
+                <Switch
+                  checked={!ui.hiddenUsageProviders.includes(provider)}
+                  aria-label={title}
+                  onCheckedChange={(v) =>
+                    setUi({ hiddenUsageProviders: v ? others : [...others, provider] })
+                  }
+                />
+              </SettingRow>
+            );
+          })}
 
           {/* The widget itself is pro-only — a toggle basic cannot observe
               would be a dead control there. */}
@@ -249,17 +260,6 @@ export function AppearancePage() {
               />
             </SettingRow>
           )}
-
-          <SettingRow
-            title={t("settings.appearance.codexUsage.title")}
-            desc={t("settings.appearance.codexUsage.desc")}
-          >
-            <Switch
-              checked={ui.showCodexUsage}
-              aria-label={t("settings.appearance.codexUsage.title")}
-              onCheckedChange={(v) => setUi({ showCodexUsage: v })}
-            />
-          </SettingRow>
         </SettingsSection>
       </div>
     </>

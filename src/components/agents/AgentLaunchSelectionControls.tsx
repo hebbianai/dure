@@ -1,4 +1,12 @@
-import { Clock3, Cpu, Gauge, Shield, TriangleAlert, X } from "lucide-react";
+import {
+	Clock3,
+	Cpu,
+	Gauge,
+	LayoutGrid,
+	Shield,
+	TriangleAlert,
+	X,
+} from "lucide-react";
 import {
 	type ReactElement,
 	type ReactNode,
@@ -25,7 +33,10 @@ import {
 import { ErrorText } from "@/components/ui/error-text";
 import { IconButton } from "@/components/ui/icon-button";
 import { SelectField, SelectOption } from "@/components/ui/select-field";
-import type { ToolbarControlReveal } from "@/components/ui/toolbar-control";
+import {
+	ToolbarControl,
+	type ToolbarControlReveal,
+} from "@/components/ui/toolbar-control";
 import { usePaneActions } from "@/components/workspace/usePaneActions";
 import {
 	type AgentLaunchSelectionSurface,
@@ -270,7 +281,9 @@ export function useAgentLaunchSelectionOwner({
 			observedModel,
 			modelQuotaNote,
 			nextTurn,
-			busy,
+			// A turn holds every pick of a runtime that can't take one from
+			// its next turn, here and where the pills are followed.
+			busy: busy || (turnRunning && nextTurn === undefined),
 			catalog: {
 				offered: catalogSource !== undefined,
 				status: discovered.loading
@@ -290,36 +303,21 @@ export function useAgentLaunchSelectionOwner({
 	};
 }
 
-/** One provider-neutral launch-selection surface shared by Chat and Terminal,
- * for the surface that owns the launch selection. */
-export function AgentLaunchSelectionControls({
-	busy,
-	className,
-	presentation,
-	modelPickerRequest,
-	...owner
-}: Omit<AgentLaunchSelectionOwnerOptions, "launch"> & {
-	launch: AgentRuntimeLaunchSelectionView;
-	className?: string;
-	/** Interface-mode / hidden-control gating resolved by the caller through
-	 * useAgentLaunchControlsPresentation — this component stays store-free. */
-	presentation?: AgentLaunchControlsPresentation;
-	/** Each increment opens the model menu, as `/model` in the composer asks. */
-	modelPickerRequest?: number;
-}): ReactElement | null {
-	const surface = useAgentLaunchSelectionOwner({ ...owner, busy });
-	if (!surface) return null;
+/** In the pills' place where none are followed: shows the Agent's pane,
+ * which has them (#2718). Show in Space's icon: folded to it alone, the
+ * control can't pass for the model pill, and its name is the words it
+ * shows. */
+export function AgentLaunchInPaneControl({ onOpen }: { onOpen: () => void }) {
 	return (
-		<AgentLaunchSelectionSurfaceControls
-			surface={surface}
-			busy={
-				busy ||
-				(owner.turnRunning === true && !surface.presentation.nextTurn)
-			}
-			className={className}
-			presentation={presentation}
-			modelPickerRequest={modelPickerRequest}
-		/>
+		<ToolbarControl
+			label={t("agents.chat.launchInPane")}
+			title={t("agents.chat.launchInPaneOpen")}
+			icon={<LayoutGrid aria-hidden="true" className="size-3.5 shrink-0" />}
+			reveal={0}
+			onClick={onOpen}
+		>
+			<span className="whitespace-nowrap">{t("agents.chat.launchInPane")}</span>
+		</ToolbarControl>
 	);
 }
 

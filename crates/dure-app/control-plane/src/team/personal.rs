@@ -168,6 +168,12 @@ impl PersonalWorkspace {
         self.wake.rise();
     }
 
+    /// Whether it was ever founded here. Asking founds and opens nothing. A home
+    /// that can't be read counts as one that keeps it: opening it says why.
+    pub(crate) fn founded(&self) -> bool {
+        !self.home.kept().is_ok_and(|kept| kept.is_empty())
+    }
+
     /// The workspace, open: opened now if it was not, and founded if this
     /// home keeps none yet.
     pub(crate) async fn opened(&self) -> Result<Opened, PersonalError> {

@@ -588,8 +588,6 @@ export const agents: Record<string, string> = {
 	"agents.delegate.taskName": "タスク名",
 	"agents.delegate.taskNamePlaceholder": "例：変更をレビュー",
 	"agents.delegate.taskNameTooLong": "タスク名は1行で512バイト以内にしてください。",
-	"agents.diff.noLocalPatch": "ローカルタスクパッチなし、ブランチ ↓{behind}",
-	"agents.diff.patchSummary": "コミット済みタスクパッチ: {taskFiles} ファイル、ローカル WIP: {wipFiles} ファイル、ブランチ ↑{ahead} ↓{behind} — クリックして diff を表示",
 	"agents.fork.toLabel": "{label} にフォーク",
 	"agents.location.chooseAnotherFolder": "別のフォルダを選択…",
 	"agents.location.chooseFolder": "フォルダーを選んでください",

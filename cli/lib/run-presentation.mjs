@@ -639,14 +639,21 @@ export function appAdoptsBackgroundRuns(descriptor, profile) {
   return descriptor?.capabilities?.includes(RUN_BACKGROUND_CAPABILITY) === true && profile?.transport?.kind === "local";
 }
 
-/** Register a started local native Run for the existing durable Agent
- * recovery lifecycle, so the app lists it without a pane. The Run has started
- * either way: a registration the app refused is reported, never thrown. */
+/** Register a started local Run, terminal or chat, so the app lists it
+ * without a pane, also when no pane opens for it (#2905). A terminal Run
+ * joins the existing durable Agent recovery lifecycle; a chat Run is
+ * presented in the background, which every app that adopts background Runs
+ * accepts. The Run has started either way: a registration the app refused
+ * is reported, never thrown. */
 export async function registerAgentRunInBackground({report,profile,projectPath,descriptor,fetchImpl}) {
   if (!appAdoptsBackgroundRuns(descriptor, profile)) return undefined;
   try {
     const projected = presentableRunPlan(report);
-    if (projected.interactionProfile !== "native_cli") return undefined;
+    if (projected.interactionProfile === "structured_protocol") {
+      const { agent } = await presentAgentRunRuntime({ report, target: { state: "background", windowLabel: "main" },
+        profile, projectPath, descriptor, fetchImpl });
+      return { state: "registered", agentId: agent.agentId, interactionSessionId: agent.interactionSessionId };
+    }
     const body = managedRunPresentationRequestFromPlan(projected, {target:{state:"background"},profile,projectPath,descriptor});
     const payload = await requestAppControl({descriptor,path:"/agent/run-background",body,fetchImpl});
     if (payload?.agent?.agentId !== body.agentId || payload.agent.sessionId !== body.sessionId) {

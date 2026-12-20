@@ -13,7 +13,8 @@ macOS runners and start one at a time, behind the merge queue
 [decision](../../scripts/lib/hosted-macos-line.mjs)). While the repository has
 the label `ci: macos line off`, the rule before it applies: a run yields to a
 release for 5 hours and to `main` and the merge queue for 90 minutes, counted
-from when it asked, and to no other run.
+from when it asked, and to no other run. Merge queue entries then no longer let
+a release go first.
 
 ```sh
 # off
@@ -77,4 +78,5 @@ gh workflow enable merge-queue-cleanup.yml --repo hebbianai/dure
 ```
 
 Nothing else depends on it. While it is off, old runs keep their runners until
-they finish; `gh run cancel <run>` ends one by hand.
+they finish; `gh run cancel <run>` ends one by hand. The replaced copies of
+`main`'s caches stay too, until GitHub needs the room.

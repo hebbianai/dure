@@ -54,7 +54,7 @@ export async function readSessionAgentId(
 /** The Run that started an Agent. An Agent the app launched has none. */
 export async function readAgentRun(
 	agentId: string,
-): Promise<{ operationId: string; name: string; sessionId?: string } | undefined> {
+): Promise<{ operationId: string } | undefined> {
 	const { result } = await requester()("agent_spawn.list", {
 		schemaVersion: 1,
 		selector: agentId,
@@ -63,13 +63,7 @@ export async function readAgentRun(
 	if (!Array.isArray(runs)) throw invalidResponse();
 	const run = runs.map(asRecord).find((entry) => entry?.agentId === agentId);
 	if (!run) return undefined;
-	const { operationId, name, sessionId } = run;
-	if (!isDureDomainIdV1(operationId) || typeof name !== "string") {
-		throw invalidResponse();
-	}
-	return {
-		operationId,
-		name,
-		...(typeof sessionId === "string" ? { sessionId } : {}),
-	};
+	const { operationId } = run;
+	if (!isDureDomainIdV1(operationId)) throw invalidResponse();
+	return { operationId };
 }

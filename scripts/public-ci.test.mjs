@@ -113,6 +113,8 @@ function repositoryFixture() {
   git("config", "user.name", "Public CI fixture");
   git("config", "user.email", "public-ci@example.invalid");
   git("config", "commit.gpgsign", "false");
+  // A commit starts it in the background, where it writes while the fixture is removed.
+  git("config", "maintenance.auto", "false");
   write("README.md", "# Fixture\n");
   write("src/app.ts", "export const value = 1;\n");
   write("package.json", '{"private":true}\n');
@@ -835,7 +837,13 @@ describe("public CI workflow wiring", () => {
     const backendTests = readFileSync(resolve(repositoryRoot, "crates/dure-app/control-plane/tests/default_checkpoint.rs"), "utf8");
     for (const name of selected) expect(backendTests).toMatch(new RegExp(`^mod ${name.replace(/::$/, "")};$`, "m"));
     const cache = job.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
-    expect(cache.with).toMatchObject({ workspaces: "crates/dure-app\n", "shared-key": "app-core-${{ matrix.part }}" });
+    // Both parts of the tests build the same and share one copy, which one of them saves.
+    expect(cache.if).toBe("matrix.part != 'lints'");
+    expect(cache.with).toEqual({
+      workspaces: "crates/dure-app\n",
+      "shared-key": "app-core",
+      "save-if": "${{ github.ref == 'refs/heads/main' && matrix.part == 'tests' }}",
+    });
     const toolchain = job.steps.findIndex((step) => step.run === "rustup show active-toolchain");
     expect(toolchain).toBeGreaterThan(-1);
     expect(toolchain).toBeLessThan(job.steps.indexOf(cache));
@@ -1928,6 +1936,7 @@ describe("public CI change planning", () => {
       "scripts/lib/main-merge-queue.mjs",
       "scripts/lib/pull-request-macos-checks.mjs",
       "scripts/lib/push-gate-scope.mjs",
+      "scripts/lib/release-version.mjs",
       "scripts/lib/hmux-test-only-path.mjs",
       "scripts/lib/package-manifest-script-impact.mjs",
       "scripts/lib/script-test-graph-paths.mjs",

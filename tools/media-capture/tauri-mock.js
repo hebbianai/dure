@@ -44,7 +44,6 @@
   const terminalRenderProbes = new Map();
   const outputConsumers = new Map();
   const eventListeners = new Map();
-  const diffBadges = fixture.diffBadges ?? {};
   const diffReviews = fixture.diffReviews ?? {};
   const reviewTargets = new Map();
   const hmuxSessions = new Map();
@@ -937,21 +936,10 @@
         files: review.files,
       };
     }
-    const badge = agent ? diffBadges[agent.id] : null;
     return {
       baseRef: "origin/main",
       mergeBase: "9f47c2a18d67c31d4be26009b8c4f02c26eb9531",
-      files: badge
-        ? [
-            {
-              path: "docs/public/quickstart.mdx",
-              oldPath: null,
-              added: badge.added,
-              deleted: badge.deleted,
-              status: "M",
-            },
-          ]
-        : [],
+      files: [],
     };
   };
 

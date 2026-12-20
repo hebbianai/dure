@@ -86,6 +86,23 @@ export function messageRow(
   return row;
 }
 
+/** A line under a message: when it was said, or what became of it. */
+export function withMeta(row: HTMLElement, ...meta: (Node | string)[]): HTMLElement {
+  const line = element("div", "chat__meta");
+  line.append(...meta);
+  row.append(line);
+  return row;
+}
+
+/**
+ * A person's message nothing is working on yet, in the queued look: an
+ * outline with no fill, and a line under it saying what it waits for.
+ */
+export function queuedLook(row: HTMLElement, ...meta: (Node | string)[]): HTMLElement {
+  row.classList.add("chat__row--queued");
+  return withMeta(row, ...meta);
+}
+
 /** A file a message's bubble names: its own name, and what the screen calls it. */
 type AttachedFile = Pick<ChatFile, "name" | "label">;
 
