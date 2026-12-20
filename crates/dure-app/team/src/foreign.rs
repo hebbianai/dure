@@ -15,6 +15,11 @@ use crate::host::{Event, Newest, Party, RECENT_TEXT_CHARACTERS, Recent, RecentPa
 use crate::id::PrincipalId;
 use crate::redact::redact;
 
+/// The most unread messages a row says it has: a screen shows no higher count.
+const MOST_UNREAD: u64 = 9_999;
+/// The most of those in a conversation that a row names.
+const MOST_IN_A_ROW: usize = 50;
+
 /// Who is shown what another host says, and when.
 #[derive(Clone, Copy, Debug)]
 pub struct Foreign<'a> {
@@ -70,9 +75,11 @@ impl Foreign<'_> {
                 kind: _,
                 with,
                 newest,
-                unread: _,
+                unread,
                 last_read_seq: _,
             } = row;
+            *unread = (*unread).min(MOST_UNREAD);
+            with.truncate(MOST_IN_A_ROW);
             for party in with {
                 let Party {
                     principal: _,
@@ -81,7 +88,7 @@ impl Foreign<'_> {
                     name,
                     here: _,
                 } = party;
-                *name = name.take().and_then(|name| called(&name));
+                *name = name.take().and_then(|name| called(&redact(&name).text));
             }
             if let Some(newest) = newest {
                 let Newest {
@@ -378,6 +385,26 @@ mod tests {
         assert!(long.len() <= MAX_NAME_BYTES);
         assert!(long.chars().all(|character| character == '가'));
         assert_eq!(called("\u{200b}\u{200d} \n"), None);
+        assert_eq!(called(SECRET).as_deref(), Some("[redacted]"));
+    }
+
+    /// A host may say any number, and name anybody.
+    #[test]
+    fn a_row_counts_and_names_no_more_than_a_row_shows() {
+        let mut page: RecentPage = serde_json::from_value(json!({
+            "organizationId": "org-1", "kinds": ["dm"], "items": [{
+                "conversation": "cnv-1", "kind": "dm", "unread": u64::MAX, "lastReadSeq": 3,
+                "with": vec![json!({ "principal": "prn-agent", "kind": "agent" }); 5_000],
+            }],
+        }))
+        .expect("a page");
+        let reader = Foreign {
+            person: None,
+            now_ms: NOW,
+        };
+        reader.recent(&mut page);
+        assert_eq!(page.items[0].unread, MOST_UNREAD);
+        assert_eq!(page.items[0].with.len(), MOST_IN_A_ROW);
     }
 
     /// A limit does end later than now.

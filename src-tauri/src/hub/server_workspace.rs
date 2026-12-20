@@ -328,6 +328,7 @@ fn shown_page(
         (PersonalOperation::Query, Answer::Recent(mut page))
             if page.items.len() <= MAX_PAGE_ITEMS =>
         {
+            page.items.retain(|row| row.kind == ConversationKind::Dm);
             reader.recent(&mut page);
             Ok(Answer::Recent(page))
         }
@@ -736,6 +737,17 @@ mod tests {
         assert_eq!(page["items"][0]["newest"]["text"], "Ready.");
         assert_eq!(page["items"][0]["newest"]["atMs"], NOW);
         assert_eq!(page["next"]["atMs"], NOW + 60_000);
+    }
+
+    /// Only those with an agent were asked for.
+    #[test]
+    fn a_channel_is_no_row_of_the_list() {
+        let mut answer = list(2);
+        answer["answer"]["with"]["items"][0]["kind"] = json!("channel");
+        let shown = hear(PersonalOperation::Query, answer).expect("it reads");
+        let rows = shown["answer"]["with"]["items"].as_array().expect("rows");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["kind"], "dm");
     }
 
     /// The backend holds a watch until something comes.
