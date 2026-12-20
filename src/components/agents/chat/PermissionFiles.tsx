@@ -1,4 +1,4 @@
-import { Fragment } from "react";
+import { FilePath } from "@/components/common/FilePath";
 import type { PendingPermissionFiles } from "@/lib/agents/chat/agentPendingPresentation";
 import { t } from "@/lib/i18n";
 
@@ -14,27 +14,6 @@ function changeLabel(file: PermissionFile): string {
 		default:
 			return t("agents.chat.files.update");
 	}
-}
-
-/** A path, whole. It breaks after a folder where it needs more than a line,
- * and its folders keep their order whatever letters they are written in. */
-function FilePath({ path }: { path: string }) {
-	const folders = path.split("/");
-	return (
-		<code
-			dir="ltr"
-			data-selectable
-			className="min-w-0 whitespace-pre-wrap font-mono text-[11px] text-foreground [overflow-wrap:anywhere]"
-		>
-			{folders.map((name, index) => (
-				<Fragment key={`${index}:${name}`}>
-					<bdi>{name}</bdi>
-					{index < folders.length - 1 && "/"}
-					{index > 0 && index < folders.length - 1 && <wbr />}
-				</Fragment>
-			))}
-		</code>
-	);
 }
 
 function Place({ label, path }: { label: string; path?: string }) {

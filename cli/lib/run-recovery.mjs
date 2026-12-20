@@ -21,8 +21,9 @@ export function runRecoverySteps(recovery, reference) {
     `${kind?.label ?? "Start"}: ${resume}`,
     ...(continuation.restartNow ? restartNowLines(continuation) : []),
   ];
-  // A running Agent the backend refused to restart between turns.
-  if (state === "refused") return restartNowLines(continuation);
+  // A running Agent the backend refused to restart between turns. One refused
+  // for its conversation has no restart now that could help.
+  if (state === "refused") return continuation.restartNow ? restartNowLines(continuation) : [];
   // The backend answered that nothing started; a new resume reads it again.
   if (state === "failed") return [`Status: ${runCommandLine(reference, "show")}`, `Resume again: ${resume}`];
   return [
