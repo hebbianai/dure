@@ -237,6 +237,7 @@ impl TerminalReplay {
         self.record_unfollowed_draft_key();
         // Ctrl+C or the Host's own answer may have closed a dialog.
         self.program_status.dialog_may_be_answered();
+        self.past_start_question = true;
         self.republish_presentation(Instant::now())
     }
 

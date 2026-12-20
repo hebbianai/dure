@@ -283,15 +283,15 @@ async fn a_namer_the_store_does_not_know_is_refused_as_corrupt() {
 /// A store from before names gains who gave them. Its Agents keep the names
 /// they were registered under, which nobody gave.
 #[tokio::test]
-async fn schema_eighty_seven_gains_who_named_each_agent() {
+async fn schema_eighty_eight_gains_who_named_each_agent() {
     let root = TempDir::new().unwrap();
     let path = root.path().join("store.sqlite");
     let store = store(&root).await;
     let mut connection = store.pool.acquire().await.unwrap();
     for statement in [
         "ALTER TABLE agents DROP COLUMN named_by",
-        "UPDATE store_metadata SET schema_version = 87, min_reader_version = 87, \
-        min_writer_version = 87",
+        "UPDATE store_metadata SET schema_version = 88, min_reader_version = 88, \
+        min_writer_version = 88",
     ] {
         sqlx::query(statement)
             .execute(&mut *connection)
