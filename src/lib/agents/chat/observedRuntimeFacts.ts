@@ -109,6 +109,70 @@ export function observedSessionInit(
 	return EMPTY;
 }
 
+/** A model and effort a Chat's runtime reports (#2718). */
+interface TurnSettingsValues {
+	readonly model: string | null;
+	readonly effort: string | null;
+}
+
+/** What a Chat's runtime reports of its model and effort (#2718): what it
+ * runs, null where the page holds no report of it, and the newest turn that
+ * started with values it had not said it runs, with whether a report of what
+ * it ran came after it. */
+export interface ObservedTurnSettings extends TurnSettingsValues {
+	readonly started?: TurnSettingsValues & { readonly ended: boolean };
+}
+
+/** What a Chat's runtime says of its model and effort: a Codex thread's, as
+ * its thread started or resumed and as its rollout recorded each turn, and
+ * the values each turn started with that it hadn't said it runs. Only a
+ * runtime that takes a pick of its model and effort from its next turn,
+ * without a restart, reports them. The newest reports win, of the session the
+ * page shows last: null when that session began or ended after them, or for a
+ * runtime that reports none; undefined when the page holds neither reports
+ * nor a session's start or end, which a turn longer than the page pushes out. */
+export function observedTurnSettings(
+	page: Pick<AgentTimelinePageV1, "rows"> | undefined,
+): ObservedTurnSettings | null | undefined {
+	if (!page) return undefined;
+	let ran: TurnSettingsValues | undefined;
+	let started: ObservedTurnSettings["started"];
+	let bounded = false;
+	for (let index = page.rows.length - 1; index >= 0; index -= 1) {
+		const body = page.rows[index]?.item.body;
+		if (
+			body?.type === "lifecycle" &&
+			(body.state === "session_ready" || body.state === "session_exited")
+		) {
+			bounded = true;
+			break;
+		}
+		if (
+			body?.type !== "provider_evidence" ||
+			body.kind !== "turn_settings" ||
+			typeof body.value !== "object" ||
+			body.value === null
+		) {
+			continue;
+		}
+		const { phase, model, effort } = body.value as Record<string, unknown>;
+		const values = {
+			model: typeof model === "string" && model ? model : null,
+			effort: typeof effort === "string" && effort ? effort : null,
+		};
+		if (phase === "ran") ran ??= values;
+		else if (phase === "started")
+			started ??= { ...values, ended: ran !== undefined };
+		if (ran && started) break;
+	}
+	if (!ran && !started) return bounded ? null : undefined;
+	return {
+		model: ran?.model ?? null,
+		effort: ran?.effort ?? null,
+		...(started ? { started } : {}),
+	};
+}
+
 /** The provider-reported conversation title (codex thread name; a Claude
  * session summary later). A description, never an identity — the agent name
  * stays the only user-renamable label. Newest evidence wins. */

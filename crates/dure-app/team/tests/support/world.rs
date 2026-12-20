@@ -437,7 +437,7 @@ impl World {
     ) -> Result<Reply, Refusal> {
         let command = Command::OpenDm {
             with: with.clone(),
-            via: conversation(via),
+            via: Some(conversation(via)),
         };
         self.host
             .run_naming(&self.policy, &caller(person), &command, &conversation(id))

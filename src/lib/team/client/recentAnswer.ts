@@ -1,6 +1,6 @@
 // The core's answer to `recent` (`crates/dure-app/team`, #2651): the reader's
 // conversations, the newest message first.
-import { count, each, moment, record, text } from "@/lib/team/client/documents";
+import { count, each, moment, record, text } from "@/lib/team/client/wireReaders";
 import type { ConversationId, OrganizationId, PrincipalId } from "@/lib/team/teamModel";
 
 /** The kinds of conversation this build lists by their newest message. */

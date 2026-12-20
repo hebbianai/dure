@@ -727,3 +727,43 @@ async fn keeping_writes_the_homes_part_when_the_host_refuses_a_settle() {
         Some(DeliveryState::Taken)
     );
 }
+
+/// What the person writes in a direct conversation is answered there with
+/// a plain message, `dure notify`, never in a thread: the app and the phone
+/// read a direct conversation as one line of messages (#2651).
+#[tokio::test]
+async fn a_word_in_a_direct_conversation_is_answered_with_dure_notify() {
+    let mentioned = Mentioned::start().await;
+    let turns = Turns::new(counted(4, false));
+    let mut route = Route::default();
+    let open = Command::OpenDm {
+        with: mentioned.agent.clone(),
+        via: None,
+    };
+    let opened = command(&mentioned.state, None, &open).await.unwrap();
+    let direct: ResourceId = serde_json::from_value(opened["reply"]["id"].clone()).unwrap();
+    let post = Command::Post {
+        conversation: direct,
+        thread: None,
+        body: "Which one?".to_owned(),
+        mentions: Vec::new(),
+        attachments: Vec::new(),
+        client_id: client("c-direct"),
+        signed: None,
+    };
+    command(&mentioned.state, None, &post).await.unwrap();
+    let pending = mentioned.waiting().await;
+    let [(delivery, _)] = pending.as_slice() else {
+        panic!("one delivery waits: {pending:?}");
+    };
+    let passed = mentioned.pass(&mut route, &turns).await;
+    assert!(passed.moved, "{passed:?}");
+    let message = mentioned.message_of(delivery).await;
+    assert_eq!(
+        message["common"]["title"],
+        "The user wrote to you in a direct conversation"
+    );
+    let body = message["common"]["descriptionMarkdown"].as_str().unwrap();
+    assert!(body.contains("`dure notify -- <text>`"), "{body}");
+    assert!(!body.contains("--reply-to"), "{body}");
+}

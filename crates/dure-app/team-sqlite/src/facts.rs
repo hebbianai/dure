@@ -450,6 +450,21 @@ impl HostFacts for Facts<'_> {
         self.found(sql::DM_BETWEEN.one(self.connection, values, row::id))
     }
 
+    fn direct_newest(
+        &self,
+        party: &PrincipalId,
+        before: Option<(i64, &ResourceId)>,
+        limit: usize,
+    ) -> Vec<(Conversation, i64)> {
+        // No conversation is before the end of time with an empty id: every
+        // one with a message comes after it.
+        let (before_ms, before_id) =
+            before.map_or((i64::MAX, ""), |(at_ms, id)| (at_ms, id.as_str()));
+        let values = params![party.as_str(), before_ms, before_id, bound(limit)];
+        let read = |row: &rusqlite::Row<'_>| Ok((row::conversation(row)?, row.get("last_at_ms")?));
+        self.found(sql::DIRECT_NEWEST.many(self.connection, values, read))
+    }
+
     fn message(&self, conversation: &ResourceId, seq: u64) -> Option<Message> {
         let values = params![conversation.as_str(), bound(seq)];
         self.found(sql::MESSAGE.one(self.connection, values, row::message))

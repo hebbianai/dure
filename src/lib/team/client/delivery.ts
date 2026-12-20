@@ -1,6 +1,6 @@
 // What became of a message for one agent it was for (#2651, "Slice 1
 // contract", 4), as a personal workspace's host says it.
-import { record, text } from "@/lib/team/client/documents";
+import { record, text } from "@/lib/team/client/wireReaders";
 import type { TeamDelivery } from "@/lib/team/teamModel";
 
 /** The host's words for a state. Keyed by them, so a Map. */

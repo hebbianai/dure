@@ -1087,6 +1087,40 @@ impl HostFacts for MemoryHost {
             .map(|conversation| conversation.id.clone())
     }
 
+    fn direct_newest(
+        &self,
+        party: &PrincipalId,
+        before: Option<(i64, &ResourceId)>,
+        limit: usize,
+    ) -> Vec<(Conversation, i64)> {
+        let mut found: Vec<(Conversation, i64)> = self
+            .conversations
+            .values()
+            .filter(|conversation| {
+                conversation
+                    .parties
+                    .as_ref()
+                    .is_some_and(|parties| parties.contains(party))
+            })
+            .filter_map(|conversation| {
+                let newest = self
+                    .messages
+                    .get(&(conversation.id.clone(), conversation.last_seq))?;
+                Some((conversation.clone(), newest.created_at_ms))
+            })
+            .filter(|(conversation, at_ms)| {
+                before.is_none_or(|(before_ms, before_id)| {
+                    (*at_ms, &conversation.id) < (before_ms, before_id)
+                })
+            })
+            .collect();
+        found.sort_by(|(one, one_ms), (other, other_ms)| {
+            (other_ms, &other.id).cmp(&(one_ms, &one.id))
+        });
+        found.truncate(limit);
+        found
+    }
+
     fn message(&self, conversation: &ResourceId, seq: u64) -> Option<Message> {
         self.messages.get(&(conversation.clone(), seq)).cloned()
     }

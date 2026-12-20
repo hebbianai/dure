@@ -12,10 +12,11 @@ use super::join::PendingJoinsPage;
 use super::notify::Chosen;
 use super::page::{Filling, page_limit};
 use super::read::Listed;
+use super::recent::{RecentCursor, RecentPage};
 use super::search::{Hits, SearchCursor, Wanted, search};
 use super::watch::{Watched, watch};
 use super::{Among, Caller, Host, Refusal};
-use crate::conversation::{Message, Range};
+use crate::conversation::{ConversationKind, Message, Range};
 use crate::file::Attachment;
 use crate::frame::Cursor;
 use crate::id::{Action, AttachmentId, PrincipalId, ResourceId};
@@ -64,6 +65,15 @@ pub enum Query {
         conversation: ResourceId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<PrincipalId>,
+        limit: usize,
+    },
+    /// The conversations of `kinds` the caller is in, newest message first,
+    /// each with who else is in it ([`RecentPage`]). `after` is the `next`
+    /// of the page before.
+    Recent {
+        kinds: Vec<ConversationKind>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<RecentCursor>,
         limit: usize,
     },
     /// A conversation's top-level messages.
@@ -148,6 +158,7 @@ pub enum Answer {
     Members(MembersPage),
     PendingJoins(PendingJoinsPage),
     ChannelMembers(ChannelMembersPage),
+    Recent(RecentPage),
     Messages(MessagePage),
     Granted(Vec<Action>),
     Watched(Watched),
@@ -291,6 +302,16 @@ pub(super) fn answer_framed(
             host.channel_members(conversation, after.as_ref(), *limit, now_ms)
                 .map(Answer::ChannelMembers)
         }
+        Query::Recent {
+            kinds,
+            after,
+            limit,
+        } => Ok(Answer::Recent(host.recent(
+            &actor.principal,
+            kinds,
+            after.as_ref(),
+            *limit,
+        ))),
         Query::Timeline {
             conversation,
             range,

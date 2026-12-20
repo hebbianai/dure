@@ -3,7 +3,8 @@ import {
   waitForHostResources,
 } from "./host-resource-admission.mjs";
 
-/** Admission of the signing host before release work starts.
+/** The load limit the release's DMG step waits for before each Finder layout
+ * attempt.
  *
  * Threshold evidence (hebbianai/dure#308, release run 41195693547 on the
  * 16-core signing host): DMG packaging succeeded at a one-minute load average
@@ -15,15 +16,6 @@ import {
  */
 export const RELEASE_HOST_MAX_LOAD_PER_CORE = 16;
 
-/** How long pre-tag admission waits for a busy host before it refuses.
- *
- * Evidence (hebbianai/dure#836): v0.2.73's preflight was refused twice within
- * 19 minutes before it was admitted, and every refusal cost an operator rerun
- * (v0.2.71 waited 2 h 49 min for one). 25 minutes covers that contention; a
- * host that stays busy is still refused before any version exists.
- */
-export const RELEASE_HOST_WAIT_MINUTES = 25;
-
 function releaseLoadLimit(maxLoadPerCore) {
   if (!Number.isFinite(maxLoadPerCore) || maxLoadPerCore <= 0) {
     throw new Error(
@@ -34,7 +26,7 @@ function releaseLoadLimit(maxLoadPerCore) {
 }
 
 /** The shared host-resource policy evaluated at the release load limit. Only
- * critical memory pressure blocks release work, as in assessReleaseHost. */
+ * critical memory pressure blocks release work. */
 export function releaseHostResourcePolicy(maxLoadPerCore = RELEASE_HOST_MAX_LOAD_PER_CORE) {
   return Object.freeze({
     ...DEFAULT_HOST_RESOURCE_POLICY,
@@ -72,49 +64,4 @@ export async function waitForReleaseHost({
     log(`host still busy after ${Math.round(maxWaitMs / 1000)}s (${error.message})`);
     return false;
   }
-}
-
-export function assessReleaseHost(
-  observation,
-  { maxLoadPerCore = RELEASE_HOST_MAX_LOAD_PER_CORE } = {},
-) {
-  releaseLoadLimit(maxLoadPerCore);
-  const {
-    oneMinuteLoad = null,
-    logicalCores = null,
-    loadPerCore = null,
-    memoryPressure = "unknown",
-  } = observation ?? {};
-  const receipt = { oneMinuteLoad, logicalCores, loadPerCore, memoryPressure, maxLoadPerCore };
-  const refuse = (code, detail) =>
-    Object.freeze({ ...receipt, ok: false, code, message: `${code}: ${detail}` });
-  if (
-    !Number.isFinite(oneMinuteLoad) ||
-    !Number.isFinite(loadPerCore) ||
-    loadPerCore < 0
-  ) {
-    return refuse(
-      "release_host_load_unavailable",
-      "the one-minute load average could not be observed, so the host is not admitted for release work",
-    );
-  }
-  const load = `one-minute load average ${oneMinuteLoad.toFixed(1)} is ${loadPerCore.toFixed(1)} per logical core on ${logicalCores} cores`;
-  if (memoryPressure === "critical") {
-    return refuse(
-      "release_host_memory_critical",
-      `memory pressure is critical (${load}); let other work finish, then rerun the failed jobs`,
-    );
-  }
-  if (loadPerCore > maxLoadPerCore) {
-    return refuse(
-      "release_host_overloaded",
-      `${load}; release work admits at most ${maxLoadPerCore} per core. Let other work finish, then rerun the failed jobs`,
-    );
-  }
-  return Object.freeze({
-    ...receipt,
-    ok: true,
-    code: null,
-    message: `release host admitted: ${load} (limit ${maxLoadPerCore}), memory pressure ${memoryPressure}`,
-  });
 }
