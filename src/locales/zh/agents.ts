@@ -316,6 +316,8 @@ export const agents: Record<string, string> = {
 	"agents.runtime.cancelPendingSettings": "取消待应用的更改",
 	"agents.runtime.pendingSettingsFailed": "无法应用设置。请重新选择或取消。",
 	"agents.runtime.switchFailed": "无法确认运行时切换。请重试以恢复当前会话状态。",
+	"agents.runtime.busyRefused": "代理正忙，未更改",
+	"agents.runtime.busyRefusedDetail": "代理正在恢复或切换，因此未应用此选择。完成后请重新选择。",
 	"agents.runtime.viewLabel": "视图",
 	"agents.runtime.switchesWhenIdle": "空闲时切换",
 	"agents.runtime.chatWhenIdleTitle": "当前回合结束后切换到 Chat，不会丢弃任何内容。",

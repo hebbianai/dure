@@ -884,6 +884,17 @@ describe("Work detail", () => {
 				}),
 			);
 			expect(model()?.disabled).toBe(true);
+			// So does anything else that makes the pane refuse picks, such as a
+			// resume or a move to Chat.
+			act(() =>
+				publication.update({
+					...pane,
+					presentation: { ...pane.presentation, busy: true },
+				}),
+			);
+			expect(model()?.disabled).toBe(true);
+			act(() => publication.update(pane));
+			expect(model()?.disabled).toBe(false);
 
 			// Without its pane in this window, their place offers that pane.
 			act(() => {

@@ -316,6 +316,8 @@ export const agents: Record<string, string> = {
 	"agents.runtime.cancelPendingSettings": "保留中の変更をキャンセル",
 	"agents.runtime.pendingSettingsFailed": "設定を適用できませんでした。再選択するかキャンセルしてください。",
 	"agents.runtime.switchFailed": "ランタイムの切り替えを確認できませんでした。再試行すると現在のセッション状態に復旧します。",
+	"agents.runtime.busyRefused": "作業中のため未変更",
+	"agents.runtime.busyRefusedDetail": "エージェントが再開中か切り替え中だったため、この選択は反映されませんでした。終わったらもう一度選んでください。",
 	"agents.runtime.viewLabel": "表示",
 	"agents.runtime.switchesWhenIdle": "待機時に切り替え",
 	"agents.runtime.chatWhenIdleTitle": "現在のターンが終わるとChatに切り替えます。何も破棄されません。",

@@ -315,6 +315,8 @@ export const agents: Record<string, string> = {
 	"agents.runtime.cancelPendingSettings": "Cancelar cambios pendientes",
 	"agents.runtime.pendingSettingsFailed": "No se pudo aplicar la configuración. Vuelve a seleccionar o cancela.",
 	"agents.runtime.switchFailed": "No se pudo confirmar el cambio de entorno. Vuelve a intentarlo para recuperar el estado actual de la sesión.",
+	"agents.runtime.busyRefused": "Sin cambio: agente ocupado",
+	"agents.runtime.busyRefusedDetail": "El agente se estaba reanudando o cambiando, así que esta elección no se aplicó. Vuelve a elegir cuando termine.",
 	"agents.runtime.viewLabel": "Vista",
 	"agents.runtime.switchesWhenIdle": "Cambia al quedar inactivo",
 	"agents.runtime.chatWhenIdleTitle": "Cambia al Chat cuando termine el turno actual. No se descarta nada.",

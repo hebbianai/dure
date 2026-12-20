@@ -31,7 +31,10 @@ import {
 	agentLaunchSelectionCommandRunner,
 	agentLaunchSelectionPresentation,
 } from "@/lib/agents/agentLaunchSelectionSurface";
-import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
+import type {
+	AgentRuntimeLaunchFailure,
+	AgentRuntimeLaunchSelectionView,
+} from "@/lib/agents/agentRuntimeLaunchSelection";
 import { agentRuntimeSettingActions } from "@/lib/agents/agentRuntimeSettingActions";
 import type { ProviderCatalogSource } from "@/lib/agents/providerModelCatalogSource";
 import {
@@ -155,7 +158,11 @@ interface AgentLaunchSelectionOwnerOptions {
 /** The launch pills of the surface that owns an Agent's launch selection.
  * Its menus and its `settings.*` pane actions are composed from one provider
  * catalog, and selections derive their complete target from the controller's
- * action-time source snapshot, never from an unloaded pane projection. */
+ * action-time source snapshot, never from an unloaded pane projection. While
+ * `busy` it refuses picks, and says so: its presentation tells the surfaces
+ * that follow it to lock their pills, and a pick that reached it anyway, as
+ * one made in a menu already open, shows as refused until the next command
+ * or a dismiss. */
 export function useAgentLaunchSelectionOwner({
 	provider,
 	runtime,
@@ -173,6 +180,10 @@ export function useAgentLaunchSelectionOwner({
 		// A pending selection counts whole: one back to Auto reads no group.
 		launch?.pending ? launch.pending.selection.model : (launch?.model ?? null),
 	);
+	const [refusal, setRefusal] = useState<{
+		ownerKey: string | undefined;
+		failure: AgentRuntimeLaunchFailure;
+	}>();
 	const models =
 		discovered.catalog?.models ?? (discovered.error ? [] : (catalog ?? []));
 	const settings = launch
@@ -193,12 +204,21 @@ export function useAgentLaunchSelectionOwner({
 			: undefined,
 	);
 	if (!launch || !settings) return undefined;
+	const refused =
+		refusal && refusal.ownerKey === launch.ownerKey && launch.error === null
+			? refusal.failure
+			: undefined;
+	const run = agentLaunchSelectionCommandRunner(settings, launch);
+	const { ownerKey } = launch;
 	return {
 		presentation: agentLaunchSelectionPresentation({
-			launch,
+			launch: refused
+				? { ...launch, error: refused.detail, errorMessage: refused.message }
+				: launch,
 			settings,
 			observedModel,
 			modelQuotaNote,
+			busy,
 			catalog: {
 				offered: catalogSource !== undefined,
 				status: discovered.loading
@@ -208,7 +228,11 @@ export function useAgentLaunchSelectionOwner({
 						: "idle",
 			},
 		}),
-		run: agentLaunchSelectionCommandRunner(settings, launch),
+		run: async (command) => {
+			setRefusal(undefined);
+			const failure = await run(command);
+			if (failure) setRefusal({ ownerKey, failure });
+		},
 	};
 }
 

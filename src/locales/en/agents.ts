@@ -315,6 +315,8 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.runtime.cancelPendingSettings": "Cancel pending changes",
 	"agents.runtime.pendingSettingsFailed": "Could not apply settings. Select again or cancel.",
 	"agents.runtime.switchFailed": "Couldn't confirm the runtime switch. Retry to recover the current session state.",
+	"agents.runtime.busyRefused": "Not changed: agent busy",
+	"agents.runtime.busyRefusedDetail": "The agent was resuming or switching, so this choice wasn't made. Choose again when it's done.",
 	"agents.runtime.viewLabel": "View",
 	"agents.runtime.switchesWhenIdle": "Switches when idle",
 	"agents.runtime.chatWhenIdleTitle": "Switches to Chat when the current turn ends. Nothing is discarded.",
