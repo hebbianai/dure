@@ -20,7 +20,7 @@ import { parse } from "yaml";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
 import { REPLACED_ENTRY_STEP } from "./lib/main-merge-queue.mjs";
 import { MACOS_LABEL } from "./lib/pull-request-macos-checks.mjs";
-import { classifyChangedPaths, onSensitiveGround, PUSH_GATE_SCOPES, SENSITIVE_GROUND } from "./lib/push-gate-scope.mjs";
+import { classifyChangedPaths, onSensitiveGround, PUSH_GATE_SCOPES, SENSITIVE_GROUND, suiteOwnsPath } from "./lib/push-gate-scope.mjs";
 import {
   DEADLINE_SENSITIVE_PROCESS_TEST_PATHS,
   NODE_TEST_PATHS,
@@ -1052,8 +1052,8 @@ describe("public CI workflow wiring", () => {
           if (route === `repos/hebbianai/dure/actions/workflows/public-repository.yml/runs?event=pull_request&status=success&head_sha=${head}&per_page=20`) {
             return { workflow_runs: runs };
           }
-          const id = route.match(/\/actions\/runs\/(\d+)\/jobs\?filter=latest&per_page=100$/)?.[1];
-          if (id && jobs[id]) return { jobs: jobs[id] };
+          const id = route.match(/\/actions\/runs\/(\d+)\/jobs\?filter=latest&per_page=100&page=1$/)?.[1];
+          if (id && jobs[id]) return { total_count: jobs[id].length, jobs: jobs[id] };
           throw new Error(`unexpected route ${route}`);
         },
       }).jobs;
@@ -1070,19 +1070,37 @@ describe("public CI workflow wiring", () => {
     expect(passes({ runs: [run(2, 2)], jobs: {} })).toEqual([]);
   });
 
-  it("names, for each sensitive area, paths that still exist", () => {
+  it("names, for each sensitive area, files of a long part that still exist", () => {
     const tracked = execFileSync("git", ["-C", repositoryRoot, "ls-files", "-z"], {
       env: withoutLocalGitOverrides(),
       encoding: "utf8",
       maxBuffer: 64 * 1024 * 1024,
     }).split("\0");
+    // An entry that no long part's tests cover would protect nothing.
+    const ownedByALongPart = (path) => Object.values(LONG_JOBS).some((suite) => suiteOwnsPath(suite, path));
     for (const [area, starts] of Object.entries(SENSITIVE_GROUND)) {
-      for (const start of starts) expect(tracked.some((path) => new RegExp(`^(?:${start})`).test(path)), `${area}: ${start}`).toBe(true);
+      for (const start of starts) {
+        const matching = tracked.filter((path) => new RegExp(`^(?:${start})`).test(path));
+        expect(matching.some(ownedByALongPart), `${area}: ${start}`).toBe(true);
+      }
     }
-    expect(onSensitiveGround("crates/dure-app/sqlite/src/schema/migration.rs")).toBe(true);
-    expect(onSensitiveGround("crates/dure-app/control-plane/src/agent_runtime_close.rs")).toBe(true);
-    expect(onSensitiveGround("crates/dure-app/control-plane/src/workflow_tests.rs")).toBe(false);
-    expect(onSensitiveGround("docs/maintainers/ci.md")).toBe(false);
+    const sensitive = [
+      "crates/dure-app/sqlite/src/schema/migration.rs",
+      "crates/dure-app/src/agent_runtime_close.rs",
+      "crates/dure-app/team/src/wire.rs",
+      "cli/lib/updater-signature.mjs",
+      "hmux/crates/hmux-cli/src/key_removal.rs",
+      "src-tauri/src/secrets.rs",
+    ];
+    const elsewhere = [
+      "crates/dure-app/control-plane/src/workflow_tests.rs",
+      "crates/dure-app/src/schedule.rs",
+      "hmux/crates/hmux-host/src/terminal_replay/agent_progress.rs",
+      "docs/maintainers/ci.md",
+    ];
+    for (const path of [...sensitive, ...elsewhere]) expect(tracked, path).toContain(path);
+    for (const path of sensitive) expect(onSensitiveGround(path), path).toBe(true);
+    for (const path of elsewhere) expect(onSensitiveGround(path), path).toBe(false);
   });
 
   it("runs the parts of the app core gate side by side, which together are the whole gate", () => {
@@ -1821,7 +1839,7 @@ describe("public CI change planning", () => {
     fixture.write("crates/dure-app/sqlite/src/schema/migration.rs");
     const sensitive = fixture.commit();
     fixture.write("crates/dure-app/control-plane/src/workflow_tests.rs", "again\n");
-    fixture.write("hmux/crates/hmux-host/src/lib.rs");
+    fixture.write("hmux/crates/hmux-host/src/session_host.rs");
     const elsewhere = fixture.commit();
     const plan = (base, head, eventName, passedInPullRequest) => {
       fixture.git("checkout", "--quiet", "--detach", head);
@@ -2354,6 +2372,7 @@ describe("public CI change planning", () => {
     // accidental package imports fail as they would in the planning job.
     for (const path of [
       "scripts/public-ci.mjs",
+      "scripts/lib/ci-queue-wait.mjs",
       "scripts/lib/main-caches.mjs",
       "scripts/lib/git-environment.mjs",
       "scripts/lib/github-api.mjs",

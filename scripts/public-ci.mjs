@@ -44,6 +44,7 @@
 // run that could not compare has no base and runs those checks without one.
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
+import { latestRunJobs } from "./lib/ci-queue-wait.mjs";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
 import { cacheHashes, externalLockEntries, readMainCaches, removeReplacedCopies } from "./lib/main-caches.mjs";
 import { gitHubApi } from "./lib/github-api.mjs";
@@ -453,7 +454,7 @@ export function pullRequestPasses({ api, repository, branch, now = Date.now() })
       return { jobs: [], reason: `Pull request #${number} has no successful run on ${head} from the last ${TRUSTED_RUN_HOURS} hours, so every long job runs.` };
     }
     const [run] = trusted;
-    const jobs = api(`repos/${repository}/actions/runs/${run.id}/jobs?filter=latest&per_page=100`).jobs;
+    const jobs = latestRunJobs(api, repository, run.id);
     const passed = Object.entries(LONG_JOB_NAMES)
       .filter(([, name]) => {
         const own = jobs.filter((job) => name.test(job.name));
