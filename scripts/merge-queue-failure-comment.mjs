@@ -65,20 +65,27 @@ export function removalComment({ run, jobs, reason }) {
  * once per run. Resolves with a line for each run that needs no further look.
  */
 export async function commentOnRemovals({ api, graphql, gh, repository, sleep = delay }) {
-  // One look at a run's pull request: what came of it, or null while its entry still stands in the queue.
+  // Only this workflow's own comment counts: anybody can write the marker.
+  const hasComment = (run, number) => {
+    for (let page = 1; ; page += 1) {
+      const comments = api(`repos/${repository}/issues/${number}/comments?per_page=100&page=${page}&since=${run.created_at}`);
+      if (comments.some((comment) => comment.user?.login === BOT && comment.body?.includes(marker(run.id)))) return true;
+      if (comments.length < 100) return false;
+    }
+  };
+  // One look at a run's pull request: what came of it, or null while GitHub may still record the removal.
   const look = (run) => {
     const number = mergeQueueEntryPullRequest(run.head_branch);
     const pull = readQueueState({ graphql, repository, number });
     if (pull.state !== "OPEN") return `#${number} is ${pull.state.toLowerCase()}.`;
-    if (pull.mergeQueueEntry) return pull.mergeQueueEntry.headCommit?.oid === run.head_sha ? null : `#${number} is in the queue again.`;
+    const entry = pull.mergeQueueEntry;
     const removal = lastQueueRemoval(pull);
-    if (removal?.beforeCommit?.oid !== run.head_sha || removal.reason === "manual") {
-      return `The merge queue did not take #${number} out for run ${run.id}.`;
-    }
-    const comments = api(`repos/${repository}/issues/${number}/comments?per_page=100&since=${run.created_at}`);
-    // Only this workflow's own comment counts: anybody can write the marker.
-    const said = comments.some((comment) => comment.user?.login === BOT && comment.body?.includes(marker(run.id)));
-    if (said) return `#${number} has the comment for run ${run.id}.`;
+    const forThisRun = removal?.beforeCommit?.oid === run.head_sha;
+    // An entry that waits for its checks has no commit yet.
+    if (entry && (forThisRun || (entry.headCommit && entry.headCommit.oid !== run.head_sha))) return `#${number} is in the queue again.`;
+    if (!forThisRun && !(Date.parse(removal?.createdAt) > Date.parse(run.updated_at))) return null;
+    if (!forThisRun || removal.reason === "manual") return `The merge queue did not take #${number} out for run ${run.id}.`;
+    if (hasComment(run, number)) return `#${number} has the comment for run ${run.id}.`;
     const jobs = latestRunJobs(api, repository, run.id);
     if (run.conclusion === "cancelled" && !jobs.some(failedItself)) return `Run ${run.id} was cancelled before one of its jobs failed.`;
     const body = removalComment({ run, jobs, reason: removal.reason });

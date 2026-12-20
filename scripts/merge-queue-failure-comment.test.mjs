@@ -17,6 +17,7 @@ const run = {
   head_sha: "e".repeat(40),
   html_url: "https://github.com/hebbianai/dure/actions/runs/77",
   created_at: "2026-12-14T04:22:37Z",
+  updated_at: "2026-12-14T04:58:02Z",
 };
 const job = (name, conclusion) => ({ name, conclusion, html_url: `https://github.com/job/${encodeURIComponent(name)}` });
 const jobs = [job("Plan", "success"), job("Hmux checks", "failure"), job("Desktop checks", "skipped"), job("Public repository checks", "failure")];
@@ -71,10 +72,11 @@ describe("commenting on the pull requests the queue gave back", () => {
     ...changes,
   });
   const inQueue = (oid) => ({ state: "OPEN", mergeQueueEntry: { headCommit: { oid } }, timelineItems: { nodes: [] } });
-  const removed = (oid, reason = "failed_checks") => ({
+  const AFTER = "2026-12-14T04:58:16Z";
+  const removed = (oid, reason = "failed_checks", createdAt = AFTER) => ({
     state: "OPEN",
     mergeQueueEntry: null,
-    timelineItems: { nodes: [{ id: "r1", reason, beforeCommit: { oid } }] },
+    timelineItems: { nodes: [{ id: "r1", reason, createdAt, beforeCommit: oid && { oid } }] },
   });
   // A GitHub whose pull requests answer each look with the next of their states.
   function fakeGitHub({ runs, states, jobsOf = {}, comments = {} }) {
@@ -91,7 +93,8 @@ describe("commenting on the pull requests the queue gave back", () => {
       const [, number] = /\/issues\/(\d+)\/comments\?/.exec(route) ?? [];
       if (!number) throw new Error(`unexpected route ${route}`);
       expect(route).toContain(`since=${run.created_at}`);
-      return comments[number] ?? [];
+      const page = Number(/[?&]page=(\d+)/.exec(route)[1]);
+      return (comments[number] ?? []).slice((page - 1) * 100, page * 100);
     };
     const graphql = (query, { number, ...repo }) => {
       expect(repo).toEqual({ owner: "hebbianai", name: "dure" });
@@ -136,6 +139,30 @@ describe("commenting on the pull requests the queue gave back", () => {
     expect(later.looks).toEqual({ 1868: 2 });
   });
 
+  it("looks again while nothing says what came of the entry", async () => {
+    for (const unclear of [
+      // Gone from the queue, and the removal is not recorded yet.
+      { state: "OPEN", mergeQueueEntry: null, timelineItems: { nodes: [] } },
+      // The last removal is older than the run.
+      removed("c".repeat(40), "failed_checks", "2026-12-14T03:00:00Z"),
+      // GitHub names no commit for the entry.
+      { ...inQueue(ENTRY), mergeQueueEntry: { headCommit: null } },
+    ]) {
+      const github = only([unclear, removed(ENTRY)]);
+      expect(await github.start()).toEqual(["Said on #1868 why the merge queue gave it back."]);
+      expect(github.looks[1868]).toBe(2);
+    }
+  });
+
+  it("looks only at stopped runs of the queue's entries", async () => {
+    const github = fakeGitHub({
+      runs: [entry(5, { conclusion: "success" }), entry(6, { head_branch: "main" }), entry(7, { head_branch: "agent/some-change" })],
+      states: {},
+    });
+    expect(await github.start()).toEqual([]);
+    expect(github.looks).toEqual({});
+  });
+
   it("says nothing for an entry that was replaced, or a pull request the queue did not give back", async () => {
     const other = "c".repeat(40);
     for (const [state, outcome] of [
@@ -143,6 +170,8 @@ describe("commenting on the pull requests the queue gave back", () => {
       [{ ...removed(ENTRY), mergeQueueEntry: { headCommit: { oid: other } } }, "#1868 is in the queue again."],
       [{ ...removed(ENTRY), state: "MERGED" }, "#1868 is merged."],
       [removed(other), "The merge queue did not take #1868 out for run 1868."],
+      // A removal for a conflict names no commit.
+      [removed(null, "merge_conflict"), "The merge queue did not take #1868 out for run 1868."],
       // A maintainer's removal carries the entry's commit too.
       [removed(ENTRY, "manual"), "The merge queue did not take #1868 out for run 1868."],
     ]) {
@@ -175,6 +204,9 @@ describe("commenting on the pull requests the queue gave back", () => {
     const other = having({ user: bot, body: "<!-- merge-queue-run 76 -->" }, { user: bot, body: null });
     await other.start();
     expect(other.calls).toHaveLength(1);
+    // Also behind a hundred others.
+    const busy = having(...Array.from({ length: 130 }, () => ({ user: { login: "someone" }, body: "…" })), { user: bot, body: "<!-- merge-queue-run 1868 -->" });
+    expect(await busy.start()).toEqual(["#1868 has the comment for run 1868."]);
     // Anybody can write the marker; it counts only from the workflow.
     const forged = having({ user: { login: "someone" }, body: "<!-- merge-queue-run 1868 -->" });
     await forged.start();
@@ -209,7 +241,13 @@ describe("the workflow", () => {
     for (const event of ["pull_request", "push", "workflow_dispatch"]) expect(runs(event), event).toBe(false);
     expect(runs("merge_group", "someone/dure")).toBe(false);
     // Two at once could both comment on the same run. Each looks at all of them, so the newest may replace one that waits.
-    expect(workflow.concurrency).toEqual({ group: "merge-queue-failure-comment", "cancel-in-progress": false });
+    expect(workflow.concurrency["cancel-in-progress"]).toBe(false);
+    const group = (event, run_id) =>
+      runInNewContext(/\$\{\{(.*)\}\}/.exec(workflow.concurrency.group)[1], { github: { run_id, event: { workflow_run: { event } } } });
+    expect(group("merge_group", "7")).toBe(group("merge_group", "8"));
+    // What follows a pull request's run does nothing, and must not replace one that waits.
+    expect(group("pull_request", "9")).not.toBe(group("merge_group", "7"));
+    expect(group("pull_request", "9")).not.toBe(group("pull_request", "10"));
     expect(comment["timeout-minutes"] * 60_000).toBeGreaterThan(LOOKS * LOOK_MS);
   });
 
