@@ -90,8 +90,14 @@ export function AppUpdatesSection() {
 				</p>
 			) : null}
 			{notice && <UpdateNoticeCard notice={notice} />}
-			{isMainWindow() ? <AgentUpdateSettingRow /> : null}
-			<AgentUpdateAutomaticRow />
+			{isMainWindow() ? (
+				// Rows of their own, at the page's row gap: the section keeps its
+				// update lines close to the version.
+				<div className="mt-3 flex flex-col gap-6">
+					<AgentUpdateSettingRow />
+					<AgentUpdateAutomaticRow />
+				</div>
+			) : null}
 		</SettingsSection>
 	);
 }

@@ -1,10 +1,4 @@
-import {
-	useEffect,
-	useMemo,
-	useRef,
-	useState,
-	useSyncExternalStore,
-} from "react";
+import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
 import {
 	type AgentUpdateCandidate,
@@ -23,7 +17,6 @@ import {
 	startAutomaticAgentUpdate,
 	subscribeAgentUpdateRun,
 } from "@/lib/agents/agentUpdateRun";
-import { listDureBackendProfiles } from "@/lib/ipc/dureBackendProfiles";
 import { usePaneActionPending } from "@/components/workspace/useNamedPaneAction";
 import { t } from "@/lib/i18n";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
@@ -196,24 +189,11 @@ export function useAgentUpdateAutomatic(): [boolean, (on: boolean) => void] {
 }
 
 /** Whether the backend on this computer can restart agents so that their
- * scheduled tasks hold them; null while that is read. */
+ * scheduled tasks hold them, as the main window's backend watch last read
+ * it; null until it has read this computer's backend. */
 export function useAutomaticAgentUpdateSupport(): boolean | null {
-	const [supported, setSupported] = useState<boolean | null>(null);
-	useEffect(() => {
-		let disposed = false;
-		void listDureBackendProfiles().then(
-			(profiles) => {
-				if (!disposed) setSupported(automaticAgentUpdateSupported(profiles));
-			},
-			() => {
-				if (!disposed) setSupported(false);
-			},
-		);
-		return () => {
-			disposed = true;
-		};
-	}, []);
-	return supported;
+	const profiles = useBackendCompatibilityStore((state) => state.profiles);
+	return automaticAgentUpdateSupported(profiles);
 }
 
 /** The "Update agents after each update" switch, as Settings and the list

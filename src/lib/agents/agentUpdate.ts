@@ -235,18 +235,21 @@ function scheduledWork(backgroundWork: unknown): "only" | "unknown" | null {
 
 /** A busy refusal's row, from its `reasonCode` and `backgroundWork`. A reason
  * that only says the agent moved between two looks waits like a turn; one
- * this client does not know shows its message. */
+ * this client does not know shows its message. Scheduled tasks alone hold
+ * only a restart asked to wait for them (`scheduledWorkHolds`). */
 export function refusedForNow(
 	reasonCode: unknown,
 	message: string,
 	backgroundWork?: unknown,
+	scheduledWorkHolds = false,
 ): AgentUpdateRowState {
 	if (
 		reasonCode === "agent_working" ||
 		reasonCode === "agent_background_work"
 	) {
 		const scheduled = scheduledWork(backgroundWork);
-		if (scheduled === "only") return waiting("scheduled_tasks");
+		if (scheduled === "only" && scheduledWorkHolds)
+			return waiting("scheduled_tasks");
 		if (scheduled === "unknown") return waiting("scheduled_beside_unknown");
 	}
 	if (reasonCode === "agent_observation_changed")
@@ -307,18 +310,58 @@ export function updateOrder(
 	];
 }
 
+/** What holds an agent until the person acts, not until it rests: its
+ * scheduled tasks (a recurring one never ends), its unsent text, or a
+ * question or approval. */
+const WAITS_FOR_PERSON: ReadonlySet<AgentUpdateWaitReason | null> =
+	new Set<AgentUpdateWaitReason>([
+		"scheduled_tasks",
+		"controller_input_pending",
+		"agent_attention_required",
+	]);
+
+/** A row that waits for the person, not for its agent to rest. */
+export function waitsForPerson(state: AgentUpdateRowState): boolean {
+	return state.kind === "waiting" && WAITS_FOR_PERSON.has(state.reason);
+}
+
 export interface AgentUpdateCounts {
 	total: number;
 	updated: number;
+	/** Rows that wait until their agent rests. */
 	waiting: number;
+	/** Rows that wait for the person. */
+	waitingForYou: number;
 }
 
 export function agentUpdateCounts(
 	states: readonly AgentUpdateRowState[],
 ): AgentUpdateCounts {
+	const forYou = states.filter(waitsForPerson).length;
 	return {
 		total: states.length,
 		updated: states.filter((state) => state.kind === "updated").length,
-		waiting: states.filter((state) => state.kind === "waiting").length,
+		waiting:
+			states.filter((state) => state.kind === "waiting").length - forYou,
+		waitingForYou: forYou,
 	};
+}
+
+/** Where a run the app started by itself stands, for its card: `going`
+ * while some agent is updating or waits to rest; `left` once the agents not
+ * updated are left to the person; `done` once every agent is updated. */
+export function automaticAgentUpdateStage(
+	states: readonly AgentUpdateRowState[],
+): "going" | "left" | "done" {
+	if (
+		states.some(
+			(state) =>
+				state.kind === "ready" ||
+				state.kind === "updating" ||
+				state.kind === "checking" ||
+				(state.kind === "waiting" && !waitsForPerson(state)),
+		)
+	)
+		return "going";
+	return states.every((state) => state.kind === "updated") ? "done" : "left";
 }

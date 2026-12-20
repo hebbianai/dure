@@ -133,6 +133,7 @@ async function update({
 				details?.reasonCode,
 				error.requestError.message,
 				details?.backgroundWork,
+				scheduledWorkHolds,
 			);
 		}
 		return check(agentId, source.selectionRevision, errorText(error));

@@ -6,7 +6,7 @@ import {
 	agentUpdateCounts,
 } from "@/lib/agents/agentUpdate";
 import type { AgentUpdateRunState } from "@/lib/agents/agentUpdateRun";
-import { t } from "@/lib/i18n";
+import { sentences, t } from "@/lib/i18n";
 
 const WAIT_TEXT: Record<AgentUpdateWaitReason, string> = {
 	agent_working: "agents.update.state.working",
@@ -90,18 +90,33 @@ export function agentUpdatePaneText(
 		: text;
 }
 
-/** How far a run is: "2 of 5 updated. 3 wait until they rest." */
+/** How far a run is: "3 of 5 updated. 1 waits until it rests. 1 waits for
+ * you.", each wait only when some row has it. */
 export function agentUpdateProgressText({
 	total,
 	updated,
 	waiting,
+	waitingForYou,
 }: AgentUpdateCounts): string {
-	if (waiting === 0) {
-		return t("agents.update.settings.progressNone", { updated, total });
-	}
-	return waiting === 1
-		? t("agents.update.settings.progressOne", { updated, total })
-		: t("agents.update.settings.progressMany", { updated, total, waiting });
+	return sentences([
+		t("agents.update.settings.progress", { updated, total }),
+		...(waiting === 0
+			? []
+			: [
+					waiting === 1
+						? t("agents.update.settings.restsOne")
+						: t("agents.update.settings.restsMany", { count: waiting }),
+				]),
+		...(waitingForYou === 0
+			? []
+			: [
+					waitingForYou === 1
+						? t("agents.update.settings.forYouOne")
+						: t("agents.update.settings.forYouMany", {
+								count: waitingForYou,
+							}),
+				]),
+	]);
 }
 
 /** The line under the list's title, where things stand: what an update

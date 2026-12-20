@@ -578,6 +578,23 @@ describe("Update agents after each update", () => {
 		]);
 	});
 
+	it("takes an agent it left back without holds when the person asks", async () => {
+		const backend = fakeBackend({
+			a: [{ kind: "refused", message: "no" }, { kind: "updated" }],
+		});
+		startAutomaticAgentUpdate([candidate("a")], backend.deps);
+		await settled();
+		expect(states()).toEqual({ a: "refused" });
+
+		startAgentUpdate([candidate("a")], backend.deps);
+		await settled();
+		expect(holdsAsked(backend)).toEqual([
+			["a", true],
+			["a", false],
+		]);
+		expect(states()).toEqual({ a: "updated" });
+	});
+
 	it("waits at scheduled tasks until the agent rests again, not on a timer", async () => {
 		const backend = fakeBackend({ a: [SCHEDULED, { kind: "updated" }] });
 		startAutomaticAgentUpdate([candidate("a")], backend.deps);

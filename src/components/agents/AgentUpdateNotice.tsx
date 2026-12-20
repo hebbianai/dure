@@ -8,6 +8,10 @@ import {
 import { FLOATING_CARD } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
+	agentUpdateCounts,
+	automaticAgentUpdateStage,
+} from "@/lib/agents/agentUpdate";
+import {
 	answerAgentUpdateCard,
 	agentUpdateRowInHand,
 	isAgentUpdateRunning,
@@ -23,11 +27,20 @@ export function AgentUpdateAutomatic() {
 }
 
 /** The card the corner shows: while the run updates agents by itself, how
- * far it is; otherwise the offer to update the agents that run an older Dure.
- * Either stays away once answered in this session, and the offer also once
- * "Not now" was said for this version. */
+ * far it is, and how many it left to the person once only those are left;
+ * otherwise the offer to update the agents that run an older Dure. Either
+ * stays away once answered in this session, and the offer also once "Not
+ * now" was said for this version. A run that updated every agent by itself
+ * shows no card. */
 export type AgentUpdateCard =
-	| { kind: "automatic"; version: string; line: string }
+	| {
+			kind: "automatic";
+			version: string;
+			line: string;
+			/** How many agents the run left to the person, once only those are
+			 * left; null while it goes on. */
+			left: number | null;
+	  }
 	| { kind: "offer"; version: string; count: number };
 
 export function useAgentUpdateCard(): AgentUpdateCard | null {
@@ -36,18 +49,21 @@ export function useAgentUpdateCard(): AgentUpdateCard | null {
 	const older = useOlderAgents();
 	const [notNow] = useAgentUpdateNotNow();
 	if (run.automaticVersion !== null) {
-		return run.cardAnswered
-			? null
-			: {
-					kind: "automatic",
-					version: run.automaticVersion,
-					line: agentUpdateStatusText(
-						run,
-						isAgentUpdateRunning(run),
-						0,
-						run.automaticVersion,
-					),
-				};
+		const states = run.rows.map((row) => row.state);
+		const stage = automaticAgentUpdateStage(states);
+		if (run.cardAnswered || stage === "done") return null;
+		const counts = agentUpdateCounts(states);
+		return {
+			kind: "automatic",
+			version: run.automaticVersion,
+			line: agentUpdateStatusText(
+				run,
+				isAgentUpdateRunning(run),
+				0,
+				run.automaticVersion,
+			),
+			left: stage === "left" ? counts.total - counts.updated : null,
+		};
 	}
 	// Agents the run doesn't have: one a pane handed over is not asked about.
 	const outside = older.filter(
@@ -73,7 +89,18 @@ export function AgentUpdateNotice({ hidden = false }: { hidden?: boolean }) {
 	const [, answerNotNow] = useAgentUpdateNotNow();
 	if (hidden || card === null) return null;
 	if (card.kind === "automatic") {
-		return <AutomaticAgentUpdateCard version={card.version} line={card.line} />;
+		return (
+			<AutomaticAgentUpdateCard
+				title={
+					card.left === null
+						? t("agents.update.autoCardTitle", { version: card.version })
+						: card.left === 1
+							? t("agents.update.cardTitleOne")
+							: t("agents.update.cardTitleMany", { count: card.left })
+				}
+				line={card.line}
+			/>
+		);
 	}
 	return (
 		<div className="fixed right-5 bottom-5 z-[100] w-[min(24rem,calc(100vw-2.5rem))]">
@@ -112,13 +139,14 @@ export function AgentUpdateNotice({ hidden = false }: { hidden?: boolean }) {
 	);
 }
 
-/** While the run updates agents by itself, and once it is done: how far it
- * is, with the list behind Show. Answered, it stays away for the session. */
+/** While the run updates agents by itself, and once it left some to the
+ * person: how far it is, with the list behind Show. Answered, it stays away
+ * for the session. */
 function AutomaticAgentUpdateCard({
-	version,
+	title,
 	line,
 }: {
-	version: string;
+	title: string;
 	line: string;
 }) {
 	return (
@@ -128,7 +156,7 @@ function AutomaticAgentUpdateCard({
 				className={`pointer-events-auto p-4 text-foreground ${FLOATING_CARD}`}
 			>
 				<h2 id="agent-update-title" className="text-base font-semibold">
-					{t("agents.update.autoCardTitle", { version })}
+					{title}
 				</h2>
 				<p role="status" className="mt-3 text-sm text-muted-foreground">
 					{line}
