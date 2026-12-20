@@ -443,6 +443,154 @@ describe("AgentLaunchSelectionControls", () => {
 		expect(screen.getByRole("note").textContent).toBe(notTaken);
 	});
 
+	it("says in each menu what a pick does before it is made: from the next turn, or a restart that keeps the conversation (#2718)", () => {
+		const launch = (recorded = true) =>
+			launchView({
+				loaded: true,
+				model: "gpt-5.6-sol",
+				effort: "ultra",
+				permissionMode: "default",
+				...(recorded ? { conversationId: "fixture-thread" } : {}),
+			});
+		/** The open menu's rows, by option value or as its note rows. */
+		const menu = (label: string) => {
+			openSelect(screen.getByRole("combobox", { name: label }));
+			const listbox = screen.getByRole("listbox");
+			const rows = Object.fromEntries(
+				screen
+					.getAllByRole("option")
+					.map((option) => [option.dataset.value ?? "", option.textContent]),
+			);
+			const titles = Object.fromEntries(
+				screen
+					.getAllByRole("option")
+					.map((option) => [option.dataset.value ?? "", option.getAttribute("title")]),
+			);
+			const notes = [...listbox.querySelectorAll("p")].map((row) => row.textContent);
+			fireEvent.keyDown(listbox, { key: "Escape" });
+			return { rows, titles, notes };
+		};
+		const next = t("agents.runtime.pickAppliesNextTurn");
+		const restartsNote = t("agents.runtime.pickRestarts");
+		const restarts = t("agents.runtime.optionRestarts");
+
+		// A Codex Chat that takes a named model and effort from its next turn.
+		render(
+			<AgentLaunchSelectionControls
+				runtime="chat"
+				provider="codex"
+				catalog={codexModelCatalog}
+				launch={launch()}
+				busy={false}
+				turnSettings={{ model: "gpt-5.6-sol", effort: "ultra" }}
+			/>,
+		);
+		const model = menu(t("agents.chat.modelLabel"));
+		expect(model.notes).toEqual([next]);
+		// Auto, and Luna, which offers no Ultra, restart it; they stay offered.
+		expect(model.rows).toEqual({
+			"": `${t("agents.quickDispatch.autoModel")}${restarts}`,
+			"gpt-5.6-sol": "GPT-5.6 Sol",
+			"gpt-5.6-luna": `GPT-5.6 Luna${restarts}`,
+		});
+		const effort = menu(t("agents.chat.effortLabel"));
+		expect(effort.notes).toEqual([next]);
+		// Luna's reason can't be seen, so its tooltip says it; Auto's can.
+		expect(model.titles).toEqual({
+			"": null,
+			"gpt-5.6-sol": null,
+			"gpt-5.6-luna": t("agents.runtime.optionRestartsEffort", {
+				effort: effort.rows.ultra ?? "",
+			}),
+		});
+		expect(effort.rows[""]).toBe(`${t("agents.quickDispatch.autoEffort")}${restarts}`);
+		expect(Object.values(effort.rows).filter((row) => row?.endsWith(restarts)))
+			.toHaveLength(1);
+		expect(menu(t("agents.chat.permissionLabel")).notes).toEqual([restartsNote]);
+		cleanup();
+
+		// Every pick restarts any other agent: each menu says so once, and no
+		// option is marked.
+		render(
+			<AgentLaunchSelectionControls
+				runtime="terminal"
+				provider="codex"
+				catalog={codexModelCatalog}
+				launch={launch()}
+				busy={false}
+			/>,
+		);
+		for (const label of [
+			"agents.chat.modelLabel",
+			"agents.chat.effortLabel",
+			"agents.chat.permissionLabel",
+		] as const) {
+			const { rows, notes } = menu(t(label));
+			expect(notes).toEqual([restartsNote]);
+			expect(Object.values(rows).some((row) => row?.endsWith(restarts))).toBe(false);
+		}
+		cleanup();
+
+		// With no conversation recorded, a restart may start a new one: the
+		// menu promises none.
+		render(
+			<AgentLaunchSelectionControls
+				runtime="terminal"
+				provider="codex"
+				catalog={codexModelCatalog}
+				launch={launch(false)}
+				busy={false}
+			/>,
+		);
+		expect(menu(t("agents.chat.modelLabel")).notes).toEqual([
+			t("agents.runtime.pickRestartsAgent"),
+		]);
+	});
+
+	it("says where a pick stands instead of what a pick does, and marks no option a turn holds back (#2718)", () => {
+		const controls = (turnRunning: boolean) => (
+			<AgentLaunchSelectionControls
+				runtime="chat"
+				provider="codex"
+				catalog={codexModelCatalog}
+				launch={launchView({
+					loaded: true,
+					model: "gpt-5.6-sol",
+					effort: "ultra",
+					permissionMode: "default",
+					conversationId: "fixture-thread",
+				})}
+				busy={false}
+				turnRunning={turnRunning}
+				// Ultra waits for the next turn; the model runs.
+				turnSettings={{ model: "gpt-5.6-sol", effort: "high" }}
+			/>
+		);
+		const { rerender } = render(controls(false));
+		const waiting = t("agents.runtime.fromNextTurn");
+		openSelect(
+			screen.getByRole("combobox", {
+				name: `${t("agents.chat.effortLabel")}: ${waiting}`,
+			}),
+		);
+		expect(
+			[...screen.getByRole("listbox").querySelectorAll("p")].map((row) => row.textContent),
+		).toEqual([waiting]);
+		fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
+
+		// During a turn, a pick that would restart waits, with why, unmarked.
+		rerender(controls(true));
+		openSelect(screen.getByRole("combobox", { name: t("agents.chat.modelLabel") }));
+		const listbox = screen.getByRole("listbox");
+		expect([...listbox.querySelectorAll("p")].map((row) => row.textContent)).toEqual([
+			t("agents.runtime.pickAppliesNextTurn"),
+		]);
+		const luna = screen.getByRole("option", { name: /GPT-5.6 Luna/ });
+		expect(luna.getAttribute("aria-disabled")).toBe("true");
+		expect(luna.textContent).toContain(t("agents.runtime.restartsAfterTurn"));
+		expect(luna.querySelector('[data-slot="select-item-trailing"]')).toBeNull();
+	});
+
 	it("keeps every pill for after the turn on a runtime that takes none in place", () => {
 		render(
 			<AgentLaunchSelectionControls

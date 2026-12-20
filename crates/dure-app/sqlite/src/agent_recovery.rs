@@ -738,8 +738,22 @@ async fn prepare_turn_on(
         return Ok(None);
     }
     let binding = binding_for_agent_on(connection, &record.source.agent_id).await?;
-    let selection =
+    let mut selection =
         crate::agent_runtime_transition::selection_on(connection, &record.source.agent_id).await?;
+    // A pick the Chat took from its next turn kept the runtime the wait holds
+    // (#2718): a continuation after the reset goes on with it.
+    if record.target.is_none()
+        && let Some(current) = selection.take()
+    {
+        selection = Some(
+            crate::agent_runtime_transition::selection_before_in_place_on(
+                connection,
+                current,
+                record.source_selection_revision,
+            )
+            .await?,
+        );
+    }
     let policy = crate::provider_recovery::read_on(connection, &record.source.provider_id).await?;
     let goal = crate::agent_goals::read_on(connection, &record.source.agent_id).await?;
     let goal_revision = goal.as_ref().map(|goal| goal.revision);

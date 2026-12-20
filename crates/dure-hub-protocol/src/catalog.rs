@@ -155,6 +155,10 @@ pub struct SessionPresentation {
     pub activity_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_state: Option<String>,
+    /// The project the row's repository is listed under on this desktop: the
+    /// first of its copies, which can be on another computer than the row.
+    /// It keys the phone's heading and filter, and never names a place to run
+    /// something: a start names a target of the launch offer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

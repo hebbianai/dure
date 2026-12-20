@@ -114,6 +114,49 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		}
 	});
 
+	/** #2823: the phone heads its groups by these two, so they are what this
+	 * computer's own lists head the row with, for an open pane and an agent
+	 * without one. */
+	it("sends the repository a row is listed under, not its own copy", () => {
+		const repositoryKey = "git.example/acme/atlas";
+		const here: Project = { ...project, name: "atlas", repositoryKey };
+		const there: Project = {
+			...here, id: "project-2", name: "atlas-server", path: "/srv/atlas", kind: "ssh", sshHostId: "build",
+		};
+		const server = {
+			id: "build", name: "build-server", host: "build.test", port: 22, user: "dev",
+			auth: "key" as const,
+		};
+		mocks.spaces = [{
+			key: "term:one", kind: "term", desktopId: "work", projectId: there.id, projectName: "atlas",
+			title: "Shell", hmuxSessionId: "terminal-1", hostId: "build",
+		}];
+		useStore.setState({
+			desktops: [{ id: "work", name: "Work" }], sshHosts: [server], projects: [here, there],
+			agents: [{ ...agent, projectId: there.id }],
+		});
+		const send = vi.fn();
+		renderHook(() => useHubSidebarLayout(send));
+		const sent = () => ["terminal-1", "hmux-1"].map((key) => {
+			const { project: seat, presentation } = lastSent(send).placements[key];
+			return [seat, presentation?.projectId, presentation?.projectName];
+		});
+		expect(sent()).toEqual([["atlas", here.id, "atlas"], ["atlas", here.id, "atlas"]]);
+		expect(lastSent(send).placements["hmux-1"].presentation?.hostLabel).toBe("build-server");
+
+		// Another repository of that name: each says whose it is.
+		const other: Project = {
+			...project, id: "project-3", name: "atlas", path: "/other", repositoryKey: "git.example/globex/atlas",
+		};
+		act(() => useStore.setState({
+			projects: [here, there, other], agents: [{ ...agent, projectId: other.id }],
+		}));
+		expect(sent()).toEqual([
+			["atlas · acme", here.id, "atlas · acme"],
+			["atlas · globex", other.id, "atlas · globex"],
+		]);
+	});
+
 	it("publishes pin and unpin changes for the exact Space and pane", () => {
 		mocks.spaces = [{
 			key: "term:one", kind: "term", desktopId: "work", projectName: "Dure",

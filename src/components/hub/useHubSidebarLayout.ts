@@ -71,6 +71,7 @@ import {
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import { paneHmuxSessionId } from "@/lib/spaces/hmuxSessionIdentity";
 import { projectIndexFor } from "@/lib/spaces/projectIndex";
+import { repositoryNameHint } from "@/lib/spaces/repositoryNameHint";
 import { selectUnopenedAgents } from "@/lib/workspace/layout/agentPaneLocations";
 import {
 	agentRowActivityAt,
@@ -200,6 +201,22 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 		[turns, readMarks, readMarksKnown],
 	);
 
+	/** The repository a project's rows are listed under, named as this
+	 * computer's own lists head it: the phone groups by the ID and shows the
+	 * name, so copies on several computers have one heading there too. */
+	const listedUnder = useMemo(() => {
+		const index = projectIndexFor(projects);
+		return (id: string | undefined) => {
+			const repository = index.byId.get(index.repositoryId(id ?? ""));
+			if (!repository) return undefined;
+			const hint = repositoryNameHint(repository.id, projects, sshHosts);
+			return {
+				projectId: repository.id,
+				projectName: hint ? `${repository.name} · ${hint}` : repository.name,
+			};
+		};
+	}, [projects, sshHosts]);
+
 	const unopened = useMemo(() => {
 		// 숨긴 pane 도 `spaces` 에 있으므로(원래 자리를 남긴다) 여기서 "열려 있다"
 		// 로 세어진다. 사이드바가 같은 규칙을 쓴다 — 숨긴 에이전트는 데스크탑 그룹
@@ -208,15 +225,13 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 			spaces.flatMap((space) => (space.kind === "agent" && space.agentId ? [space.agentId] : [])),
 		);
 		return selectUnopenedAgents(agents, open).map((agent) => {
-			const index = projectIndexFor(projects);
-			const project = index.byId.get(agent.projectId);
-			// As its row has it once open: every copy of a repository has one name.
-			const projectName = index.copiesOf(agent.projectId)[0]?.name;
+			const project = projectIndexFor(projects).byId.get(agent.projectId);
+			const repository = listedUnder(agent.projectId);
 			return {
 				hmuxSessionId: paneHmuxSessionId({ kind: "agent" }, agent),
 				chatAgent: chatOwnedAgent(agent),
 				branch: branchOf(agent.id),
-				projectName: projectName ?? pathBasename(agent.worktreePath),
+				projectName: repository?.projectName ?? pathBasename(agent.worktreePath),
 				title: resolveUnopenedAgentPresentation({
 					agent,
 					liveConversationTitle: conversationTitle(agent.id),
@@ -226,7 +241,7 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 				hostId: project?.sshHostId,
 				presentation: sessionPresentation({
 					kind: "agent", provider: agent.provider,
-					projectId: project?.id, projectName,
+					...repository,
 					cwd: agent.worktreePath, hostId: project?.sshHostId,
 					hostLabel: sshHosts.find(host => host.id === project?.sshHostId)?.name,
 					displayState: presentedAgentDisplayState(displayStates[agent.id], activity[agent.id]),
@@ -244,7 +259,7 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 		});
 		// `titleRevision` is not read; it is what makes a newly published live
 		// title re-run this and reach the phone.
-	}, [agents, accounts, projects, spaces, branchOf, sessionTitle, conversationIndex, titleRevision, sshHosts, displayStates, activity, sessionActivity, runtimeStates, relations, shells, recoveryOf, readOf, continued]);
+	}, [agents, accounts, projects, spaces, branchOf, sessionTitle, conversationIndex, titleRevision, sshHosts, displayStates, activity, sessionActivity, runtimeStates, relations, shells, recoveryOf, readOf, continued, listedUnder]);
 
 	// 브랜치는 space 자체의 값이 아니라 그 space 가 붙어 있는 에이전트의 값이라,
 	// 표를 만들기 직전에 얹는다.
@@ -253,12 +268,13 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 			const agent = space.agentId === undefined
 				? undefined
 				: agents.find((candidate) => candidate.id === space.agentId);
+			const listed = { ...space, ...listedUnder(space.projectId) };
 			return {
-				...space,
+				...listed,
 				chatAgent: space.kind === "agent" && agent ? chatOwnedAgent(agent) : undefined,
 				branch: branchOf(space.agentId, space.cwd),
 				presentation: sessionPresentation({
-					...space,
+					...listed,
 					pinned: isPanePinned(pinnedPanes, panePinKey(space.desktopId, space.key)),
 					approval: agent && pendingApproval(runtimeStates[agent.sessionId]),
 					titleGiven: agent && agentNameGiven(agent, agents, continued),
@@ -269,7 +285,7 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 				agent && agentRelation(relations, shells, agent.id)),
 			};
 		}),
-		[spaces, agents, accounts, branchOf, pinnedPanes, runtimeStates, relations, shells, recoveryOf, readOf, continued],
+		[spaces, agents, accounts, branchOf, pinnedPanes, runtimeStates, relations, shells, recoveryOf, readOf, continued, listedUnder],
 	);
 
 	useEffect(() => {
