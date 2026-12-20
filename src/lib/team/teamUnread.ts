@@ -1,9 +1,11 @@
 // What waits for the person in the team space while they are elsewhere
 // (#1631): the unread messages of their direct conversations and the unread
 // messages that name them in channels, as far as what they chose for each
-// conversation lets those alert them, as alerts do. The Channels tab on the
-// rail and the app icon's badge count it. The Channels list shows each
-// row's own unread and mentions, whatever was chosen there.
+// conversation lets those alert them, as alerts do. What their agents told
+// them in their personal workspace counts on the rail's Work tab, where it is
+// read (#2970); the rest on Channels. The app icon's badge counts both. The
+// Channels list shows each row's own unread and mentions, whatever was
+// chosen there.
 import { alertsByChoice } from "@/lib/team/chatAlerts";
 import type { TeamClientState } from "@/lib/team/client/teamClientStore";
 import type { TeamListedConversation } from "@/lib/team/teamModel";
@@ -24,14 +26,25 @@ export function unreadForPerson(listed: Counted, nowMs: number): number {
 		: 0;
 }
 
-/** What every joined workspace holds for the person. */
-export function teamUnreadCount(state: TeamClientState, nowMs: number): number {
-	let count = 0;
-	for (const workspace of state.workspaces.values()) {
-		for (const listed of workspace.listed.values())
-			count += unreadForPerson(listed, nowMs);
+/** What waits for the person, by where they read it. */
+export interface TeamUnread {
+	/** In Channels: its channels and the person's conversations with people. */
+	channels: number;
+	/** In Work: what their agents told them in their personal workspace. */
+	agents: number;
+}
+
+/** What every joined workspace holds for the person, each message counted
+ * once. */
+export function teamUnreadCount(state: TeamClientState, nowMs: number): TeamUnread {
+	const counted: TeamUnread = { channels: 0, agents: 0 };
+	for (const { workspace, listed: conversations } of state.workspaces.values()) {
+		for (const listed of conversations.values()) {
+			const agents = workspace.personal === true && listed.conversation.kind === "dm";
+			counted[agents ? "agents" : "channels"] += unreadForPerson(listed, nowMs);
+		}
 	}
-	return count;
+	return counted;
 }
 
 /** When what the person chose next changes what is counted: the soonest

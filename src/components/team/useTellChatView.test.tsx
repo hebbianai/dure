@@ -80,4 +80,20 @@ describe("useTellChatView", () => {
 		unmount();
 		expect(said).toHaveBeenLastCalledWith(null);
 	});
+
+	it("says the person sees the newest message only as alerts take it: focus, a page that shows, and the end on screen", () => {
+		const { result, rerender } = renderHook(({ shown }) => useTellChatView(shown), {
+			initialProps: { shown: view },
+		});
+		expect(result.current).toBe(true);
+		act(() => focus.listener?.(false));
+		expect(result.current).toBe(false);
+		act(() => focus.listener?.(true));
+		act(() => setVisibility("hidden"));
+		expect(result.current).toBe(false);
+		act(() => setVisibility("visible"));
+		expect(result.current).toBe(true);
+		rerender({ shown: { ...view, latest: false } });
+		expect(result.current).toBe(false);
+	});
 });

@@ -40,7 +40,8 @@ const setWindowBadge: SetAppIconBadge = (count) =>
 
 function currentBadgeCount(): number | undefined {
 	const prefs = { ...DEFAULT_NOTIFY_PREFS, ...useStore.getState().notifyPrefs };
-	const waiting = readNextUp().needsYou.length + useTeamUnread.getState().count;
+	const { channels, agents } = useTeamUnread.getState();
+	const waiting = readNextUp().needsYou.length + channels + agents;
 	return appIconBadgeCount(waiting, prefs.appIconBadge);
 }
 

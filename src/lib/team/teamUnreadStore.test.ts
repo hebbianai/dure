@@ -60,7 +60,7 @@ const holding = (unread: number, mutedUntilMs?: number): TeamClientState => ({
 });
 
 afterEach(() => {
-	useTeamUnread.setState({ count: 0 });
+	useTeamUnread.setState({ channels: 0, agents: 0 });
 	vi.useRealTimers();
 });
 
@@ -68,11 +68,11 @@ describe("publishTeamUnread", () => {
 	it("keeps the count on what the store holds, and leaves nothing counted once stopped", () => {
 		const held = storeHolding(holding(2));
 		const stop = publishTeamUnread(held.store);
-		expect(useTeamUnread.getState().count).toBe(2);
+		expect(useTeamUnread.getState().channels).toBe(2);
 		held.set(holding(5));
-		expect(useTeamUnread.getState().count).toBe(5);
+		expect(useTeamUnread.getState().channels).toBe(5);
 		stop();
-		expect(useTeamUnread.getState().count).toBe(0);
+		expect(useTeamUnread.getState().channels).toBe(0);
 		expect(held.listeners.size).toBe(0);
 	});
 });
@@ -87,9 +87,9 @@ describe("publishTeamUnread when a mute ends", () => {
 		vi.advanceTimersByTime(1_000);
 		expect(counted).toHaveBeenCalledTimes(1);
 		vi.advanceTimersByTime(30 * days - 1_001);
-		expect(useTeamUnread.getState().count).toBe(0);
+		expect(useTeamUnread.getState().channels).toBe(0);
 		vi.advanceTimersByTime(1);
-		expect(useTeamUnread.getState().count).toBe(3);
+		expect(useTeamUnread.getState().channels).toBe(3);
 		stop();
 	});
 
@@ -98,11 +98,11 @@ describe("publishTeamUnread when a mute ends", () => {
 		const end = Date.now() + 60_000;
 		const held = storeHolding(holding(3, end));
 		const stop = publishTeamUnread(held.store);
-		expect(useTeamUnread.getState().count).toBe(0);
+		expect(useTeamUnread.getState().channels).toBe(0);
 		vi.advanceTimersByTime(59_999);
-		expect(useTeamUnread.getState().count).toBe(0);
+		expect(useTeamUnread.getState().channels).toBe(0);
 		vi.advanceTimersByTime(1);
-		expect(useTeamUnread.getState().count).toBe(3);
+		expect(useTeamUnread.getState().channels).toBe(3);
 		stop();
 	});
 });

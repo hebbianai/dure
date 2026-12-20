@@ -170,13 +170,22 @@ export function ActivityRail({
 		? "work"
 		: "spaces";
 	// Unread direct messages and mentions: what alerts the person in
-	// Channels, counted where they are elsewhere.
-	const channelsUnread = useTeamUnread((state) => state.count);
+	// Channels, counted where they are elsewhere. What their agents told them
+	// counts on Work, where it is read (#2970); without Work, on Channels.
+	const teamUnread = useTeamUnread();
+	const agentsOnWork = attentionTab === "work";
+	const workUnread = agentsOnWork ? teamUnread.agents : 0;
+	const channelsUnread = teamUnread.channels + (agentsOnWork ? 0 : teamUnread.agents);
 	// What each tab counts for the person, in its badge and its name.
 	const railCounts: Partial<Record<string, { count: number; label: string }>> = {
 		[attentionTab]: {
-			count: attentionCount,
-			label: t("spaces.rail.needsAttention", { n: attentionCount }),
+			count: attentionCount + workUnread,
+			label: [
+				attentionCount > 0 && t("spaces.rail.needsAttention", { n: attentionCount }),
+				workUnread > 0 && t("team.rail.unread", { count: workUnread }),
+			]
+				.filter(Boolean)
+				.join(", "),
 		},
 		channels: {
 			count: channelsUnread,

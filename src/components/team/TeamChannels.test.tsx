@@ -13,6 +13,7 @@ import { TeamMessageRow } from "@/components/team/TeamMessageRow";
 import { t } from "@/lib/i18n";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
 import { useChannelsView } from "@/lib/team/channelsViewStore";
+import { LINE_STAYS_MS } from "@/lib/team/readingLine";
 import {
 	conversationKey,
 	type TeamChannelsActions,
@@ -49,13 +50,24 @@ const layout = vi.hoisted(() => ({ conversationShown: true }));
 vi.mock("@/components/common/useElementShown", () => ({
 	useElementShown: () => layout.conversationShown,
 }));
+// Whether the window has the person's focus is as `focus` says.
+const focus = vi.hoisted(() => ({
+	focused: true,
+	listener: undefined as ((focused: boolean) => void) | undefined,
+}));
 vi.mock("@/lib/workspace/window/currentWindowFocus", () => ({
-	currentWindowIsFocused: () => true,
-	subscribeCurrentWindowFocus: () => () => {},
+	currentWindowIsFocused: () => focus.focused,
+	subscribeCurrentWindowFocus: (listener: (focused: boolean) => void) => {
+		focus.listener = listener;
+		return () => {
+			focus.listener = undefined;
+		};
+	},
 }));
 
 afterEach(() => {
 	cleanup();
+	focus.focused = true;
 	vi.clearAllMocks();
 	useComposerDrafts.setState(useComposerDrafts.getInitialState(), true);
 });
@@ -212,6 +224,80 @@ describe("what the conversation tells every window it shows", () => {
 			latest: false,
 			thread: { root: 1, latest: false },
 		});
+	});
+});
+
+describe("what is new in an open conversation (#2970)", () => {
+	beforeEach(() => {
+		vi.useFakeTimers();
+		useChannelsView.setState(useChannelsView.getInitialState(), true);
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+		timeline.atEnd = true;
+	});
+
+	const newLine = () => screen.queryByText(t("team.timeline.new"));
+	/** The snapshot once Ray wrote message `seq` in the open conversation. */
+	const arrived = (live: TeamChannelsSnapshot, seq: number): TeamChannelsSnapshot => ({
+		...live,
+		conversations: new Map(
+			[...live.conversations].map(([organization, listed]) => [
+				organization,
+				listed.map((each) => ({ ...each, conversation: { ...each.conversation, lastSeq: seq } })),
+			]),
+		),
+		messages: new Map([
+			[C, [...(live.messages.get(C) ?? []), message({ id: `c:${seq}`, seq, author: "ray", body: `news ${seq}` })]],
+		]),
+	});
+	function opened() {
+		const live = snapshot();
+		const given = actions();
+		const view = (value: TeamChannelsSnapshot) => (
+			<TeamChannelsProvider source={{ snapshot: value, actions: given }}>
+				<TeamChannelsMain />
+			</TeamChannelsProvider>
+		);
+		const shown = render(view(live));
+		return { live, given, show: (value: TeamChannelsSnapshot) => shown.rerender(view(value)) };
+	}
+
+	it("puts no line over a message that arrives while the person sees the end, and reads it", () => {
+		const { live, given, show } = opened();
+		show(arrived(live, 3));
+		expect(screen.getByText("news 3")).toBeTruthy();
+		expect(newLine()).toBeNull();
+		expect(given.markRead).toHaveBeenLastCalledWith(C, 3);
+	});
+
+	it("keeps what arrives while the window is behind another unread, with the line over it until the person was back at the end a moment", () => {
+		const { live, given, show } = opened();
+		act(() => focus.listener?.(false));
+		show(arrived(live, 3));
+		expect(newLine()).toBeTruthy();
+		expect(given.markRead).not.toHaveBeenCalled();
+		act(() => focus.listener?.(true));
+		expect(given.markRead).toHaveBeenLastCalledWith(C, 3);
+		expect(newLine()).toBeTruthy();
+		act(() => vi.advanceTimersByTime(LINE_STAYS_MS));
+		expect(newLine()).toBeNull();
+	});
+
+	it("keeps what arrives while the timeline is scrolled up unread, with the line over it", () => {
+		const { live, given, show } = opened();
+		timeline.atEnd = false;
+		show(live);
+		show(arrived(live, 3));
+		expect(newLine()).toBeTruthy();
+		expect(given.markRead).not.toHaveBeenCalled();
+		act(() => vi.advanceTimersByTime(LINE_STAYS_MS));
+		expect(newLine()).toBeTruthy();
+		timeline.atEnd = true;
+		show(arrived(live, 3));
+		expect(given.markRead).toHaveBeenLastCalledWith(C, 3);
+		act(() => vi.advanceTimersByTime(LINE_STAYS_MS));
+		expect(newLine()).toBeNull();
 	});
 });
 

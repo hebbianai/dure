@@ -221,21 +221,47 @@ describe("ActivityRail", () => {
 	it("badges Channels with the unread direct messages and mentions", () => {
 		teamSpace.shown = true;
 		try {
-			useTeamUnread.setState({ count: 0 });
+			useTeamUnread.setState({ channels: 0, agents: 0 });
 			render(<ActivityRail onOpenSettings={vi.fn()} />);
 			expect(screen.getByRole("button", { name: t("team.title") }).textContent).toBe("");
-			act(() => useTeamUnread.setState({ count: 4 }));
+			act(() => useTeamUnread.setState({ channels: 4 }));
 			const channels = screen.getByRole("button", {
 				name: `${t("team.title")} · ${t("team.rail.unread", { count: 4 })}`,
 			});
 			expect(channels.textContent).toBe("4");
-			act(() => useTeamUnread.setState({ count: 140 }));
+			act(() => useTeamUnread.setState({ channels: 140 }));
 			expect(
 				screen.getByRole("button", { name: new RegExp(`^${t("team.title")} · `) }).textContent,
 			).toBe("99");
 		} finally {
 			teamSpace.shown = false;
-			useTeamUnread.setState({ count: 0 });
+			useTeamUnread.setState({ channels: 0, agents: 0 });
+		}
+	});
+
+	it("counts what agents told the person on Work, where it is read, and on Channels only without Work", () => {
+		teamSpace.shown = true;
+		try {
+			useTeamUnread.setState({ channels: 1, agents: 2 });
+			render(<ActivityRail onOpenSettings={vi.fn()} />);
+			const work = screen.getByRole("button", {
+				name: `${t("work.title")} · ${t("team.rail.unread", { count: 2 })}`,
+			});
+			expect(work.textContent).toBe("2");
+			expect(
+				screen.getByRole("button", { name: `${t("team.title")} · ${t("team.rail.unread", { count: 1 })}` })
+					.textContent,
+			).toBe("1");
+			cleanup();
+			windows.isMainWindow.mockReturnValue(false);
+			render(<ActivityRail onOpenSettings={vi.fn()} />);
+			expect(
+				screen.getByRole("button", { name: `${t("team.title")} · ${t("team.rail.unread", { count: 3 })}` })
+					.textContent,
+			).toBe("3");
+		} finally {
+			teamSpace.shown = false;
+			useTeamUnread.setState({ channels: 0, agents: 0 });
 		}
 	});
 
