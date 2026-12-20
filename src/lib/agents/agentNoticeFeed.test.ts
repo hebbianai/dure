@@ -17,7 +17,6 @@ import type {
 	AgentNoticeReceipt,
 	RelayedAgentNotice,
 } from "@/lib/ipc/notifications";
-import type { ChatMessagePlace } from "@/lib/team/chatAlerts";
 import { useStore } from "@/store";
 import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
 
@@ -100,7 +99,6 @@ function dependencies(serverName: string | null = null) {
 		serverName: vi.fn(async () => serverName),
 		profiles: vi.fn(async (profileId: string) => new Set([profileId])),
 		wait: vi.fn(async (_ms: number) => {}),
-		inView: vi.fn((_place: ChatMessagePlace) => false),
 	};
 }
 
@@ -357,7 +355,7 @@ describe("showBackendNotice", () => {
 		});
 	});
 
-	it("does not send the desktop a kept notice while its conversation is in view", async () => {
+	it("tells the notifier where a kept notice is, and answers what it did with it", async () => {
 		withAgents([
 			{ id: "agent-1", sessionId: "session-1" },
 			{ id: "agent-there", sessionId: "session-there", server: SERVER },
@@ -371,10 +369,19 @@ describe("showBackendNotice", () => {
 			id: `${place.conversation}:3`,
 			kept: place,
 		};
-		const looking = { ...dependencies(), inView: vi.fn(() => true) };
+		const inView = async () => ({
+			agent: null,
+			desktop: { status: "not_sent" as const, reason: "visible" as const },
+			phone: { status: "not_sent" as const, reason: "unsupported" as const },
+		});
+		const looking = { ...dependencies(), notify: vi.fn(inView) };
 		await showBackendNotice("local", kept, looking);
-		expect(looking.inView).toHaveBeenCalledWith(place);
-		expect(looking.notify).not.toHaveBeenCalled();
+		expect(looking.notify).toHaveBeenCalledWith(
+			"agent-1",
+			"message",
+			"Tests pass",
+			{ eventId: `notify:${kept.id}`, kept: place },
+		);
 		expect(looking.answer).toHaveBeenCalledWith("local", {
 			notice: kept.id,
 			subscriber: SUBSCRIBER,
@@ -382,17 +389,8 @@ describe("showBackendNotice", () => {
 			reason: "visible",
 		});
 
-		// Out of view it is shown, and one that was not kept always is.
-		const away = dependencies();
-		await showBackendNotice("local", kept, away);
-		expect(away.notify).toHaveBeenCalledTimes(1);
-		const unkept = { ...dependencies(), inView: vi.fn(() => true) };
-		await showBackendNotice("local", notice(null), unkept);
-		expect(unkept.inView).not.toHaveBeenCalled();
-		expect(unkept.notify).toHaveBeenCalledTimes(1);
-
 		// A server's still goes to this computer's phones.
-		const there = { ...dependencies("build box"), inView: vi.fn(() => true) };
+		const there = { ...dependencies("build box"), notify: vi.fn(inView) };
 		await showBackendNotice(
 			SERVER,
 			{
@@ -401,7 +399,6 @@ describe("showBackendNotice", () => {
 			},
 			there,
 		);
-		expect(there.notify).not.toHaveBeenCalled();
 		expect(there.relay).toHaveBeenCalledTimes(1);
 		expect(there.answer).toHaveBeenCalledWith(
 			SERVER,

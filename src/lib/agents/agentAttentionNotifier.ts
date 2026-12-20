@@ -25,6 +25,8 @@ import {
 } from "@/lib/ipc/notifications";
 import { selectNotificationPaneTarget } from "@/lib/settings/notificationPaneTarget";
 import { notifyPrefs, systemNotify } from "@/lib/settings/notify";
+import type { ChatMessagePlace } from "@/lib/team/chatAlerts";
+import { windowChatViews } from "@/lib/team/chatViews";
 import {
   agentPaneLocations,
   isAgentPaneSeen,
@@ -72,10 +74,9 @@ const NOTIFICATION_POLICY: Readonly<Record<AgentNotificationKind, AgentNotificat
   signIn: { pref: "approvalRequired", suppressWhenVisible: true, dispatchedWorkers: true, managedAgents: null, phone: "input" },
   exited: { pref: "agentExited", suppressWhenVisible: true, dispatchedWorkers: true, managedAgents: null, phone: null },
   // `dure notify`: a visible pane does not hide it, since the pane shows
-  // nothing of it; a kept one is held back only while its conversation is in
-  // view (agentNoticeFeed.ts). A dispatched worker sent it on purpose. A
-  // backend raises the phones' part itself (`phone_hub/notices.rs`), so this
-  // one sends none.
+  // nothing of it; a kept one is held back while its conversation is in view
+  // (`kept`). A dispatched worker sent it on purpose. A backend raises the
+  // phones' part itself (`phone_hub/notices.rs`), so this one sends none.
   message: { pref: "agentMessage", suppressWhenVisible: false, dispatchedWorkers: true, managedAgents: null, phone: null },
 };
 
@@ -267,6 +268,8 @@ export async function notifyAgentEvent(
     eventId?: string;
     /** The person's name for the server a command's message came from. */
     server?: string;
+    /** The conversation an agent's message is kept in (#2968). */
+    kept?: ChatMessagePlace;
   },
 ): Promise<AgentNotificationReceipt> {
   const policy = NOTIFICATION_POLICY[kind];
@@ -309,6 +312,12 @@ export async function notifyAgentEvent(
     if (isAgentPaneSeen(panel?.api, document.hasFocus())) {
       return { agent: sender, desktop: { status: "not_sent", reason: "visible" }, phone };
     }
+  }
+  // A window that shows the newest of the conversation a message is kept in
+  // shows the person the message itself (#2968). A window says what it shows
+  // only while it has the person's focus.
+  if (options?.kept && np.suppressWhenVisible && windowChatViews.shows(options.kept)) {
+    return { agent: sender, desktop: { status: "not_sent", reason: "visible" }, phone };
   }
   // Host 사건은 native adapter의 bounded exact-id receipt가 중복을 판정한다.
   // 서로 다른 연속 counter를 시간 throttle로 잃지 않도록 legacy에만 적용한다.

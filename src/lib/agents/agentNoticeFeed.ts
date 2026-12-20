@@ -13,8 +13,8 @@
 // server too, and has the notice from there, is left out (#2247).
 //
 // An agent's notice is kept as its message in its conversation with the
-// person. While a window shows the newest of that conversation, the person
-// reads it there, and the desktop is not sent it (#2968).
+// person: the notifier is told where, and while a window shows the newest of
+// that conversation the desktop is not sent it (#2968).
 
 import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
 import { notifyAgentEvent } from "@/lib/agents/agentAttentionNotifier";
@@ -45,9 +45,7 @@ import {
 	shownServerName,
 } from "@/lib/ipc/notifications";
 import { sameSshAddress } from "@/lib/ssh/sshAddress";
-import { notifyPrefs } from "@/lib/settings/notify";
-import type { ChatMessagePlace } from "@/lib/team/chatAlerts";
-import { followWindowChatViews, windowChatViews } from "@/lib/team/chatViews";
+import { followWindowChatViews } from "@/lib/team/chatViews";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
@@ -154,9 +152,6 @@ interface ShowNoticeDependencies {
 	serverName: (profileId: string) => Promise<string | null>;
 	profiles: (profileId: string) => Promise<ReadonlySet<string>>;
 	wait: (ms: number) => Promise<void>;
-	/** Whether the person is looking at the newest message of `place`, and
-	 * wants no notification of what they see. */
-	inView: (place: ChatMessagePlace) => boolean;
 }
 
 const defaultDependencies: ShowNoticeDependencies = {
@@ -167,8 +162,6 @@ const defaultDependencies: ShowNoticeDependencies = {
 	serverName: (profileId) => noticeServerName(profileId),
 	profiles: (profileId) => profilesOfBackend(profileId),
 	wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-	inView: (place) =>
-		notifyPrefs().suppressWhenVisible && windowChatViews.shows(place),
 };
 
 /** A code at most: an error here never holds the notice's text. */
@@ -313,19 +306,14 @@ export async function showBackendNotice(
 			: relayToPhones(profileId, server, agentId, notice, dependencies);
 	// The app's `message` policy sends nothing to a phone
 	// (`NOTIFICATION_POLICY.message.phone`): a backend raises the phones' part.
-	const desktop =
-		notice.kept && dependencies.inView(notice.kept)
-			? { status: "not_sent" as const, reason: "visible" }
-			: await dependencies
-					.notify(agentId, "message", notice.text, {
-						eventId: `notify:${notice.id}`,
-						...(server === null ? {} : { server }),
-					})
-					.then((receipt) => receipt.desktop)
-					.catch(() => ({
-						status: "failed" as const,
-						reason: "dispatch-failed",
-					}));
+	const desktop = await dependencies
+		.notify(agentId, "message", notice.text, {
+			eventId: `notify:${notice.id}`,
+			...(server === null ? {} : { server }),
+			...(notice.kept ? { kept: notice.kept } : {}),
+		})
+		.then((receipt) => receipt.desktop)
+		.catch(() => ({ status: "failed" as const, reason: "dispatch-failed" }));
 	await answerNotice(profileId, notice, desktop, dependencies.answer);
 	await relayed;
 }

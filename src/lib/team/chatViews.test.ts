@@ -162,8 +162,11 @@ describe("followWindowChatViews", () => {
 		// A second stop of the same share lets go of nothing more.
 		alerts();
 		expect(told()[0].stopped).toBe(false);
+		expect(windowChatViews.shows(place)).toBe(true);
 		notices();
 		expect(told()[0].stopped).toBe(true);
+		// Unheard, what the other windows said is forgotten, not left stale.
+		expect(windowChatViews.shows(place)).toBe(false);
 		// Followed again, it listens again.
 		const again = followWindowChatViews();
 		await vi.waitFor(() => expect(told()).toHaveLength(2));
