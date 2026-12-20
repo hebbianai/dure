@@ -30,6 +30,35 @@ pub(super) fn report_conversation(
     );
 }
 
+/// Report what a provider's hook reports once it continued from `previous`
+/// into `conversation` (Claude's `/clear`), and then that its turn ended.
+/// Hook reports are causal, and a continuation must be one.
+pub(super) fn report_continued(
+    hmux: &RealHmux,
+    source: &WorkflowSessionGenerationV1,
+    previous: &str,
+    conversation: &str,
+) {
+    for (sequence, continued) in [(1, true), (2, false)] {
+        report_state(
+            hmux,
+            source,
+            hmux_client::AgentRuntimeActivity::Waiting,
+            hmux_client::AgentRuntimeAttention::None,
+            !continued,
+            continued.then_some(conversation),
+            Detail {
+                previous_conversation: continued.then(|| previous.to_owned()),
+                causality: Some(hmux_client::AgentStateReportCausality {
+                    sequence,
+                    work_id: (!continued).then(|| "continued-turn".into()),
+                }),
+                ..Detail::default()
+            },
+        );
+    }
+}
+
 /// Report what a provider's hook reports when its turn ended on an API
 /// error: waiting on that error, with why it failed when the hook knows.
 pub(super) fn report_turn_failure(
@@ -231,6 +260,7 @@ struct Detail {
     background_work: bool,
     scheduled_only: bool,
     causality: Option<hmux_client::AgentStateReportCausality>,
+    previous_conversation: Option<String>,
 }
 
 fn report_state(
@@ -247,6 +277,7 @@ fn report_state(
         background_work,
         scheduled_only,
         causality,
+        previous_conversation,
     }: Detail,
 ) {
     let fence = hmux_client::SessionFence {
@@ -273,14 +304,18 @@ fn report_state(
             activity,
             attention,
             turn_completed: completed,
-            turn_completion_id: None,
+            // A causal report of a turn's end names that turn.
+            turn_completion_id: causality
+                .as_ref()
+                .filter(|_| completed)
+                .and_then(|causality| causality.work_id.clone()),
             causality,
             working_ttl_ms: Some(60_000),
             conversation_identity: conversation.map(|id| {
                 hmux_client::ProviderConversationIdentity {
                     provider_id: source.provider_id.as_str().into(),
                     conversation_id: id.into(),
-                    previous_conversation_id: None,
+                    previous_conversation_id: previous_conversation.clone(),
                     expected_fence: Some(fence.clone()),
                 }
             }),
