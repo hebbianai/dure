@@ -64,7 +64,7 @@ pub struct Upload {
 
 /// Why a file is not one that is kept. The name is its uploader's word;
 /// the rest is the adapter's, and is held to its shape all the same.
-pub(crate) fn check_file(name: &str, received: &Received) -> Result<(), &'static str> {
+pub fn check_file(name: &str, received: &Received) -> Result<(), &'static str> {
     check_line(name, MAX_FILE_NAME_BYTES)?;
     // No path in it: no folder, and no drive or stream either.
     if name.contains(['/', '\\', ':']) || matches!(name, "." | "..") {
