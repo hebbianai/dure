@@ -60,7 +60,7 @@ const holding = (unread: number, mutedUntilMs?: number): TeamClientState => ({
 });
 
 afterEach(() => {
-	useTeamUnread.setState({ channels: 0, agents: 0 });
+	useTeamUnread.setState({ channels: 0, agents: 0, unreadFrom: [] });
 	vi.useRealTimers();
 });
 

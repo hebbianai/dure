@@ -3,7 +3,9 @@
 // messages that name them in channels, as far as what they chose for each
 // conversation lets those alert them, as alerts do. What their agents told
 // them in their personal workspace counts on the rail's Work tab, where it is
-// read (#2970); the rest on Channels. The app icon's badge counts both. The
+// read (#2970); the rest on Channels. The app icon's badge counts both. An
+// agent that waits for the person and whose words wait unread counts once,
+// as unread. The
 // Channels list shows each row's own unread and mentions, whatever was
 // chosen there.
 import { alertsByChoice } from "@/lib/team/chatAlerts";
@@ -32,19 +34,43 @@ export interface TeamUnread {
 	channels: number;
 	/** In Work: what their agents told them in their personal workspace. */
 	agents: number;
+	/** The agents whose words those are, by their id on this computer's
+	 * backend, sorted. */
+	unreadFrom: readonly string[];
 }
 
 /** What every joined workspace holds for the person, each message counted
  * once. */
 export function teamUnreadCount(state: TeamClientState, nowMs: number): TeamUnread {
-	const counted: TeamUnread = { channels: 0, agents: 0 };
-	for (const { workspace, listed: conversations } of state.workspaces.values()) {
+	let channels = 0;
+	let agents = 0;
+	const unreadFrom = new Set<string>();
+	for (const { workspace, listed: conversations, people } of state.workspaces.values()) {
 		for (const listed of conversations.values()) {
-			const agents = workspace.personal === true && listed.conversation.kind === "dm";
-			counted[agents ? "agents" : "channels"] += unreadForPerson(listed, nowMs);
+			const unread = unreadForPerson(listed, nowMs);
+			if (workspace.personal !== true || listed.conversation.kind !== "dm") {
+				channels += unread;
+				continue;
+			}
+			agents += unread;
+			if (unread === 0) continue;
+			for (const party of listed.conversation.parties ?? []) {
+				const principal = people.get(party);
+				if (principal?.kind === "agent" && principal.agentId !== undefined) unreadFrom.add(principal.agentId);
+			}
 		}
 	}
-	return counted;
+	return { channels, agents, unreadFrom: [...unreadFrom].sort() };
+}
+
+/** How many of the agents in `needsYou` wait for the person with nothing
+ * unread from them: one whose words wait unread counts once, as unread
+ * (#2970). */
+export function needYouOnly(needsYou: Iterable<string>, unread: TeamUnread): number {
+	const told = new Set(unread.unreadFrom);
+	let count = 0;
+	for (const agentId of needsYou) if (!told.has(agentId)) count += 1;
+	return count;
 }
 
 /** When what the person chose next changes what is counted: the soonest

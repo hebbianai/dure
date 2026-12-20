@@ -196,6 +196,14 @@ describe("ActivityRail", () => {
 			});
 			expect(workItem.textContent).toContain("3");
 			expect(screen.getByRole("button", { name: "스페이스" }).textContent).toBe("");
+			// a1 waits with its words unread: it adds 1, not 2 (#2970).
+			act(() => useTeamUnread.setState({ agents: 1, unreadFrom: ["a1"] }));
+			expect(
+				screen.getByRole("button", {
+					name: `${t("work.title")} · ${t("spaces.rail.needsAttention", { n: 2 })}, ${t("team.rail.unread", { count: 1 })}`,
+				}).textContent,
+			).toBe("3");
+			act(() => useTeamUnread.setState({ agents: 0, unreadFrom: [] }));
 			cleanup();
 			// A window without Work keeps the count on Spaces.
 			windows.isMainWindow.mockReturnValue(false);
@@ -221,7 +229,7 @@ describe("ActivityRail", () => {
 	it("badges Channels with the unread direct messages and mentions", () => {
 		teamSpace.shown = true;
 		try {
-			useTeamUnread.setState({ channels: 0, agents: 0 });
+			useTeamUnread.setState({ channels: 0, agents: 0, unreadFrom: [] });
 			render(<ActivityRail onOpenSettings={vi.fn()} />);
 			expect(screen.getByRole("button", { name: t("team.title") }).textContent).toBe("");
 			act(() => useTeamUnread.setState({ channels: 4 }));
@@ -235,7 +243,7 @@ describe("ActivityRail", () => {
 			).toBe("99");
 		} finally {
 			teamSpace.shown = false;
-			useTeamUnread.setState({ channels: 0, agents: 0 });
+			useTeamUnread.setState({ channels: 0, agents: 0, unreadFrom: [] });
 		}
 	});
 
@@ -272,7 +280,7 @@ describe("ActivityRail", () => {
 			).toBe("3");
 		} finally {
 			teamSpace.shown = false;
-			useTeamUnread.setState({ channels: 0, agents: 0 });
+			useTeamUnread.setState({ channels: 0, agents: 0, unreadFrom: [] });
 		}
 	});
 

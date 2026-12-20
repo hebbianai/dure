@@ -17,6 +17,7 @@ import { PluginMark } from "@/components/plugins/PluginMark";
 import { usePluginPermissionWorkspace } from "@/components/plugins/usePluginPermissionWorkspace";
 import { SshRailIcon } from "@/components/sidebar/RailIcons";
 import { useChannelsTabShown } from "@/components/team/TeamSpaceRoot";
+import { needYouOnly } from "@/lib/team/teamUnread";
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import { Titled, Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { resolveLang, t } from "@/lib/i18n";
@@ -165,17 +166,21 @@ export function ActivityRail({
 	// The same needs-person map as Next up, the Dock badge and the Spaces
 	// rollups, so the count never disagrees with the list it leads to: Work's
 	// Needs you. Without Work (another window) it stays on Spaces.
-	const attentionCount = useNeedsPerson().size;
+	const needsPerson = useNeedsPerson();
 	const attentionTab = railTabs.some((tab) => tab.id === "work")
 		? "work"
 		: "spaces";
 	// Unread direct messages and mentions: what alerts the person in
 	// Channels, counted where they are elsewhere. What their agents told them
 	// counts on Work, where the new screen reads it (#2970); without it, on
-	// Channels.
+	// Channels. On Work an agent counts once: as unread when its words wait
+	// unread, else as needing the person.
 	const teamUnread = useTeamUnread();
 	const workPreview = useWorkPreview();
 	const agentsOnWork = attentionTab === "work" && workPreview;
+	const attentionCount = agentsOnWork
+		? needYouOnly(needsPerson.keys(), teamUnread)
+		: needsPerson.size;
 	const workUnread = agentsOnWork ? teamUnread.agents : 0;
 	const channelsUnread = teamUnread.channels + (agentsOnWork ? 0 : teamUnread.agents);
 	// What each tab counts for the person, in its badge and its name.

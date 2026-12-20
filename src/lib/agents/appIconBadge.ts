@@ -1,12 +1,13 @@
 // The app icon's badge: how many agents a human is blocking, the count the
 // Next up chip leads with, and the team space's unread direct messages and
-// mentions. The badge belongs to the whole app rather than to a window, so
+// mentions; an agent of both counts once, as unread (#2970). The badge belongs to the whole app rather than to a window, so
 // the window that shows the app's alerts keeps it (alertingWindow.ts), as it
 // keeps attention notifications.
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { readNextUp } from "@/lib/agents/nextUpNavigation";
 import { DEFAULT_NOTIFY_PREFS } from "@/lib/settings/notifyPrefs";
+import { needYouOnly } from "@/lib/team/teamUnread";
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import {
 	type DesktopPlatform,
@@ -40,8 +41,12 @@ const setWindowBadge: SetAppIconBadge = (count) =>
 
 function currentBadgeCount(): number | undefined {
 	const prefs = { ...DEFAULT_NOTIFY_PREFS, ...useStore.getState().notifyPrefs };
-	const { channels, agents } = useTeamUnread.getState();
-	const waiting = readNextUp().needsYou.length + channels + agents;
+	const unread = useTeamUnread.getState();
+	const needsYou = needYouOnly(
+		readNextUp().needsYou.map((entry) => entry.agentId),
+		unread,
+	);
+	const waiting = needsYou + unread.channels + unread.agents;
 	return appIconBadgeCount(waiting, prefs.appIconBadge);
 }
 

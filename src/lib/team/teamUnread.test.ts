@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { TeamClientState } from "@/lib/team/client/teamClientStore";
 import { emptyWorkspace, withAnswer } from "@/lib/team/client/workspaceState";
 import {
+	needYouOnly,
 	nextCountChange,
 	teamUnreadCount,
 	unreadForPerson,
@@ -93,8 +94,12 @@ describe("teamUnreadCount", () => {
 			]),
 			read: true,
 		};
-		expect(teamUnreadCount(state, 0)).toEqual({ channels: 6, agents: 0 });
-		expect(teamUnreadCount({ workspaces: new Map(), read: false }, 0)).toEqual({ channels: 0, agents: 0 });
+		expect(teamUnreadCount(state, 0)).toEqual({ channels: 6, agents: 0, unreadFrom: [] });
+		expect(teamUnreadCount({ workspaces: new Map(), read: false }, 0)).toEqual({
+			channels: 0,
+			agents: 0,
+			unreadFrom: [],
+		});
 	});
 
 	it("counts what the person's agents told them in their personal workspace for Work, and its channels for Channels, each once", () => {
@@ -115,7 +120,34 @@ describe("teamUnreadCount", () => {
 			]),
 			read: true,
 		};
-		expect(teamUnreadCount(state, 0)).toEqual({ channels: 3, agents: 3 });
+		expect(teamUnreadCount(state, 0)).toEqual({ channels: 3, agents: 3, unreadFrom: [] });
+	});
+
+	it("names the agents whose words wait unread, and counts one that also waits for the person once (#2970)", () => {
+		const read = (unread: number) => {
+			const listed = withAnswer(
+				emptyWorkspace({ id: "mine", principal: "mina", personal: true }),
+				{ answer: "conversations", items: [dm(unread)] },
+				{ read: "conversations", replace: true },
+			);
+			return withAnswer(
+				listed,
+				{
+					answer: "people",
+					people: [
+						{ kind: "person", id: "mina", name: "Mina", handle: "mina", role: "owner" },
+						{ kind: "agent", id: "ray", name: "ray", handle: "ray", owner: "mina", agentId: "agent-ray" },
+					],
+				},
+				{ read: "people" },
+			);
+		};
+		const counted = teamUnreadCount({ workspaces: new Map([["mine", read(1)]]), read: true }, 0);
+		expect(counted).toEqual({ channels: 0, agents: 1, unreadFrom: ["agent-ray"] });
+		expect(needYouOnly(["agent-ray", "agent-theo"], counted)).toBe(1);
+		const none = teamUnreadCount({ workspaces: new Map([["mine", read(0)]]), read: true }, 0);
+		expect(none.unreadFrom).toEqual([]);
+		expect(needYouOnly(["agent-ray", "agent-theo"], none)).toBe(2);
 	});
 });
 

@@ -38,7 +38,7 @@ function install() {
 
 beforeEach(() => {
 	useAgentAttention.setState(useAgentAttention.getInitialState(), true);
-	useTeamUnread.setState({ channels: 0, agents: 0 });
+	useTeamUnread.setState({ channels: 0, agents: 0, unreadFrom: [] });
 	mocks.store.setState({
 		agents: ["a", "b", "c"].map((id) => ({ id })),
 		notifyPrefs: { ...DEFAULT_NOTIFY_PREFS },
@@ -84,6 +84,16 @@ describe("installAppIconBadge", () => {
 		useTeamUnread.setState({ channels: 2, agents: 0 });
 		useTeamUnread.setState({ channels: 2, agents: 4 });
 		expect(setBadge.mock.calls).toEqual([[undefined], [1], [4], [1], [undefined], [2], [6]]);
+		stop();
+	});
+
+	it("counts an agent that waits for the person with its words unread once, as unread (#2970)", () => {
+		const { setBadge, stop } = install();
+		setDisplayStates({ a: "blocked", b: "input" });
+		useTeamUnread.setState({ channels: 0, agents: 1, unreadFrom: ["a"] });
+		expect(setBadge.mock.lastCall).toEqual([2]);
+		useTeamUnread.setState({ channels: 0, agents: 0, unreadFrom: [] });
+		expect(setBadge.mock.lastCall).toEqual([2]);
 		stop();
 	});
 
