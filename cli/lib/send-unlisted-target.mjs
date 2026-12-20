@@ -139,8 +139,8 @@ function inputTarget({ agentId, observation, ...named }, backend) {
  * takes text, tracked or not, through its conversation, however it was named;
  * a terminal Agent has the `runtimeBinding` Session it runs in. An exact
  * Session the backend knows no Agent by has `notAgent`, which says so and how
- * an agent on a computer is reached, for a lookup that does not show the
- * Session either. On a machine without a backend there is no Agent to find,
+ * an agent on a computer, or on another backend that computer uses, is
+ * reached, for a lookup that does not show the Session either. On a machine without a backend there is no Agent to find,
  * so the target is an exact Session as before. A backend that cannot be used
  * now, such as one still starting, cannot say whether the target is the
  * Session a Chat agent's runtime runs in, whose terminal never feeds its

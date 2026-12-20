@@ -100,7 +100,9 @@ const RELAY_ROUTE = "If it runs on another backend that computer uses, use dure 
  * agent on another backend that computer relays to. Null where both are
  * refused without asking the backend: outside an agent, on a backend that
  * keeps no such messages, or for what is no agent's name. Whether a computer
- * reads them now, and whether it relays, the commands themselves say. */
+ * reads this backend now, the commands themselves say. Whether it delivers or
+ * relays a message is settled later in this backend's outbox, which no
+ * command here reads. */
 export function toClientRoutes(name, { backend, environment = process.env }) {
   if (!(callerClaim(environment) && AGENT.test(name) && keepsMessagesForComputers(backend))) return null;
   return `If it runs on a computer that uses this backend, use ${dureCommandLine(["send", "--to-client", name])} ` +
