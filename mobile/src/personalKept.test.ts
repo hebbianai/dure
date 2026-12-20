@@ -9,12 +9,15 @@ const bodies = (answer: unknown) =>
 	(answer as ReturnType<typeof page>).with.messages.map((message) => message.body.slice(0, 3));
 
 describe("personalKept", () => {
-	beforeEach(() => localStorage.clear());
+	const list = { readAtMs: 1, answer: { answer: "recent" } };
+
+	beforeEach(() => {
+		localStorage.clear();
+		keepLists(localStorage, new Map([["hub-1", list], ["hub-2", list]]));
+	});
 
 	it("gives back each list and conversation as it was kept", () => {
-		const list = { readAtMs: 1, answer: { answer: "recent" } };
 		const talk = { readAtMs: 2, answer: page("Hi.") };
-		keepLists(localStorage, new Map([["hub-1", list]]));
 		keepTalk(localStorage, "hub-1", "cnv-1", talk);
 		expect(keptLists(localStorage).get("hub-1")).toEqual(list);
 		expect(keptTalk(localStorage, "hub-1", "cnv-1")).toMatchObject(talk);
@@ -42,7 +45,6 @@ describe("personalKept", () => {
 	});
 
 	it("lets a computer's conversations go with its list", () => {
-		const list = { readAtMs: 1, answer: {} };
 		keepTalk(localStorage, "hub-1", "cnv-1", { readAtMs: 1, answer: page("Hi.") });
 		keepTalk(localStorage, "hub-2", "cnv-2", { readAtMs: 1, answer: page("Hi.") });
 		keepLists(localStorage, new Map([["hub-2", list]]));
@@ -58,6 +60,9 @@ describe("personalKept", () => {
 		keepDraft(localStorage, "hub-1", "cnv-1", { text: " " });
 		expect(keptDraft(localStorage, "hub-1", "cnv-1")).toBeUndefined();
 		keepLists(localStorage, new Map());
+		// Its conversation may still be open, and is left only now.
+		keepDraft(localStorage, "hub-2", "cnv-1", { text: "Later." });
+		keepTalk(localStorage, "hub-2", "cnv-1", { readAtMs: 1, answer: page("Later.") });
 		expect(JSON.stringify({ ...localStorage })).not.toContain("Later.");
 	});
 

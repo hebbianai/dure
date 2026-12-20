@@ -119,8 +119,6 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	let answer = left?.answer;
 	/** The answer on its way. */
 	let sending: Answer | undefined;
-	/** Seeing whether `answer` arrived, before other words go out. */
-	let checking = false;
 	/** Answers the computer took, until a read shows them. */
 	let posted: readonly Answer[] = [];
 	/** What the composer's line says, as a locale key. */
@@ -253,7 +251,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 
 	function paintComposer(): void {
 		frame.fitInput();
-		send.disabled = sending !== undefined || checking || input.value.trim() === "";
+		send.disabled = sending !== undefined || input.value.trim() === "";
 		note.hidden = problem === undefined;
 		// The line under this one says already that the computer can't be reached.
 		const said = problem === UNREACHABLE && stale && pages ? "talk.refused.unsent" : problem;
@@ -339,67 +337,79 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		}
 	}
 
-	/** Whether the field may go out under a new name: the answer before it, whose
-	 * confirmation was lost, isn't there. What is left of the field may, too. */
-	async function cleared(unconfirmed: Answer): Promise<boolean> {
-		const typed = input.value;
-		checking = true;
-		problem = undefined;
-		paintComposer();
+	/** What may go out in place of an answer whose confirmation was lost: the
+	 * words, or what was added to that answer where it had arrived. If neither
+	 * is certain, why not, as a locale key. */
+	async function inPlaceOf(unconfirmed: Answer, text: string): Promise<{ text: string } | { problem: string }> {
 		await refresh();
-		checking = false;
-		if (disposed) return false;
-		if (stale) problem = UNREACHABLE;
-		else if (answer) answer = undefined;
-		else if (after(unconfirmed.text, typed) === undefined) problem = "talk.refused.arrived";
-		paintComposer();
-		return problem === undefined;
+		if (stale) return { problem: UNREACHABLE };
+		answer = undefined;
+		if (!arrived(unconfirmed)) return { text };
+		const added = after(unconfirmed.text, text)?.trim();
+		return added ? { text: added } : { problem: "talk.refused.arrived" };
+	}
+
+	/** The words go back into the field, before what was typed since. */
+	function giveBack(text: string, why: string): void {
+		sending = undefined;
+		input.value = before(text, input.value);
+		problem = why;
+		if (arrived(answer)) settle();
+		keepField();
+		paint();
 	}
 
 	async function sendAnswer(): Promise<void> {
-		if (sending || checking || input.value.trim() === "") return;
-		if (answer && answer.text !== input.value.trim() && !(await cleared(answer))) return;
-		const text = input.value.trim();
-		if (text === "") return;
-		const unconfirmed = answer;
-		const sent = unconfirmed ?? { text, clientId: answerId() };
-		const seq = newestSaid();
-		sending = sent;
-		answer = sent;
+		const typed = input.value.trim();
+		if (sending || typed === "") return;
+		const again = answer?.text === typed ? answer : undefined;
+		const name = again?.clientId ?? answerId();
+		sending = { text: typed, clientId: name };
 		problem = undefined;
 		input.value = "";
-		// An app that ends before the computer's word finds the answer here.
-		keepField();
 		frame.pin();
 		paint();
+		if (answer && !again) {
+			// Until it is known, a person who leaves finds the words and the old name.
+			keepField();
+			const may = await inPlaceOf(answer, typed);
+			if (disposed) return;
+			if ("problem" in may) return giveBack(typed, may.problem);
+			sending = { text: may.text, clientId: name };
+			paint();
+		}
+		const sent = sending;
+		const seq = newestSaid();
+		answer = sent;
+		// An app that ends before the computer's word finds the answer here.
+		keepField();
 		const outcome = await told({
 			do: "post",
 			conversation: row.conversation,
-			body: text,
-			clientId: sent.clientId,
+			body: sent.text,
+			clientId: name,
 			...(seq > 0 ? { readThrough: seq } : {}),
 		});
-		sending = undefined;
-		const known = outcome === "done" ? undefined : UNSURE.has(outcome.refused) ? sent : unconfirmed;
 		if (disposed) {
-			// The conversation may be open again: only this answer is changed.
+			// The conversation may be open again: only this answer is taken out, and
+			// one that wasn't taken was left in the field already.
 			const field = options.draft.read();
-			if (field?.answer?.clientId !== sent.clientId) return;
-			const typed = outcome === "done" ? (after(sent.text, field.text) ?? field.text) : field.text;
-			options.draft.write({ text: typed, ...(known ? { answer: known } : {}) });
+			if (outcome === "done" && field?.answer?.clientId === name)
+				options.draft.write({ text: after(sent.text, field.text) ?? field.text });
 			return;
 		}
-		answer = known;
 		if (outcome === "done") {
+			sending = undefined;
+			answer = undefined;
 			posted = [...posted, sent];
 			readThrough = Math.max(readThrough, seq);
+			keepField();
+			paint();
 		} else {
-			input.value = before(sent.text, input.value);
-			problem = REFUSED_TEXT.get(outcome.refused) ?? "talk.refused.other";
-			if (arrived(answer)) settle();
+			// Not sent at all: only an earlier try can have arrived.
+			answer = UNSURE.has(outcome.refused) ? sent : again;
+			giveBack(sent.text, REFUSED_TEXT.get(outcome.refused) ?? "talk.refused.other");
 		}
-		keepField();
-		paint();
 		void refresh();
 	}
 
@@ -418,6 +428,8 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	send.addEventListener("click", () => void sendAnswer());
 	input.addEventListener("input", () => {
 		if (input.value.trim() === "") problem = undefined;
+		// The system may end an app in the background without a word.
+		keepField();
 		paintComposer();
 	});
 

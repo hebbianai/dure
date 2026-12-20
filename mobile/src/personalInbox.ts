@@ -129,9 +129,10 @@ export function createPersonalInbox(options: {
 			watch: createHubWatch({
 				open: (onNotice) => options.watch(id, onNotice),
 				changed: () => read(id, entry),
-				// A read tells a watch that only ended from a computer that went away.
+				// A read tells a watch that only ended from a computer that went away,
+				// and finds one that answers, though it takes no watch yet.
 				ended: () => {
-					if (!entry.away) read(id, entry);
+					if (!entry.away || entry.heard === "listed") read(id, entry);
 				},
 			}),
 			reading: false,

@@ -159,6 +159,15 @@ describe("personalInbox", () => {
 		expect(changed.mock.calls).toEqual([[LAPTOP.id]]);
 	});
 
+	it("reads a computer that answers again, though it takes no watch yet", async () => {
+		await listen();
+		inbox.observe([LAPTOP], { [LAPTOP.id]: hub({ reachable: false }) }, {});
+		watch.mockRejectedValueOnce(new Error("starting"));
+		inbox.observe([LAPTOP], { [LAPTOP.id]: hub() }, {});
+		await settle();
+		expect(inbox.sources()).toMatchObject([{ reachable: true }]);
+	});
+
 	it("waits for the computer of an open conversation, though the census rests", async () => {
 		await listen();
 		inbox.dispose();

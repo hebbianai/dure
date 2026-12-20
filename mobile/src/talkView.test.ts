@@ -164,11 +164,9 @@ describe("talkView", () => {
 		expect(sent("post")).toHaveLength(2);
 		expect(input().value).toBe("A, then.");
 		await write("A, then.");
-		expect(sent("post").map((each) => "clientId" in each && each.clientId)).toEqual([
-			"answer-1",
-			"answer-1",
-			"answer-2",
-		]);
+		const [first, again, other] = sent("post").map((each) => "clientId" in each && each.clientId);
+		expect(again).toBe(first);
+		expect(other).not.toBe(first);
 	});
 
 	it("takes an unconfirmed answer out of the field once the computer shows it has it", async () => {
@@ -191,6 +189,32 @@ describe("talkView", () => {
 		query.mockResolvedValue(page([message(2, "A or B?"), mine(3, "B, please.", { clientId: "answer-1" })]));
 		await write("B, please.\nAnd a test.");
 		expect(sent("post").map((each) => "body" in each && each.body)).toEqual(["B, please.", "And a test."]);
+	});
+
+	it("sends what was in the field at the press, and not what is typed while it checks", async () => {
+		open();
+		await settle();
+		command.mockResolvedValueOnce({ failed: "unavailable" });
+		query.mockRejectedValueOnce(new Error("no route"));
+		await write("B, please.");
+		let read: (outcome: PersonalOutcome) => void = () => {};
+		query.mockImplementationOnce(() => new Promise((resolve) => (read = resolve)));
+		await write("A, then.");
+		expect(host.querySelector(".chat__outgoing .chat__bubble")?.textContent).toBe("A, then.");
+		expect(left).toMatchObject({ text: "A, then.", answer: { clientId: "answer-1" } });
+		input().value = "And al";
+		read(page([message(2, "A or B?")]));
+		await settle();
+		expect(sent("post").map((each) => "body" in each && each.body)).toEqual(["B, please.", "A, then."]);
+		expect(input().value).toBe("And al");
+	});
+
+	it("keeps what is typed as it is typed", async () => {
+		open();
+		await settle();
+		input().value = "B, pl";
+		input().dispatchEvent(new Event("input"));
+		expect(left).toEqual({ text: "B, pl" });
 	});
 
 	it("doesn't send a changed answer by itself when the first one had arrived", async () => {

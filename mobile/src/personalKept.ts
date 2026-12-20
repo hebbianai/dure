@@ -88,6 +88,10 @@ export function keepLists(storage: Storage, lists: ReadonlyMap<string, Kept>): v
 	}
 }
 
+/** Nothing is kept of a computer whose list isn't: it was unpaired, though a
+ * conversation of it may still be open. */
+const isKnown = (storage: Storage, hubId: string) => keptLists(storage).has(hubId);
+
 /** Last opened first. */
 function keptTalks(storage: Storage): readonly KeptTalk[] {
 	const talks = load(storage, TALKS_KEY);
@@ -99,6 +103,7 @@ export function keptTalk(storage: Storage, hubId: string, conversation: string):
 }
 
 export function keepTalk(storage: Storage, hubId: string, conversation: string, kept: Kept): void {
+	if (!isKnown(storage, hubId)) return;
 	const others = keptTalks(storage).filter(
 		(talk) => talk.hubId !== hubId || talk.conversation !== conversation,
 	);
@@ -127,6 +132,7 @@ export function keptDraft(storage: Storage, hubId: string, conversation: string)
 
 /** Keeps it; an empty one is forgotten. */
 export function keepDraft(storage: Storage, hubId: string, conversation: string, draft: Draft): void {
+	if (!isKnown(storage, hubId)) return;
 	const drafts = keptDrafts(storage);
 	const others = drafts.filter((each) => each.hubId !== hubId || each.conversation !== conversation);
 	const empty = draft.text.trim() === "";
