@@ -1,4 +1,5 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -228,6 +229,24 @@ const refusedBy = (code) => () => {
   throw new BackendTransportError("backend_transport_remote_error", { details: { code } });
 };
 
+/** A backend that takes uploads: each step's answer, unless `steps` says
+ *  another, and `notify` for the message. */
+const uploads = (steps) => {
+  let begun = 0;
+  return (request) => {
+    if (request.operation !== "team.personal_upload") return (steps.notify ?? (() => { throw new Error("no notice"); }))(request);
+    const step = request.body.do;
+    if (steps[step]) {
+      const answer = steps[step](request);
+      return { result: { schemaVersion: 1, ...answer } };
+    }
+    if (step === "begin") return { result: { schemaVersion: 1, upload: `upload-${++begun}` } };
+    if (step === "part") return { result: { schemaVersion: 1, received: request.body.offset } };
+    const id = request.body.upload.replace("upload", "file");
+    return { result: { schemaVersion: 1, reply: { reply: "uploaded", attachment: id } } };
+  };
+};
+
 const APP = {
   descriptor: { port: 1, token: "t", capabilities: ["agent.notify_v1"] },
   receipt: { ...DELIVERED },
@@ -455,29 +474,49 @@ describe("dure notify for an agent, whose message is kept (#2651)", () => {
     expect(appOnly.appRequests).toEqual([]);
   });
 
-  it("sends an agent's files by their whole paths, and checks each first", async () => {
+  it("reads an agent's files itself and sends each in parts before the message that names them", async () => {
     const root = mkdtempSync(join(tmpdir(), "dure-notify-files-"));
     cleanups.push(() => rmSync(root, { recursive: true, force: true }));
     const plan = join(root, "plan.png");
     writeFileSync(plan, "the plan");
-    const notes = join(root, "notes.md");
-    writeFileSync(notes, "# Notes");
+    const big = join(root, "big.bin");
+    const bigBytes = Buffer.alloc(300 * 1024, 7);
+    writeFileSync(big, bigBytes);
     const answered = { status: "kept", kept, agent: builder, desktop: notSent("no_app"), phone: notSent("no_phone") };
-    const sent = withBackend({ answer: () => ({ result: answered }) });
-    expect(await sent.run(["The plan", "--file", plan, "--file", notes], { DURE_AGENT_ID: "agent-1" })).toBe(0);
-    expect(sent.backendRequests[0].body).toEqual({
-      schemaVersion: 1, text: "The plan", sender: { agentId: "agent-1" }, files: [plan, notes],
+    const sent = withBackend({ answer: uploads({ notify: () => ({ result: answered }) }),
+      capabilities: ["phone_hub.v1", "team.v1"] });
+    expect(await sent.run(["The plan", "--file", plan, "--file", big], { DURE_AGENT_ID: "agent-1" })).toBe(0);
+    const [begin, ...rest] = sent.backendRequests;
+    expect(begin.operation).toBe("team.personal_upload");
+    expect(begin.requiredCapabilities).toEqual(["team.v1"]);
+    expect(begin.body).toEqual({
+      schemaVersion: 1, do: "begin", name: "plan.png", clientId: expect.stringMatching(/^n-[0-9a-f]{32}-f0$/u),
+      bytes: 8, sha256: createHash("sha256").update("the plan").digest("hex"), agent: { agentId: "agent-1" },
+    });
+    // No conversation: the backend puts it in the agent's own with the person.
+    expect(begin.body).not.toHaveProperty("conversation");
+    const steps = rest.map((request) => request.body.do ?? request.operation);
+    expect(steps).toEqual(["part", "end", "begin", "part", "part", "part", "end", "phone_hub.notify"]);
+    const parts = rest.filter((request) => request.body.do === "part" && request.body.upload === "upload-2");
+    expect(parts.map((request) => request.body.offset)).toEqual([0, 131072, 262144]);
+    expect(Buffer.concat(parts.map((request) => Buffer.from(request.body.data, "base64")))).toEqual(bigBytes);
+    expect(rest.at(-1).body).toEqual({
+      schemaVersion: 1, text: "The plan", sender: { agentId: "agent-1" }, attachments: ["file-1", "file-2"],
     });
 
     const empty = join(root, "empty.txt");
     writeFileSync(empty, "");
+    const pipe = join(root, "pipe");
+    const madePipe = spawnSync("mkfifo", [pipe]).status === 0;
     for (const [files, says] of [
       [[join(root, "gone.png")], "No file can be read at"],
       [[root], "is not a file"],
       [[empty], "is empty"],
+      [["/dev/null"], "is not a file"],
+      ...(madePipe ? [[[pipe], "is not a file"]] : []),
       [Array.from({ length: 11 }, () => plan), "at most 10 files"],
     ]) {
-      const refused = withBackend({ answer: () => ({ result: answered }) });
+      const refused = withBackend({ answer: uploads({}), capabilities: ["phone_hub.v1", "team.v1"] });
       const args = ["The plan", "--json", ...files.flatMap((file) => ["--file", file])];
       expect(await refused.run(args, { DURE_AGENT_ID: "agent-1" })).toBe(2);
       const error = JSON.parse(refused.output.stderr).error;
@@ -486,20 +525,54 @@ describe("dure notify for an agent, whose message is kept (#2651)", () => {
       expect(refused.backendRequests).toEqual([]);
     }
     // Only an agent's message is kept, and so carries files.
-    const command = withBackend({ answer: () => ({ result: answered }) });
+    const command = withBackend({ answer: uploads({}), capabilities: ["phone_hub.v1", "team.v1"] });
     expect(await command.run(["The plan", "--file", plan])).toBe(2);
     expect(command.output.stderr).toContain("Only an agent's message carries files");
     expect(command.backendRequests).toEqual([]);
+  });
+
+  it("sends no message when a file did not go, and says why", async () => {
+    const root = mkdtempSync(join(tmpdir(), "dure-notify-files-"));
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+    const plan = join(root, "plan.png");
+    writeFileSync(plan, "the plan");
+    const agent = { DURE_AGENT_ID: "agent-1" };
+    const both = ["phone_hub.v1", "team.v1"];
+
+    const secret = withBackend({ capabilities: both, app: APP,
+      answer: uploads({ end: () => ({ refused: { refused: "invalid_file", why: "secret" } }) }) });
+    expect(await secret.run(["The plan", "--file", plan, "--json"], agent)).toBe(1);
+    const refused = JSON.parse(secret.output.stderr).error;
+    expect(refused.code).toBe("notify_file_refused");
+    expect(refused.message).toContain("invalid_file: secret");
+    expect(secret.backendRequests.map((request) => request.operation)).not.toContain("phone_hub.notify");
+    expect(secret.appRequests).toEqual([]);
+
+    const older = withBackend({ capabilities: both, app: APP,
+      answer: uploads({ begin: refusedBy("backend_operation_unsupported") }) });
+    expect(await older.run(["The plan", "--file", plan], agent)).toBe(1);
+    expect(older.output.stderr).toContain("does not take files yet");
+    expect(older.appRequests).toEqual([]);
+
+    const nobody = withBackend({ capabilities: both, answer: uploads({ begin: refusedBy("team_agent_unknown") }) });
+    expect(await nobody.run(["The plan", "--file", plan], agent)).toBe(1);
+    expect(nobody.output.stderr).toContain("runs no agent here");
 
     // The app shows words only: with no backend to keep them, nothing goes.
-    const appOnly = withBackend({ answer: refusedBy("backend_operation_unsupported"), app: APP });
-    expect(await appOnly.run(["The plan", "--file", plan, "--json"], { DURE_AGENT_ID: "agent-1" })).toBe(1);
+    const appOnly = withBackend({ answer: uploads({}), app: APP });
+    expect(await appOnly.run(["The plan", "--file", plan, "--json"], agent)).toBe(1);
     const unsent = JSON.parse(appOnly.output.stderr).error;
     expect(unsent.code).toBe("notify_files_unsent");
-    expect(unsent.message).toContain("this host's Dure backend does not take messages");
+    expect(appOnly.backendRequests).toEqual([]);
     expect(appOnly.appRequests).toEqual([]);
-    const before = withBackend({ answer: refusedBy("phone_hub_notice_invalid"), app: APP });
-    expect(await before.run(["The plan", "--file", plan], { DURE_AGENT_ID: "agent-1" })).toBe(2);
+    const notices = withBackend({ capabilities: both, app: APP,
+      answer: uploads({ notify: refusedBy("backend_operation_unsupported") }) });
+    expect(await notices.run(["The plan", "--file", plan, "--json"], agent)).toBe(1);
+    expect(JSON.parse(notices.output.stderr).error.code).toBe("notify_files_unsent");
+    expect(notices.appRequests).toEqual([]);
+    const before = withBackend({ capabilities: both, app: APP,
+      answer: uploads({ notify: refusedBy("phone_hub_notice_invalid") }) });
+    expect(await before.run(["The plan", "--file", plan], agent)).toBe(2);
     expect(before.output.stderr).toContain("a backend from before Dure kept files takes none");
   });
 

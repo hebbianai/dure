@@ -10,7 +10,7 @@
 //!   without its bytes would name a file nobody can open.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use dure_team::conversation::Message;
@@ -95,20 +95,18 @@ pub(crate) fn remove(directory: &Path, gone: &[AttachmentId]) {
 
 /// Removes what no row keeps: bytes that came in and were never kept, and
 /// bytes whose row went while they stayed. Run as the store opens, before
-/// anything comes in.
+/// anything comes in. What can't be removed now is left for the next time:
+/// it never keeps the store from opening.
 pub(crate) fn tidy(connection: &Connection, directory: &Path) -> Result<(), StoreError> {
     let folder = directory.join(FOLDER);
-    let entries = match fs::read_dir(&folder) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error.into()),
+    let Ok(entries) = fs::read_dir(&folder) else {
+        return Ok(());
     };
-    match fs::remove_dir_all(folder.join(INCOMING)) {
-        Err(error) if error.kind() != ErrorKind::NotFound => return Err(error.into()),
-        _ => {}
-    }
+    let _ = fs::remove_dir_all(folder.join(INCOMING));
     for entry in entries {
-        let entry = entry?;
+        let Ok(entry) = entry else {
+            continue;
+        };
         let name = entry.file_name();
         // Only bytes this store put here are its to remove.
         let Some(id) = name.to_str().and_then(|name| AttachmentId::new(name).ok()) else {

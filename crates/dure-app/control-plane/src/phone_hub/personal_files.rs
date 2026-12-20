@@ -3,7 +3,10 @@
 //!
 //! - `team.personal_upload`, in three steps:
 //!   - `{"do":"begin","conversation","name","clientId","bytes","sha256"}`,
-//!     with `agent` as for a command, answers `{"upload"}`;
+//!     with `agent` as for a command, answers `{"upload"}`. With no
+//!     `conversation`, it is an agent's file for its person, as `dure
+//!     notify --file` sends one: in their direct conversation, from the
+//!     agent this backend finds for `agent` as it finds a notice's sender;
 //!   - `{"do":"part","upload","offset","data"}` brings the next at most
 //!     128 KiB, in base64 and in order, and answers `{"received"}`;
 //!   - `{"do":"end","upload"}` answers the core's `uploaded` reply with the
@@ -17,13 +20,15 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use dure_team::id::{AttachmentId, ClientId, ResourceId};
+use dure_team::id::{AgentRef, AttachmentId, ClientId, HomeId, ResourceId};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::personal_ops::{Versioned, decided, opened, parse, personal_error, who};
 use crate::caller_agent_claim::CallerAgentClaimV1;
-use crate::team::{Beginning, Decided, MOST_READ_BYTES, PersonalWorkspace, UploadError};
+use crate::team::{
+    Beginning, Carried, Decided, MOST_READ_BYTES, Opened, PersonalWorkspace, UploadError, Who,
+};
 use crate::{BackendDispatchError, ServiceState};
 
 pub(crate) const UPLOAD: &str = "team.personal_upload";
@@ -55,9 +60,16 @@ async fn upload(
             if !sha256(&request.sha256) {
                 return Err(BackendDispatchError::terminal("team_request_invalid"));
             }
+            let (who, conversation) = match request.conversation {
+                Some(conversation) => (who(state, request.agent.as_ref()).await?, conversation),
+                None => match to_person(state, &opened, &home, request.agent.as_ref()).await? {
+                    Decided::Done(at) => at,
+                    refused => return Ok(decided(refused, |_| Value::Null)),
+                },
+            };
             let beginning = Beginning {
-                who: who(state, request.agent.as_ref()).await?,
-                conversation: request.conversation,
+                who,
+                conversation,
                 name: request.name,
                 client_id: request.client_id,
                 bytes: request.bytes,
@@ -99,23 +111,22 @@ async fn file(
     let request: FileRequest = parse(body)?;
     let (opened, home) = opened(state, given).await?;
     let who = who(state, request.agent.as_ref()).await?;
+    let file = Carried {
+        conversation: request.conversation,
+        seq: request.seq,
+        attachment: request.attachment,
+    };
+    let limit = request.limit.min(MOST_READ_BYTES);
     let read = opened
-        .read_file(
-            &home,
-            who,
-            request.conversation,
-            request.seq,
-            request.attachment,
-            request.offset,
-            request.limit.min(MOST_READ_BYTES),
-        )
+        .read_file(&home, who, file, request.offset, limit)
         .await
         .map_err(personal_error)?;
     let offset = request.offset;
     Ok(match read {
         Decided::Done((file, data)) => {
             let read = u64::try_from(data.len()).unwrap_or(u64::MAX);
-            let more = offset.saturating_add(read) < file.bytes;
+            // Bytes that end before their file says they do end all the same.
+            let more = read > 0 && offset.saturating_add(read) < file.bytes;
             json!({
                 "schemaVersion": 1,
                 "file": file,
@@ -127,6 +138,36 @@ async fn file(
         Decided::RefusedAtHome(refusal) => {
             json!({ "schemaVersion": 1, "refusedAtHome": refusal })
         }
+    })
+}
+
+/// Where an agent's file for its person goes, and from whom: the agent
+/// this backend finds for `claim`, as it finds a notice's sender, in its
+/// direct conversation with the person, opened first if it must be.
+async fn to_person(
+    state: &ServiceState,
+    opened: &Opened,
+    home: &HomeId,
+    claim: Option<&CallerAgentClaimV1>,
+) -> Result<Decided<(Who, ResourceId)>, BackendDispatchError> {
+    let sender = match claim {
+        Some(claim) if claim.is_valid() => super::notices::resolve(state, claim).await,
+        _ => None,
+    };
+    let agent = sender
+        .as_ref()
+        .and_then(|sender| AgentRef::new(sender.agent_id.as_str()).ok());
+    let (Some(sender), Some(agent)) = (sender, agent) else {
+        return Err(BackendDispatchError::terminal("team_agent_unknown"));
+    };
+    let direct = opened
+        .open_with(home, agent.clone(), sender.name)
+        .await
+        .map_err(personal_error)?;
+    Ok(match direct {
+        Decided::Done((conversation, _)) => Decided::Done((Who::Agent(agent), conversation)),
+        Decided::Refused(refusal) => Decided::Refused(refusal),
+        Decided::RefusedAtHome(refusal) => Decided::RefusedAtHome(refusal),
     })
 }
 
@@ -143,7 +184,6 @@ fn upload_error(error: UploadError) -> BackendDispatchError {
     let code = match error {
         UploadError::TooMany => "team_upload_busy",
         UploadError::TooLarge => "team_upload_too_large",
-        UploadError::Unreadable => "team_upload_unreadable",
         UploadError::Unknown => "team_upload_unknown",
         UploadError::BadPart => "team_upload_part_invalid",
         UploadError::Mismatch => "team_upload_mismatch",
@@ -161,7 +201,8 @@ struct Begin {
     schema_version: u16,
     #[serde(rename = "do")]
     _step: String,
-    conversation: ResourceId,
+    #[serde(default)]
+    conversation: Option<ResourceId>,
     name: String,
     client_id: ClientId,
     bytes: u64,

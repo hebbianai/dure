@@ -1633,8 +1633,8 @@ dure notify "I need your decision on the schema migration; the options are in my
 dure notify "The chart you asked for" --file ./chart.png
 ```
 
-`--file PATH` sends a file with your message, up to 10 of them, each a file on
-this host of at most 32 MiB; the person opens it in your conversation. A file
+`--file PATH` sends a file with your message, up to 10 of them, each a file
+you can read of at most 32 MiB; the person opens it in your conversation. A file
 the person sends you comes with their message as a path on this computer: open
 it there.
 

@@ -784,7 +784,7 @@ async fn a_file_the_person_sends_reaches_its_agent_as_a_path() {
     };
     let opened = command(&mentioned.state, None, &open).await.unwrap();
     let direct: ResourceId = serde_json::from_value(opened["reply"]["id"].clone()).unwrap();
-    let file = upload(&mentioned.state, None, &direct, "plan.png", PLAN).await;
+    let file = upload(&mentioned.state, None, Some(&direct), "plan.png", PLAN).await;
     let post = Command::Post {
         conversation: direct.clone(),
         thread: None,
@@ -832,4 +832,49 @@ async fn a_file_the_person_sends_reaches_its_agent_as_a_path() {
     opened.sweep_files().await.unwrap();
     assert!(!path.exists(), "{}", path.display());
     assert!(received.exists(), "only the copy goes");
+}
+
+/// A file that can't be put where its agent opens it holds back neither
+/// its words nor the mentions after them: the agent is told it is not here.
+#[tokio::test]
+async fn a_file_that_cant_be_put_here_holds_back_no_words() {
+    use super::team_personal_files_tests::{PLAN, upload};
+
+    let mentioned = Mentioned::start().await;
+    let turns = Turns::new(counted(4, false));
+    let mut route = Route::default();
+    let file = upload(
+        &mentioned.state,
+        None,
+        Some(&mentioned.notes),
+        "plan.png",
+        PLAN,
+    )
+    .await;
+    let post = Command::Post {
+        conversation: mentioned.notes.clone(),
+        thread: None,
+        body: "@coordinator the plan".to_owned(),
+        mentions: vec![mentioned.agent.clone()],
+        attachments: vec![file.clone()],
+        client_id: client("c-plan"),
+        signed: None,
+    };
+    command(&mentioned.state, None, &post).await.unwrap();
+    let pending = mentioned.waiting().await;
+    let [(delivery, _)] = pending.as_slice() else {
+        panic!("one delivery waits: {pending:?}");
+    };
+    // Its bytes are gone from the disk.
+    let received = mentioned.opened().await.received;
+    std::fs::remove_file(received.with_file_name("files").join(file.as_str())).unwrap();
+
+    let passed = mentioned.pass(&mut route, &turns).await;
+    assert!(passed.moved, "{passed:?}");
+    let message = mentioned.message_of(delivery).await;
+    let body = message["common"]["descriptionMarkdown"].as_str().unwrap();
+    assert!(
+        body.ends_with("- plan.png: it could not be put on this computer\n"),
+        "{body}"
+    );
 }

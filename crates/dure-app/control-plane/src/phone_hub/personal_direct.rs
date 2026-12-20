@@ -10,13 +10,12 @@
 //!   agents ([`name_parties`]).
 //! - [`keep_notice`]: an agent's notice, kept as its message to the person.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use dure_app::DomainStore as _;
 use dure_team::host::RecentPage;
-use dure_team::id::{AgentRef, ClientId, OrgId, PrincipalKind, ResourceId};
+use dure_team::id::{AgentRef, AttachmentId, ClientId, OrgId, PrincipalKind, ResourceId};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -166,7 +165,7 @@ pub(crate) async fn keep_notice(
     state: &ServiceState,
     sender: &Sender,
     text: String,
-    files: Vec<PathBuf>,
+    attachments: Vec<AttachmentId>,
 ) -> Keeping {
     let unavailable = Keeping::NotKept("store_unavailable", None);
     let Ok(agent) = AgentRef::new(sender.agent_id.as_str()) else {
@@ -189,7 +188,14 @@ pub(crate) async fn keep_notice(
         return unavailable;
     };
     let said = opened
-        .say(&home, agent, sender.name.clone(), text, files, client_id)
+        .say(
+            &home,
+            agent,
+            sender.name.clone(),
+            text,
+            attachments,
+            client_id,
+        )
         .await;
     match said {
         Ok(Decided::Done((conversation, seq))) => Keeping::Kept(KeptAt {

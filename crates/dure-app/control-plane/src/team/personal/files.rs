@@ -7,16 +7,15 @@
 //! computer, and its disk is the person's.
 
 use std::collections::BTreeMap;
-use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use dure_team::file::{Attachment, MAX_FILE_BYTES};
+use dure_team::file::{Attachment, MAX_FILE_BYTES, MAX_FILE_NAME_BYTES};
 use dure_team::host::{
     Answer, Caller, Command, Host, IdSource, Query, Reply, serve_command, serve_query,
 };
 use dure_team::id::{AttachmentId, ClientId, HomeId, ResourceId};
-use dure_team_sqlite::{Incoming, Staged, StoreError, TeamStore};
+use dure_team_sqlite::{Incoming, StoreError, TeamStore};
 
 use super::{Decided, Opened, PersonalError, Who};
 
@@ -25,12 +24,17 @@ pub(crate) const MOST_READ_BYTES: usize = 128 * 1024;
 /// The folder beside the store where an agent finds the files its person
 /// sent it.
 pub(super) const RECEIVED: &str = "received";
-/// How much of a file on this computer is read at a time.
-const CHUNK_BYTES: usize = 1024 * 1024;
 /// How long an upload may take from its beginning to its end.
 const UPLOAD_LASTS: Duration = Duration::from_secs(10 * 60);
 /// How many uploads come in at once.
 const MOST_AT_ONCE: usize = 8;
+
+/// A file as the message that carries it names it.
+pub(crate) struct Carried {
+    pub(crate) conversation: ResourceId,
+    pub(crate) seq: u64,
+    pub(crate) attachment: AttachmentId,
+}
 
 /// Why an upload did not go on. What the rules refuse is not here: that is
 /// an answer.
@@ -40,8 +44,6 @@ pub(crate) enum UploadError {
     TooMany,
     /// Larger than any file the workspace keeps.
     TooLarge,
-    /// No file can be read at that path on this computer.
-    Unreadable,
     /// No upload is coming in under that id: it ended, or took too long.
     Unknown,
     /// A part that does not come next, or that is larger than a part may be.
@@ -155,7 +157,11 @@ impl Opened {
             uploads.expire(Instant::now());
             uploads.0.remove(upload).ok_or(UploadError::Unknown)?
         };
-        let staged = coming.incoming.finish().map_err(UploadError::Store)?;
+        // Its bytes reach the disk off the async threads.
+        let staged = tokio::task::spawn_blocking(move || coming.incoming.finish())
+            .await
+            .map_err(|_| UploadError::Store(StoreError::Failed))?
+            .map_err(UploadError::Store)?;
         let received = staged.received();
         if received.bytes != coming.bytes || received.sha256 != coming.sha256 {
             return Err(UploadError::Mismatch);
@@ -180,16 +186,14 @@ impl Opened {
         &self,
         home: &HomeId,
         who: Who,
-        conversation: ResourceId,
-        seq: u64,
-        attachment: AttachmentId,
+        file: Carried,
         offset: u64,
         limit: usize,
     ) -> Result<Decided<(Attachment, Vec<u8>)>, PersonalError> {
         let query = Query::Attachment {
-            conversation,
-            seq,
-            attachment,
+            conversation: file.conversation,
+            seq: file.seq,
+            attachment: file.attachment,
         };
         let asked = move |host: &Host<'_>, caller: &Caller, _: &mut dyn IdSource| {
             serve_query(host, caller, &query)
@@ -211,51 +215,14 @@ impl Opened {
         Ok(Decided::Done((file, read)))
     }
 
-    /// Keeps the file at `path` on this computer for `conversation`, as
-    /// `who` uploads it, under its own name: what an agent sends with
-    /// `dure notify --file`. It is read here, so nothing but its path
-    /// crosses the link. Says the file's id, or why it is not kept.
-    pub(crate) async fn upload_path(
-        &self,
-        home: &HomeId,
-        who: Who,
-        conversation: ResourceId,
-        path: PathBuf,
-        client_id: ClientId,
-    ) -> Result<Decided<AttachmentId>, UploadError> {
-        let name = path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .ok_or(UploadError::Unreadable)?;
-        let incoming = self.store.incoming().map_err(UploadError::Store)?;
-        let staged = tokio::task::spawn_blocking(move || read_into(&path, incoming))
-            .await
-            .map_err(|_| UploadError::Store(StoreError::Failed))??;
-        let command = Command::Upload {
-            conversation,
-            name,
-            received: staged.received().clone(),
-            client_id,
-        };
-        let upload = move |host: &Host<'_>, caller: &Caller, ids: &mut dyn IdSource| {
-            serve_command(host, ids, caller, &command)
-        };
-        let uploaded = self
-            .serve_bringing(home, &who, upload, Vec::new(), Some(staged))
-            .await
-            .map_err(UploadError::Workspace)?;
-        Ok(match uploaded {
-            Decided::Done(Reply::Uploaded { attachment }) => Decided::Done(attachment),
-            Decided::Done(_) => return Err(UploadError::Store(StoreError::Failed)),
-            Decided::Refused(refusal) => Decided::Refused(refusal),
-            Decided::RefusedAtHome(refusal) => Decided::RefusedAtHome(refusal),
-        })
-    }
-
     /// Puts a file a message carries where an agent opens it, and says where
-    /// that is: `received/<file id>/<its name>`, kept once.
+    /// that is: `received/<file id>/<its name>`, kept once. The name is one
+    /// any system takes ([`local_name`]).
     pub(crate) async fn receive(&self, file: &Attachment) -> Result<PathBuf, PersonalError> {
-        let to = self.received.join(file.id.as_str()).join(&file.name);
+        let to = self
+            .received
+            .join(file.id.as_str())
+            .join(local_name(&file.name));
         let there = tokio::fs::metadata(&to).await;
         if there.is_ok_and(|there| there.is_file() && there.len() == file.bytes) {
             return Ok(to);
@@ -316,6 +283,47 @@ impl Opened {
     }
 }
 
+/// `name` as a file of every system a backend runs on may be called: the
+/// characters Windows refuses in a name made `_`, no dot or space at its
+/// end, and no device's name. What the core lets a name hold stays.
+pub(crate) fn local_name(name: &str) -> String {
+    let refused = |character: char| {
+        character.is_control()
+            || matches!(
+                character,
+                '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*'
+            )
+    };
+    let mut local: String = name
+        .chars()
+        .map(|character| if refused(character) { '_' } else { character })
+        .collect();
+    while local.ends_with(['.', ' ']) {
+        local.pop();
+    }
+    let stem = local
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_uppercase();
+    let numbered = |port: &str| {
+        stem.strip_prefix(port)
+            .is_some_and(|rest| rest.len() == 1 && rest.chars().all(|digit| digit.is_ascii_digit()))
+    };
+    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || numbered("COM")
+        || numbered("LPT");
+    if local.is_empty() || device {
+        local.insert(0, '_');
+    }
+    // Still a name a folder holds.
+    while local.len() > MAX_FILE_NAME_BYTES {
+        local.pop();
+    }
+    local
+}
+
 /// Removes the copies agents were given of files the workspace keeps no
 /// more: each in `received/<file id>`. Only a folder named as a file id is
 /// one of them.
@@ -332,27 +340,26 @@ fn forget_received(store: &TeamStore, received: &Path) {
     }
 }
 
-/// The bytes of the file at `path`, read into `incoming`. Only a file is
-/// read, and no more of it than the largest file a store keeps and one byte.
-fn read_into(path: &Path, mut incoming: Incoming) -> Result<Staged, UploadError> {
-    let file = std::fs::File::open(path).map_err(|_| UploadError::Unreadable)?;
-    let metadata = file.metadata().map_err(|_| UploadError::Unreadable)?;
-    if !metadata.is_file() {
-        return Err(UploadError::Unreadable);
-    }
-    if metadata.len() > MAX_FILE_BYTES {
-        return Err(UploadError::TooLarge);
-    }
-    let mut bytes = file.take(MAX_FILE_BYTES + 1);
-    let mut chunk = vec![0_u8; CHUNK_BYTES];
-    loop {
-        let read = bytes
-            .read(&mut chunk)
-            .map_err(|_| UploadError::Unreadable)?;
-        if read == 0 {
-            break;
+#[cfg(test)]
+mod tests {
+    use super::local_name;
+
+    #[test]
+    fn a_name_is_one_every_system_takes() {
+        assert_eq!(local_name("plan.png"), "plan.png");
+        assert_eq!(local_name("계획 v2.png"), "계획 v2.png");
+        assert_eq!(local_name("What?.png"), "What_.png");
+        assert_eq!(local_name("\"final\" <1>|*.pdf"), "_final_ _1___.pdf");
+        assert_eq!(local_name("notes. "), "notes");
+        assert_eq!(local_name("..."), "_");
+        for device in ["CON", "aux.c", "nul.txt", "COM1.log", "lpt9"] {
+            assert!(local_name(device).starts_with('_'), "{device}");
         }
-        incoming.write(&chunk[..read]).map_err(UploadError::Store)?;
+        for kept in ["COM10.log", "console.txt", "auxiliary"] {
+            assert_eq!(local_name(kept), kept);
+        }
+        let long = format!("{}.png", "가".repeat(83));
+        assert!(long.len() <= 255);
+        assert_eq!(local_name(&long), long);
     }
-    incoming.finish().map_err(UploadError::Store)
 }

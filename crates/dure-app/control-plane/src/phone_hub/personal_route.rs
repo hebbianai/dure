@@ -584,18 +584,33 @@ async fn give(
     inbox.deliver(state, message).await
 }
 
-/// The files a mention's message carries, put where its agent opens them:
-/// their paths on this computer.
-async fn received(opened: &Opened, mention: &Mention) -> Result<Vec<PathBuf>, PersonalError> {
+/// A file a mention's message carries, as its agent is given it.
+enum Given {
+    /// Its path on this computer.
+    At(PathBuf),
+    /// Its name: it could not be put here.
+    NotPut(String),
+}
+
+/// The files a mention's message carries, put where its agent opens them.
+/// One that can't be put there holds back neither its words nor the
+/// mentions after it: the agent is told so.
+async fn received(opened: &Opened, mention: &Mention) -> Result<Vec<Given>, PersonalError> {
     let item = &mention.item;
     let files = opened
         .files_of(item.conversation.clone(), mention.seq)
         .await?;
-    let mut paths = Vec::with_capacity(files.len());
+    let mut given = Vec::with_capacity(files.len());
     for file in &files {
-        paths.push(opened.receive(file).await?);
+        given.push(match opened.receive(file).await {
+            Ok(path) => Given::At(path),
+            Err(error) => {
+                eprintln!("[team-personal] Could not put a file where its agent opens it: {error}");
+                Given::NotPut(file.name.clone())
+            }
+        });
     }
-    Ok(paths)
+    Ok(given)
 }
 
 /// Who wrote a mention, as its agent is told.
@@ -643,7 +658,7 @@ fn message(
     mention: &Mention,
     author: &Author,
     sender_read: bool,
-    files: &[PathBuf],
+    files: &[Given],
 ) -> InboxMessage {
     let item = &mention.item;
     let (organization, conversation, delivery) = (
@@ -704,7 +719,13 @@ fn message(
     if !files.is_empty() {
         markdown.push_str("\nFiles sent with it, on this computer:\n\n");
         for file in files {
-            markdown.push_str(&format!("- {}\n", words(&file.to_string_lossy())));
+            let line = match file {
+                Given::At(path) => words(&path.to_string_lossy()),
+                Given::NotPut(name) => {
+                    format!("{}: it could not be put on this computer", words(name))
+                }
+            };
+            markdown.push_str(&format!("- {line}\n"));
         }
     }
     let origin = ChannelOrigin {

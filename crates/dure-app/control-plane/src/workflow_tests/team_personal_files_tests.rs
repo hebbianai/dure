@@ -31,24 +31,27 @@ fn with_agent(mut body: Value, agent: Option<&str>) -> Value {
     body
 }
 
-/// Begins an upload of `bytes` named `name`, as the person or `agent`.
+/// Begins an upload of `bytes` named `name`, as the person or `agent`, for
+/// `conversation`, or with none as an agent's for its person.
 async fn begin(
     state: &ServiceState,
     agent: Option<&str>,
-    conversation: &ResourceId,
+    conversation: Option<&ResourceId>,
     name: &str,
     bytes: &[u8],
     id: &str,
 ) -> Result<Value, BackendDispatchError> {
-    let body = json!({
+    let mut body = json!({
         "schemaVersion": 1,
         "do": "begin",
-        "conversation": conversation,
         "name": name,
         "clientId": id,
         "bytes": bytes.len(),
         "sha256": sha256(bytes),
     });
+    if let Some(conversation) = conversation {
+        body["conversation"] = json!(conversation);
+    }
     request(state, "team.personal_upload", with_agent(body, agent)).await
 }
 
@@ -73,11 +76,12 @@ async fn end(state: &ServiceState, upload: &Value) -> Result<Value, BackendDispa
     request(state, "team.personal_upload", body).await
 }
 
-/// Uploads `bytes` in two parts, as the person or `agent`: the file's id.
+/// Uploads `bytes` in two parts, as the person or `agent`, as [`begin`]
+/// does: the file's id.
 pub(super) async fn upload(
     state: &ServiceState,
     agent: Option<&str>,
-    conversation: &ResourceId,
+    conversation: Option<&ResourceId>,
     name: &str,
     bytes: &[u8],
 ) -> AttachmentId {
@@ -178,14 +182,16 @@ async fn the_person_and_an_agent_send_each_other_files() {
     assert!(offered.contains(&json!("files.v1")), "{status}");
     let direct = direct_with(&state, "agent-lead").await;
 
+    let mut sent = Vec::new();
     for (sender, reader, name) in [
         (None, Some("agent-lead"), "plan.txt"),
         (Some("agent-lead"), None, "plan.png"),
     ] {
-        let file = upload(&state, sender, &direct, name, PLAN).await;
+        let file = upload(&state, sender, Some(&direct), name, PLAN).await;
         let post = carrying(&direct, &file, &format!("c-{name}"));
         let posted = command(&state, sender, &post).await.unwrap();
         let seq = posted["reply"]["seq"].as_u64().expect("posted");
+        sent.push((seq, file.clone()));
 
         let at = (&direct, seq, &file);
         let first = read(&state, reader, at, 0, 8).await.unwrap();
@@ -203,10 +209,22 @@ async fn the_person_and_an_agent_send_each_other_files() {
     assert_eq!(kept_files(&opened).len(), 2);
 
     // A file is read only through a message that carries it.
-    let file = upload(&state, None, &direct, "unsent.png", PLAN).await;
-    let unsent = read(&state, Some("agent-lead"), (&direct, 1, &file), 0, 8).await;
-    let unsent = unsent.unwrap();
-    assert!(unsent["refused"].is_object(), "{unsent}");
+    let (seq, file) = &sent[0];
+    let unsent = upload(&state, None, Some(&direct), "unsent.png", PLAN).await;
+    let read_unsent = read(&state, Some("agent-lead"), (&direct, *seq, &unsent), 0, 8).await;
+    let read_unsent = read_unsent.unwrap();
+    assert!(read_unsent["refused"].is_object(), "{read_unsent}");
+
+    // Another agent of this backend reads nothing of a conversation that
+    // isn't its own, not even a file its message carries.
+    known_agent(&state, "agent-other", "project-one").await;
+    command(&state, None, &register("agent-other"))
+        .await
+        .unwrap();
+    let elsewhere = read(&state, Some("agent-other"), (&direct, *seq, file), 0, 8).await;
+    let elsewhere = elsewhere.unwrap();
+    assert!(elsewhere["refused"].is_object(), "{elsewhere}");
+    assert_eq!(elsewhere.get("data"), None, "{elsewhere}");
 }
 
 /// An upload goes on only as its beginning said: in order, no more bytes
@@ -233,7 +251,7 @@ async fn an_upload_is_kept_only_as_its_beginning_said() {
     let unread = request(&state, "team.personal_upload", huge).await;
     assert_eq!(refused(unread), "team_request_invalid");
 
-    let begun = begin(&state, None, &direct, "plan.png", PLAN, "u-1")
+    let begun = begin(&state, None, Some(&direct), "plan.png", PLAN, "u-1")
         .await
         .unwrap();
     let id = &begun["upload"];
@@ -254,7 +272,7 @@ async fn an_upload_is_kept_only_as_its_beginning_said() {
     assert_eq!(refused(late), "team_upload_unknown");
 
     // What the rules refuse is their answer, as for any command.
-    let begun = begin(&state, None, &direct, "../plan.png", PLAN, "u-2")
+    let begun = begin(&state, None, Some(&direct), "../plan.png", PLAN, "u-2")
         .await
         .unwrap();
     let id = &begun["upload"];

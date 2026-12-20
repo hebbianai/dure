@@ -1,5 +1,6 @@
-import { statSync } from "node:fs";
-import { resolve } from "node:path";
+import { createHash, randomBytes } from "node:crypto";
+import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
+import { basename, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { requestAppControl } from "./app-control-client.mjs";
 import { BACKEND_ADMISSION_REFUSALS } from "./backend-admission.mjs";
@@ -38,6 +39,15 @@ const MAX_SESSION_ID_LENGTH = 512;
  *  crates/dure-app/team/src/file.rs). */
 const MAX_FILES = 10;
 const MAX_FILE_BYTES = 32 * 1024 * 1024;
+/** The personal workspace's operations, where an agent's files go
+ *  (crates/dure-app/control-plane/src/phone_hub/personal_files.rs). */
+const TEAM_CAPABILITY = "team.v1";
+/** The most bytes one part of an upload brings. */
+const UPLOAD_PART_BYTES = 128 * 1024;
+/** How long one request of an upload may take. */
+const UPLOAD_DEADLINE_MS = 30_000;
+/** What a backend from before files answers for an upload. */
+const UPLOADS_UNKNOWN = new Set(["backend_operation_unsupported", "team_operation_unknown"]);
 const NOTIFY_HELP = `dure notify <message...> [--file PATH]... [--json]
 
 Send the person one short message through this host's Dure backend. The Dure
@@ -55,9 +65,9 @@ person in Dure until they read it, and they can answer there. It may be up to
 with notifications off, it is kept without a notification. A message from
 anywhere else is shown and not kept.
 
---file PATH sends a file with an agent's message, up to 10 files. Each is a
-file on this host of at most 32 MiB, which this host's Dure backend reads and
-keeps with the message; the person opens it there.
+--file PATH sends a file with an agent's message, up to 10 files of at most
+32 MiB each. This command reads each one and sends it to this host's Dure
+backend, which keeps it with the message; the person opens it there.
 
 Words are joined with spaces. A message that is not kept is 1 to 280
 characters; line breaks are kept, and other control characters, invisible
@@ -102,22 +112,120 @@ function trimWhiteSpace(text) {
   return text.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
 }
 
-/** Why the files given with --file can't go with the message, or null. This
- *  host's backend reads each where it lies, and checks them again. */
-function filesProblem(files) {
-  if (files.length > MAX_FILES) return `A message carries at most ${MAX_FILES} files.`;
-  for (const file of files) {
-    let found;
-    try {
-      found = statSync(file);
-    } catch {
-      return `No file can be read at ${file}.`;
-    }
-    if (!found.isFile()) return `${file} is not a file.`;
-    if (found.size === 0) return `${file} is empty.`;
-    if (found.size > MAX_FILE_BYTES) return `${file} is larger than 32 MiB.`;
+/** Opens `path` with this process's own rights and checks what was
+ *  opened: only a file, not empty and at most 32 MiB. A pipe or a device is
+ *  opened without waiting for it, and refused. Calls `read` with the open
+ *  file and its size, and returns `{ value }` or `{ problem }`. */
+function withGivenFile(path, read) {
+  let descriptor;
+  try {
+    descriptor = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+  } catch {
+    return { problem: `No file can be read at ${path}.` };
+  }
+  try {
+    const found = fstatSync(descriptor);
+    if (!found.isFile()) return { problem: `${path} is not a file.` };
+    if (found.size === 0) return { problem: `${path} is empty.` };
+    if (found.size > MAX_FILE_BYTES) return { problem: `${path} is larger than 32 MiB.` };
+    return read(descriptor);
+  } catch {
+    return { problem: `No file can be read at ${path}.` };
+  } finally {
+    closeSync(descriptor);
+  }
+}
+
+/** Why the files given with --file can't go with the message, or null:
+ *  checked first, so a mistake is reported before anything is sent. */
+function filesProblem(paths) {
+  if (paths.length > MAX_FILES) return `A message carries at most ${MAX_FILES} files.`;
+  for (const path of paths) {
+    const checked = withGivenFile(path, () => ({}));
+    if (checked.problem) return checked.problem;
   }
   return null;
+}
+
+/** The bytes of the file at `path`, read whole, as `withGivenFile` checks
+ *  it: never more than 32 MiB, should it grow while it is read. */
+function readGivenFile(path) {
+  return withGivenFile(path, (descriptor) => {
+    const chunks = [];
+    let total = 0;
+    const chunk = Buffer.alloc(1024 * 1024);
+    for (;;) {
+      const read = readSync(descriptor, chunk, 0, chunk.length, null);
+      if (read === 0) break;
+      total += read;
+      if (total > MAX_FILE_BYTES) return { problem: `${path} is larger than 32 MiB.` };
+      chunks.push(Buffer.from(chunk.subarray(0, read)));
+    }
+    if (total === 0) return { problem: `${path} is empty.` };
+    return { value: Buffer.concat(chunks, total) };
+  });
+}
+
+/** A refusal of the workspace's rules, in a few words. */
+function refusalWords(refusal) {
+  if (typeof refusal === "string") return refusal;
+  const why = typeof refusal?.why === "string" ? `: ${refusal.why}` : "";
+  return `${refusal?.refused ?? "refused"}${why}`;
+}
+
+/**
+ * Sends each file at `paths` to this host's backend for the person, one at
+ * a time and in parts, as the agent this process runs as: the ids it keeps
+ * them under, for the message to carry. The backend finds the agent as it
+ * finds a message's sender, and puts the files in its conversation with
+ * the person. Throws an Error with a `code` and nothing shown.
+ */
+async function uploadForPerson({ backend, requestBackend, sender, paths }) {
+  const send = async (body) => (await requestBackend(backend.profile, {
+    operation: "team.personal_upload",
+    body: { schemaVersion: 1, ...body },
+    requiredCapabilities: [TEAM_CAPABILITY],
+  }, { ...backend.transportOptions, deadlineMs: UPLOAD_DEADLINE_MS })).result;
+  const failed = (code, text) => Object.assign(new Error(`${text} Nothing was shown.`), { code });
+  const key = `n-${randomBytes(16).toString("hex")}`;
+  const attachments = [];
+  for (const [number, path] of paths.entries()) {
+    const read = readGivenFile(path);
+    if (read.problem) throw failed("notify_file_invalid", read.problem);
+    const bytes = read.value;
+    const name = basename(path);
+    try {
+      const sha256 = createHash("sha256").update(bytes).digest("hex");
+      const begun = await send({
+        do: "begin", name, clientId: `${key}-f${number}`, bytes: bytes.length, sha256, agent: sender,
+      });
+      const refusedAtStart = begun?.refused ?? begun?.refusedAtHome;
+      if (refusedAtStart !== undefined || typeof begun?.upload !== "string") {
+        throw failed("notify_file_refused", `Dure refused ${name} (${refusalWords(refusedAtStart)}).`);
+      }
+      for (let offset = 0; offset < bytes.length; offset += UPLOAD_PART_BYTES) {
+        const data = bytes.subarray(offset, offset + UPLOAD_PART_BYTES).toString("base64");
+        await send({ do: "part", upload: begun.upload, offset, data });
+      }
+      const ended = await send({ do: "end", upload: begun.upload });
+      if (ended?.reply?.reply === "uploaded" && typeof ended.reply.attachment === "string") {
+        attachments.push(ended.reply.attachment);
+        continue;
+      }
+      throw failed("notify_file_refused", `Dure refused ${name} (${refusalWords(ended?.refused ?? ended?.refusedAtHome)}).`);
+    } catch (error) {
+      if (!(error instanceof BackendTransportError)) throw error;
+      const code = backendRefusalCode(error) ?? error.code;
+      if (UPLOADS_UNKNOWN.has(code)) {
+        throw failed(code, "This host's Dure backend does not take files yet: update Dure on this host.");
+      }
+      if (code === "team_agent_unknown") {
+        throw failed(code, "This host's Dure backend runs no agent here to send files from.");
+      }
+      throw failed(code, `This host's Dure backend could not take ${name} (${code}).`);
+    }
+  }
+  return attachments;
 }
 
 /** Characters nobody sees or that reorder text: the set of
@@ -208,7 +316,7 @@ function beginning(text, most) {
  * process cannot reach (`unreachable`), or one that is busy (`busy`). The
  * backend names the sender from the agent this process runs as.
  */
-async function noticeFromBackend({ loadBackend, message, files, environment, requestBackend }) {
+async function noticeFromBackend({ loadBackend, message, attachments, environment, requestBackend }) {
   // Reading the recorded profile neither starts nor fails: no backend is null.
   const backend = await loadBackend?.();
   if (!backend?.profile?.expected?.capabilities?.includes(PHONE_HUB_CAPABILITY)) return { aside: { why: "none" } };
@@ -216,7 +324,7 @@ async function noticeFromBackend({ loadBackend, message, files, environment, req
   try {
     const response = await requestBackend(backend.profile, {
       operation: "phone_hub.notify",
-      body: { schemaVersion: 1, text: message, ...(sender ? { sender } : {}), ...(files.length > 0 ? { files } : {}) },
+      body: { schemaVersion: 1, text: message, ...(sender ? { sender } : {}), ...(attachments.length > 0 ? { attachments } : {}) },
       requiredCapabilities: [PHONE_HUB_CAPABILITY],
     }, { ...backend.transportOptions, deadlineMs: BACKEND_DEADLINE_MS });
     // A receipt reads as the app's does.
@@ -238,7 +346,7 @@ async function noticeFromBackend({ loadBackend, message, files, environment, req
       ? `This host's backend could not take the message (${code}). Nothing was shown.`
       : tooLongBefore
         ? `This host's backend refused the message: one from before Dure kept messages takes at most ${MAX_CODE_POINTS} characters. Nothing was shown.`
-        : files.length > 0
+        : attachments.length > 0
           ? "This host's backend refused the message or its files: a backend from before Dure kept files takes none. Nothing was shown."
           : "This host's backend refused the message. Nothing was shown."), { code });
   }
@@ -331,21 +439,42 @@ export async function runNotifyCommand(args, {
     refuse("notify_message_invalid", problem.message, { reason: problem.reason });
     return 2;
   }
-  // The backend reads each file where it lies: by its whole path.
-  const files = (values.file ?? []).map((file) => resolve(file));
-  if (files.length > 0 && !agent) {
+  const paths = (values.file ?? []).map((file) => resolve(file));
+  if (paths.length > 0 && !agent) {
     refuse("notify_usage", "Only an agent's message carries files: run dure notify --file in an agent's pane.");
     return 2;
   }
-  const fileProblem = filesProblem(files);
+  const fileProblem = filesProblem(paths);
   if (fileProblem) {
     refuse("notify_file_invalid", fileProblem);
     return 2;
   }
+  // Only this host's backend keeps files: they go to it first, and the
+  // message names them.
+  let attachments = [];
+  let loadNoticeBackend = loadBackend;
+  if (paths.length > 0) {
+    const backend = await loadBackend?.();
+    const capabilities = backend?.profile?.expected?.capabilities ?? [];
+    if (!capabilities.includes(PHONE_HUB_CAPABILITY) || !capabilities.includes(TEAM_CAPABILITY)) {
+      refuse("notify_files_unsent", `Files go only through this host's Dure backend, and ${backendAside({ why: "none" })}. `
+        + "Nothing was shown.");
+      return 1;
+    }
+    loadNoticeBackend = async () => backend;
+    try {
+      attachments = await uploadForPerson({ backend, requestBackend, sender: callerClaim(environment), paths });
+    } catch (error) {
+      refuse(error.code, error.message);
+      return error.code === "notify_file_invalid" ? 2 : 1;
+    }
+  }
   let fromBackend;
   let aside = { why: "none" };
   try {
-    const answer = await noticeFromBackend({ loadBackend, message, files, environment, requestBackend });
+    const answer = await noticeFromBackend({
+      loadBackend: loadNoticeBackend, message, attachments, environment, requestBackend,
+    });
     if (answer?.aside) aside = answer.aside;
     else fromBackend = answer;
   } catch (error) {
@@ -353,7 +482,7 @@ export async function runNotifyCommand(args, {
     return error.code === "phone_hub_notice_invalid" ? 2 : 1;
   }
   // Only this host's backend keeps files; the app shows words.
-  if (!fromBackend && files.length > 0) {
+  if (!fromBackend && attachments.length > 0) {
     refuse("notify_files_unsent", `Files go only through this host's Dure backend, and ${backendAside(aside)}. `
       + "Nothing was shown.");
     return 1;
