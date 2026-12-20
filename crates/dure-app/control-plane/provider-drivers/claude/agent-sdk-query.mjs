@@ -160,19 +160,19 @@ function usageLimitResultPrefixes(sdkPrefixes) {
 /** Classifies a failed result into the shared turn-failure vocabulary
  * (usage_limit | rate_limit | authentication_failed | context_window_exceeded
  * | provider_error) from the SDK's own typed signals first and the CLI's
- * usage-limit result text last. A rejected rate-limit reading is one of the
- * account's usage windows refusing the turn: Claude labels that refusal
- * `rate_limit` too, but it is a usage limit (#2790). */
+ * usage-limit result text last. Claude labels a turn its usage window refuses
+ * `rate_limit` too: the turn's rejected reading of that window, with no extra
+ * usage carrying the account past it, says it is a usage limit (#2790). */
 function turnFailureReason(message, signals, usageLimitPrefixes) {
 	const assistantError = signals.lastAssistantError;
+	const limit = signals.rejectedReading?.overage === false ? "usage_limit" : "rate_limit";
 	if (
 		assistantError === "authentication_failed" ||
 		assistantError === "oauth_org_not_allowed"
 	) {
 		return "authentication_failed";
 	}
-	if (signals.rejectedReading !== undefined) return "usage_limit";
-	if (assistantError === "rate_limit") return "rate_limit";
+	if (assistantError === "rate_limit") return limit;
 	if (assistantError === "billing_error") return "usage_limit";
 	if (message.terminal_reason === "blocking_limit") return "usage_limit";
 	if (message.terminal_reason === "prompt_too_long") return "context_window_exceeded";
@@ -182,7 +182,7 @@ function turnFailureReason(message, signals, usageLimitPrefixes) {
 	}
 	const status = message.api_error_status;
 	if (status === 401 || status === 403) return "authentication_failed";
-	if (status === 429) return "rate_limit";
+	if (status === 429) return limit;
 	return "provider_error";
 }
 
@@ -744,9 +744,9 @@ export function createClaudeAgentSdkQueryFactory({
 		// Where the running turn's signals go: the host turn open now, else
 		// Claude's own.
 		const runningTurn = () => activeTurn ?? ownTurn;
-		let closing = false;
-		// Whether the session ends on Dure's own failure (`recordHostFailure`).
-		let hostFailed = false;
+		// Why the host closes the session, once it does: "planned", or the
+		// failure it closes on.
+		let closing = null;
 		let initialized = false;
 		let providerSessionId = binding.providerSessionId;
 		let sdkQuery;
@@ -790,21 +790,15 @@ export function createClaudeAgentSdkQueryFactory({
 				deliverTerminal({ reason: "process_exit_invalid" });
 				return;
 			}
-			// A close the host asked for, for a switch or an idle stop, ends the
-			// session as planned, whatever status Claude Code exits with on it
-			// (#2790); only a close on Dure's own failure says what failed.
-			deliverTerminal(
-				closing && !hostFailed ? { reason: "closed" } : { code, signal: exitSignal },
-			);
+			// A planned close (a switch, an idle stop) ends the session as
+			// planned, whatever status Claude Code exits with on it (#2790).
+			deliverTerminal(closing === "planned" ? { reason: "closed" } : { code, signal: exitSignal });
 		};
 		const processError = () => deliverTerminal({ reason: "relay_transport_error" });
 		// Dure's side ends the session on its own failure. The relay ends with
 		// a failure status that names it, so the session's record says why
 		// rather than reading as a stop the host asked for.
-		const recordHostFailure = (reason) => {
-			hostFailed = true;
-			spawnedProcess?.recordHostFailure(reason);
-		};
+		const recordHostFailure = (reason) => spawnedProcess?.recordHostFailure(reason);
 		const spawnClaudeCodeProcess = (options) => {
 			if (spawnedProcess) throw adapterError("spawn_repeated");
 			validateSpawnOptions(options, binding, environment, runtime);
@@ -1190,12 +1184,18 @@ export function createClaudeAgentSdkQueryFactory({
 					return;
 				}
 			}
-			// A rejected reading is the usage window that refuses the turn,
-			// with its reset; a later allowed reading means it no longer does.
+			// A rejected reading is a usage window that refuses the account's
+			// turns, with its reset, unless extra usage carries it past the
+			// window; a later allowed reading means it no longer does.
 			if (message.type === "rate_limit_event") {
 				const info = message.rate_limit_info;
 				runningTurn().rejectedReading =
-					info?.status === "rejected" ? { resetsAtMs: resetMs(info.resetsAt) } : undefined;
+					info?.status === "rejected"
+						? {
+								overage: info.isUsingOverage === true || info.overageInUse === true,
+								resetsAtMs: resetMs(info.resetsAt),
+							}
+						: undefined;
 			}
 			// Claude reports each prompt it queued as started once it folds the
 			// prompt into the running turn or begins a turn for it, or as
@@ -1438,7 +1438,7 @@ export function createClaudeAgentSdkQueryFactory({
 			if (stopPromise) return stopPromise;
 			if (failure !== undefined) recordHostFailure(failure);
 			stopPromise = (async () => {
-				closing = true;
+				closing = failure ?? "planned";
 				interactions.cancelAll("query_close", { emitEvents: !signal.aborted });
 				input.close();
 				abortController.abort("query_close");

@@ -3410,34 +3410,48 @@ test("a failure's words keep no credential they quote", async () => {
 });
 
 // Claude Code 2.1.351 labels a turn its weekly limit refuses `rate_limit`,
-// beside a rejected reading of that usage window (#2790).
-test("a refusal with a rejected rate-limit reading is a usage limit, and one without stays a rate limit", async () => {
+// beside a rejected reading of that usage window (#2790). The reading only
+// says which limit refused a turn that failed on one.
+test("a limit refusal with a rejected reading is a usage limit, and the reading reclassifies nothing else", async () => {
 	const soon = Math.floor(Date.now() / 1000) + 3600;
 	const throttled = "API Error: 429 Too many requests";
-	for (const [beforeResult, words, expected] of [
-		[[rejectedReading(soon), apiErrorMessage("rate_limit", WEEKLY_LIMIT)], WEEKLY_LIMIT, "usage_limit"],
-		[[apiErrorMessage("rate_limit", throttled)], throttled, "rate_limit"],
+	const overloaded = "API Error: 529 Overloaded.";
+	const onOverage = { ...rejectedReading(soon) };
+	onOverage.rate_limit_info = { ...onOverage.rate_limit_info, isUsingOverage: true };
+	const refused = (status, words) => ({ api_error_status: status, is_error: true, result: words });
+	for (const [name, beforeResult, resultPatch, expected] of [
+		["refused beside the reading", [rejectedReading(soon), apiErrorMessage("rate_limit", WEEKLY_LIMIT)], refused(429, WEEKLY_LIMIT), "usage_limit"],
+		["a bare 429 beside the reading", [rejectedReading(soon)], refused(429, ""), "usage_limit"],
+		["refused with no reading", [apiErrorMessage("rate_limit", throttled)], refused(429, throttled), "rate_limit"],
+		["refused while extra usage carries the account", [onOverage, apiErrorMessage("rate_limit", throttled)], refused(429, throttled), "rate_limit"],
+		["overloaded after the reading", [rejectedReading(soon), apiErrorMessage("server_error", overloaded)], refused(529, overloaded), "provider_error"],
+		[
+			"a full context after the reading",
+			[rejectedReading(soon)],
+			{ is_error: true, result: "Prompt is too long", terminal_reason: "prompt_too_long" },
+			"context_window_exceeded",
+		],
 	]) {
 		const prepared = binding(3, null);
 		const observed = observations(prepared);
 		const controller = await createController(
 			prepared,
 			observed,
-			scriptedQuery(observed, {
-				assistantMessages: false,
-				beforeResult,
-				resultPatch: { api_error_status: 429, is_error: true, result: words },
-			}),
+			scriptedQuery(observed, { assistantMessages: false, beforeResult, resultPatch }),
 			{ usageLimitErrorPrefixes: SDK_USAGE_LIMIT_PREFIXES },
 		);
 		await assert.rejects(
 			controller.startTurn({ clientMessageId: "refused-turn-1", input: "go" }),
-			(error) => error.reason === expected,
+			(error) => {
+				assert.equal(error.reason, expected, name);
+				return true;
+			},
 		);
 		assert.equal(
 			observed.events.find(({ kind }) => kind === "provider_turn_result").payload
 				.failureReason,
 			expected,
+			name,
 		);
 		await controller.close();
 	}
