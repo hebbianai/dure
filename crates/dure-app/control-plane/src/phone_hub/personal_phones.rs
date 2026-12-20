@@ -45,6 +45,10 @@ impl PersonalPhones {
 }
 
 impl PersonalBackend for PersonalPhones {
+    fn has_any(&self) -> bool {
+        self.workspace.founded()
+    }
+
     fn request(
         &self,
         operation: &str,
