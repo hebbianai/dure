@@ -25,12 +25,15 @@ import { type TimelineRow, timelineRows } from "@/lib/team/timelineRows";
 import { CLOCK, dayLabelIn, formatMomentIn, momentLabelIn } from "@/lib/ui/clockMoment";
 import type { CopyText } from "./chatCodeBlock";
 import { createChatFrame, type LogRow } from "./chatFrame";
+import type { ImageCache } from "./chatImages";
+import { createChatImages } from "./chatImagesView";
 import { messageRow, queuedLook, withMeta } from "./chatMessageRow";
 import { element, loader } from "./dom";
 import { currentLanguage, t } from "./i18n";
 import { newActionId } from "./launch";
 import { type PersonalCommand, type PersonalOutcome, type PersonalQuery, readPersonal } from "./personalCommands";
 import { type Answer, before, type Draft, type Kept } from "./personalKept";
+import { createTalkFiles, type TalkFilesOptions } from "./talkFiles";
 import { drawParts, partsAround, type TextPart } from "./textParts";
 
 /** How many messages one read asks for. */
@@ -50,6 +53,12 @@ export interface TalkViewOptions {
 	readonly draft: { readonly read: () => Draft | undefined; readonly write: (draft: Draft) => void };
 	/** What a code block's copy button calls. */
 	readonly copyText: CopyText;
+	/** Shows a file in the phone's own viewer. */
+	readonly showFile: TalkFilesOptions["show"];
+	/** Where the pictures seen are kept, past this conversation's screen. */
+	readonly pictures?: ImageCache;
+	/** How a picture shown large takes the platform's Back. */
+	readonly holdBack?: (close: () => void) => () => void;
 	readonly now?: () => number;
 	/** Names an answer (`launch.newActionId`). */
 	readonly answerId?: () => string;
@@ -138,6 +147,19 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		refresh: () => void refresh(),
 	});
 	const { input, send, note, outgoing, status } = frame;
+	const files = createTalkFiles({
+		conversation: row.conversation,
+		computer,
+		query: options.query,
+		show: options.showFile,
+		changed: () => frame.followEnd(),
+	});
+	const images = createChatImages({
+		ask: files.ask,
+		cache: options.pictures,
+		root: frame.scroll,
+		holdBack: options.holdBack,
+	});
 	input.placeholder = t("chat.composer.placeholder");
 	send.setAttribute("aria-label", t("chat.composer.send"));
 	input.value = left?.text ?? "";
@@ -187,14 +209,14 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 					draw: () => {
 						const role = others.has(message.author) ? "agent" : "user";
 						const gone = message.deletedAtMs !== undefined;
-						const files = (message.attachments ?? []).map(({ name }) => ({ name, label: name }));
+						const pictures = files.pictures(message);
 						const drawn = messageRow(
 							role,
 							gone ? t("talk.deleted") : message.body,
 							false,
 							options.copyText,
-							undefined,
-							files,
+							pictures.length > 0 ? images.render(row.conversation, pictures) : undefined,
+							files.others(message),
 						);
 						if (item.grouped) drawn.classList.add("talk__row--grouped");
 						if (undelivered) drawn.classList.add("talk__row--undelivered");
@@ -220,9 +242,10 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			lastReadSeq: row.lastReadSeq,
 			viewer: person,
 		});
-		frame.keepPlace(() =>
-			frame.showRows(rows.flatMap((item, index) => logRow(item, rows[index + 1]) ?? [])),
-		);
+		frame.keepPlace(() => {
+			frame.showRows(rows.flatMap((item, index) => logRow(item, rows[index + 1]) ?? []));
+			images.prune();
+		});
 		const mine = (one: Answer) => messageRow("user", one.text, false, options.copyText);
 		outgoing.replaceChildren(
 			...posted.filter((one) => !arrived(one)).map(mine),
@@ -453,6 +476,8 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		dispose() {
 			if (disposed) return;
 			disposed = true;
+			files.dispose();
+			images.dispose();
 			keepField();
 		},
 	};

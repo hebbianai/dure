@@ -13,6 +13,7 @@ import { AGENT_CHAT_PAGE } from "./agentChat";
 import { createAgentChatView, renderAgentChatScreen } from "./agentChatView";
 import { CHAT_TRANSCRIPT_LIMIT } from "./chat";
 import type { CopyText } from "./chatCodeBlock";
+import { createImageCache, type ImageCache } from "./chatImages";
 import { createEndedChatView } from "./endedChatView";
 import { t } from "./i18n";
 import { type HubProbeSession, ipc } from "./ipc";
@@ -42,7 +43,7 @@ interface ChatOnlyController {
   dispose(): void;
 }
 
-function talkOf({ source, row }: RecentListRow, deps: ChatOnlyDeps): ChatOnlyController {
+function talkOf({ source, row }: RecentListRow, deps: ChatOnlyDeps, pictures: ImageCache): ChatOnlyController {
   return createTalkView({
     row,
     computer: source.label,
@@ -55,12 +56,15 @@ function talkOf({ source, row }: RecentListRow, deps: ChatOnlyDeps): ChatOnlyCon
       write: (draft) => keepDraft(localStorage, source.id, row.conversation, draft),
     },
     copyText: deps.copyText,
+    showFile: personalCommands.showReceivedFile,
+    pictures,
+    holdBack: deps.holdBack,
   });
 }
 
 /** The chat a chat-only screen shows, made for its row. */
-function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController {
-  if ("talk" in screen) return talkOf(screen.talk, deps);
+function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps, pictures: ImageCache): ChatOnlyController {
+  if ("talk" in screen) return talkOf(screen.talk, deps, pictures);
   const { source, session } = screen;
   const offers = session as Partial<HubProbeSession>;
   if (offers.agent_chat === true) {
@@ -102,6 +106,8 @@ interface ChatOnlyDeps {
  */
 export function createChatOnlyScreens(deps: ChatOnlyDeps) {
   let kept: { readonly key: string; readonly hubId: string; readonly chat: ChatOnlyController } | undefined;
+  /** The pictures agents sent, seen while the app runs. */
+  const pictures = createImageCache();
   const keyOf = (screen: ChatOnlyScreen) =>
     "talk" in screen
       ? screen.talk.key
@@ -118,7 +124,7 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
       if (kept?.key !== key) {
         letGo();
         const { source } = "talk" in screen ? screen.talk : screen;
-        kept = { key, hubId: source.id, chat: chatOf(screen, deps) };
+        kept = { key, hubId: source.id, chat: chatOf(screen, deps, pictures) };
         if ("talk" in screen) deps.talking(source.id);
       }
       const { chat } = kept;

@@ -91,11 +91,44 @@ export interface ImageReads {
   dispose(): void;
 }
 
+/** What was read, or found unavailable, by the image's key. */
+export interface ImageCache {
+  get(key: string): ImageRead | undefined;
+  keep(key: string, read: ImageRead): void;
+}
+
+/** Keeps the most recently used images, within `keptChars` of their data URLs. */
+export function createImageCache(keptChars = 48 * 1024 * 1024): ImageCache {
+  const kept = new Map<string, ImageRead>();
+  let keptSize = 0;
+  const sizeOf = (read: ImageRead) => (read.kind === "image" ? read.url.length : 0);
+  return {
+    get(key) {
+      const read = kept.get(key);
+      if (read) {
+        // Used again: the last to leave.
+        kept.delete(key);
+        kept.set(key, read);
+      }
+      return read;
+    },
+    keep(key, read) {
+      kept.set(key, read);
+      keptSize += sizeOf(read);
+      for (const [oldest, value] of kept) {
+        if (keptSize <= keptChars || oldest === key) break;
+        kept.delete(oldest);
+        keptSize -= sizeOf(value);
+      }
+    },
+  };
+}
+
 export interface ImageReadOptions {
   /** Questions to the computer at once; each is its own connection. */
   readonly parallel?: number;
-  /** How much of what was read is kept, in characters of its data URL. */
-  readonly keptChars?: number;
+  /** Where what was read is kept: the chat's own, unless it outlives the chat. */
+  readonly cache?: ImageCache;
 }
 
 /** How the chat asks the computer for one image's bytes. */
@@ -170,7 +203,7 @@ export function askByRecord(read: AskRecordImages, { keptMs = 10_000 } = {}): As
 /**
  * One chat's image reads. A read in flight is shared by every thumbnail of
  * that image; what was read, or found unavailable, is kept for the next
- * paint, the most recently used first, within `keptChars`. An ask that
+ * paint in `cache`. An ask that
  * failed is not kept, so the next one asks again.
  *
  * A chat whose other side answers no image reads has no `ask`: its messages
@@ -178,29 +211,16 @@ export function askByRecord(read: AskRecordImages, { keptMs = 10_000 } = {}): As
  */
 export function createImageReads(
   ask: AskImage | undefined,
-  { parallel = 2, keptChars = 48 * 1024 * 1024 }: ImageReadOptions = {},
+  { parallel = 2, cache = createImageCache() }: ImageReadOptions = {},
 ): ImageReads {
-  const kept = new Map<string, ImageRead>();
   const pending = new Map<string, Promise<ImageRead>>();
   /** Asks waiting for their turn: start one, or give it up unsent. */
   const waiting: Array<{ readonly start: () => void; readonly drop: () => void }> = [];
-  let keptSize = 0;
   let asking = 0;
   let disposed = false;
 
   const keyOf = (conversationId: string, image: ConversationImage) =>
     JSON.stringify([conversationId, image.record, image.index, image.attached === true]);
-  const sizeOf = (read: ImageRead) => (read.kind === "image" ? read.url.length : 0);
-
-  const keep = (key: string, read: ImageRead) => {
-    kept.set(key, read);
-    keptSize += sizeOf(read);
-    for (const [oldest, value] of kept) {
-      if (keptSize <= keptChars || oldest === key) break;
-      kept.delete(oldest);
-      keptSize -= sizeOf(value);
-    }
-  };
 
   /** `run`'s answer in its turn, at most `parallel` at once; `FAILED` unsent once disposed. */
   const turn = (run: () => Promise<ImageRead>): Promise<ImageRead> =>
@@ -219,16 +239,7 @@ export function createImageReads(
       else waiting.push({ start, drop: () => resolve(FAILED) });
     });
 
-  const known = (conversationId: string, image: ConversationImage) => {
-    const key = keyOf(conversationId, image);
-    const read = kept.get(key);
-    if (read) {
-      // Used again: the last to leave.
-      kept.delete(key);
-      kept.set(key, read);
-    }
-    return read;
-  };
+  const known = (conversationId: string, image: ConversationImage) => cache.get(keyOf(conversationId, image));
 
   const read = (conversationId: string, image: ConversationImage): Promise<ImageRead> => {
     if (!ask || !askable(image)) return Promise.resolve(UNAVAILABLE);
@@ -239,7 +250,7 @@ export function createImageReads(
       pending.delete(key);
       // `unavailable` says the same however often it is asked; a failure
       // may not, so it is asked again next time.
-      if (answer.kind !== "failed") keep(key, answer);
+      if (answer.kind !== "failed") cache.keep(key, answer);
       return answer;
     });
     pending.set(key, asked);

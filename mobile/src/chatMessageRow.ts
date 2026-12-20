@@ -103,13 +103,18 @@ export function queuedLook(row: HTMLElement, ...meta: (Node | string)[]): HTMLEl
   return withMeta(row, ...meta);
 }
 
-/** A file a message's bubble names: its own name, and what the screen calls it. */
-type AttachedFile = Pick<ChatFile, "name" | "label">;
+/** A file a message's bubble names, by its own name and what the screen calls
+ * it, or its chip as drawn (`talkFiles.ts`). */
+type AttachedFile = Pick<ChatFile, "name" | "label"> | HTMLElement;
 
-/** The files a person attached, each by its label under the pictures, as
- * quiet chips marked image or file as the computer's are (`isShownImageFile`). */
+/** A message's files under its pictures, each by its label as a quiet chip
+ * marked image or file as the computer's are (`isShownImageFile`). */
 function attachedFiles(files: readonly AttachedFile[]): HTMLElement {
   const list = element("ul", "chat__files");
-  list.append(...files.map((file) => fileChip("li", file.label, isShownImageFile(file.name))));
+  list.append(
+    ...files.map((file) =>
+      file instanceof HTMLElement ? file : fileChip("li", file.label, isShownImageFile(file.name)),
+    ),
+  );
   return list;
 }

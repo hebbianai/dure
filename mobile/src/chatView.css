@@ -159,6 +159,42 @@
   white-space: nowrap;
 }
 
+.chat__file-item {
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* A file that opens: as tall as a finger needs, its name over what it is or
+   what became of opening it. Neither line is cut. */
+.chat__file--opens {
+  min-height: 44px;
+  max-width: 100%;
+  gap: 8px;
+  border-radius: 10px;
+  padding: 6px 12px 6px 10px;
+  text-align: left;
+}
+
+.chat__file--opens:active {
+  background: var(--glass-chip);
+}
+
+.chat__file-words {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+}
+
+.chat__file--opens .chat__file-name {
+  max-width: none;
+  overflow: visible;
+  color: var(--foreground);
+  font-size: calc(14 * var(--type));
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
 .chat__list-block {
   margin: 0;
   padding-left: 22px;

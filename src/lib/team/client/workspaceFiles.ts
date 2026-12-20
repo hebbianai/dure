@@ -95,33 +95,55 @@ export function createWorkspaceFiles(calls: FileCalls) {
 			file: TeamAttachment,
 			{ signal, onProgress }: TransferOptions = {},
 		): Promise<Uint8Array<ArrayBuffer> | TeamRefused> {
-			if (file.bytes > MAX_FILE_BYTES) return UNREADABLE;
-			const bytes = new Uint8Array(file.bytes);
-			let offset = 0;
-			let more = true;
-			while (more) {
-				signal?.throwIfAborted();
-				const part = await reached(
-					() => calls.file({ conversation, seq, attachment: file.id, offset, limit: PART_BYTES }),
-					(doc) => readPart(doc, file),
-				);
-				if ("refused" in part) return part;
-				const { data } = part;
-				// Only the last part is short: a backend that gave less at a time
-				// could go on for as long as it likes.
-				if (offset + data.length > bytes.length || (part.more && data.length < PART_BYTES)) return UNREADABLE;
-				bytes.set(data, offset);
-				offset += data.length;
-				more = part.more;
-				onProgress?.(offset);
-			}
-			const isWhole = offset === bytes.length && (await sha256Hex(bytes)) === file.sha256;
-			return isWhole ? bytes : UNREADABLE;
+			return readWhole(
+				file,
+				(offset) =>
+					reached(
+						() => calls.file({ conversation, seq, attachment: file.id, offset, limit: PART_BYTES }),
+						(doc) => readPart(doc, file),
+					),
+				{ signal, onProgress },
+			);
 		},
 	};
 }
 
-function readPart(doc: Record<string, unknown>, file: TeamAttachment) {
+/** A part of a file, from where it was asked for. */
+interface FilePart {
+	data: Uint8Array<ArrayBuffer>;
+	more: boolean;
+}
+
+/** The bytes of `file`, once they are the ones its message says, from the
+ * parts `ask` brings. Each but the last has at least `PART_BYTES`. */
+export async function readWhole(
+	file: TeamAttachment,
+	ask: (offset: number) => Promise<FilePart | TeamRefused>,
+	{ signal, onProgress }: TransferOptions = {},
+): Promise<Uint8Array<ArrayBuffer> | TeamRefused> {
+	if (file.bytes > MAX_FILE_BYTES) return UNREADABLE;
+	const bytes = new Uint8Array(file.bytes);
+	let offset = 0;
+	let more = true;
+	while (more) {
+		signal?.throwIfAborted();
+		const part = await ask(offset);
+		if ("refused" in part) return part;
+		const { data } = part;
+		// Only the last part is short: a backend that gave less at a time
+		// could go on for as long as it likes.
+		if (offset + data.length > bytes.length || (part.more && data.length < PART_BYTES)) return UNREADABLE;
+		bytes.set(data, offset);
+		offset += data.length;
+		more = part.more;
+		onProgress?.(offset);
+	}
+	const isWhole = offset === bytes.length && (await sha256Hex(bytes)) === file.sha256;
+	return isWhole ? bytes : UNREADABLE;
+}
+
+/** A host's answer as a part of `file`. */
+export function readPart(doc: Record<string, unknown>, file: TeamAttachment): FilePart | TeamRefused {
 	if (readAttachment(doc.file)?.id !== file.id || !text(doc.data)) return UNREADABLE;
 	try {
 		return { data: base64ToBytes(doc.data), more: doc.more === true };

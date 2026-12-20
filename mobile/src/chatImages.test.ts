@@ -1,5 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
-import { askable, askByRecord, createImageReads, MAX_CHAT_IMAGE_BYTES, presentImages } from "./chatImages";
+import {
+  askable,
+  askByRecord,
+  createImageCache,
+  createImageReads,
+  MAX_CHAT_IMAGE_BYTES,
+  presentImages,
+} from "./chatImages";
 import type { ConversationImage } from "./conversationEntryWire";
 import type { ConversationImageAnswer } from "./ipc";
 
@@ -164,9 +171,23 @@ describe("createImageReads", () => {
     expect(ask).toHaveBeenCalledTimes(1);
   });
 
+  it("draws what an earlier chat read from the cache they share", async () => {
+    const cache = createImageCache();
+    const ask = vi.fn(async () => PNG);
+    const first = createImageReads(ask, { cache });
+    const read = await first.read("cnv-1", image(0));
+    first.dispose();
+
+    const second = createImageReads(ask, { cache });
+    expect(second.known("cnv-1", image(0))).toEqual(read);
+    expect(await second.read("cnv-1", image(0))).toEqual(read);
+    expect(second.known("cnv-2", image(0))).toBeUndefined();
+    expect(ask).toHaveBeenCalledTimes(1);
+  });
+
   it("lets the least recently used images go past what it keeps", async () => {
     const url = "data:image/png;base64,iVBORw0KGgo=";
-    const reads = createImageReads(async () => PNG, { keptChars: url.length * 2 });
+    const reads = createImageReads(async () => PNG, { cache: createImageCache(url.length * 2) });
     await reads.read("c", image(0));
     await reads.read("c", image(1));
     // Using the first again makes the second the oldest.

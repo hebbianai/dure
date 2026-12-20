@@ -37,7 +37,25 @@ export type PersonalCommand =
 	| { readonly do: "mark_read"; readonly conversation: string; readonly seq: number };
 
 /** What a phone may ask (`PersonalQuery`). */
-export type PersonalQuery = Extract<TeamQuery, { read: "recent" | "timeline" }>;
+export type PersonalQuery =
+	| Extract<TeamQuery, { read: "recent" | "timeline" }>
+	| {
+			readonly read: "file";
+			readonly conversation: string;
+			/** The message that carries it. */
+			readonly seq: number;
+			readonly attachment: string;
+			readonly offset: number;
+			readonly limit: number;
+	  };
+
+/** A file that came with a message, whole. */
+export interface ReceivedFile {
+	readonly name: string;
+	/** What its bytes are, as the computer found them. */
+	readonly mediaType: string;
+	readonly dataB64: string;
+}
 
 export const personalCommands = {
 	hubPersonalQuery: (hubId: string, query: PersonalQuery) =>
@@ -45,6 +63,10 @@ export const personalCommands = {
 
 	hubPersonalCommand: (hubId: string, command: PersonalCommand) =>
 		invoke<PersonalOutcome>("hub_personal_command", { id: hubId, input: { boxId: OWN_BOX, command } }),
+
+	/** Shows it in the phone's own viewer. Rejects with `no_app` where nothing
+	 * on the phone opens its kind. */
+	showReceivedFile: (file: ReceivedFile) => invoke<void>("show_received_file", { file }),
 };
 
 /** What `read` makes of the computer's document, or why there is none. */

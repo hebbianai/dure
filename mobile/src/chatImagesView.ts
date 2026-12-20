@@ -16,7 +16,13 @@ import "./chatImagesView.css";
 
 import { THUMBNAIL_LAYOUT, thumbnailBox } from "@/lib/agents/chat/imagePresentation";
 import iconRefresh from "./assets/icon-refresh-cw.svg";
-import { type AskImage, createImageReads, IMAGE_RETRY_DELAYS_MS, type ImageRead } from "./chatImages";
+import {
+  type AskImage,
+  createImageReads,
+  IMAGE_RETRY_DELAYS_MS,
+  type ImageCache,
+  type ImageRead,
+} from "./chatImages";
 import { element, glyph } from "./dom";
 import { t } from "./i18n";
 import { fileChip } from "./fileChip";
@@ -26,6 +32,8 @@ import type { ConversationImage } from "./conversationEntryWire";
 export interface ChatImagesOptions {
   /** How the chat asks the computer or server for an image. */
   readonly ask?: AskImage;
+  /** Where what was read is kept, when it outlives this chat. */
+  readonly cache?: ImageCache;
   /**
    * The chat's scroller, which a thumbnail nears before it is seen. A
    * thumbnail no longer inside it left the log, and an answer for it is dropped.
@@ -75,7 +83,7 @@ function sizeBox(thumb: HTMLElement, count: number, size?: { width: number; heig
 const READ_AHEAD = "200px 0px";
 
 export function createChatImages(options: ChatImagesOptions = {}): ChatImages {
-  const reads = createImageReads(options.ask);
+  const reads = createImageReads(options.ask, { cache: options.cache });
   let viewer: ImageViewer | undefined;
   let closed = false;
   const waiting = new Map<Element, () => void>();
