@@ -155,3 +155,38 @@ test("moving an existing source preserves its codes and ignores untracked files"
   writeFileSync(join(root, "src/other.ts"), 'fail("new_stale");');
   expect(refusalGrowthViolations(root, base)).toEqual([]);
 });
+
+test("the printed line clears just the reported false match, even at the ceiling", () => {
+  const file = "src/event.ts";
+  const { root, base } = repository({ [file]: "export {};\n" });
+  const update = (source) => writeFileSync(join(root, file), source);
+  const event = 'return { reason: "color_changed" };';
+  const explained = "// Refusal harm (data): a local edit would be lost";
+  for (const prefix of ["", explained]) {
+    update([prefix, event].join("\n"));
+    const report = refusalGrowthViolations(root, base).join("\n");
+    expect(report).toContain("src/event.ts:2");
+    expect(report).toContain("directly above");
+    const hint = report.split("\n").find((line) => line.startsWith("// Not a refusal"));
+    expect(hint).toBe("// Not a refusal: color_changed");
+    update([prefix, hint, event].join("\n"));
+    expect(refusalGrowthViolations(root, base)).toEqual([]);
+  }
+  update(["// Not a refusal: color_changed", event, 'fail("color_changed");'].join("\n"));
+  expect(refusalInventory(root)[0].sites).toEqual(["src/event.ts:3"]);
+});
+
+test("a note must match the code on the very next line, including wrapped calls", () => {
+  const file = "crates/app/src/events.rs";
+  const { root, base } = repository({ [file]: 'Err("old_unavailable")' });
+  const check = (note) => {
+    writeFileSync(join(root, file), ['value.ok_or_else(||', note, '    "new_unavailable"', ')'].join("\n"));
+    return refusalGrowthViolations(root, base);
+  };
+  expect(check("  // Not a refusal: new_unavailable")).toEqual([]);
+  for (const note of ["// Not a refusal", "// Not a refusal: other_unavailable",
+    "// Not a refusal: new_unavailable\n// unrelated"]) {
+    const failures = check(note);
+    expect(failures).toEqual([expect.stringContaining("// Not a refusal: new_unavailable")]);
+  }
+});
