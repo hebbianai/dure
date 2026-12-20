@@ -793,9 +793,13 @@ describe("dure send to an Agent its backend found", () => {
     }
 
     it.each([["", []], [" of a tracked message", ["--track"]]])(
-      "tells the Session lookup%s what the backend said, and how a computer's agent is reached", async (_case, track) => {
+      "tells the Session lookup%s what the backend said, and how an agent on a computer or another backend is reached",
+      async (_case, track) => {
         expect(await told(track, { capabilities: [CLIENT_OUTBOX_CAPABILITY] })).toBe(
-          `${noAgent} If it runs on a computer that uses this backend, use dure send --to-client mac-lead instead.`);
+          `${noAgent} If it runs on a computer that uses this backend, use dure send --to-client mac-lead instead. ` +
+          "If it runs on another backend that computer uses, use dure send --to-client --via <profile> <agent-id>, " +
+          "with the computer's profile ID for that backend and the Agent ID there, once the person at the computer " +
+          "allows it with dure profiles messages <this backend's profile> relay <profile> on.");
       });
 
     it.each([

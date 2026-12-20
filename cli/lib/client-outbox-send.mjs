@@ -88,13 +88,36 @@ export function extractToClient(args) {
 const keepsMessagesForComputers = (backend) =>
   backend.profile.expected?.capabilities?.includes(CLIENT_OUTBOX_CAPABILITY) === true;
 
-/** The command that leaves a message for agent `name` on a computer that uses
- * `backend`, or null where it is refused without asking the backend: outside
- * an agent, on a backend that keeps no such messages, or for what is no
- * agent's name. Whether a computer reads them now, the command itself says. */
-export function toClientCommand(name, { backend, environment = process.env }) {
-  return callerClaim(environment) && AGENT.test(name) && keepsMessagesForComputers(backend)
-    ? dureCommandLine(["send", "--to-client", name]) : null;
+// A relay names the agent by its Agent ID on the other backend, which this
+// backend can't know, and the computer's profile for it (#1799: names there
+// aren't looked up). Only the person at the computer can allow it.
+const RELAY_ROUTE = "If it runs on another backend that computer uses, use dure send --to-client --via <profile> " +
+  "<agent-id>, with the computer's profile ID for that backend and the Agent ID there, once the person at the " +
+  "computer allows it with dure profiles messages <this backend's profile> relay <profile> on.";
+
+/** The sends that reach agent `name`, which `backend` has none by: one
+ * sentence for an agent on a computer that uses this backend, and one for an
+ * agent on another backend that computer relays to. Null where both are
+ * refused without asking the backend: outside an agent, on a backend that
+ * keeps no such messages, or for what is no agent's name. Whether a computer
+ * reads this backend now, the commands themselves say. Whether it delivers or
+ * relays a message is settled later in this backend's outbox, which no
+ * command here reads. */
+export function toClientRoutes(name, { backend, environment = process.env }) {
+  if (!(callerClaim(environment) && AGENT.test(name) && keepsMessagesForComputers(backend))) return null;
+  return `If it runs on a computer that uses this backend, use ${dureCommandLine(["send", "--to-client", name])} ` +
+    `instead. ${RELAY_ROUTE}`;
+}
+
+/** The line that ends a message an agent of a computer that uses this
+ * backend sends to an agent here: the send that answers it, built from the
+ * computer's and its agent's IDs (`client`), as the computer's backend names
+ * them (client-introduction.mjs). Undefined when --to-client couldn't take
+ * them. */
+export function toClientAnswerLine({ agentId, clientId }) {
+  return AGENT.test(agentId ?? "") && CLIENT_ID.test(clientId ?? "")
+    ? `To answer it, run \`${dureCommandLine(["send", "--to-client", agentId, "--client", clientId])} <text>\`.`
+    : undefined;
 }
 
 function refusal(message, code) {

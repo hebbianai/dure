@@ -161,8 +161,8 @@ impl StructuredProviderRuntime for RecoveryRuntime {
     fn stop_current<'a>(
         &'a self,
         _: &'a AgentInteractionBindingV1,
-    ) -> StructuredProviderRuntimeFuture<'a, ()> {
-        Box::pin(async { Ok(()) })
+    ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
+        Box::pin(async { Ok(crate::structured_provider_runtime::StructuredStop::fixture()) })
     }
 }
 

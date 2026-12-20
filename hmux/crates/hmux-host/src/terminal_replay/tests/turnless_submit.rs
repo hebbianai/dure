@@ -281,6 +281,38 @@ fn an_enter_beside_background_work_stops_refusing_prompts_once_no_turn_was_repor
     );
 }
 
+/// The person answers a background agent's approval in the terminal, and
+/// presses Enter at the empty prompt the program shows again before a turn
+/// the answer began could have been reported (#2705). That Enter starts no
+/// turn: it stops refusing prompts once the empty prompt has shown for
+/// `TURNLESS_SUBMIT_SETTLE` with no turn reported, as one pressed later does,
+/// and not only at the agent's next report.
+#[test]
+fn an_enter_at_the_prompt_just_after_an_answer_starts_its_own_look() {
+    let mut replay = resting_beside_background_work();
+    draws(&mut replay, PERMISSION);
+    presses_enter(&mut replay);
+    assert_waits(&replay, "the answer");
+    draws(&mut replay, WORKING);
+    draws(&mut replay, &input_box(30, 100, &[""]));
+    presses_enter(&mut replay);
+    assert_sender_waits(&replay, "the Enter at the prompt");
+    let start = Instant::now();
+    ticks_from(
+        &mut replay,
+        start,
+        TURNLESS_SUBMIT_SETTLE - Duration::from_millis(1),
+    );
+    assert_sender_waits(&replay, "a turn either began may still be reported");
+    ticks_from(&mut replay, start, TURNLESS_SUBMIT_SETTLE);
+    assert_released(&replay, "neither began a turn");
+    let state = replay.agent_runtime_state().unwrap();
+    assert_eq!(
+        (state.activity, state.background_work),
+        (AgentRuntimeActivity::Working, true)
+    );
+}
+
 /// A prompt typed there begins a turn, which the provider reports in time:
 /// the Enter waits for that report, though the program showed its empty
 /// prompt all along.

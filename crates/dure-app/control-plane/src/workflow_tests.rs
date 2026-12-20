@@ -287,6 +287,27 @@ struct CountingStructuredRuntime {
     attach_error: Option<structured_provider_runtime::StructuredProviderRuntimeErrorKindV1>,
 }
 
+fn install_runtime(
+    state: &mut ServiceState,
+    provider_id: ProviderIdV1,
+    stop_error: Option<structured_provider_runtime::StructuredProviderRuntimeErrorKindV1>,
+) -> Arc<AtomicUsize> {
+    let stop_count = Arc::new(AtomicUsize::new(0));
+    let mut runtimes = structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
+    runtimes
+        .register(
+            provider_id,
+            Arc::new(BusyStructuredRuntime {
+                stop_count: Arc::clone(&stop_count),
+                attach_count: Arc::new(AtomicUsize::new(0)),
+                stop_error,
+            }),
+        )
+        .unwrap();
+    state.structured_runtimes = Arc::new(runtimes);
+    stop_count
+}
+
 struct BusyStructuredRuntime {
     stop_count: Arc<AtomicUsize>,
     attach_count: Arc<AtomicUsize>,
@@ -409,7 +430,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for HostingChatRunti
     fn stop_current<'a>(
         &'a self,
         _binding: &'a AgentInteractionBindingV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, ()> {
+    ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
         Box::pin(async { Err(CountingStructuredRuntime::unavailable()) })
     }
 
@@ -534,8 +555,13 @@ impl structured_provider_runtime::StructuredProviderRuntime for CountingStructur
     fn stop_current<'a>(
         &'a self,
         _binding: &'a AgentInteractionBindingV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, ()> {
-        Box::pin(async { Ok(()) })
+    ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
+        Box::pin(async {
+            Ok(crate::structured_provider_runtime::StructuredStop::new(
+                ManagedStopOutcome::AlreadyExited,
+                None,
+            ))
+        })
     }
 }
 
@@ -596,7 +622,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for BusyStructuredRu
     fn stop_current<'a>(
         &'a self,
         _binding: &'a AgentInteractionBindingV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, ()> {
+    ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
         self.stop_count.fetch_add(1, Ordering::SeqCst);
         let stop_error = self.stop_error;
         Box::pin(async move {
@@ -607,7 +633,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for BusyStructuredRu
                         "busy_structured_runtime_source_busy",
                     ),
                 ),
-                None => Ok(()),
+                None => Ok(crate::structured_provider_runtime::StructuredStop::fixture()),
             }
         })
     }
@@ -719,8 +745,8 @@ impl structured_provider_runtime::StructuredProviderRuntime for RepairableReplac
     fn stop_current<'a>(
         &'a self,
         _binding: &'a AgentInteractionBindingV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, ()> {
-        Box::pin(async { Ok(()) })
+    ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
+        Box::pin(async { Ok(crate::structured_provider_runtime::StructuredStop::fixture()) })
     }
 }
 
@@ -906,8 +932,8 @@ impl structured_provider_runtime::StructuredProviderRuntime for ReplacementLinea
     fn stop_current<'a>(
         &'a self,
         _binding: &'a AgentInteractionBindingV1,
-    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, ()> {
-        Box::pin(async { Ok(()) })
+    ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
+        Box::pin(async { Ok(crate::structured_provider_runtime::StructuredStop::fixture()) })
     }
 }
 
@@ -3044,17 +3070,58 @@ async fn selected_native_runtime_binding_only_accepts_its_current_authority() {
     assert_eq!(authority.binding.binding_generation, 1);
 }
 
+fn framed(value: &impl serde::Serialize) -> Vec<u8> {
+    let payload = serde_json::to_vec(value).unwrap();
+    let mut frame = (payload.len() as u32).to_be_bytes().to_vec();
+    frame.extend_from_slice(&payload);
+    frame
+}
+
+fn decode_frames<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Vec<T> {
+    let mut remaining = bytes;
+    let mut decoded = Vec::new();
+    while !remaining.is_empty() {
+        let length = u32::from_be_bytes(remaining[..4].try_into().unwrap()) as usize;
+        decoded.push(serde_json::from_slice(&remaining[4..4 + length]).unwrap());
+        remaining = &remaining[4 + length..];
+    }
+    decoded
+}
+
 /// A fake `hmux-runtime` that answers a managed stop reconcile with the frame
 /// in `reconcile` and a managed stop with the frame in `stopped`, appending one
 /// `x` to `stop_calls` per stop. Each broker reads its whole request before it
 /// answers: one that exits first breaks the client's request write, which reads
 /// as an unknown stop outcome, so the stop runs again.
 fn fake_stop_runtime_script(reconcile: &Path, stop_calls: &Path, stopped: &Path) -> String {
+    let replies = fake_stop_runtime_replies(reconcile, stop_calls, stopped, stopped);
+    format!("#!/bin/sh\n{replies}")
+}
+
+/// Records the request frames beside the call count. A rejected first
+/// stop can be followed by a new request with a different fence.
+fn fake_stop_runtime_replies(
+    reconcile: &Path,
+    stop_calls: &Path,
+    first: &Path,
+    later: &Path,
+) -> String {
     format!(
-        "#!/bin/sh\ncase \"${{2:-}}\" in\n  {MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND}) cat >/dev/null; cat '{}';;\n  {MANAGED_STOP_BROKER_SUBCOMMAND}) cat >/dev/null; printf x >> '{}'; cat '{}';;\n  *) exit 64;;\nesac\n",
-        reconcile.display(),
-        stop_calls.display(),
-        stopped.display(),
+        r#"case "$2" in
+  {MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND}) cat >/dev/null; exec cat '{reconcile}' ;;
+  {MANAGED_STOP_BROKER_SUBCOMMAND})
+    cat >> '{requests}'
+    if [ -s '{calls}' ]; then reply='{later}'; else reply='{first}'; fi
+    printf x >> '{calls}'
+    exec cat "$reply" ;;
+  *) exit 64 ;;
+esac
+"#,
+        reconcile = reconcile.display(),
+        requests = stop_calls.with_extension("requests").display(),
+        calls = stop_calls.display(),
+        first = first.display(),
+        later = later.display(),
     )
 }
 
@@ -3325,16 +3392,10 @@ async fn native_credential_replacement_persists_the_advanced_successor_and_journ
         "fixture has no prior stop",
     );
     let completed_response = ManagedStopBrokerResponse::Completed(Box::new(stop_receipt));
-    let payload = serde_json::to_vec(&reconcile_response).unwrap();
-    let mut encoded = (payload.len() as u32).to_be_bytes().to_vec();
-    encoded.extend_from_slice(&payload);
     let reconcile_response_path = root.path().join("stop-reconcile-response.bin");
-    fs::write(&reconcile_response_path, encoded).unwrap();
-    let payload = serde_json::to_vec(&completed_response).unwrap();
-    let mut encoded = (payload.len() as u32).to_be_bytes().to_vec();
-    encoded.extend_from_slice(&payload);
+    fs::write(&reconcile_response_path, framed(&reconcile_response)).unwrap();
     let completed_response_path = root.path().join("stop-completed-response.bin");
-    fs::write(&completed_response_path, encoded).unwrap();
+    fs::write(&completed_response_path, framed(&completed_response)).unwrap();
     let stop_calls_path = root.path().join("stop-calls");
     let hmux_runtime = state.hmux_identity.runtime_executable_path.clone();
     write_fixture_executable(

@@ -36,6 +36,7 @@ import {
 import { onOpenSettings } from "@/lib/settings/settingsBus";
 import { previousBackendFixture } from "@/test/previousBackendFixture";
 import { openSelect } from "@/test/select";
+import { useAgentHostBuildStore } from "@/lib/agents/agentHostBuildRead";
 import { useStore } from "@/store";
 import {
 	hmuxSessionMetadataFixture,
@@ -43,6 +44,7 @@ import {
 	managedBindingFixture,
 	stopFenceFixture,
 } from "@/test/agentFixtures";
+import { seedAgentHostBuild } from "@/test/agentHostBuildFixtures";
 import type { Agent } from "@/types";
 import type { ProviderConversationTranscriptV1 } from "../../../cli/lib/agent-transcript.mjs";
 import { NativeAgentResponseView } from "./NativeAgentResponseView";
@@ -203,6 +205,7 @@ function runtime(
 }
 beforeEach(() => {
 	vi.clearAllMocks();
+	useAgentHostBuildStore.setState({ backends: {} });
 	mocks.inputWhileWorking = "idle_only";
 	vi.stubEnv("PROD", false);
 	vi.stubEnv("VITE_DURE_INTERFACE_MODE_POLICY", "");
@@ -246,10 +249,9 @@ function olderRelease() {
 			sessionId: "session-one",
 			workspaceId: "workspace-one",
 			terminalEpoch: "epoch-one",
-			health: "compatible_old_healthy",
-			hostBuildVersion: "0.2.142+abc",
 		}),
 	});
+	seedAgentHostBuild(agent, "0.2.142");
 }
 
 describe("Pro final response presentation", () => {

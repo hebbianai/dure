@@ -212,7 +212,9 @@ describe("exact managed Session send without a client registry", () => {
         expect(status).toBe(1);
         expect(JSON.parse(stdout).error).toEqual({ code: "dure_send_target_unavailable", deliveryState: "not_sent",
           message: expect.stringMatching(new RegExp("^No Run record, managed Agent ID or bound Session on backend local " +
-            "matches mac-lead\\..* use dure send --to-client mac-lead instead\\. Looking up mac-lead as a Session ID failed")) });
+            "matches mac-lead\\..* use dure send --to-client mac-lead instead\\. If it runs on another backend that " +
+            "computer uses, use dure send --to-client --via <profile> <agent-id>, .* relay <profile> on\\. Looking up " +
+            "mac-lead as a Session ID failed")) });
         expect(f.calls().some((args) => args.includes("command-input"))).toBe(false);
       } finally {
         await new Promise((resolve) => server.close(resolve));

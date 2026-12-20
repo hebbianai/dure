@@ -4333,6 +4333,15 @@ fn managed_stop_is_exact_idempotent_and_leaves_sibling_session_running() {
             .iter()
             .any(|capability| capability == "managed_provider_stop_v1")
     );
+    assert!(
+        !target
+            .session()
+            .descriptor()
+            .capabilities
+            .iter()
+            .any(|name| { name == hmux_runtime_contract::MANAGED_STOP_ACCEPTANCE_CAPABILITY }),
+        "stop acceptance belongs to the broker's build information"
+    );
 
     let stopper = ManagedSessionStopper::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)
         .with_discovery_root(&discovery_root);
