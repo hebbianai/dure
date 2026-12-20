@@ -1,3 +1,4 @@
+import { usageProviderName, usageProviders } from "@/lib/usage/accountUsageProfiles";
 import { describe, expect, it } from "vitest";
 import { type PageId, settingsNavigationGroups } from "./settingsNav";
 import { filterSettingsNavigation, settingsPageFor } from "@/lib/settings/settingsNavigation";
@@ -31,12 +32,19 @@ describe("Settings by subject", () => {
     expect(settingsPageFor(local, "environments")).toBe("servers");
   });
 
+  it("finds every ring that can be shown for these accounts", () => {
+    for (const p of usageProviders([])) {
+      const label = t("settings.appearance.usage.title", { provider: usageProviderName(p) });
+      expect(filterSettingsNavigation(nav, label)[0].items[0].target).toBe("usage");
+    }
+  });
+
   it("finds moved controls, notification types and every shortcut by localized name", () => {
     for (const [id, label] of [
       ["terminal", "settings.appearance.lineHeight.title"],
       ["terminal", "settings.general.autoSaveDelay.title"],
       ["notifications", "settings.notifications.event.managedAgentDone.title"],
-      ["usage", "settings.appearance.codexUsage.title"],
+      ["mobile", "settings.mobilePairing.title"],
       ["updates", "agents.update.auto.title"],
       ["macos", "settings.macosPerms.usb.label"],
       ...allShortcuts().map(s => ["shortcuts", s.command]),

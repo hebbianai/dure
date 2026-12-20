@@ -2,10 +2,11 @@ name: Hosted macOS turn
 
 # Every job on a hosted macOS runner outside the release needs a job that calls
 # this workflow. Main and release work (the release on main, and the public
-# checks on main, its merge queue or a release tag) passes at once. Every other
+# checks on main, its merge queue or a release tag) passes at once, except that
+# a merge queue entry lets a release that asks for runners go first. Every other
 # run stands in one line, oldest first, until neither that work nor the run in
 # front of it waits for a hosted macOS runner. scripts/hosted-macos-turn.mjs
-# decides both.
+# decides all of it.
 on:
   workflow_call:
 
@@ -20,7 +21,6 @@ jobs:
     permissions:
       actions: read
       contents: read
-      pull-requests: read # the urgent label
     outputs:
       # The line the run stands in; empty when its jobs may start now.
       line: ${{ steps.turn.outputs.line }}
@@ -38,7 +38,6 @@ jobs:
         id: turn
         env:
           GH_TOKEN: ${{ github.token }}
-          PULL_REQUEST: ${{ github.event.pull_request.number }}
         run: node scripts/hosted-macos-turn.mjs check
 
   wait:
@@ -51,14 +50,15 @@ jobs:
     # A waiting job holds one of the jobs the account may run at once. So one run
     # waits on a runner, at the front of the line, and up to 100 more queue behind
     # it without one, in the order they came (#1379). Every calling workflow
-    # shares the line, so one run at a time gets its turn.
+    # shares the line, so one run at a time gets its turn. A merge queue entry
+    # that lets the release go first waits in a line of its own.
     concurrency:
       group: hosted-macos-${{ needs.check.outputs.line }}
       queue: max
     permissions:
       actions: read
       contents: read
-      pull-requests: read # the urgent label
+      pull-requests: read # the switch label
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -71,6 +71,5 @@ jobs:
       - name: Wait at the front of the line
         env:
           GH_TOKEN: ${{ github.token }}
-          PULL_REQUEST: ${{ github.event.pull_request.number }}
           ASKED_AT: ${{ needs.check.outputs.asked-at }}
         run: node scripts/hosted-macos-turn.mjs wait

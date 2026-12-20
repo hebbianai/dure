@@ -49,10 +49,11 @@ import {
 import { requestFiles, showsFilesOutside } from "./agentChatFiles";
 import { parseAgentApprovalRequest } from "@/lib/agents/approvalRequest";
 import { parsePendingReconnect } from "@/lib/agents/chat/agentPendingPresentation";
+import iconArrowUpRight from "./assets/icon-arrow-up-right.svg";
 import iconChevronLeft from "./assets/icon-chevron-left.svg";
 import type { CopyText } from "./chatCodeBlock";
 import { createChatFrame, type LogRow } from "./chatFrame";
-import { messageRow } from "./chatMessageRow";
+import { messageRow, queuedLook } from "./chatMessageRow";
 import { noticeRow } from "./chatNoticeRow";
 import { skippedHooksRow } from "./chatSkippedHooksRow";
 import { summaryRow } from "./chatSummaryRow";
@@ -111,18 +112,6 @@ const AGENT_CHAT_FALLBACK_TEXT: Record<AgentChatFallback, string> = {
   update_desktop: "agentChat.fallback.updateDesktop",
   update_phone: "agentChat.fallback.updatePhone",
 };
-
-/**
- * A person's message nothing is working on yet, in the queued look: an
- * outline with no fill, and a line under it saying what it waits for.
- */
-function queuedLook(row: HTMLElement, ...meta: (Node | string)[]): HTMLElement {
-  row.classList.add("chat__row--queued");
-  const line = element("div", "chat__meta");
-  line.append(...meta);
-  row.append(line);
-  return row;
-}
 
 /** What each recovery a failed turn offers is called. */
 const RECOVERY_LABELS: Record<AgentChatRecovery["kind"], string> = {
@@ -769,7 +758,12 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
  */
 export function renderAgentChatScreen(
   model: { readonly title: string; readonly machine: string },
-  actions: { readonly back: () => void; readonly chat: (container: HTMLElement) => void },
+  actions: {
+    readonly back: () => void;
+    readonly chat: (container: HTMLElement) => void;
+    /** Opens the agent's own session, from a conversation with it. */
+    readonly work?: () => void;
+  },
 ): HTMLElement {
   const screen = element("div", "session agent-chat-screen");
   const bar = element("header", "session__header session__header--center");
@@ -781,7 +775,16 @@ export function renderAgentChatScreen(
   const heading = element("div", "session__heading");
   heading.append(element("h1", "session__title", model.title));
   if (model.machine) heading.append(element("p", "agent-chat-screen__machine", model.machine));
-  bar.append(back, heading, element("div", "session__icons"));
+  const icons = element("div", "session__icons");
+  if (actions.work) {
+    const work = element("button", "icon-tap");
+    work.type = "button";
+    work.setAttribute("aria-label", t("talk.work"));
+    work.append(glyph(iconArrowUpRight, 20));
+    work.addEventListener("click", actions.work);
+    icons.append(work);
+  }
+  bar.append(back, heading, icons);
   const body = element("div", "session__chat");
   actions.chat(body);
   screen.append(bar, body);

@@ -13,12 +13,13 @@ import iconMouse from "./assets/icon-mouse.svg";
 import iconRefresh from "./assets/icon-refresh-cw.svg";
 import iconScan from "./assets/icon-scan.svg";
 import iconServer from "./assets/icon-server.svg";
+import iconShield from "./assets/icon-shield.svg";
 import iconTrash from "./assets/icon-trash.svg";
 import iconVibrate from "./assets/icon-vibrate.svg";
 import { element, glyph } from "./dom";
 import { t } from "./i18n";
 import type { BiometryKind } from "./biometricLock";
-import { HELP_URL, feedbackUrl } from "./openExternal";
+import { HELP_URL, feedbackUrl, privacyPolicyUrl } from "./openExternal";
 import type { NotificationPermission } from "./notificationPolicy";
 import {
   type ResolvedLanguage,
@@ -315,6 +316,10 @@ export function renderSettingsScreen(model: SettingsModel, actions: SettingsActi
         actions.openLink(
           feedbackUrl({ version: packageMetadata.version, userAgent: navigator.userAgent }),
         ),
+    }),
+    row("settings.privacyPolicy", glyph(iconShield, 16, "settings__icon"), {
+      id: "privacy-policy",
+      onOpen: () => actions.openLink(privacyPolicyUrl(resolveSettingsLanguage(model.preferences.language))),
     }),
   );
   help.classList.add("settings__section--help");

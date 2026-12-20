@@ -6,10 +6,15 @@
 // build cannot read becomes a refusal, a variant it does not know becomes
 // the contract's own unknown, and nothing here throws.
 import type { FoundPlaceConflict } from "@/lib/team/client/placeConflicts";
+import { readRecentPage, type TeamRecentPage, type TeamRecentPlace } from "@/lib/team/client/recentContract";
+import { readAnswers, readAsk } from "@/lib/team/client/askContract";
+import { readDelivery } from "@/lib/team/client/delivery";
+import { count, type Document, each, LATEST_MS, moment, record, text, texts } from "@/lib/team/client/wireReaders";
 import type {
 	ConversationId,
 	OrganizationId,
 	PrincipalId,
+	TeamAnswers,
 	TeamAttachment,
 	TeamConversation,
 	TeamListedConversation,
@@ -42,6 +47,9 @@ interface TeamResourceRef {
 
 export type TeamQuery =
 	| { read: "conversations"; after?: ConversationId; limit: number }
+	/** The conversations with the newest messages, newest first. A host
+	 * offers it with `conversations.recent.v1`. */
+	| { read: "recent"; kinds: readonly TeamConversation["kind"][]; after?: TeamRecentPlace; limit: number }
 	| { read: "timeline"; conversation: ConversationId; range: TeamRange; limit: number }
 	| {
 			read: "thread";
@@ -79,6 +87,8 @@ export type TeamCommand =
 			clientId: string;
 			/** For a reply: the root the window shows it under. */
 			target?: TeamTarget;
+			/** In a direct conversation: the message it answers. */
+			answers?: TeamAnswers;
 	  }
 	| {
 			do: "edit";
@@ -186,6 +196,8 @@ export type TeamAnswer =
 			 * this time: a later list read does. */
 			unasked?: number;
 	  }
+	/** A page of the newest conversations; `next` while more may follow. */
+	| ({ answer: "recent" } & TeamRecentPage)
 	| ({ answer: "messages" } & TeamMessagePage)
 	| { answer: "granted"; actions: readonly string[] }
 	| {
@@ -214,23 +226,6 @@ export interface TeamRefused {
 }
 
 // --- reading what a host sends --------------------------------------------
-
-type Document = Record<string, unknown>;
-
-const record = (value: unknown): Document | undefined =>
-	typeof value === "object" && value !== null && !Array.isArray(value)
-		? (value as Document)
-		: undefined;
-const text = (value: unknown): value is string => typeof value === "string";
-const count = (value: unknown): value is number =>
-	typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-const moment = (value: unknown): value is number =>
-	typeof value === "number" && Number.isSafeInteger(value);
-const texts = (value: unknown): readonly string[] | undefined =>
-	Array.isArray(value) && value.every(text) ? value : undefined;
-/** Each item `read` can read; an item it cannot is left out. */
-const each = <T>(value: unknown, read: (item: unknown) => T | undefined): T[] =>
-	Array.isArray(value) ? value.flatMap((item) => read(item) ?? []) : [];
 
 const UNREADABLE: TeamRefused = { refused: { reason: "unreadable" } };
 
@@ -298,6 +293,9 @@ function readMessage(value: unknown): TeamMessage | undefined {
 	const reactions = each(doc.reactions, readReaction);
 	const attachments = each(doc.attachments, readAttachment);
 	const notDelivered = each(doc.notDelivered, readNotDelivered);
+	const ask = readAsk(doc.ask);
+	const answers = readAnswers(doc.answers);
+	const deliveries = each(doc.deliveries, readDelivery);
 	return {
 		id: doc.id,
 		conversation: doc.conversation,
@@ -310,11 +308,18 @@ function readMessage(value: unknown): TeamMessage | undefined {
 		clientId: text(doc.clientId) ? doc.clientId : "",
 		createdAtMs: doc.createdAtMs,
 		...(moment(doc.editedAtMs) ? { editedAtMs: doc.editedAtMs } : {}),
-		...(moment(doc.deletedAtMs) ? { deletedAtMs: doc.deletedAtMs } : {}),
+		// A window shows that it was deleted, not when: a time that can't be
+		// read must not bring it back.
+		...(typeof doc.deletedAtMs === "number"
+			? { deletedAtMs: moment(doc.deletedAtMs) ? doc.deletedAtMs : doc.createdAtMs }
+			: {}),
 		replies: count(doc.replies) ? doc.replies : 0,
 		...(reactions.length ? { reactions } : {}),
 		...(attachments.length ? { attachments } : {}),
 		...(notDelivered.length ? { notDelivered } : {}),
+		...(ask ? { ask } : {}),
+		...(answers ? { answers } : {}),
+		...(deliveries.length ? { deliveries } : {}),
 	};
 }
 
@@ -326,7 +331,9 @@ function readNotificationPref(value: unknown): TeamNotificationPref | undefined 
 	const doc = record(value);
 	if (!doc) return undefined;
 	const level = text(doc.level) && LEVELS.has(doc.level) ? (doc.level as TeamNotificationPref["level"]) : "unknown";
-	return { level, ...(moment(doc.mutedUntilMs) ? { mutedUntilMs: doc.mutedUntilMs } : {}) };
+	// Held at the latest time and not left out: without an end, the mute is over.
+	const until = typeof doc.mutedUntilMs === "number" ? Math.min(doc.mutedUntilMs, LATEST_MS) : undefined;
+	return { level, ...(moment(until) ? { mutedUntilMs: until } : {}) };
 }
 
 function readListed(value: unknown): Omit<TeamListedConversation, "granted" | "key"> | undefined {
@@ -467,7 +474,16 @@ function readShownMessage(value: unknown): TeamMessage | undefined {
 	const shownAs = record(value)?.shownAs;
 	if (!message) return undefined;
 	if (shownAs === "removed")
-		return { ...message, body: "", mentions: [], reactions: [], attachments: [], shownAs };
+		return {
+			...message,
+			body: "",
+			mentions: [],
+			reactions: [],
+			attachments: [],
+			ask: undefined,
+			answers: undefined,
+			shownAs,
+		};
 	return shownAs === "signed" || shownAs === "agent" ? { ...message, shownAs } : undefined;
 }
 
@@ -522,6 +538,8 @@ function readAnswer(
 				...(count(body.unasked) && body.unasked > 0 ? { unasked: body.unasked } : {}),
 			};
 		}
+		case "recent":
+			return body ? { answer: "recent", ...readRecentPage(body) } : UNREADABLE;
 		case "messages": {
 			if (!body) return UNREADABLE;
 			// A page is of one conversation, the place it was checked in.
@@ -810,6 +828,11 @@ export interface TeamUnsentChange {
 	body?: string;
 	/** Whom a post mentions. */
 	mentions?: readonly PrincipalId[];
+	/** The message a post answers. */
+	answers?: TeamAnswers;
+	/** The host was asked since and does not have it: only the person's word
+	 * sends it now. */
+	notSent?: true;
 }
 
 /** What the device keeps of a change until the host answers it: nothing of

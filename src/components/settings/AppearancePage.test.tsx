@@ -124,6 +124,45 @@ describe("AppearancePage resource monitor", () => {
   });
 });
 
+describe("Usage indicators", () => {
+  const usageSwitch = (provider: string) =>
+    screen.queryByRole("switch", {
+      name: t("settings.appearance.usage.title", { provider }),
+    });
+  afterEach(() => {
+    useStore.setState({ accounts: [] });
+    useStore.getState().setUiPrefs({ hiddenUsageProviders: [] });
+  });
+
+  it("has a switch for each ring the title bar can draw", () => {
+    const { unmount } = render(<UsageIndicators />);
+    expect(usageSwitch("Claude")).toBeTruthy();
+    expect(usageSwitch("Codex")).toBeTruthy();
+    expect(usageSwitch("Antigravity")).toBeNull();
+    unmount();
+
+    useStore.setState({
+      accounts: [
+        { id: "acc-ag", provider: "antigravity", name: "work", dir: "/accounts/work" },
+      ],
+    });
+    render(<UsageIndicators />);
+    expect(usageSwitch("Antigravity")).toBeTruthy();
+  });
+
+  it("hides and shows one ring without changing another's choice", () => {
+    useStore.getState().setUiPrefs({ hiddenUsageProviders: ["codex"] });
+    render(<UsageIndicators />);
+    const toggle = usageSwitch("Claude") as HTMLElement;
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    expect(usageSwitch("Codex")?.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(toggle);
+    expect(useStore.getState().uiPrefs.hiddenUsageProviders).toEqual(["codex", "claude"]);
+    fireEvent.click(toggle);
+    expect(useStore.getState().uiPrefs.hiddenUsageProviders).toEqual(["codex"]);
+  });
+});
+
 describe("AppearancePage 레이아웃 (시안 2524:68410)", () => {
   it("카드 없이 구획으로 나누고, 이름 있는 구획만 라벨을 단다", async () => {
     const { container } = render(<><TextSettings /><UsageIndicators /></>);

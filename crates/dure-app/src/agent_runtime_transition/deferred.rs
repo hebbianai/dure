@@ -10,10 +10,11 @@ use super::*;
 )]
 pub enum AgentRuntimeDeferredTargetV1 {
     Waiting,
-    /// One request stops the source and wakes it on the same conversation
-    /// (`wakeAfterStop`). Only an admitted journal holds it: the write that
-    /// records the stop grants the wake, so it is `Requested` from then on,
-    /// and a retained source, or a wake the store refuses, leaves `Waiting`.
+    /// One request stops the source and wakes it on the same conversation,
+    /// or fresh when it never had one (`wakeAfterStop`). Only an admitted
+    /// journal holds it: the write that records the stop grants the wake, so
+    /// it is `Requested` from then on, and a retained source, or a wake the
+    /// store refuses, leaves `Waiting`.
     WakeAfterStop,
     Requested {
         operation_id: OperationIdV1,
@@ -122,8 +123,9 @@ pub(super) fn validate(record: &AgentRuntimeTransitionRecordV1) -> Result<(), Do
                 },
             ) if source == target
         ));
+    // A target with no conversation starts fresh: a restart of an Agent
+    // never given a message. Admission alone decides which sources may.
     if !intent.source_stop_policy.requires_idle()
-        || intent.provider_conversation_ref.as_option().is_none()
         || intent.source.interaction_profile != intent.target_interaction_profile
         || !execution_preserved
         || intent.launch_selection_changed()
@@ -131,7 +133,7 @@ pub(super) fn validate(record: &AgentRuntimeTransitionRecordV1) -> Result<(), Do
     {
         return Err(invalid(
             "deferredTarget",
-            "must preserve the exact resumable source profile",
+            "must preserve the exact source profile",
         ));
     }
     // Only a restart someone asked for may end a provider that holds

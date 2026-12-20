@@ -82,6 +82,7 @@ export const usage: Record<string, string> = {
 	"usage.source.appServerCaptured": "Mesuré via App Server · relevé il y a {ago}",
 	"usage.source.appServerFailedKeepLast": "Échec de l’actualisation App Server — dernière valeur d’il y a {ago} conservée",
 	"usage.source.checkedAgo": "Vérifié il y a {ago}",
+	"usage.source.defaultLoginNotRead": "Dure ne lit pas les limites de votre propre connexion {provider}. Passez à un compte que vous avez ajouté pour voir ses limites.",
 	"usage.source.lastValueAgo": "Dernière valeur · il y a {ago}",
 	"usage.source.refreshFailedKeepLast": "Échec de l’actualisation · dernière valeur conservée",
 	"usage.source.refreshFailedSessionRecord": "Échec de l’actualisation · relevé de session récent",

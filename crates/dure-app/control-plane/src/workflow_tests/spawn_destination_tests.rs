@@ -678,3 +678,70 @@ async fn blocked_profile_refuses_both_launch_modes_before_checkout() {
     assert!(launcher.requests().is_empty());
     assert_eq!(fs::read(account.join("sessions/own")).unwrap(), b"keep");
 }
+
+/// A Git listing that timed out once during the checkout is asked again: the
+/// agent starts once, in one checkout, without a retry from the person.
+#[tokio::test]
+async fn a_git_read_that_timed_out_once_still_starts_the_agent_once() {
+    let (_state_root, state, launcher, _) = fixture(vec![LaunchOutcome::Succeed]).await;
+    let repository = crate::workspace_git::tests::repository().await;
+    let project_root = repository.path().canonicalize().unwrap();
+    register_project(
+        &state.projects_catalog_path,
+        "project-slow-git".into(),
+        "Slow Git fixture".into(),
+        project_root.to_string_lossy().into_owned(),
+    )
+    .unwrap();
+    let authority = BackendRequestAuthority {
+        backend_id: state.descriptor.backend_id.clone(),
+        generation: state.descriptor.generation.clone(),
+    };
+    let preview = preview_agent_spawn(
+        &state,
+        &authority,
+        &json!({
+            "schemaVersion": 1,
+            "idempotencyKey": "slow-git-read",
+            "projectId": "project-slow-git",
+            "providerId": "codex",
+            "agentName": "slow-git",
+            "interactionPreference": "native_cli",
+            "worktree": { "kind": "dedicated", "branch": "agent/feature-x" },
+            "promptDigest": null,
+        }),
+    )
+    .await
+    .unwrap();
+    let planned: dure_app::AgentSpawnJournalReceiptV1 =
+        serde_json::from_value(preview["receipt"].clone()).unwrap();
+    let timed_out = Arc::new(AtomicBool::new(false));
+    let first = Arc::clone(&timed_out);
+
+    let applied = crate::workspace_git::slow_reads::with(
+        move |arguments: &[&str]| {
+            arguments.starts_with(&["worktree", "list"]) && !first.swap(true, Ordering::SeqCst)
+        },
+        apply_agent_spawn(
+            &state,
+            &authority,
+            agent_spawn_apply::AgentSpawnApplyBody {
+                schema_version: dure_app::AGENT_SPAWN_SCHEMA_VERSION_V1,
+                operation_id: planned.operation_id.clone(),
+                plan_token: planned.plan.plan_token.clone(),
+                expected_last_sequence: planned.last_sequence,
+                prompt: None,
+            },
+        ),
+    )
+    .await
+    .unwrap();
+
+    assert!(timed_out.load(Ordering::SeqCst));
+    assert_eq!(applied["receipt"]["state"], "succeeded", "{applied}");
+    let launches = launcher.requests();
+    assert_eq!(launches.len(), 1);
+    let checkout = project_root.join(".worktrees/feature-x");
+    assert_eq!(launches[0].working_directory, checkout.to_string_lossy());
+    assert!(checkout.join(".git").is_file());
+}

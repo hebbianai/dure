@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
+import type { AgentManagerChoiceV1 } from "@/lib/agents/relations/agentManagerChoice";
 import {
+	agentManagerSourceHere,
 	agentManagerUnsupported,
 	chooseAgentManager,
 	readAgentManagerLinks,
@@ -34,7 +36,7 @@ describe("readAgentManagerLinks", () => {
 			}),
 		);
 		const read = await readAgentManagerLinks(
-			profileId,
+			{ profileId },
 			["worker-1", "worker-2", "worker-3", "worker-4", "worker-5"],
 			invokeCommand,
 		);
@@ -47,7 +49,7 @@ describe("readAgentManagerLinks", () => {
 		});
 		expect(read).toEqual({
 			links: new Map([
-				["worker-1", { runParent: lead }],
+				["worker-1", { runParent: lead, managerChoice: null }],
 				["worker-2", { managerChoice: { topLevel: true } }],
 				[
 					"worker-3",
@@ -56,9 +58,10 @@ describe("readAgentManagerLinks", () => {
 						managerChoice: { agentId: "other" },
 					},
 				],
+				// None is an answer too, and no answer is none.
+				["worker-5", { managerChoice: null }],
 			]),
 			unread: new Set(["worker-4"]),
-			choices: true,
 		});
 	});
 
@@ -74,7 +77,7 @@ describe("readAgentManagerLinks", () => {
 				}),
 			);
 		const read = await readAgentManagerLinks(
-			profileId,
+			{ profileId },
 			["worker-1"],
 			invokeCommand,
 		);
@@ -84,7 +87,6 @@ describe("readAgentManagerLinks", () => {
 		expect(read).toEqual({
 			links: new Map([["worker-1", { runParent: lead }]]),
 			unread: new Set(),
-			choices: false,
 		});
 	});
 
@@ -103,7 +105,7 @@ describe("readAgentManagerLinks", () => {
 				answer({ schemaVersion: 1, links: [entry], unread: [] }),
 			);
 		await expect(
-			readAgentManagerLinks(profileId, ["worker-1"], invokeCommand),
+			readAgentManagerLinks({ profileId }, ["worker-1"], invokeCommand),
 		).rejects.toMatchObject({ code: "agent_manager_response_invalid" });
 	});
 });
@@ -124,6 +126,7 @@ describe("chooseAgentManager", () => {
 			profileId,
 			["worker-1", "worker-2"],
 			{ agentId: "lead" },
+			false,
 			invokeCommand,
 		);
 		expect(invokeCommand.mock.calls[0][1]).toMatchObject({
@@ -146,6 +149,7 @@ describe("chooseAgentManager", () => {
 				profileId,
 				["worker-1", "worker-2"],
 				{ agentId: "lead" },
+				false,
 				invokeCommand,
 			),
 		).rejects.toMatchObject({ code: "agent_manager_response_invalid" });
@@ -158,7 +162,13 @@ describe("chooseAgentManager", () => {
 			details: { disposition: "terminal" },
 		});
 		await expect(
-			chooseAgentManager(profileId, ["worker-1"], { topLevel: true }, refusing),
+			chooseAgentManager(
+				profileId,
+				["worker-1"],
+				{ topLevel: true },
+				false,
+				refusing,
+			),
 		).rejects.toMatchObject({
 			code: "agent_manager_manager_below",
 			failure: { kind: "operation", disposition: "terminal" },
@@ -168,8 +178,124 @@ describe("chooseAgentManager", () => {
 			profileId,
 			["worker-1"],
 			{ topLevel: true },
+			false,
 			older,
 		).catch((reason: unknown) => reason);
 		expect(agentManagerUnsupported(error)).toBe(true);
 	});
+
+	/** Every backend asked, what it was asked to record, and its receipt. */
+	function backends(fails: (body: Record<string, unknown>) => unknown) {
+		const asked: unknown[] = [];
+		const invokeCommand = vi.fn(async (_command: string, args: unknown) => {
+			const { route, body } = args as {
+				route: { profileId: string };
+				body: { agentIds: string[]; managerChoice: unknown };
+			};
+			asked.push([route.profileId, body]);
+			const failure = fails(body);
+			if (failure) throw failure;
+			return {
+				...envelope,
+				routeAuthority: {
+					...envelope.routeAuthority,
+					profileId: route.profileId,
+				},
+				result: {
+					schemaVersion: 1,
+					managerChoice: body.managerChoice,
+					agents: body.agentIds.map((agentId) => ({ agentId, changed: true })),
+				},
+			};
+		});
+		return { asked, invokeCommand };
+	}
+	const under = { agentId: "lead-here" };
+	const letGo = {
+		schemaVersion: 1,
+		profileId: "build-box",
+		agentIds: ["worker"],
+		managerChoice: { runParent: true },
+	};
+
+	it("tells only this computer's backend that a server's Agent goes under one here", async () => {
+		const f = backends(() => undefined);
+		await chooseAgentManager(
+			"build-box",
+			["worker"],
+			under,
+			true,
+			f.invokeCommand,
+		);
+		expect(f.asked).toEqual([["local", { ...letGo, managerChoice: under }]]);
+	});
+
+	it("has this computer let go of a server's Agent that goes anywhere else", async () => {
+		const move = async (
+			managerChoice: AgentManagerChoiceV1,
+			fails: Parameters<typeof backends>[0] = () => undefined,
+		) => {
+			const f = backends(fails);
+			const error = await chooseAgentManager(
+				"build-box",
+				["worker"],
+				managerChoice,
+				false,
+				f.invokeCommand,
+			).catch((reason: unknown) => reason);
+			return { asked: f.asked, failed: error !== undefined };
+		};
+		const onServer = (managerChoice: AgentManagerChoiceV1) => [
+			"build-box",
+			{ schemaVersion: 1, agentIds: ["worker"], managerChoice },
+		];
+		const here = ["local", letGo];
+		const top = { topLevel: true } as const;
+		const there = { agentId: "lead-there" };
+		const back = { runParent: true } as const;
+		// Out from under any, it doesn't wait for a server that is away.
+		const away = (body: Record<string, unknown>) =>
+			!body.profileId && missing("x");
+		for (const choice of [top, back]) {
+			const asked = [here, onServer(choice)];
+			expect(await move(choice)).toEqual({ asked, failed: false });
+			expect(await move(choice, away)).toEqual({ asked, failed: true });
+		}
+		// Under another there, what the server refuses changes nothing here.
+		const asked = [onServer(there), here];
+		expect(await move(there)).toEqual({ asked, failed: false });
+		expect(await move(there, away)).toEqual({
+			asked: [onServer(there)],
+			failed: true,
+		});
+		// An older backend has no record to let go of; a failing one may.
+		const older = (body: Record<string, unknown>) =>
+			missing(body.profileId ? "agent_manager.servers.v1" : "agent_manager.v1");
+		expect((await move(back, older)).failed).toBe(false);
+		expect((await move(top, older)).failed).toBe(true);
+		expect(await move(top, (body) => body.profileId && missing("x"))).toEqual({
+			asked: [here],
+			failed: true,
+		});
+	});
+});
+
+it("asks this computer's backend about a server's Agents by that server's profile", async () => {
+	const invokeCommand = vi
+		.fn()
+		.mockRejectedValue(missing("agent_manager.servers.v1"));
+	const error = await readAgentManagerLinks(
+		agentManagerSourceHere("build-box"),
+		["worker"],
+		invokeCommand,
+	).catch((reason: unknown) => reason);
+	// It isn't asked for Run parents instead: it has none of a server's.
+	expect(agentManagerUnsupported(error)).toBe(true);
+	expect(invokeCommand).toHaveBeenCalledExactlyOnceWith(
+		"dure_backend_request",
+		expect.objectContaining({
+			route: expect.objectContaining({ profileId: "local" }),
+			body: { schemaVersion: 1, profileId: "build-box", agentIds: ["worker"] },
+		}),
+	);
 });

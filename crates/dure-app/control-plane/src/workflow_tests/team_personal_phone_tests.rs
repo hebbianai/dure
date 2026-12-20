@@ -119,6 +119,24 @@ async fn a_phone_reads_and_answers_as_the_person() {
     assert_eq!(offers_personal(), kept, "{features:?}");
 }
 
+/// A phone is offered the messages from the first one on. Looking whether there
+/// are any makes no place for them.
+#[tokio::test(flavor = "multi_thread")]
+async fn looking_for_messages_makes_no_place_for_them() {
+    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+    make_fixture_mutation_authority(&mut state);
+    let state = Arc::new(state);
+    let hosted = state.phone_hub.host(Arc::downgrade(&state)).await;
+    hosted.unwrap();
+    let phones = personal_phones(&state).await;
+    for _ in 0..2 {
+        assert!(!phones.has_any());
+    }
+    switch(&state, true).await;
+    notes(&state).await;
+    assert!(phones.has_any());
+}
+
 /// Whoever turns the hub on or off holds it while its phones are let go. A
 /// phone's request is answered meanwhile, so neither waits for the other.
 #[tokio::test(flavor = "multi_thread")]
@@ -187,13 +205,12 @@ async fn everything_a_phone_may_ask_is_answered_here() {
     let vector = include_str!("../../../../dure-hub-protocol/testdata/personal-v1.json")
         .replace("cnv-0b", backend.conversation.as_str());
     let vector: Value = serde_json::from_str(&vector).unwrap();
-    // The list, writing to an agent first and reading through an answer come
-    // with #2651. The hub offers a phone none of it before all are here.
+    // The list and writing to an agent first come with #2651: the hub offers a
+    // phone none of it before both are here. Reading through an answer follows
+    // them, and the phone marks what it showed read by itself until then.
     let awaited = |document: &Value| {
-        !offers_personal()
-            && (document["read"] == "recent"
-                || document["do"] == "open"
-                || document.get("readThrough").is_some())
+        document.get("readThrough").is_some()
+            || (!offers_personal() && (document["read"] == "recent" || document["do"] == "open"))
     };
     let now = |name: &str| -> Vec<Value> {
         let each = vector[name].as_array().unwrap().iter();

@@ -17,6 +17,10 @@ vi.mock("@/components/settings/GeneralPage", async (load) => ({
   AgentSettings: () => <div>Agent settings</div>,
 }));
 
+vi.mock("@/components/settings/MobileConnectivityPage", () => ({
+  MobileConnectivityPage: () => <div>Mobile page body</div>,
+}));
+
 const space = vi.hoisted(() => ({
   says: undefined as { offered: boolean; link: boolean; hosted: number } | undefined,
   personal: undefined as { offered: boolean; on: boolean } | undefined,
@@ -151,7 +155,7 @@ describe("SettingsDialog", () => {
       space.personal = { offered: true, on };
       render(<SettingsDialog onClose={vi.fn()} />);
       expect(listed()).toBeNull();
-      expect(screen.getByRole("switch", { name: t("team.personal.title") })).toBeTruthy();
+      expect(screen.getByRole("switch", { name: t("team.personal.channelsTab") })).toBeTruthy();
       cleanup();
     }
     // A backend from before it, or one that hasn't said yet: nothing to turn.
@@ -160,6 +164,25 @@ describe("SettingsDialog", () => {
       render(<SettingsDialog onClose={vi.fn()} />);
       expect(listed()).toBeNull();
       cleanup();
+    }
+  });
+
+  it("lists Phone in Basic and finds pairing under the former Mobile name", () => {
+    const held = useStore.getState().uiPrefs;
+    try {
+      useStore.setState((state) => ({ uiPrefs: { ...state.uiPrefs, interfaceMode: "basic" } }));
+      render(<SettingsDialog onClose={vi.fn()} />);
+      const mobile = t("settings.mobilePairing.title");
+      expect(screen.getByRole("tab", { name: t("settings.nav.phone") })).toBeTruthy();
+      expect(screen.getByRole("tab", { name: t("settings.nav.terminal") })).toBeTruthy();
+      fireEvent.change(screen.getByPlaceholderText(t("settings.dialog.search.placeholder")), {
+        target: { value: mobile },
+      });
+      expect(screen.queryByText("Mobile page body")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: mobile }));
+      expect(screen.getByText("Mobile page body")).toBeTruthy();
+    } finally {
+      useStore.setState({ uiPrefs: held });
     }
   });
 

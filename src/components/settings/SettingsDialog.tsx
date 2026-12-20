@@ -32,6 +32,7 @@ import { isMacPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 import { t } from "@/lib/i18n";
 import { filterSettingsNavigation, settingsPageFor } from "@/lib/settings/settingsNavigation";
 import { betaSetting, type PageId, settingsNavigationGroups } from "./settingsNav";
+import { useAccountsPageState } from "./useAccountsPageState";
 import { useAvailableProviders } from "@/lib/agents/agentInstalls";
 import { useInterfaceMode } from "@/components/workspace/useInterfaceMode";
 import { resolveEffectiveInterfaceMode } from "@/lib/workspace/pane/interfaceMode";
@@ -73,10 +74,11 @@ export function SettingsDialog({ onClose, initialPage = "appearance" }: {
     setQuery("");
   }, [initialPage]);
   const providers = useAvailableProviders();
+  const { accounts } = useAccountsPageState();
   const mode = useInterfaceMode();
   const nav = useMemo(
-    () => settingsNavigationGroups(mac, team, backends, personal?.offered, providers),
-    [mac, team, backends, personal?.offered, providers],
+    () => settingsNavigationGroups(mac, team, backends, personal?.offered, providers, accounts),
+    [mac, team, backends, personal?.offered, providers, accounts],
   );
   const page = settingsPageFor(nav, route) ??
     (route === "macos" ? "privacy" : route === "backends" ? "servers" : "appearance");

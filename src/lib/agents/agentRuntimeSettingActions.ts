@@ -2,6 +2,7 @@ import {
 	definePaneAction,
 	type PaneActionExecution,
 } from "@/lib/workspace/pane/paneAction";
+import { t } from "@/lib/i18n";
 import type { Provider } from "@/types";
 import type {
 	AgentRuntimeLaunchExpectation,
@@ -23,7 +24,9 @@ export const PANE_ACTION_BUSY = "pane_action_busy";
 
 /** Menu options and external actions are composed from the same provider catalog.
  * A model edit derives its effort from the action-time source, not this view.
- * A model the launch's runtime can't run is shown with why, never offered. */
+ * A model the launch's runtime can't run is shown with why, never offered.
+ * While a turn runs, a runtime that takes a named model and effort from its
+ * next turn takes them; a change that restarts it is offered after the turn. */
 export function agentRuntimeSettingActions({
 	provider,
 	launch,
@@ -31,6 +34,8 @@ export function agentRuntimeSettingActions({
 	runtimeVersion,
 	observedModel,
 	busy,
+	turnRunning = false,
+	takesTurnSettings = false,
 	refreshCatalog,
 }: {
 	provider: Provider;
@@ -40,10 +45,16 @@ export function agentRuntimeSettingActions({
 	 * from the CLI that reported `models`. */
 	runtimeVersion?: string;
 	observedModel: string | null;
+	/** Nothing can change now: the pane is already changing its runtime. */
 	busy: boolean;
+	/** A turn runs or is being sent. */
+	turnRunning?: boolean;
+	/** The running runtime takes a named model and effort from its next turn,
+	 * without a restart (#2718). */
+	takesTurnSettings?: boolean;
 	refreshCatalog?: () => Promise<ObservedProviderCatalogV1 | undefined>;
 }) {
-	const { options: modelOptions, runtimeNote: modelRuntimeNote } =
+	const { options: catalogModels, runtimeNote: modelRuntimeNote } =
 		catalogModelMenu(provider, models, runtimeVersion);
 	const permissionOptions = providerPermissionOptions(provider);
 	const effortOptions = catalogEffortOptions(
@@ -55,18 +66,64 @@ export function agentRuntimeSettingActions({
 				? launch.model
 				: null) ?? observedModel,
 	);
-	const unavailable = busy
-		? {
-				code: PANE_ACTION_BUSY,
-				message: "The pane is already changing its runtime.",
-				retryable: true,
-			}
+	/** The effort a model keeps: one it does not offer goes back to Auto. */
+	const keptEffort = (model: string | null, effort: string | null) =>
+		catalogEffortOptions(provider, models, model).some(
+			(option) => option.value === effort,
+		)
+			? effort
+			: null;
+	const takesNextTurn = takesTurnSettings && !launch.pending;
+	/** Whether a pick of these is taken from the next turn: each named, or
+	 * as it is (the backend's rule; it decides). Anything else restarts. */
+	const inPlace = (model: string | null, effort: string | null) =>
+		takesNextTurn &&
+		(model !== null || model === launch.model) &&
+		(effort !== null || effort === launch.effort);
+	// During a turn, Auto restarts the runtime and so waits; a model that
+	// takes the effort back to Auto does too.
+	const restartWaits = turnRunning && takesNextTurn;
+	const restartsAfterTurn = restartWaits
+		? t("agents.runtime.restartsAfterTurn")
 		: undefined;
+	// Where the others are taken from the next turn, a model whose pick
+	// restarts the runtime says so, as one that takes the effort back to Auto.
+	// The selected one is no pick, whatever its catalog now offers.
+	const modelOptions = takesNextTurn
+		? catalogModels.map((option) =>
+				option.unavailableReason !== undefined ||
+				option.value === launch.model ||
+				inPlace(option.value, keptEffort(option.value, launch.effort))
+					? option
+					: restartsAfterTurn
+						? { ...option, unavailableReason: restartsAfterTurn }
+						: { ...option, restarts: true as const },
+			)
+		: catalogModels;
+	const busyReason = {
+		code: PANE_ACTION_BUSY,
+		message: "The pane is already changing its runtime.",
+		retryable: true,
+	};
+	const turnReason = {
+		code: PANE_ACTION_BUSY,
+		message: "A turn is running; this restarts the agent, so it waits for the turn to end.",
+		retryable: true,
+	};
+	const unavailable =
+		busy || (turnRunning && !takesNextTurn)
+			? busyReason
+			: turnRunning
+				? turnReason
+				: undefined;
+	const turnSettingUnavailable =
+		busy || (turnRunning && !takesNextTurn) ? busyReason : undefined;
 	const setting = (
 		field: "model" | "effort" | "permissionMode",
 		description: string,
 		values: readonly (string | null)[],
 		current: string | null,
+		unavailableNow: typeof unavailable,
 		run: (
 			value: string | null,
 			expected: AgentRuntimeLaunchExpectation,
@@ -110,7 +167,7 @@ export function agentRuntimeSettingActions({
 						? { conversationId: launch.conversationId }
 						: {}),
 				},
-				...(unavailable ? { unavailable } : {}),
+				...(unavailableNow ? { unavailable: unavailableNow } : {}),
 			},
 			({ value, expectedSourceRevision, expectedConversationId }) =>
 				run(value as string | null, {
@@ -209,39 +266,48 @@ export function agentRuntimeSettingActions({
 			"model",
 			"Select the model while preserving this conversation.",
 			[
-				null,
+				...(restartWaits ? [] : [null]),
 				...modelOptions.flatMap(({ value, unavailableReason }) =>
 					unavailableReason === undefined ? [value] : [],
 				),
 			],
 			launch.model,
+			turnSettingUnavailable,
 			(model, expected) =>
 				launch.switchSelection(
 					(source) => ({
 						model,
-						effort: catalogEffortOptions(provider, models, model).some(
-							(option) => option.value === source.effort,
-						)
-							? source.effort
-							: null,
+						effort: keptEffort(model, source.effort),
 						permissionMode: source.permissionMode,
 					}),
 					expected,
+					inPlace(model, keptEffort(model, launch.effort))
+						? { inPlace: true }
+						: undefined,
 				),
 		),
 		"settings.effort": setting(
 			"effort",
 			"Select reasoning effort while preserving this conversation.",
-			[null, ...effortOptions.map(({ value }) => value)],
+			[
+				...(restartWaits ? [] : [null]),
+				...effortOptions.map(({ value }) => value),
+			],
 			launch.effort,
+			turnSettingUnavailable,
 			(effort, expected) =>
-				launch.switchSelection((source) => ({ ...source, effort }), expected),
+				launch.switchSelection(
+					(source) => ({ ...source, effort }),
+					expected,
+					inPlace(launch.model, effort) ? { inPlace: true } : undefined,
+				),
 		),
 		"settings.permission": setting(
 			"permissionMode",
 			"Select permission mode while preserving this conversation.",
 			permissionOptions.map(({ value }) => value),
 			launch.permissionMode,
+			unavailable,
 			(permissionMode, expected) =>
 				launch.switchSelection(
 					(source) => ({
@@ -254,9 +320,13 @@ export function agentRuntimeSettingActions({
 	};
 	return {
 		actions,
+		/** `restarts`: on a runtime that takes the others from its next turn,
+		 * this one's pick restarts it. */
 		modelOptions,
 		modelRuntimeNote,
 		effortOptions,
 		permissionOptions,
+		/** During a turn, why a change that restarts the runtime waits. */
+		restartsAfterTurn,
 	};
 }

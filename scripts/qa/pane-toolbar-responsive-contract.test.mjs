@@ -15,11 +15,8 @@ function snapshot(paneWidth) {
     paneWidth,
     paneRect: rect(0, 0, paneWidth, 600),
     toolbar: { rect: toolbar, clientWidth: paneWidth, scrollWidth: paneWidth },
-    diff: { ...rect(80, 6, 42, 20), text: "C2W3" },
-    branch: {
-      ...rect(130, 6, 52, 20),
-      text: "↑1↓10",
-    },
+    diff: { ...rect(80, 6, 42, 20), text: "" },
+    branch: { ...rect(130, 6, 52, 20), text: "" },
     credential: rect(8, 4, 24, 24),
     selectors: ["Model", "Reasoning effort", "View"].map((name, index) => ({
       ...rect(184 + index * 20, 4, 18, 24), name, operable: true,
@@ -32,12 +29,18 @@ describe("pane toolbar responsive geometry contract", () => {
     expect(() => assertPaneToolbarSnapshot(snapshot(width))).not.toThrow();
   });
 
-  it("rejects hidden branch divergence even at the narrowest width", () => {
+  it("rejects a hidden Source control launcher even at the narrowest width", () => {
     const broken = snapshot(250);
     broken.branch.visible = false;
     expect(() => assertPaneToolbarSnapshot(broken)).toThrow(
-      "branch divergence summary must remain visible",
+      "Source control launcher must remain visible",
     );
+  });
+
+  it("rejects change counts on the launchers", () => {
+    const broken = snapshot(320);
+    broken.diff.text = "C2W3";
+    expect(() => assertPaneToolbarSnapshot(broken)).toThrow();
   });
 
   it("rejects action overlap", () => {

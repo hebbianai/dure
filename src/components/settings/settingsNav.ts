@@ -3,7 +3,8 @@ import { t } from "@/lib/i18n";
 import { providerLaunchFeatureNames } from "@/lib/settings/providerLaunchFeatures";
 import { allShortcuts } from "@/lib/settings/settingsShortcuts";
 import { settingsEnglishTranslations } from "@/locales/en/settings";
-import { PROVIDERS, type Provider } from "@/types";
+import { usageProviderName, usageProviders } from "@/lib/usage/accountUsageProfiles";
+import { PROVIDERS, type AccountProfile, type Provider } from "@/types";
 
 // The same destinations serve the sidebar, search and links from older clients.
 export type PageId = "agents" | "accounts" | "providers" | "agentTooling" | "usage"
@@ -37,7 +38,7 @@ export function betaSetting(label: string) {
   ].includes(label);
 }
 
-export function settingsNavigationGroups(mac: boolean, team: boolean, backends: boolean, personal = false, providers: readonly Provider[] = []) {
+export function settingsNavigationGroups(mac: boolean, team: boolean, backends: boolean, personal = false, providers: readonly Provider[] = [], accounts: readonly AccountProfile[] = []) {
   const features = providerLaunchFeatureNames().map(name => t(`settings.general.launchFeature.${name}.title`));
   return [
     { group: t("work.title"), items: [
@@ -53,7 +54,7 @@ export function settingsNavigationGroups(mac: boolean, team: boolean, backends: 
           t("common.provider"), t("common.install"), t("common.update"), "notify", "CLI", "provider"],
         agentTooling: [...labels("agentTooling"), t("common.install"), t("settings.nav.keyword.hooks"), t("settings.nav.keyword.checkpoint"),
           t("settings.nav.keyword.skills"), "Dure CLI", "hooks"],
-        usage: [...labels("stats"), ...titles("appearance", "claudeUsage codexUsage"), t("settings.stats.activity.agentsStarted"), t("settings.stats.activity.workTime"), t("settings.stats.activity.prComposeOpened"),
+        usage: [...labels("stats"), ...usageProviders(accounts).map(p => t("settings.appearance.usage.title", { provider: usageProviderName(p) })), t("settings.stats.activity.agentsStarted"), t("settings.stats.activity.workTime"), t("settings.stats.activity.prComposeOpened"),
           t("settings.stats.usage.overviewLabel"), t("settings.stats.tokens.compositionTitle"), t("settings.nav.rings")],
       }),
       page("terminal", TerminalSquare, t("settings.nav.terminal"), {
@@ -75,7 +76,7 @@ export function settingsNavigationGroups(mac: boolean, team: boolean, backends: 
           t("settings.mobile.devices.revoke"), t("settings.mobile.pair.useOneTime"), "QR"],
       }),
       ...(team ? [page("workspaces", Users, t("team.flows.settings.title"), {
-        workspaces: [t("team.space.title"), ...(personal ? [t("team.personal.title")] : []), t("team.flows.settings.members"),
+        workspaces: [t("team.space.title"), ...(personal ? [t("team.personal.channelsTab")] : []), t("team.flows.settings.members"),
           t("team.flows.settings.leave"), t("team.flows.settings.freeze"), t("team.flows.start.join"), t("team.flows.start.create")],
       })] : []),
       page("servers", Server, t("settings.nav.servers"), {
@@ -90,7 +91,7 @@ export function settingsNavigationGroups(mac: boolean, team: boolean, backends: 
         appearance: [t("settings.appearance.title"), ...titles("appearance","theme scheme splitter resourceMonitor"),
           t("settings.appearance.scheme.lightTitle"), t("settings.appearance.scheme.import.action"), t("settings.appearance.section.statusBar")],
         general: [t("settings.common.general"), t("settings.common.app"), ...titles("general","language tabOrder confirmClosePinnedTab hiddenControls interfaceMode"),
-          ...(!team && personal ? [t("team.personal.title")] : []), t("settings.general.interfaceMode.basic"), t("settings.general.interfaceMode.pro")],
+          ...(!team && personal ? [t("team.personal.channelsTab")] : []), t("settings.general.interfaceMode.basic"), t("settings.general.interfaceMode.pro")],
       }),
       page("storage", HardDrive, t("settings.nav.storage"), {
         storage: [...labels("storage"), t("settings.nav.keyword.paths"), t("settings.nav.keyword.settingsFileLocation"),

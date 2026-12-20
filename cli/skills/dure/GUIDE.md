@@ -229,8 +229,10 @@ as an agent a schedule started, the command says so (`listed: false` in
 `dure runs show` prints who manages an agent now. The backend refuses
 the agent itself, a manager below it and a manager on another backend; a
 manager in another project is refused by the CLI when the app's Agent list names
-both. Its Run keeps the parent it was started with, which `dure wait
---children` and child result Messages follow.
+both. With `--backend SERVER`, a server's agent also goes under an agent of this
+computer (`agent_manager.servers.v1`): only this computer keeps that, and it
+only changes where the agent is listed. Its Run keeps the parent it was started
+with, which `dure wait --children` and child result Messages follow.
 
 ```sh
 dure run --worktree fix-12 "fix #12"
@@ -403,7 +405,8 @@ Outside a provable pane, the Run remains headless. A headless Run uses the
 provider's chat runtime when the host has one and has no Session; read it with
 `dure transcript <agent-id>`, inspect it with `dure runs show <agent-id>` and
 wait for its next finished turn with `dure wait <agent-id>`, not `dure read`. A local Run the connected app adopts stays a terminal
-session. If that exact Session
+session, unless `--runtime chat` asks for its chat runtime; the app lists either without a pane.
+If that exact Session
 is visible in multiple Spaces, specify `--space`; Dure will not guess. A pane
 failure never replays or stops a successful Run: `dure run` exits 3 with
 `presentation.state: failed`, and the agent keeps working headlessly, so do not
@@ -577,9 +580,10 @@ The backend protects busy turns and unsubmitted input. A switch does not resend
 failed work or enable automatic switching. When the Agent stopped on a failure, for
 example at a usage limit, the preview and the result say so and print the `dure send`
 that continues its work (`accountSwitch.lastTurnFailure`: `reason` and `continueWith`).
-A Terminal Agent whose account's limit or sign-in stopped its turn is told by its new
-session's first prompt to continue, and the result says so (`continued: true`); send
-the command only if it does not go on. Any other Agent stays idle until you send it.
+An Agent whose account's limit or sign-in stopped its turn is told to continue by its
+new session's first prompt, or in Chat by Dure's next message, and the result says so
+(`continued: true`); send the command only if it does not go on. Any other Agent stays
+idle until you send it.
 Codex in a terminal reports
 only a stop at its sign-in, so after any other failure read it with `dure read`. A busy refusal is `refused`: nothing
 changed, and `error.reasonCode` says why (`agent_working`, `agent_background_work`,
@@ -715,6 +719,9 @@ exact source, destination, conversation and credential reference, then use the r
 command with its `--move-plan` and `--confirm-restart`. Retain the exact plan and
 backend for retries. The shared runtime journal owns the workspace handoff; project
 files and original launch provenance are preserved. It does not migrate hosts.
+An apply refused before anything stopped because the source was busy, kept or
+changed since the preview reports `state: "refused"` and returns only
+`continuation.preview`: that plan is spent, so preview again.
 
 A live source requires a preview of its exact idle revision and output position.
 Any activity after preview refuses the move; preview again only after the source
@@ -1619,10 +1626,13 @@ included: it is the one way past such a dialog, so use it only when the person a
 ## Tell the person something
 
 `dure notify` reaches the person, never another agent. It goes through this
-host's Dure backend: the Dure app shows it as a desktop notification titled
-with your name and project (clicking it opens your pane, on macOS), and the
-person's paired phone gets it too when its notifications are set to All. Run
-outside an agent's pane, it is titled "Message from a command".
+host's Dure backend, which keeps an agent's message for the person as a direct
+message in their personal workspace, where they can read and answer it. Their
+answer reaches you as a message after your turn; answer it with `dure notify`
+again. The Dure app also shows it as a desktop notification titled with your
+name and project (clicking it opens your pane, on macOS), and the person's
+paired phone gets it too when its notifications are set to All. Run outside an
+agent's pane, it is titled "Message from a command" and is shown but not kept.
 
 ```sh
 dure notify "Release v1.4 is published"
@@ -1638,28 +1648,31 @@ waiting on. Do not notify:
 - to reach another agent: use `dure send` or the orchestration channel;
 - twice for the same outcome, or to repeat a message that was rate limited.
 
-A message is 1 to 280 characters. Line breaks are kept; other control
-characters, invisible characters and characters that reorder text are refused
-with exit 2. Each sender may send 3 at once, then 1 every 20 seconds, and at
-most 30 an hour, and a computer at most 6 at once, then 1 a minute, and 100 a
-day; while 256 senders have each sent within the hour, a new sender waits. A
-rate-limited message is not shown and its receipt carries `retryAfterMs`. The
-command exits 0 when the message was shown or queued for a phone, and 1 when
-neither (notifications off, the person muted you, rate limited, failed, or
-nothing to show it). A muted agent's messages are not shown: its receipt says
-`not_sent` with the reason `muted`. Do not retry or route around a mute.
-`--json` prints the receipt: `status` (`delivered`, `not_delivered` or
-`rate_limited`), `agent`, `desktop.status` and `phone.status`. A `queued` phone
-part means this computer took it for the phone; past the phone's own limits
-(about 100 a day, 10 at once from one computer) it arrives late or not at all.
+An agent's message is 1 character to 16 KiB; the notification carries its
+beginning. A command's is 1 to 280 characters. Line breaks are kept; other
+control characters, invisible characters and characters that reorder text are
+refused with exit 2. Each sender may send 3 at once, then 1 every 20 seconds,
+and at most 30 an hour, and while 256 senders have each sent within the hour, a
+new sender waits; past that the message is neither kept nor shown, and its
+receipt carries `retryAfterMs`. A computer shows at most 6 at once, then 1 a
+minute, and 100 a day; past that, an agent's message is still kept, without a
+notification. So is one from a muted agent, or while notifications are off: do
+not retry or route around a mute. The command exits 0 when the message was kept
+or shown, and 1 when neither. `--json` prints the receipt: `status`
+(`delivered`, `kept` for kept without a notification, `not_delivered` or
+`rate_limited`), `alerted`, `kept` (where the message is kept, or `null` with
+the reason in `notKept`), `agent`, `desktop.status` and `phone.status`. A
+`queued` phone part means this computer took it for the phone; past the
+phone's own limits (about 100 a day, 10 at once from one computer) it arrives
+late or not at all.
 
 The sender is self-declared. As with `dure send`, any process of the same OS
 user can claim a pane's Session, so a notification does not prove who sent it.
-On a server or SSH host, a message reaches the person while the Dure app on
-their computer runs an agent through that host's Dure backend, and an agent's
-message reaches their phone through that computer, though the receipt there
-says `phone: not_sent (no_phone)`. Otherwise nothing shows it and the command
-exits 1.
+On a server or SSH host, that host's Dure backend keeps an agent's message
+even when no app is connected. It is shown while the Dure app on the person's
+computer runs an agent through that backend, and an agent's message reaches
+their phone through that computer, though the receipt there says
+`phone: not_sent (no_phone)`.
 
 ## Post in the person's channels
 

@@ -1,3 +1,5 @@
+import { usageProviderName, usageProviders } from "@/lib/usage/accountUsageProfiles";
+import { Switch } from "@/components/ui/switch";
 import { Minus, Plus } from "lucide-react";
 import { useEffect, useState } from "react";
 import { NumberField } from "@/components/settings/NumberField";
@@ -207,11 +209,29 @@ export function AppearancePage() {
 }
 
 export function UsageIndicators() {
-  const { ui, setUi } = useAppearancePageState();
+  const { accounts, ui, setUi } = useAppearancePageState();
   return (
     <SettingsSection label={t("settings.appearance.section.statusBar")}>
-      <SettingSwitch name="appearance.claudeUsage" checked={ui.showClaudeUsage} onChange={(v) => setUi({ showClaudeUsage: v })} />
-      <SettingSwitch name="appearance.codexUsage" checked={ui.showCodexUsage} onChange={(v) => setUi({ showCodexUsage: v })} />
+      {usageProviders(accounts).map((provider) => {
+        const name = usageProviderName(provider);
+        const title = t("settings.appearance.usage.title", { provider: name });
+        const others = ui.hiddenUsageProviders.filter((p) => p !== provider);
+        return (
+          <SettingRow
+            key={provider}
+            title={title}
+            desc={t("settings.appearance.usage.desc", { provider: name })}
+          >
+            <Switch
+              checked={!ui.hiddenUsageProviders.includes(provider)}
+              aria-label={title}
+              onCheckedChange={(v) =>
+                setUi({ hiddenUsageProviders: v ? others : [...others, provider] })
+              }
+            />
+          </SettingRow>
+        );
+      })}
     </SettingsSection>
   );
 }

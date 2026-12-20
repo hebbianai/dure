@@ -282,19 +282,18 @@ function useSwitchRequest(
 	return { busy, notice, wanted, turn };
 }
 
-/** The switch of the person's personal workspace (#2651), where they and
- * this computer's agents post: its own, off until they turn it on, and
- * apart from team chat's. Off, what is in it is kept for when it is on
- * again, so turning it off asks nothing. */
+/** Whether the channels of the person's personal workspace show (#2651).
+ * The workspace itself is there either way: what an agent sends the person
+ * is kept whether this is on or off, so turning it off asks nothing. */
 export function PersonalSpaceSwitch({ on, unavailable }: { on: boolean; unavailable: boolean }) {
 	const { busy, notice, wanted, turn } = useSwitchRequest(on, (next) => personalSpace.turn(next));
-	const title = t("team.personal.title");
+	const title = t("team.personal.channelsTab");
 	return (
 		<div className="flex flex-col gap-3 pt-2">
 			<FlatRow
 				title={title}
 				badge={<Badge size="sm" variant="secondary">{t("team.space.beta")}</Badge>}
-				desc={t("team.personal.description")}
+				desc={t("team.personal.channelsTabDescription")}
 			>
 				<Switch checked={on} disabled={busy} aria-label={title} onCheckedChange={turn} />
 			</FlatRow>

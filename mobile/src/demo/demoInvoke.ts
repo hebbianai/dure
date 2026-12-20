@@ -330,7 +330,7 @@ function startAgent(hubId: string, input: Args): StartAgentOutcome {
     detail: "시작하는 중",
     agoMinutes: 0,
     cwd: folderPath ?? `${FOLDER_ROOT}/Dev/${folder}`,
-    git: { ahead: 0, behind: 0, committed: 0, worktree: 0 },
+    git: { ahead: 0, behind: 0 },
   };
   state.sessions = [session, ...state.sessions];
   setTimeout(() => {

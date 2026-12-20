@@ -113,6 +113,8 @@ function repositoryFixture() {
   git("config", "user.name", "Public CI fixture");
   git("config", "user.email", "public-ci@example.invalid");
   git("config", "commit.gpgsign", "false");
+  // A commit starts it in the background, where it writes while the fixture is removed.
+  git("config", "maintenance.auto", "false");
   write("README.md", "# Fixture\n");
   write("src/app.ts", "export const value = 1;\n");
   write("package.json", '{"private":true}\n');
@@ -282,6 +284,13 @@ describe("public CI main pushes", () => {
       runLinuxLints: false,
       runMacosTurn: false,
       macosInQueue: false,
+      reason: "main-cache-refill",
+    });
+    // Nor does the app core's, on Linux.
+    expect(planPublicCi({ ...checked, staleMainCacheJobs: ["runAppChecks"] })).toMatchObject({
+      runAppChecks: true,
+      runCodeChecks: false,
+      runMacosTurn: false,
       reason: "main-cache-refill",
     });
     // An unknown name adds nothing.
@@ -776,8 +785,7 @@ describe("public CI workflow wiring", () => {
 
   it.each([
     ["hmux", "run_hmux_checks", "verify:push:hmux-core", "hmux -> target"],
-    ["app", "run_app_checks", "app:verify", "crates/dure-app -> target"],
-    ["desktop", "run_desktop_checks", "desktop:verify:ci", "src-tauri -> target"],
+    ["desktop", "run_desktop_checks", "desktop:verify:ci", "src-tauri\n"],
     ["relay", "run_relay_checks", "relay:verify", "crates/dure-relay -> target"],
   ])("runs the existing %s workspace gate when its plan output selects it", (name, output, gate, workspace) => {
     const job = workflow.jobs[name];
@@ -797,6 +805,45 @@ describe("public CI workflow wiring", () => {
     const cache = job.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
     expect(cache.with.workspaces).toBe(workspace);
     // The cache derives its key from the toolchain, so it follows the pinned install.
+    const toolchain = job.steps.findIndex((step) => step.run === "rustup show active-toolchain");
+    expect(toolchain).toBeGreaterThan(-1);
+    expect(toolchain).toBeLessThan(job.steps.indexOf(cache));
+  });
+
+  it("runs the parts of the app core gate side by side, which together are the whole gate", () => {
+    const job = workflow.jobs.app;
+    expect([job.needs].flat()).toEqual(["plan"]);
+    expect(job.if).toBe("${{ needs.plan.outputs.run_app_checks == 'true' }}");
+    const { part: parts } = job.strategy.matrix;
+    // A failure in one part must not hide what the others find.
+    expect(job.strategy["fail-fast"]).toBe(false);
+    const gates = job.steps.filter((step) => step.run?.startsWith("pnpm "));
+    expect(gates.map((step) => [step.if, step.run])).toEqual(
+      parts.map((part) => [`matrix.part == '${part}'`, `pnpm app:verify:${part}`]),
+    );
+    expect(job.steps.slice(-gates.length)).toEqual(gates);
+    expect(parts).toEqual(["tests", "backend-tests", "lints"]);
+    // The whole gate is the lints and every test. One part of the tests skips
+    // exactly the names the other selects, over the same workspace, so each test,
+    // a new one included, runs in one of them.
+    expect(packageScripts["app:verify"]).toBe("pnpm app:verify:lints && pnpm app:test");
+    const [everyTest, hubTests] = packageScripts["app:test"].split(" && ");
+    const [others, ...rest] = packageScripts["app:verify:tests"].split(" && ");
+    expect(rest).toEqual([hubTests]);
+    const selected = packageScripts["app:verify:backend-tests"].slice(`${everyTest} -- `.length).split(" ");
+    expect(packageScripts["app:verify:backend-tests"]).toBe(`${everyTest} -- ${selected.join(" ")}`);
+    expect(others).toBe(`${everyTest} -- ${selected.map((name) => `--skip ${name}`).join(" ")}`);
+    // Each name is still a module of the tests that start whole backends.
+    const backendTests = readFileSync(resolve(repositoryRoot, "crates/dure-app/control-plane/tests/default_checkpoint.rs"), "utf8");
+    for (const name of selected) expect(backendTests).toMatch(new RegExp(`^mod ${name.replace(/::$/, "")};$`, "m"));
+    const cache = job.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
+    // Both parts of the tests build the same and share one copy, which one of them saves.
+    expect(cache.if).toBe("matrix.part != 'lints'");
+    expect(cache.with).toEqual({
+      workspaces: "crates/dure-app\n",
+      "shared-key": "app-core",
+      "save-if": "${{ github.ref == 'refs/heads/main' && matrix.part == 'tests' }}",
+    });
     const toolchain = job.steps.findIndex((step) => step.run === "rustup show active-toolchain");
     expect(toolchain).toBeGreaterThan(-1);
     expect(toolchain).toBeLessThan(job.steps.indexOf(cache));
@@ -1138,7 +1185,7 @@ describe("public CI workflow wiring", () => {
     expect(job["runs-on"]).toBe("ubuntu-24.04");
     expect(job.steps[0].with).toMatchObject({ "persist-credentials": false, "sparse-checkout": "scripts" });
     const say = job.steps.at(-1);
-    // Like urgent-pull-request.yml: a branch of another repository is a fork's.
+    // A branch of another repository is a fork's.
     expect(say.env.CI_FROM_FORK).toBe("${{ github.event.pull_request.head.repo.full_name != github.repository }}");
     const summary = (fromFork) => {
       const stepSummary = join(repositoryFixture().cwd, "summary.md");
@@ -1889,6 +1936,7 @@ describe("public CI change planning", () => {
       "scripts/lib/main-merge-queue.mjs",
       "scripts/lib/pull-request-macos-checks.mjs",
       "scripts/lib/push-gate-scope.mjs",
+      "scripts/lib/release-version.mjs",
       "scripts/lib/hmux-test-only-path.mjs",
       "scripts/lib/package-manifest-script-impact.mjs",
       "scripts/lib/script-test-graph-paths.mjs",
@@ -2448,7 +2496,15 @@ describe("script test CI coverage", () => {
   it("bounds the vitest job's tests by themselves, never by their setup", () => {
     const job = workflow.jobs["scripts-vitest"];
     const test = job.steps.at(-1);
-    expect(test.run).toBe("sh scripts/ci-script-test-user.sh run corepack pnpm exec vitest run --project scripts");
+    // Every shard runs its slice, so together they run every file.
+    const { shard: shards } = job.strategy.matrix;
+    expect(shards).toEqual(shards.map((_, index) => index + 1));
+    expect(test.if).toBeUndefined();
+    expect(test.run).toBe(
+      `sh scripts/ci-script-test-user.sh run corepack pnpm exec vitest run --project scripts --shard=\${{ matrix.shard }}/${shards.length}`,
+    );
+    // One shard parses the modules that no test imports.
+    expect(job.steps.filter((step) => step.run?.endsWith("--syntax-only")).map((step) => step.if)).toEqual(["matrix.shard == 1"]);
     // The tests keep the job's former bound. Every setup step that downloads
     // has its own, and the job bound leaves room for all of them, so slow
     // provisioning cannot spend the tests' time.
