@@ -206,6 +206,10 @@ fn piece_of(file: &[u8], offset: u64, limit: usize) -> Value {
 }
 
 impl PersonalBackend for Keeps {
+    fn has_any(&self) -> bool {
+        true
+    }
+
     fn request(
         &self,
         operation: &str,
