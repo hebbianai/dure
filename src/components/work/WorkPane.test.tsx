@@ -747,6 +747,16 @@ describe("a person's manager choice", () => {
 				},
 			],
 			agents: [...agents, onServer("there"), onServer("there-too")],
+			sshHosts: [
+				{
+					id: "h1",
+					name: "Build server",
+					host: "10.0.0.1",
+					port: 22,
+					user: "dev",
+					auth: "auto",
+				},
+			],
 		});
 		render(<WorkPane />);
 		expect(await moveUnder("there")).toEqual([
@@ -755,6 +765,11 @@ describe("a person's manager choice", () => {
 			"Agent worker",
 			"Agent helper",
 		]);
+		// Each group is headed by its computer, while there are two.
+		expect(screen.getByText("Build server")).toBeTruthy();
+		expect(screen.getByText(t("agents.manager.listedOnly"))).toBeTruthy();
+		act(() => useStore.setState({ agents: [...agents, onServer("there")] }));
+		expect(screen.queryByText("Build server")).toBeNull();
 		expect(screen.getByText(t("agents.manager.listedOnly"))).toBeTruthy();
 		fireEvent.click(
 			screen.getByRole("menuitemradio", { name: "Agent coordinator" }),
@@ -766,6 +781,7 @@ describe("a person's manager choice", () => {
 			true,
 		);
 		expect(levelOf("there")).toBe(1);
+		act(() => useStore.setState({ sshHosts: [] }));
 	});
 
 	it("keeps the list's selection while keys move through a row's menu", async () => {
