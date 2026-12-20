@@ -349,6 +349,10 @@ pub(crate) async fn pass(
 ) -> Result<Passed, PersonalError> {
     let home = HomeId::new(state.scope_id.as_str())
         .map_err(|_| PersonalError::Unavailable("this backend has no home id".to_string()))?;
+    // A pass that goes on past a page has not seen what waits before it:
+    // only one from the start may let the route rest. Not so for the busy
+    // agents: one that stopped keeps its claim, and would keep it awake.
+    let past_a_page = route.pending_after.is_some();
     let pending = opened
         .pending(&home, route.pending_after.clone(), PASS_LIMIT)
         .await?;
@@ -427,8 +431,10 @@ pub(crate) async fn pass(
     route.pending_after = pending_after;
     // An agent that ended reads nothing of what still claims its turn, and
     // is waited for only as the pages come to it.
-    passed.waiting |=
-        !route.live.is_empty() || route.busy_after.is_some() || route.pending_after.is_some();
+    passed.waiting |= past_a_page
+        || !route.live.is_empty()
+        || route.busy_after.is_some()
+        || route.pending_after.is_some();
     Ok(passed)
 }
 

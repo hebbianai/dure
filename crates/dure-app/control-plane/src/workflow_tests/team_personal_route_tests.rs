@@ -588,7 +588,9 @@ async fn the_backends_reader_tells_a_removed_agent_from_a_stopped_one() {
 
 /// Two agents whose turns can't be told have the oldest 64 waiting
 /// deliveries, 32 each. A pass decides none of them, and the next goes on
-/// past them to the coordinator's mention.
+/// past them to the coordinator's mention. A pass that went on past a
+/// page has not seen what waits before it, so only one from the start lets
+/// the route rest.
 #[tokio::test]
 async fn mentions_that_cant_move_hold_up_no_other_agent() {
     let mentioned = Mentioned::start().await;
@@ -633,6 +635,60 @@ async fn mentions_that_cant_move_hold_up_no_other_agent() {
     assert_eq!(mentioned.wakes.requests().len(), 1);
     // The others still wait for their agents' turns to be told.
     assert_eq!(mentioned.waiting().await.len(), 64);
+
+    // The coordinator's turn ends. The pass from the start reads the 64
+    // again, and the next goes on past them to nothing. It has not seen
+    // what waits before it, so the route doesn't rest.
+    turns.set(counted(4, false));
+    let passed = mentioned.pass(&mut route, &turns).await;
+    assert!(passed.waiting);
+    let passed = mentioned.pass(&mut route, &turns).await;
+    assert_eq!(
+        passed,
+        Passed {
+            moved: false,
+            waiting: true
+        }
+    );
+
+    // Once the two agents can be told, their mentions go with no new
+    // delivery to wake the route. They stopped: the mentions are refused.
+    turns.set_others(AgentTurns::Ended);
+    let (slow_delivery, _) = waiting.first().unwrap().clone();
+    let passed = mentioned.pass(&mut route, &turns).await;
+    assert_eq!(
+        passed,
+        Passed {
+            moved: false,
+            waiting: true
+        }
+    );
+    assert_eq!(mentioned.waiting().await.len(), 0);
+    assert_eq!(
+        mentioned.state_of(&slow_delivery).await,
+        Some(DeliveryState::Refused)
+    );
+    assert_eq!(mentioned.wakes.requests().len(), 1);
+
+    // That pass read a full page: the next goes on past it, and still
+    // doesn't rest. With nothing left, a pass from the start lets the
+    // route rest.
+    let passed = mentioned.pass(&mut route, &turns).await;
+    assert_eq!(
+        passed,
+        Passed {
+            moved: false,
+            waiting: true
+        }
+    );
+    let passed = mentioned.pass(&mut route, &turns).await;
+    assert_eq!(
+        passed,
+        Passed {
+            moved: false,
+            waiting: false
+        }
+    );
 }
 
 /// What was let go at home is so even when the host refuses to hear of a
