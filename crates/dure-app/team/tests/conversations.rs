@@ -1182,7 +1182,7 @@ fn opening_a_direct_conversation_again_brings_back_nobody_who_is_gone() {
     }
     let open = Command::OpenDm {
         with: principal("prn-zoe"),
-        via: conversation("general"),
+        via: Some(conversation("general")),
     };
     let Ok(Reply::Conversation { id }) = world.run("prn-theo", open.clone()) else {
         panic!("opened");

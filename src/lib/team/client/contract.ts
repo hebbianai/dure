@@ -6,7 +6,6 @@
 // build cannot read becomes a refusal, a variant it does not know becomes
 // the contract's own unknown, and nothing here throws.
 import { readDelivery } from "@/lib/team/client/delivery";
-import { count, each, type HostDocument, moment, record, text, texts } from "@/lib/team/client/documents";
 import type { FoundPlaceConflict } from "@/lib/team/client/placeConflicts";
 import {
 	readRecentPage,
@@ -14,6 +13,7 @@ import {
 	type TeamRecentKind,
 	type TeamRecentPage,
 } from "@/lib/team/client/recentAnswer";
+import { count, each, type HostDocument, LATEST_MS, moment, record, text, texts } from "@/lib/team/client/wireReaders";
 import type {
 	ConversationId,
 	OrganizationId,
@@ -306,7 +306,11 @@ function readMessage(value: unknown): TeamMessage | undefined {
 		clientId: text(doc.clientId) ? doc.clientId : "",
 		createdAtMs: doc.createdAtMs,
 		...(moment(doc.editedAtMs) ? { editedAtMs: doc.editedAtMs } : {}),
-		...(moment(doc.deletedAtMs) ? { deletedAtMs: doc.deletedAtMs } : {}),
+		// A window shows that it was deleted, not when: a time that can't be
+		// read must not bring it back.
+		...(typeof doc.deletedAtMs === "number"
+			? { deletedAtMs: moment(doc.deletedAtMs) ? doc.deletedAtMs : doc.createdAtMs }
+			: {}),
 		replies: count(doc.replies) ? doc.replies : 0,
 		...(reactions.length ? { reactions } : {}),
 		...(attachments.length ? { attachments } : {}),
@@ -323,7 +327,9 @@ function readNotificationPref(value: unknown): TeamNotificationPref | undefined 
 	const doc = record(value);
 	if (!doc) return undefined;
 	const level = text(doc.level) && LEVELS.has(doc.level) ? (doc.level as TeamNotificationPref["level"]) : "unknown";
-	return { level, ...(moment(doc.mutedUntilMs) ? { mutedUntilMs: doc.mutedUntilMs } : {}) };
+	// Held at the latest time and not left out: without an end, the mute is over.
+	const until = typeof doc.mutedUntilMs === "number" ? Math.min(doc.mutedUntilMs, LATEST_MS) : undefined;
+	return { level, ...(moment(until) ? { mutedUntilMs: until } : {}) };
 }
 
 function readListed(value: unknown): Omit<TeamListedConversation, "granted" | "key"> | undefined {

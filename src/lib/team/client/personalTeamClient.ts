@@ -15,7 +15,7 @@ import {
 	type TeamRefused,
 	type TeamWatched,
 } from "@/lib/team/client/contract";
-import { record } from "@/lib/team/client/documents";
+import { record } from "@/lib/team/client/wireReaders";
 import { readHostDocument } from "@/lib/team/client/hostDocument";
 import type { JoinedWorkspace, TeamClient } from "@/lib/team/client/teamClient";
 import type { OrganizationId, PrincipalId, TeamAgent, TeamPrincipal } from "@/lib/team/teamModel";

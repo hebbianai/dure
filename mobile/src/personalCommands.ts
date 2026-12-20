@@ -6,7 +6,7 @@
  */
 
 import type { TeamQuery, TeamRefused } from "@/lib/team/client/contract";
-import type { HostDocument } from "@/lib/team/client/documents";
+import type { HostDocument } from "@/lib/team/client/wireReaders";
 import { readHostDocument } from "@/lib/team/client/hostDocument";
 import { OWN_BOX } from "./hostListing";
 import { invoke } from "./invokeCommand";
