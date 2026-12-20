@@ -6,17 +6,27 @@ import {
 	render,
 	screen,
 	waitFor,
+	within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentUpdateDialog } from "@/components/agents/AgentUpdateDialog";
-import { AgentUpdateNotice } from "@/components/agents/AgentUpdateNotice";
+import {
+	AgentUpdateAutomatic,
+	AgentUpdateNotice,
+} from "@/components/agents/AgentUpdateNotice";
+import {
+	AgentUpdateAutomaticRow,
+	AgentUpdateSettingRow,
+} from "@/components/agents/AgentUpdateSettingRow";
+import { SCHEDULED_WORK_HOLDS_CAPABILITY } from "@/lib/agents/agentUpdateAutomatic";
 import { agentUpdateBackend } from "@/lib/agents/agentUpdateBackend";
 import {
 	addAgentUpdate,
 	resetAgentUpdateRunForTest,
 } from "@/lib/agents/agentUpdateRun";
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
-import { t } from "@/lib/i18n";
+import type { DureBackendProfileSummary } from "@/lib/ipc/dureBackendProfiles";
+import { sentences, t } from "@/lib/i18n";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { useStore } from "@/store";
 import {
@@ -40,6 +50,22 @@ vi.mock("@/lib/agents/agentUpdateBackend", () => ({
 		now: () => 0,
 	},
 }));
+
+/** The backend on this computer as the backend watch read it, lacking
+ * `missing`. */
+function localBackendProfile(
+	missing: readonly string[],
+): DureBackendProfileSummary[] {
+	return [
+		{
+			id: "local",
+			default: true,
+			kind: "local",
+			missingCapabilities: missing,
+			protocolSupported: true,
+		} as unknown as DureBackendProfileSummary,
+	];
+}
 
 const initial = useStore.getState();
 
@@ -111,7 +137,10 @@ function renderCorner() {
 
 beforeEach(() => {
 	useStore.setState(initial, true);
-	useBackendCompatibilityStore.setState({ localBackend: null });
+	useBackendCompatibilityStore.setState({
+		localBackend: null,
+		profiles: localBackendProfile([]),
+	});
 	resetAgentUpdateRunForTest();
 });
 afterEach(() => {
@@ -374,5 +403,208 @@ describe("Update agents", () => {
 		expect(
 			screen.queryByRole("button", { name: t("agents.update.goOn") }),
 		).toBeNull();
+	});
+});
+
+describe("Update agents after each update", () => {
+	function renderAutomatic() {
+		return render(
+			<>
+				<AgentUpdateAutomatic />
+				<AgentUpdateNotice />
+				<AgentUpdateDialog />
+				<AgentUpdateSettingRow />
+			</>,
+		);
+	}
+	const autoTitle = () =>
+		screen.queryByRole("heading", {
+			name: t("agents.update.autoCardTitle", { version: "0.2.150" }),
+		});
+
+	it("updates the agents by itself, says how far it is, and closes the card once all run the release", async () => {
+		seed(["Builder", "Reviewer"]);
+		useStore.getState().setUiPrefs({ agentUpdateAutomatic: true });
+		let finish: () => void = () => {};
+		vi.mocked(agentUpdateBackend.update).mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					finish = () => {
+						restarted(0);
+						resolve({ kind: "updated" });
+					};
+				}),
+		);
+		vi.mocked(agentUpdateBackend.update).mockImplementationOnce(async () => {
+			restarted(1);
+			return { kind: "updated" };
+		});
+		renderAutomatic();
+
+		await waitFor(() => expect(autoTitle()).toBeTruthy());
+		expect(
+			screen.queryByRole("heading", {
+				name: t("agents.update.cardTitleMany", { count: 2 }),
+			}),
+		).toBeNull();
+		fireEvent.click(
+			within(
+				screen.getByRole("region", {
+					name: t("agents.update.autoCardTitle", { version: "0.2.150" }),
+				}),
+			).getByRole("button", { name: t("agents.update.show") }),
+		);
+		expect(
+			await screen.findByRole("dialog", { name: t("agents.update.title") }),
+		).toBeTruthy();
+		// Show answered the card; the list says the rest.
+		expect(autoTitle()).toBeNull();
+
+		await act(async () => finish());
+		await waitFor(() =>
+			expect(
+				screen.getByText(
+					t("agents.update.settings.done", { version: "0.2.150" }),
+				),
+			).toBeTruthy(),
+		);
+		expect(
+			vi.mocked(agentUpdateBackend.update).mock.calls.map(
+				([asked]) => asked.scheduledWorkHolds,
+			),
+		).toEqual([true, true]);
+	});
+
+	it("shows no card once it has updated every agent", async () => {
+		seed(["Builder"]);
+		useStore.getState().setUiPrefs({ agentUpdateAutomatic: true });
+		vi.mocked(agentUpdateBackend.update).mockImplementation(async () => {
+			restarted(0);
+			return { kind: "updated" };
+		});
+		renderAutomatic();
+
+		await waitFor(() =>
+			expect(
+				screen.getByText(
+					t("agents.update.settings.done", { version: "0.2.150" }),
+				),
+			).toBeTruthy(),
+		);
+		expect(autoTitle()).toBeNull();
+		expect(screen.queryByRole("button", { name: t("common.close") })).toBeNull();
+	});
+
+	it("leaves an agent with scheduled tasks to the person, and Update now restarts it", async () => {
+		seed(["Builder"]);
+		useStore.getState().setUiPrefs({ agentUpdateAutomatic: true });
+		vi.mocked(agentUpdateBackend.update)
+			.mockResolvedValueOnce({
+				kind: "waiting",
+				reason: "scheduled_tasks",
+				message: "",
+			})
+			.mockResolvedValueOnce({ kind: "updated" });
+		renderAutomatic();
+
+		// Only an agent left to the person: the card counts it.
+		expect(
+			await screen.findByRole("heading", {
+				name: t("agents.update.cardTitleOne"),
+			}),
+		).toBeTruthy();
+		expect(autoTitle()).toBeNull();
+		expect(
+			screen.getAllByText(
+				sentences([
+					t("agents.update.settings.progress", { updated: 0, total: 1 }),
+					t("agents.update.settings.forYouOne"),
+				]),
+			).length,
+		).toBeGreaterThan(0);
+		fireEvent.click(
+			within(
+				screen.getByRole("region", { name: t("agents.update.cardTitleOne") }),
+			).getByRole("button", { name: t("agents.update.show") }),
+		);
+
+		expect(
+			await screen.findByText(t("agents.update.state.scheduledTasks")),
+		).toBeTruthy();
+		fireEvent.click(
+			screen.getByRole("button", { name: t("agents.update.updateNow") }),
+		);
+		await waitFor(() =>
+			expect(screen.getByText(t("agents.update.state.updated"))).toBeTruthy(),
+		);
+		expect(
+			vi.mocked(agentUpdateBackend.update).mock.calls.map(
+				([asked]) => asked.scheduledWorkHolds,
+			),
+		).toEqual([true, false]);
+	});
+
+	it("starts only once this computer's backend is known to wait for scheduled tasks", async () => {
+		seed(["Builder"]);
+		useStore.getState().setUiPrefs({ agentUpdateAutomatic: true });
+		vi.mocked(agentUpdateBackend.update).mockResolvedValue({ kind: "updated" });
+		useBackendCompatibilityStore.setState({ profiles: [] });
+		render(<AgentUpdateAutomatic />);
+		await act(async () => {});
+		useBackendCompatibilityStore.setState({
+			profiles: localBackendProfile([SCHEDULED_WORK_HOLDS_CAPABILITY]),
+		});
+		await act(async () => {});
+		expect(agentUpdateBackend.update).not.toHaveBeenCalled();
+
+		useBackendCompatibilityStore.setState({ profiles: localBackendProfile([]) });
+		await waitFor(() =>
+			expect(agentUpdateBackend.update).toHaveBeenCalledWith(
+				expect.objectContaining({ scheduledWorkHolds: true }),
+			),
+		);
+	});
+
+	it("turns on only where this computer's backend can wait for scheduled tasks", async () => {
+		const switchDisabled = (element: HTMLElement) =>
+			element.hasAttribute("disabled") ||
+			element.getAttribute("aria-disabled") === "true";
+		useBackendCompatibilityStore.setState({
+			profiles: localBackendProfile([SCHEDULED_WORK_HOLDS_CAPABILITY]),
+		});
+		useStore.getState().setUiPrefs({ agentUpdateAutomatic: true });
+		render(<AgentUpdateAutomaticRow />);
+
+		expect(
+			await screen.findByText(t("agents.update.auto.needsBackend")),
+		).toBeTruthy();
+		const unsupported = screen.getByRole("switch", {
+			name: t("agents.update.auto.title"),
+		});
+		expect(unsupported.getAttribute("aria-checked")).toBe("false");
+		expect(switchDisabled(unsupported)).toBe(true);
+		cleanup();
+
+		// Not read yet: off, with no reason to give.
+		useBackendCompatibilityStore.setState({ profiles: [] });
+		render(<AgentUpdateAutomaticRow />);
+		expect(
+			switchDisabled(
+				screen.getByRole("switch", { name: t("agents.update.auto.title") }),
+			),
+		).toBe(true);
+		expect(screen.queryByText(t("agents.update.auto.needsBackend"))).toBeNull();
+		cleanup();
+
+		useBackendCompatibilityStore.setState({ profiles: localBackendProfile([]) });
+		useStore.getState().setUiPrefs({ agentUpdateAutomatic: false });
+		render(<AgentUpdateAutomaticRow />);
+		expect(await screen.findByText(t("agents.update.auto.desc"))).toBeTruthy();
+		const supported = screen.getByRole("switch", {
+			name: t("agents.update.auto.title"),
+		});
+		expect(switchDisabled(supported)).toBe(false);
+		fireEvent.click(supported);
+		expect(useStore.getState().uiPrefs.agentUpdateAutomatic).toBe(true);
 	});
 });
