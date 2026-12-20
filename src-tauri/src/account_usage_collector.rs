@@ -36,7 +36,9 @@ use tokio::sync::Mutex as AsyncMutex;
 use crate::antigravity_usage_reader::AntigravityUsage;
 use crate::claude_usage_reader::ClaudeUsage;
 use crate::codex_usage_collector::CodexUsage;
-use crate::usage::{AccountUsageSnapshot, LoginRenewal, LoginRenewalOutcome, UsageReport};
+use crate::usage::{
+    AccountLoginUsage, AccountUsageSnapshot, LoginRenewal, LoginRenewalOutcome, UsageReport,
+};
 use crate::usage_recent_runtime::UsageRefreshProvider;
 
 const CACHE_SCHEMA_VERSION: u32 = 1;
@@ -383,6 +385,45 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
         let mut inner = self.inner.lock().unwrap();
         self.load_if_needed(&mut inner);
         inner.snapshots.values().cloned().collect()
+    }
+
+    /// Each account's limits at `observed_at_ms`, as the backend reads them
+    /// from the readings this check keeps in the app home and from what
+    /// else this host recorded of the account's use there.
+    pub(crate) fn login_usage(&self, observed_at_ms: i64) -> Vec<AccountLoginUsage> {
+        use dure_provider_profile::login_usage::{read_login_usage, LoginUsageLocation};
+        let accounts: Vec<UsageAccount> = {
+            let mut inner = self.inner.lock().unwrap();
+            self.load_if_needed(&mut inner);
+            inner.accounts.values().cloned().collect()
+        };
+        let Some(application_home) = self
+            .cache_path()
+            .ok()
+            .and_then(|cache| Some(cache.parent()?.to_path_buf()))
+        else {
+            return Vec::new();
+        };
+        accounts
+            .into_iter()
+            .map(|account| {
+                let reference_ids = Vec::from_iter(account.credential_id.clone());
+                let location = LoginUsageLocation {
+                    application_home: &application_home,
+                    // The default login has no profile folder of its own.
+                    profile_directory: account
+                        .credential_id
+                        .as_ref()
+                        .and(account.directory.as_deref()),
+                    reference_ids: &reference_ids,
+                };
+                let usage = read_login_usage(R::PROVIDER, &location, observed_at_ms).usage;
+                AccountLoginUsage {
+                    credential_id: account.credential_id,
+                    usage: Some(usage).filter(|usage| !usage.is_unknown()),
+                }
+            })
+            .collect()
     }
 
     /// Whether the newest check of any account is older than a scheduled
@@ -796,6 +837,7 @@ impl AccountUsageCollector {
     pub(crate) fn attach_snapshots(&self, report: &mut UsageReport) {
         report.codex_account_snapshots = self.shared.codex.snapshots();
         report.claude_account_snapshots = self.shared.claude.snapshots();
+        report.claude_logins = self.shared.claude.login_usage(now_millis());
         report.antigravity_account_snapshots = self.shared.antigravity.snapshots();
     }
 
@@ -892,6 +934,14 @@ pub(crate) fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs())
+        .unwrap_or(0)
+}
+
+fn now_millis() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|duration| i64::try_from(duration.as_millis()).ok())
         .unwrap_or(0)
 }
 
@@ -1182,6 +1232,94 @@ mod tests {
         // The newest check, failed or not, counts.
         assert!(!accounts.behind(2_000 + within));
         assert!(accounts.behind(2_000 + within + 1));
+    }
+
+    /// Each Claude account of the catalog carries its limits as the backend
+    /// reads them: the check, with a newer statusLine reading's 5-hour and
+    /// weekly windows, and the default login under its own reading.
+    #[test]
+    fn each_claude_account_carries_its_limits_as_the_backend_reads_them() {
+        let root = tempfile::tempdir().unwrap();
+        let collector = collector_in(root.path());
+        let now = now_secs();
+        let window = |kind, id: &str, used_percent, resets_at| ClaudeUsageWindow {
+            id: id.into(),
+            kind,
+            model: None,
+            used_percent,
+            resets_at: Some(resets_at),
+        };
+        let work = UsageAccount {
+            credential_id: Some("acc-work".into()),
+            directory: Some(root.path().join("accounts/claude-work")),
+        };
+        let default = UsageAccount {
+            credential_id: None,
+            directory: Some(root.path().join("home/.claude")),
+        };
+        let catalog = BTreeMap::from([
+            (credential_key(Some("acc-work")), work.clone()),
+            (credential_key(None), default),
+        ]);
+        collector.shared.claude.sync(catalog).1.unwrap();
+        collector.shared.claude.record_result(
+            &work,
+            now - 600,
+            Ok(ClaudeUsageReading {
+                windows: vec![
+                    window(
+                        ClaudeUsageWindowKind::FiveHour,
+                        "five_hour",
+                        30.0,
+                        now + 3600,
+                    ),
+                    window(
+                        ClaudeUsageWindowKind::Weekly,
+                        "seven_day",
+                        50.0,
+                        now + 86_400,
+                    ),
+                ],
+                extra_usage: None,
+            }),
+        );
+        let readings = root
+            .path()
+            .join(dure_provider_profile::login_usage::CLAUDE_STATUS_LINE_READINGS);
+        std::fs::create_dir_all(&readings).unwrap();
+        let status_line = |used: f64| {
+            serde_json::to_vec(&serde_json::json!({
+                "captured_at": now - 60,
+                "rate_limits": {
+                    "five_hour": {"used_percentage": used, "resets_at": now + 3600},
+                    "seven_day": {"used_percentage": 55.0, "resets_at": now + 86_400},
+                },
+            }))
+            .unwrap()
+        };
+        std::fs::write(readings.join("claude-work.json"), status_line(45.0)).unwrap();
+        std::fs::write(readings.join("default.json"), status_line(10.0)).unwrap();
+
+        let mut report = UsageReport::default();
+        collector.attach_snapshots(&mut report);
+        let wire = serde_json::to_value(&report).unwrap();
+        let logins = wire["claudeLogins"].as_array().unwrap();
+        assert_eq!(logins.len(), 2);
+        let login = |credential_id: serde_json::Value| {
+            logins
+                .iter()
+                .find(|login| login["credentialId"] == credential_id)
+                .unwrap()["usage"]
+                .clone()
+        };
+        let work = login(serde_json::json!("acc-work"));
+        assert_eq!(work["capturedAtMs"], (now - 60) * 1000);
+        assert_eq!(work["fiveHour"]["usedPercent"], 45.0);
+        assert_eq!(work["weekly"]["usedPercent"], 55.0);
+        assert_eq!(work["lastCheck"]["checkedAtMs"], (now - 600) * 1000);
+        let default = login(serde_json::Value::Null);
+        assert_eq!(default["fiveHour"]["usedPercent"], 10.0);
+        assert_eq!(default["lastCheck"], serde_json::Value::Null);
     }
 
     /// A usage report carries every provider's account readings, each window
