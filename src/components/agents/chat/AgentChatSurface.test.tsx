@@ -1214,7 +1214,9 @@ describe("AgentChatSurface", () => {
 			permissionMode: "default",
 			switching,
 			error: null,
-			switchSelection: vi.fn(async () => ({ outcome: "applied" as const })),
+			switchSelection: vi.fn<
+				AgentRuntimeLaunchSelectionView["switchSelection"]
+			>(async () => ({ outcome: "applied" })),
 			dismissError: vi.fn(),
 			retryHydration: vi.fn(),
 		});

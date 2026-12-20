@@ -244,7 +244,9 @@ const launchSelection: AgentRuntimeLaunchSelectionView = {
 	permissionMode: "default",
 	switching: false,
 	error: null,
-	switchSelection: vi.fn(async () => ({ outcome: "applied" as const })),
+	switchSelection: vi.fn<AgentRuntimeLaunchSelectionView["switchSelection"]>(
+		async () => ({ outcome: "applied" }),
+	),
 	retryHydration: vi.fn(),
 	dismissError: vi.fn(),
 };
