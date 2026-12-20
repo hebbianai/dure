@@ -47,6 +47,7 @@ import { WorkBackgroundWork } from "@/components/work/WorkBackgroundWork";
 import { WorkAlsoManagedBy, WorkBreadcrumb } from "@/components/work/WorkBreadcrumb";
 import { WorkConversation } from "@/components/work/WorkConversation";
 import { WorkManagedList } from "@/components/work/WorkManagedList";
+import { useAgentLaunchPaneId } from "@/components/work/useAgentLaunchPaneId";
 import {
 	useWorkShell,
 	workShellRowFacts,
@@ -225,6 +226,10 @@ function WorkAgentDetail({
 	const relations = useAgentRelations();
 	const agentIds = useMemo(() => [agent.id], [agent.id]);
 	const target = useAgentRevealTargets(agentIds).get(agent.id);
+	const launchPaneId = useAgentLaunchPaneId(
+		agent.id,
+		target?.kind === "pane" ? target.panelId : undefined,
+	);
 	const spaceName = useAgentRevealSpaceNames(agentIds, "pane").get(agent.id);
 	const placement = useAgentAttentionPlacement(agent.id, dayStart);
 	const { state } = useAgentDisplayState(agent);
@@ -309,6 +314,7 @@ function WorkAgentDetail({
 				<WorkConversation
 					agent={agent}
 					paneId={pane?.panelId}
+					launchPaneId={launchPaneId}
 					onOpenLargeWindow={openLargeWindow}
 				/>
 			</WorkDetailBody>
