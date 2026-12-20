@@ -58,12 +58,15 @@ CREATE TABLE home_agent_name (
 ALTER TABLE message ADD COLUMN ask TEXT;
 ALTER TABLE message ADD COLUMN answers TEXT;
 
--- The questions still open, one row each, until one is answered or
--- withdrawn: by its agent, by deleting its message, by retention or by
--- removing the agent. What waits for the person is read from here.
+-- The questions still open, one row each, until one is answered, withdrawn
+-- (by its agent, by deleting its message, by retention or by removing the
+-- agent) or passed. What waits for the person is read from here. `by_ms`
+-- is when one that says what happens without an answer passes; its index
+-- comes with what reads it.
 CREATE TABLE open_ask (
     conversation TEXT NOT NULL,
     seq INTEGER NOT NULL,
     author TEXT NOT NULL,
+    by_ms INTEGER,
     PRIMARY KEY (conversation, seq)
 ) STRICT, WITHOUT ROWID;

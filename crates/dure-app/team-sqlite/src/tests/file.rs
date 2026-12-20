@@ -11,8 +11,8 @@ use rusqlite::Connection;
 use tempfile::TempDir;
 
 use super::support::{
-    HARBOR, NOW, Runner, caller, channel, harbor, harbor_run_by, look, named, org, post, principal,
-    reading_roles, run,
+    HARBOR, NOW, Runner, UNDO_13, caller, channel, harbor, harbor_run_by, look, named, org, post,
+    principal, reading_roles, run,
 };
 use crate::apply::apply;
 use crate::error::StoreError;
@@ -61,6 +61,12 @@ fn files(directory: &TempDir) -> BTreeMap<OsString, Vec<u8>> {
 fn alter(directory: &TempDir, sql: &str) {
     let connection = Connection::open(path(directory)).expect("the file opens");
     connection.execute_batch(sql).expect("the file is changed");
+}
+
+/// Takes a closed file back to a version before step 13: what step 13 made
+/// goes, then `sql` takes it further back.
+fn before_13(directory: &TempDir, sql: &str) {
+    alter(directory, &format!("{UNDO_13}{sql}"));
 }
 
 #[tokio::test]
@@ -513,7 +519,7 @@ async fn messages_from_before_they_were_signed_stay_as_they_were() {
     let posted = run(&store, mina(), post(&id, None, "before")).await;
     posted.expect("served").expect("posted");
     store.close().await.expect("closed");
-    alter(
+    before_13(
         &directory,
         "DROP TABLE home_seen;
          DROP TABLE home_held;
@@ -567,7 +573,7 @@ async fn channels_from_before_know_what_their_names_look_like() {
     }
     store.close().await.expect("closed");
     // The same as "plans", with a Cyrillic а, before anything said so.
-    alter(
+    before_13(
         &directory,
         "DROP TABLE home_seen;
          DROP TABLE home_held;
@@ -645,7 +651,7 @@ async fn a_name_from_before_becomes_one_among_what_someone_sees() {
     let posted = run(&store, caller("prn-mina", NOW), post(&id, None, "before")).await;
     posted.expect("served").expect("posted");
     store.close().await.expect("closed");
-    alter(&directory, VERSION_4);
+    before_13(&directory, VERSION_4);
 
     let store = TeamStore::open(directory.path(), org(HARBOR), runner.ports())
         .await
@@ -686,7 +692,7 @@ async fn a_migration_keeps_no_reference_to_nothing() {
     let posted = run(&store, caller("prn-mina", NOW), post(&id, None, "lost")).await;
     posted.expect("served").expect("posted");
     store.close().await.expect("closed");
-    alter(&directory, VERSION_4);
+    before_13(&directory, VERSION_4);
     let lost = format!("PRAGMA foreign_keys = OFF; DELETE FROM conversation WHERE id = '{id}'");
     alter(&directory, &lost);
     let before = fs::read(path(&directory)).expect("the file");
@@ -750,7 +756,7 @@ async fn a_freeze_from_before_its_number_is_the_first() {
     let store = harbor_run_by(&directory, &runner).await;
     assert!(frozen_by_its_host(&store).await);
     store.close().await.expect("closed");
-    alter(
+    before_13(
         &directory,
         "DROP TABLE home_seen;
          DROP TABLE home_held;
@@ -779,7 +785,7 @@ async fn a_freeze_of_a_file_of_version_8_is_the_first() {
     let store = harbor_run_by(&directory, &runner).await;
     assert!(frozen_by_its_host(&store).await);
     store.close().await.expect("closed");
-    alter(
+    before_13(
         &directory,
         "DROP TABLE home_seen;
          DROP TABLE home_held;
@@ -809,7 +815,7 @@ async fn an_organization_from_before_was_never_frozen() {
         .close()
         .await
         .expect("closed");
-    alter(
+    before_13(
         &directory,
         "DROP TABLE home_seen;
          DROP TABLE home_held;

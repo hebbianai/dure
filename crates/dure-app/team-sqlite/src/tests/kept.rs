@@ -9,19 +9,10 @@ use dure_team::host::{Acting, Answer, Caller, Command, Query, RecentPage, Reply}
 use dure_team::id::{AgentRef, ClientId, HomeId, PrincipalId, ResourceId};
 use dure_team::policy::{Attested, Context};
 
-use super::support::{Both, NOW, caller, look};
+use super::support::{Both, NOW, UNDO_13, caller, look};
 
-/// What step 13 added, taken away again: a file as step 12 left it.
-const STEP_12: &str = "
-    DROP TABLE open_ask;
-    ALTER TABLE message DROP COLUMN answers;
-    ALTER TABLE message DROP COLUMN ask;
-    DROP TABLE home_agent_name;
-    ALTER TABLE delivery DROP COLUMN reason;
-    DROP TABLE upload;
-    DROP INDEX conversation_newest;
-    ALTER TABLE conversation DROP COLUMN last_at_ms;
-    PRAGMA user_version = 12;";
+/// A file as step 12 left it, once what step 13 made is taken away.
+const STEP_12: &str = "PRAGMA user_version = 12;";
 
 /// The person, through their own backend, at `now_ms`.
 fn local(person: &PrincipalId, now_ms: i64) -> Caller {
@@ -120,7 +111,7 @@ async fn a_personal_workspace_from_before_lists_its_direct_conversations() {
     let listed: Vec<&ResourceId> = before.items.iter().map(|it| &it.conversation).collect();
     assert_eq!(listed, [&lead_dm, &docs_dm]);
 
-    both.reopen_altered(STEP_12).await;
+    both.reopen_before_13(STEP_12).await;
     assert_eq!(recent(&both, &local(&mina, NOW + 5)).await, before);
     let posted = both
         .run(&acting(&mina, &docs, NOW + 6), &post(&docs_dm, "docs-two"))
@@ -153,7 +144,7 @@ async fn a_team_workspace_from_before_lists_its_direct_conversations() {
     assert_eq!(before.items.len(), 1, "{before:?}");
     assert_eq!(before.items[0].conversation, direct);
 
-    both.reopen_altered(STEP_12).await;
+    both.reopen_before_13(STEP_12).await;
     assert_eq!(recent(&both, &mina).await, before);
 }
 
@@ -172,7 +163,7 @@ async fn a_long_conversation_from_before_opens_knowing_its_newest_message() {
     );
     let id = lead_dm.as_str();
     let many = format!(
-        "{STEP_12}
+        "{UNDO_13}{STEP_12}
         WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i + 1 FROM n WHERE i < 20000)
         INSERT INTO message (conversation, seq, id, thread_root, author, on_behalf_of, body,
             mentions, client_id, created_at_ms, edited_at_ms, deleted_at_ms, replies,

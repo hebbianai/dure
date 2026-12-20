@@ -272,7 +272,7 @@ async fn deliveries_settled_before_lose_their_text_when_the_file_opens() {
     assert!(both.run(&local(&mina), &settle).await.is_ok());
 
     // As the version before left it: the text kept, the index not unique.
-    both.reopen_altered(
+    both.reopen_before_13(
         "UPDATE delivery SET body = 'look at the build';
          DROP INDEX agent_at_home;
          CREATE INDEX agent_at_home ON agent (home, agent, principal);

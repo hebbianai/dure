@@ -100,9 +100,9 @@ pub(super) async fn name_parties(
         .map_err(personal_error)?;
     let mut live = std::collections::BTreeMap::new();
     for agent in agents() {
-        if !live.contains_key(&agent) {
-            let name = live_name(state, &agent).await?;
-            live.insert(agent, name);
+        if let std::collections::btree_map::Entry::Vacant(slot) = live.entry(agent) {
+            let name = live_name(state, slot.key()).await?;
+            slot.insert(name);
         }
     }
     let parties = page.items.iter_mut().flat_map(|item| &mut item.with);
