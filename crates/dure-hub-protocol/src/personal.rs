@@ -26,9 +26,9 @@
 //! Only where the catalog says so ([`HubPersonal`]). An older computer says
 //! nothing, and reads each kind as `Unsupported`.
 
-use crate::conversation::{ConversationError, read_versioned_as};
 use crate::frame::{self, FrameError};
 use crate::team::{MAX_TEAM_PAGE_BYTES, MAX_TEAM_REQUEST_BYTES};
+use crate::versioned::{Document, DocumentError};
 use crate::watch::{MAX_WATCH_EVENT_BYTES, WatchSignal};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -266,8 +266,8 @@ pub fn encode_answer(answer: &HubPersonalAnswer) -> Result<Vec<u8>, FrameError> 
 ///
 /// # Errors
 /// When the frame is broken or the version isn't this build's.
-pub fn read_answer<R: Read>(reader: &mut R) -> Result<HubPersonalAnswer, ConversationError> {
-    read_versioned(reader, MAX_PERSONAL_ANSWER_BYTES)
+pub fn read_answer<R: Read>(reader: &mut R) -> Result<HubPersonalAnswer, DocumentError> {
+    DOCUMENT.read(reader, MAX_PERSONAL_ANSWER_BYTES)
 }
 
 /// Hub side: one frame of a watch.
@@ -282,25 +282,16 @@ pub fn encode_watch_event(event: &HubPersonalWatchEvent) -> Result<Vec<u8>, Fram
 ///
 /// # Errors
 /// When the frame is broken or the version isn't this build's.
-pub fn read_watch_event<R: Read>(
-    reader: &mut R,
-) -> Result<HubPersonalWatchEvent, ConversationError> {
-    read_versioned(reader, MAX_WATCH_EVENT_BYTES)
+pub fn read_watch_event<R: Read>(reader: &mut R) -> Result<HubPersonalWatchEvent, DocumentError> {
+    DOCUMENT.read(reader, MAX_WATCH_EVENT_BYTES)
 }
 
-/// One document of this build's version. Another version is refused by name.
-fn read_versioned<T: serde::de::DeserializeOwned, R: Read>(
-    reader: &mut R,
-    limit: usize,
-) -> Result<T, ConversationError> {
-    read_versioned_as(
-        reader,
-        limit,
-        "hub_personal_version",
-        HUB_PERSONAL_VERSION,
-        "Could not read what the agents said",
-    )
-}
+const DOCUMENT: Document = Document {
+    name: "agents' messages",
+    field: "hub_personal_version",
+    version: HUB_PERSONAL_VERSION,
+    unreadable: "Could not read what the agents said",
+};
 
 #[cfg(test)]
 mod tests {
@@ -397,14 +388,14 @@ mod tests {
         }
         for answer in each(&vector, "answers_of_another_version") {
             let found = u16::try_from(answer["hub_personal_version"].as_u64().unwrap()).unwrap();
-            let refused = ConversationError::UnsupportedVersion { found };
+            let refused = DocumentError::UnsupportedVersion {
+                document: DOCUMENT.name,
+                found,
+            };
             assert_eq!(read_answer(&mut framed(answer).as_slice()), Err(refused));
         }
         let unread = read_answer(&mut framed(&json!({ "result": {} })).as_slice());
-        assert!(
-            matches!(unread, Err(ConversationError::Frame(_))),
-            "{unread:?}"
-        );
+        assert!(matches!(unread, Err(DocumentError::Frame(_))), "{unread:?}");
     }
 
     /// The longest message the workspace takes fits, also when JSON has to
