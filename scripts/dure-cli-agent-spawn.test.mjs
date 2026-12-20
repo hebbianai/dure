@@ -33,6 +33,7 @@ import {
 } from "./fixtures/agent-spawn-receipts.mjs";
 import { listen, localBackendServer, managedLocalCatalog } from "./fixtures/local-backend.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
+import { remoteRefusalDetails } from "../cli/lib/backend-transport-error.mjs";
 import { collectAgentRun, formatAgentRun } from "../cli/lib/agent-run.mjs";
 import { leadRunPrompt } from "../cli/lib/lead-run-prompt.mjs";
 import { recordedStartupGate, stoppedAtStartupGate } from "../cli/lib/run-startup-gate.mjs";
@@ -292,6 +293,31 @@ describe("agent spawn query contract", () => {
       expect(report.error.message).toContain("omit --idempotency-key or use a new key");
       expect(formatAgentSpawnQuery(report)).toContain(report.error.message);
       expect(JSON.stringify(report)).not.toContain("private locator");
+    },
+  );
+
+  it.each(["credential_overlay_wrong_type", "credential_overlay_wrong_target"])(
+    "names the entries of the account folder the backend lists, and what to do, for %s (#2733)", async (code) => {
+      const report = await collectAgentSpawnQuery({
+        action: "status",
+        idempotencyKey: "spawn-request-1",
+        backend: { profile: profile() },
+        requestBackend: async () => {
+          // As the transport keeps a backend's refusal.
+          throw new BackendTransportError("backend_transport_remote_error", {
+            details: remoteRefusalDetails(profile(), { code, message: `${code}: the account folder has its own ` +
+              "skills and history.jsonl where Dure links the shared ones from the provider's home; move them " +
+              "out of the folder and try again" }),
+          });
+        },
+      });
+      const said = "The account folder has its own skills and history.jsonl where Dure links the shared ones " +
+        "from the provider's home; move them out of the folder and try again.";
+      expect(report.error).toMatchObject({ remoteCode: code, message: said });
+      expect(formatAgentSpawnQuery(report)).toBe(`Dure agent spawn unavailable: ${code}\n${said}`);
+      // Any other remote text stays private.
+      expect(remoteRefusalDetails(profile(), { code, message: `${code}: private locator` }))
+        .not.toHaveProperty("remoteMessage");
     },
   );
 

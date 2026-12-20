@@ -170,6 +170,54 @@ describe("why an account switch did not happen (#2046)", () => {
 		expect(isSharingNotAgreed(new Error("something else"))).toBe(false);
 	});
 
+	it("names what the new account's folder holds and what to do, as a start does (#2733)", async () => {
+		const own = (entries: string) =>
+			`the account folder has its own ${entries} where Dure links the shared ones from the provider's home; move them out of the folder and try again`;
+		// From the backend's switch, which keeps the registry's code, and from
+		// a switch this computer prepares itself, which has the check's own.
+		for (const [error, entries] of [
+			[
+				new DureBackendRequestError(
+					"provider_credential_profile_unavailable",
+					`credential_overlay_wrong_type: ${own("skills")}`,
+					{ kind: "operation", disposition: "retry_same" },
+				),
+				"skills",
+			],
+			[
+				new Error(
+					`credential_overlay_wrong_target: ${own("sessions and history.jsonl")}`,
+				),
+				"sessions and history.jsonl",
+			],
+		] as const) {
+			const said = unchanged(
+				t("agents.accountSwitch.accountFolder", { entries }),
+			);
+			expect(await word(error)).toBe(error);
+			expect(accountSwitchFailureSentence(error)).toBe(said);
+			expect(credentialSwitchFailureDescription(error.message)).toBe(said);
+			expect(said).toContain(entries);
+		}
+		// Another check the backend names is said in its words.
+		const exposed =
+			"This account's sign-in can be read by other users of this computer";
+		expect(
+			accountSwitchFailureSentence(
+				new Error(`provider_account_login_exposed: ${exposed}.`),
+			),
+		).toBe(
+			unchanged(t("agents.accountSwitch.accountCheck", { check: exposed })),
+		);
+		// A check with a path stays on its host.
+		expect(
+			accountSwitchFailureSentence(
+				new Error("credential_overlay_io: inspect /home/someone/.dure: denied"),
+			),
+		).toBeUndefined();
+		expect(inspect).not.toHaveBeenCalled();
+	});
+
 	it("leaves every other failure as it is, and asks the backend nothing", async () => {
 		for (const error of [
 			refused("provider_credential_profile_unavailable"),

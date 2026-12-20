@@ -1224,7 +1224,7 @@ function spawnFailureDetail(detail, request) {
       "then retry with the same idempotency key. Keep the same --backend selection for every command. " +
       "--path selects a containing registered project; it does not register one.";
   }
-  Object.assign(detail, projectRootRefusal(detail.remoteCode), accountRefusal(detail.remoteCode));
+  Object.assign(detail, projectRootRefusal(detail.remoteCode), accountRefusal(detail.remoteCode, detail.message));
   if (detail.remoteCode === "agent_spawn_worktree_branch_exists") {
     detail.disposition = "terminal";
     detail.message =

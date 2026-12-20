@@ -1098,6 +1098,20 @@ impl From<&str> for BackendDispatchError {
     }
 }
 
+/// A login a switch or a move would launch on and can't prepare, refused
+/// before anything changed. The code stays the registry's, which recovery and
+/// clients classify; the message is the check a start names, when there is
+/// one, so the refusal says what to fix (#2733).
+impl From<provider_credential_profile::ProviderCredentialLaunchFailureV1> for BackendDispatchError {
+    fn from(failure: provider_credential_profile::ProviderCredentialLaunchFailureV1) -> Self {
+        let refused = Self::from(failure.error.code());
+        match failure.public_check() {
+            Some(check) => refused.with_message(check),
+            None => refused,
+        }
+    }
+}
+
 fn now_ms() -> Result<i64, ControlPlaneError> {
     let value = SystemTime::now()
         .duration_since(UNIX_EPOCH)

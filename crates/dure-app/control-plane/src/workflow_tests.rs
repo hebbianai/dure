@@ -246,13 +246,14 @@ impl workflow_launch::CredentialAwareWorkflowSessionLauncher for FakeLauncher {
     }
 }
 
-struct FailOnceProfilePreparer {
+/// The native preparer, counting each preparation.
+struct CountingProfilePreparer {
     attempts: Arc<AtomicUsize>,
     delegate: provider_credential_profile::NativeProviderCredentialProfileLaunchPreparer,
 }
 
 impl provider_credential_profile::ProviderCredentialProfileLaunchPreparer
-    for FailOnceProfilePreparer
+    for CountingProfilePreparer
 {
     fn prepare(
         &self,
@@ -262,11 +263,7 @@ impl provider_credential_profile::ProviderCredentialProfileLaunchPreparer
         dure_provider_profile::PreparedProviderProfileLaunch,
         provider_credential_profile::ProviderCredentialLaunchFailureV1,
     > {
-        if self.attempts.fetch_add(1, Ordering::SeqCst) == 0 {
-            return Err(
-                provider_credential_profile::ProviderCredentialProfileErrorV1::Unavailable.into(),
-            );
-        }
+        self.attempts.fetch_add(1, Ordering::SeqCst);
         self.delegate.prepare(provider_id, directory)
     }
 }
@@ -3430,7 +3427,7 @@ async fn native_credential_replacement_persists_the_advanced_successor_and_journ
         provider_credential_profile::ProviderCredentialProfileRegistry::with_launch_preparer(
             root.path().to_path_buf(),
             Arc::clone(&state.store),
-            Arc::new(FailOnceProfilePreparer {
+            Arc::new(CountingProfilePreparer {
                 attempts: Arc::clone(&preparation_attempts),
                 delegate:
                     provider_credential_profile::NativeProviderCredentialProfileLaunchPreparer::new(
@@ -3457,6 +3454,12 @@ async fn native_credential_replacement_persists_the_advanced_successor_and_journ
         target_launch_selection: None,
     };
 
+    // Account B's folder holds a skills folder of its own, where the launch
+    // links the shared one: its preparation refuses the switch, which names
+    // that folder and what to do as a start would (#2733).
+    let own_skills = profile_directory.join("skills");
+    fs::create_dir_all(own_skills.join("own")).unwrap();
+    fs::write(own_skills.join("own/SKILL.md"), b"kept by hand").unwrap();
     let preparation_error =
         agent_runtime_transition_apply::apply(&state, attempt_id, apply_body.clone())
             .await
@@ -3464,6 +3467,12 @@ async fn native_credential_replacement_persists_the_advanced_successor_and_journ
     assert_eq!(
         preparation_error.code,
         provider_credential_profile::ProviderCredentialProfileErrorV1::Unavailable.code()
+    );
+    assert_eq!(
+        preparation_error.message,
+        "credential_overlay_wrong_type: the account folder has its own skills where Dure \
+         links the shared ones from the provider's home; move them out of the folder and \
+         try again"
     );
     assert!(launcher.requests().is_empty());
     assert!(!stop_calls_path.exists());
@@ -3479,6 +3488,7 @@ async fn native_credential_replacement_persists_the_advanced_successor_and_journ
             .is_none()
     );
 
+    fs::rename(&own_skills, root.path().join("moved-skills")).unwrap();
     let applied = agent_runtime_transition_apply::apply(&state, attempt_id, apply_body)
         .await
         .unwrap();

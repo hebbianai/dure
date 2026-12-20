@@ -3,6 +3,7 @@
 // importing the whole transport.
 
 import { normalizeBackgroundWork } from "./background-work-summary.mjs";
+import { accountFolderSentence } from "./contracts/account-preparation-check.mjs";
 import { sharingRefusalSentence } from "./contracts/conversation-sharing-refusal.mjs";
 
 const MAX_TOKEN_LENGTH = 128;
@@ -107,7 +108,8 @@ export function integrationRefusalDetails(details) {
  * answered with. The transport has checked its shape and its disposition. */
 export function remoteRefusalDetails(profile, error) {
   const { disposition, reasonCode, throughProfileId } = error.details ?? {};
-  const remoteMessage = sharingRefusalSentence(error);
+  // Remote text stays private but for sentences a reviewed contract reads.
+  const remoteMessage = sharingRefusalSentence(error) ?? accountFolderSentence(error.message);
   const backgroundWork = normalizeBackgroundWork(error.details?.backgroundWork);
   const waits = parseWaitsForPrevious(error.details?.waitsForPrevious);
   return {

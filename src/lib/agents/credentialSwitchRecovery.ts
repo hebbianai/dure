@@ -1,10 +1,11 @@
 import type { AccountProfile, Provider } from "@/types";
 
+/** A folder whose own entries block the shared links is no reason for a
+ * replacement account: moving them out is the fix, and the switch's failure
+ * names them (#2733). */
 const RECOVERABLE_PROFILE_CODES = new Set([
 	"credential_directory_untrusted",
 	"credential_file_untrusted",
-	"credential_overlay_wrong_target",
-	"credential_overlay_wrong_type",
 ]);
 
 export interface CredentialProfileRecovery {

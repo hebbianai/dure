@@ -19,6 +19,10 @@ import { formatBytes } from "@/lib/usage/systemResources";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 import {
+	accountFolderEntries,
+	accountPreparationCheck,
+} from "../../../cli/lib/contracts/account-preparation-check.mjs";
+import {
 	isSharingRefusal,
 	SHARING_NOT_AGREED,
 } from "../../../cli/lib/contracts/conversation-sharing-refusal.mjs";
@@ -59,7 +63,10 @@ function textOf(failure: unknown): string {
 
 /** The sentence of a failure this module worded, from the error or from its
  * text; a bare code, as a waiting switch may have kept, is worded as far as it
- * goes. Undefined for any other failure. */
+ * goes. The new account's folder that can't be prepared says what the
+ * backend found there and what to do, as a start does (#2733): its own
+ * entries where Dure links shared ones, by name, or another check in the
+ * backend's words. Undefined for any other failure. */
 export function accountSwitchFailureSentence(
 	failure: unknown,
 ): string | undefined {
@@ -68,6 +75,12 @@ export function accountSwitchFailureSentence(
 	const worded = WORDED.exec(text);
 	if (worded) return worded[2];
 	if (text === PARKED) return stopped(t("agents.accountSwitch.unfinished"));
+	const entries = accountFolderEntries(text);
+	if (entries)
+		return unchanged(t("agents.accountSwitch.accountFolder", { entries }));
+	const check = accountPreparationCheck(text);
+	if (check)
+		return unchanged(t("agents.accountSwitch.accountCheck", { check }));
 	return isSharingRefusal(text) ? unchanged(reason(text, {})) : undefined;
 }
 

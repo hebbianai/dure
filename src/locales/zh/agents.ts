@@ -471,6 +471,9 @@ export const agents: Record<string, string> = {
 	"agents.accountSharing.failed.other": "无法共享对话（{code}）。",
 	"agents.accountSwitch.unfinished": "账户切换未能完成。",
 	"agents.accountSwitch.stateUnknown": "代理启动后还没有报告任何状态，Dure 无法判断它是否空闲。请给它发一条消息，等它回答后再切换。",
+	"agents.accountSwitch.accountFolder":
+		"新账户的文件夹里有自己的 {entries}，占用了 Dure 链接共享内容的位置。把它们移出该文件夹，然后再切换一次。",
+	"agents.accountSwitch.accountCheck": "新账户暂时无法使用：{check}。",
 	"agents.accountSwitch.unchanged": "{reason}未做任何更改。",
 	"agents.accountSwitch.stopped": "{reason}代理已停止。恢复后，它会回到之前的账户。",
 	"agents.accountSharing.oldFolders": "登录信息和项目权限仍留在各自的账户中。旧文件夹保持原样：",
