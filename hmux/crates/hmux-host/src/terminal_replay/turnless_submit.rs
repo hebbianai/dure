@@ -47,8 +47,9 @@
 //! dialog it still reported open (`SubmittedInput::UncountedInDialog`): had
 //! the dialog closed already, the arrow may have recalled a prompt, but they
 //! answered the next dialog a program shows under the same name, with
-//! nothing reported in between (#2705). Text the Host counted, and a prompt
-//! typed at the program's prompt since, wait for their own report.
+//! nothing reported in between (#2705). Text the Host counted waits for its
+//! own report. An Enter at the program's prompt once it left the dialog
+//! answers none either: it starts its own look at that prompt, as below.
 //!
 //! Once the provider's turn ended beside background work it left, the
 //! program says it works, for that work, until it ends: no busy report tells
