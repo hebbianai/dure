@@ -187,13 +187,12 @@ async fn everything_a_phone_may_ask_is_answered_here() {
     let vector = include_str!("../../../../dure-hub-protocol/testdata/personal-v1.json")
         .replace("cnv-0b", backend.conversation.as_str());
     let vector: Value = serde_json::from_str(&vector).unwrap();
-    // The list, writing to an agent first and reading through an answer come
-    // with #2651. The hub offers a phone none of it before all are here.
+    // The list and writing to an agent first come with #2651: the hub offers a
+    // phone none of it before both are here. Reading through an answer follows
+    // them, and the phone marks what it showed read by itself until then.
     let awaited = |document: &Value| {
-        !offers_personal()
-            && (document["read"] == "recent"
-                || document["do"] == "open"
-                || document.get("readThrough").is_some())
+        document.get("readThrough").is_some()
+            || (!offers_personal() && (document["read"] == "recent" || document["do"] == "open"))
     };
     let now = |name: &str| -> Vec<Value> {
         let each = vector[name].as_array().unwrap().iter();

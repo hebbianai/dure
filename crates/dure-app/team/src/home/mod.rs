@@ -260,6 +260,13 @@ pub enum HomeChange {
     },
     /// Remembers something, so receiving it again does nothing.
     Seen(InboxRef),
+    /// Keeps the name this backend knows one of its agents by now, so that
+    /// the agent's conversation with its person still says whose it is
+    /// once the agent is gone (#2651).
+    Named {
+        agent: AgentRef,
+        name: String,
+    },
 }
 
 /// What the home role asks about its own backend. Agent facts come from the

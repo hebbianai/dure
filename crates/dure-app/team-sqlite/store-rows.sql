@@ -95,3 +95,15 @@ INSERT INTO home_seen (kind, item, dropped)
 VALUES ('home_seen.kind', 'home_seen.item', 1);
 INSERT INTO home_turn (agent, turn, busy)
 VALUES ('home_turn.agent', '{"state":"claimed","origin":{"from":"team","organization":"org-harbor","requester":"prn-a91b69f50a9fd153e8521183a4d75777","through":[],"byOwner":true,"conversation":"cnv-af5570f5a1810b7af78caf4bc70a660f","thread":1,"delivery":"dlv-5924513516a5993435ec4a240610304a"},"gone":true}', 0);
+
+-- step 12 -> 13
+-- sets conversation.last_at_ms = 1699999980000
+INSERT INTO upload (id, conversation, uploader, member, client_id, name, media_type, bytes, sha256, created_at_ms, attached_to, position, seen_at_ms, made_room_at_ms)
+VALUES ('upload.id', 'conversation.id', 'principal.id', 'principal.id', 'upload.client_id', 'upload.name', 'upload.media_type', 1, 'upload.sha256', 1699999980000, 1, 1, 1700000040000, 1700000040000);
+UPDATE delivery SET reason = 'delivery.reason';
+INSERT INTO home_agent_name (agent, name)
+VALUES ('home_agent_name.agent', 'home_agent_name.name');
+UPDATE message SET ask = '{"response":{"kind":"select","options":[{"id":"o1","label":"Keep the old tokens","descriptionMarkdown":"needs a migration"},{"id":"o2","label":"Start fresh"}],"minSelections":1,"maxSelections":1},"state":"answered","settledBy":1,"settledAtMs":1700000040000,"otherwise":"Start fresh","byMs":1700000040000}';
+UPDATE message SET answers = '{"seq":1,"value":{"kind":"select","optionIds":["o2"]}}';
+INSERT INTO open_ask (conversation, seq, author, by_ms)
+VALUES ('conversation.id', 1, 'principal.id', 1700000040000);
