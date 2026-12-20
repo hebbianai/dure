@@ -144,8 +144,7 @@ export function TeamComposer({
 		changeDraft({
 			sending: false,
 			notice: kept ? undefined : outcome.notice,
-			...(outcome.taken || kept ? { body: "", chosen: [] } : {}),
-			...(outcome.taken ? { files: [] } : {}),
+			...(outcome.taken || kept ? { body: "", chosen: [], files: [] } : {}),
 		});
 	};
 	const pick = (picked: readonly File[]) => {

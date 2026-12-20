@@ -170,8 +170,8 @@ export function channelsActions(
 	files?: ChannelsFiles,
 ): TeamChannelsActions {
 	/** The files of a post, each sent before it in the order the person
-	 * picked them, under names its client id gives so a try again is the
-	 * same file. One a message that did not go out carried goes as it is. */
+	 * picked them, under names its client id gives, so an upload's own tries
+	 * are one file. One a message that did not go out carried goes as it is. */
 	const sendFiles = async (
 		conversation: ConversationId,
 		drafts: readonly TeamDraftFile[],
