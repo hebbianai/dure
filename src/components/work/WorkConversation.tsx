@@ -238,18 +238,53 @@ function WorkNativeTranscript({
 		pending: live ? livePending : undefined,
 	});
 	const { fontSize, lineHeight } = useChatContentTypography();
+	// Under the transcript: a live session takes a prompt, also when its
+	// record can't be read. The terminal lives in the large window: what the
+	// composer cannot answer continues there.
+	const prompt = live ? (
+		<>
+			<WorkContinuedNote agent={agent} />
+			{held ?? (
+				<NativeAgentChatComposer
+					agent={agent}
+					runtime={live.runtime}
+					state={state}
+					chat={chat}
+					paneId={paneId}
+					launchSelection={launchSelection}
+					onOpenLaunchPane={() => revealAgent(agent.id)}
+					onContinueInTerminal={onOpenLargeWindow}
+				/>
+			)}
+		</>
+	) : (
+		<WorkEndedSession agent={agent} paneId={paneId} />
+	);
 	if (page === undefined && !readFailure) {
 		return <PanelStatus role="status">{t("common.loading")}</PanelStatus>;
 	}
-	if (!page) {
+	if (!page && !live) {
 		// A provider may delete an ended session's history: there is then no
 		// record to show, which is not a failure to report.
-		return !live && readFailure === "missing" ? (
+		return readFailure === "missing" ? (
 			<WorkNoConversation onOpenLargeWindow={onOpenLargeWindow} />
 		) : (
 			<PanelStatus role="alert">
 				{t("agents.nativeChat.transcriptUnavailable")}
 			</PanelStatus>
+		);
+	}
+	if (!page) {
+		return (
+			<div
+				className="@container/chat flex min-h-0 flex-1 flex-col"
+				style={{ fontSize, lineHeight }}
+			>
+				<PanelStatus role="alert" className="h-auto min-h-0 flex-1">
+					{t("agents.nativeChat.transcriptUnavailable")}
+				</PanelStatus>
+				{prompt}
+			</div>
 		);
 	}
 	return (
@@ -274,25 +309,7 @@ function WorkNativeTranscript({
 					</span>
 				</ChatAlert>
 			)}
-			{live && <WorkContinuedNote agent={agent} />}
-			{/* The terminal lives in the large window: what the composer cannot
-			    answer continues there. */}
-			{live && held ? (
-				held
-			) : live ? (
-				<NativeAgentChatComposer
-					agent={agent}
-					runtime={live.runtime}
-					state={state}
-					chat={chat}
-					paneId={paneId}
-					launchSelection={launchSelection}
-					onOpenLaunchPane={() => revealAgent(agent.id)}
-					onContinueInTerminal={onOpenLargeWindow}
-				/>
-			) : (
-				<WorkEndedSession agent={agent} paneId={paneId} />
-			)}
+			{prompt}
 		</div>
 	);
 }

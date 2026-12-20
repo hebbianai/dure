@@ -1582,6 +1582,23 @@ describe("Work detail", () => {
 		);
 	});
 
+	it("keeps a live agent's composer when its transcript can't be read", async () => {
+		mocks.read.mockReset();
+		mocks.read.mockRejectedValue(
+			new Error("read provider transcript: Permission denied (os error 13)"),
+		);
+		useWorkViewStore.getState().select("d");
+		render(<WorkMain />);
+		const conversation = screen.getByRole("region", {
+			name: t("work.conversation.label"),
+		});
+		expect(await within(conversation).findByRole("alert")).toBeTruthy();
+		expect(
+			within(conversation).getByText(t("agents.nativeChat.transcriptUnavailable")),
+		).toBeTruthy();
+		expect(composerOf(conversation)).toBeTruthy();
+	});
+
 	it("says there is no conversation record only when an ended agent's history is gone", async () => {
 		const show = async (error: Error) => {
 			mocks.read.mockReset();
