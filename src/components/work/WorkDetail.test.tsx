@@ -345,7 +345,7 @@ beforeEach(() => {
 	mocks.send.mockResolvedValue({ terminalEpoch: "epoch-d", recordId: "1" });
 	mocks.saveFiles.mockReset();
 	mocks.saveFiles.mockResolvedValue([
-		"/tmp/dure-drop/0-pasted-image.png",
+		"/tmp/dure-drop/0-image.png",
 		"/tmp/dure-drop/1-build.log",
 	]);
 	mocks.answer.mockReset();
@@ -1059,15 +1059,17 @@ describe("Work detail", () => {
 		const chips = () =>
 			conversation.querySelector('[data-slot="chat-composer-attachments"]')
 				?.textContent ?? "";
-		// A screenshot pasted, then a log dropped in from Finder.
+		// A screenshot pasted, then a log dropped in from Finder. The system
+		// WebKit delivers a picture pasted alone as a file, listed as Files.
 		const paste = createEvent.paste(composer, {
 			clipboardData: {
-				items: [
+				types: ["Files"],
+				files: [
 					{
+						name: "image.png",
 						type: "image/png",
-						getAsFile: () => ({
-							arrayBuffer: async () => new Uint8Array([1, 2]).buffer,
-						}),
+						size: 2,
+						arrayBuffer: async () => new Uint8Array([1, 2]).buffer,
 					},
 				],
 			},
@@ -1086,7 +1088,7 @@ describe("Work detail", () => {
 				dataTransfer: { types: ["Files"], files: [log] },
 			});
 		});
-		expect(chips()).toContain("pasted-image.png");
+		expect(chips()).toContain("image.png");
 		expect(chips()).toContain("build.log");
 		// Files alone could be sent; this one says what to look for too.
 		expect(sendOf(conversation).disabled).toBe(false);
@@ -1098,7 +1100,7 @@ describe("Work detail", () => {
 			expect.objectContaining({ source: "local", sessionId: "s-d" }),
 			"epoch-d",
 			[
-				{ fileName: "pasted-image.png", dataB64: "AQI=" },
+				{ fileName: "image.png", dataB64: "AQI=" },
 				{ fileName: "build.log", dataB64: "Aw==" },
 			],
 		);
@@ -1111,7 +1113,7 @@ describe("Work detail", () => {
 			[
 				"Why does this fail?",
 				"",
-				"Read the attached image 1 before starting: /tmp/dure-drop/0-pasted-image.png",
+				"Read the attached image 1 before starting: /tmp/dure-drop/0-image.png",
 				"Read the attached image 2 before starting: /tmp/dure-drop/1-build.log",
 			].join("\n"),
 		);
@@ -1128,7 +1130,7 @@ describe("Work detail", () => {
 			within(conversation)
 				.getAllByRole("img")
 				.map((image) => image.getAttribute("aria-label")),
-		).toContain("0-pasted-image.png");
+		).toContain("0-image.png");
 		const files = conversation.querySelector('[data-slot="message-files"]');
 		expect(files?.textContent).toBe("1-build.log");
 		vi.unstubAllGlobals();
