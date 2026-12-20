@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { CLIENT_OUTBOX_CAPABILITY } from "../cli/lib/client-outbox-send.mjs";
 import { parseOpts } from "../cli/lib/cli-options.mjs";
 import { runSendCommand } from "../cli/lib/send-command.mjs";
+import { SendFailure } from "../cli/lib/send-failure.mjs";
 import { readMessageTracking, sendTrackedMessage } from "../cli/lib/tracked-message.mjs";
 import { refusal, runOf, sendBackend } from "./fixtures/send-backend.mjs";
 
@@ -12,7 +13,8 @@ import { refusal, runOf, sendBackend } from "./fixtures/send-backend.mjs";
 // own records name. From an agent of this computer to a remote backend whose
 // agents may message this computer's agents, it names the sender as that
 // backend's `dure send --to-client` reaches it, and introduces the sender
-// once that backend took the message (#1799).
+// once that backend took the message (#1799). A send to an Agent that the
+// app's list places on such a backend does the same (#2803).
 
 const homes = [];
 afterEach(() => {
@@ -51,19 +53,23 @@ function remote(f, capabilities = [CLIENT_OUTBOX_CAPABILITY]) {
 
 const ACCEPTED = { sessionId: "session-term", workspaceId: "workspace-term",
   receipt: { kind: "durable_message", interactionId: "message.1", receiptPath: "/private/message.1.json", deliveries: [] } };
+/** What the app reports for text it typed into an Agent's terminal. */
+const TYPED = { sessionId: "session-term", workspaceId: "workspace-term", receipt: {} };
 
 /** runSendCommand where `--backend` selects `named` (build-box over `f` by
- * default), and this computer's backend names the calling agent `client`. */
+ * default), the app's list holds `listed`, each Agent of it on `placed`, and
+ * this computer's backend names the calling agent `client`. */
 async function command(args, { f = headless(), named = remote(f), environment = {}, client = CLIENT,
-  sendTracked = vi.fn(async () => ACCEPTED), introduced = client, requestBackend = f.requestBackend, listed = [],
-  here = null } = {}) {
+  sendTracked = vi.fn(async () => ACCEPTED), send = vi.fn(async () => TYPED), introduced = client,
+  requestBackend = f.requestBackend, listed = [], placed = null, here = null } = {}) {
   const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
   const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
   const failures = [];
   const c = {
-    parseOptions: parseOpts, loadRegistry: vi.fn(() => ({ agents: listed })), resolveAgent: (_registry, query) => query,
-    send: vi.fn(), sendExactSession: vi.fn(), sendTracked, sendDelivery: vi.fn(async () => null),
-    targetBackend: vi.fn(async () => null), callerBackend: async () => here,
+    parseOptions: parseOpts, loadRegistry: vi.fn(() => ({ agents: listed })),
+    resolveAgent: (registry, query) => registry.agents.find((agent) => agent.name === query) ?? query,
+    send, sendExactSession: vi.fn(), sendTracked, sendDelivery: vi.fn(async () => null),
+    targetBackend: vi.fn(async () => placed), callerBackend: async () => here,
     namedBackend: vi.fn(async () => named), identify: vi.fn(async () => client), introduce: vi.fn(async () => introduced),
     requestBackend, fail: (message) => failures.push(message), environment,
   };
@@ -310,5 +316,66 @@ describe("dure send --backend from an agent of this computer to a remote backend
       "Send without --replaces. Nothing was sent."]);
     expect(c.identify).not.toHaveBeenCalled();
     nothingSent(c);
+  });
+});
+
+describe("dure send to an Agent the app's list places on a remote backend", () => {
+  // The app's list places worker on build-box, beside the app's SSH Host.
+  const LISTED = { id: "agent-term", name: "worker", project: "qa",
+    runtimeBinding: { source: "ssh", hostId: "host-build", backendProfileId: "build-box",
+      sessionId: "session-term", workspaceId: "workspace-term" } };
+
+  function listedRemote(args, options = {}) {
+    const f = options.f ?? headless();
+    return command(args, { f, listed: [LISTED], placed: remote(f), environment: CALLER_ENV, ...options });
+  }
+
+  it("names the sender as --to-client reaches it there, and introduces it once its terminal took the text", async () => {
+    const c = await listedRemote(["worker", "hello"]);
+    expect(c.failures).toEqual([]);
+    expect(c.namedBackend).not.toHaveBeenCalled();
+    expect(c.targetBackend).toHaveBeenCalledWith(LISTED);
+    expect(c.identify).toHaveBeenCalledWith({ caller: { session: CALLER } });
+    expect(c.send).toHaveBeenCalledTimes(1);
+    expect(c.send.mock.calls[0][1]).toBe(LISTED);
+    expect(c.send.mock.calls[0][2]).toBe(`${FROM_CLIENT} hello`);
+    expect(c.introduce).toHaveBeenCalledWith({ profileId: "build-box", caller: { agentId: "agent-coordinator" } });
+    expect(c.introduce.mock.invocationCallOrder[0]).toBeGreaterThan(c.send.mock.invocationCallOrder[0]);
+  });
+
+  it("does the same for a tracked message, which carries no Session of this computer", async () => {
+    const c = await listedRemote(["worker", "--track", "--from", "release", "hello"]);
+    expect(c.failures).toEqual([]);
+    const [agent, , opts, backend] = c.sendTracked.mock.calls[0];
+    expect(agent).toBe(LISTED);
+    expect(backend.profile.id).toBe("build-box");
+    expect(opts.messageTitle).toBe("[dure send · from agent-coordinator on client computer-0123456789 · label release]");
+    expect(opts.messageSender).toEqual({ label: "release", replaceKey: undefined });
+    expect(c.introduce).toHaveBeenCalledWith({ profileId: "build-box", caller: { agentId: "agent-coordinator" } });
+  });
+
+  it("introduces nobody when its terminal took nothing", async () => {
+    const c = await listedRemote(["worker", "hello"], {
+      send: vi.fn(async () => { throw new SendFailure("hmux_input_refused", "The Host refused the input. Nothing was sent."); }),
+    });
+    expect(c.failures).toEqual(["The Host refused the input. Nothing was sent."]);
+    expect(c.introduce).not.toHaveBeenCalled();
+  });
+
+  it("refuses --replaces, which needs the backend to know the sending Agent", async () => {
+    const c = await listedRemote(["worker", "--track", "--replaces", "status", "hello"]);
+    expect(c.failures).toEqual(["--replaces needs the backend to know the sending Agent, and build-box does not run it. " +
+      "Send without --replaces. Nothing was sent."]);
+    nothingSent(c);
+  });
+
+  it("keeps the sender's own Session, and introduces nobody, for an Agent of this computer's own backend", async () => {
+    const f = headless();
+    const own = { ...LISTED, runtimeBinding: { source: "local", sessionId: "session-term", workspaceId: "workspace-term" } };
+    const c = await command(["worker", "--track", "hello"], { f, listed: [own], placed: f.backend, environment: CALLER_ENV });
+    expect(c.failures).toEqual([]);
+    expect(c.identify).not.toHaveBeenCalled();
+    expect(c.sendTracked.mock.calls[0][2].messageSender).toEqual({ session: CALLER, label: undefined, replaceKey: undefined });
+    expect(c.introduce).not.toHaveBeenCalled();
   });
 });

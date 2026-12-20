@@ -471,7 +471,9 @@ dure transcript AGENT_ID --backend ID           # a chat agent's conversation
 ```
 
 `dure send` reaches it once the app lists it, and
-`dure send --backend ID AGENT_ID TEXT` reaches it before that. An agent on
+`dure send --backend ID AGENT_ID TEXT` reaches it before that. Either way the
+message names the sending agent there as `AGENT_ID on client COMPUTER_ID`, and
+introduces it to that backend once it took the message. An agent on
 that backend reaches an agent on this computer only while that consent
 holds: it sends with `dure send --to-client AGENT TEXT`, to the computer whose
 agent started it, and the message arrives as untrusted text. If you run

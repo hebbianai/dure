@@ -171,12 +171,13 @@ since a backend that did not answer may still store the message; read its state 
 Terminal receipts prove bytes were written to the PTY, not provider acceptance.
 --backend PROFILE sends to an Agent on the backend that profile reaches, found in that
 backend's own records as above and never in the app's list, and the message is tracked,
-as with --track. From an agent of this computer to a remote backend whose agents may
-message this computer's agents, the header names the sender as dure send --to-client
-reaches it there, '<Agent ID> on client <computer ID>'. Once that backend took the message,
-this computer records that the agent wrote there, so that while the person here consents
-with scope introduced (dure profiles messages), answers from that backend reach it.
---replaces works only on this computer's own backend.
+as with --track. From an agent of this computer to an Agent on a remote backend whose
+agents may message this computer's agents, named with --backend or placed there by the
+app's list, the header names the sender as dure send --to-client reaches it there,
+'<Agent ID> on client <computer ID>'. Once that backend took the message, this computer
+records that the agent wrote there, so that while the person here consents with scope
+introduced (dure profiles messages), answers from that backend reach it. --replaces works
+only on this computer's own backend.
 --to-client, as the first option, leaves a plain-text message (up to 16 KiB) for an agent
 on a computer that uses this backend, named as on that computer (an Agent ID or a name). It waits in this
 backend until that computer reads it over the backend profile it holds and puts it in its
@@ -592,14 +593,6 @@ async function sendCommand(args, {
   }
   if (!opts.rest[0]) throw invalidSendArguments("An Agent name or Hmux session identity is required.");
   const named = opts.backendSpecified ? requireSendBackend(await namedBackend(opts.backend)) : undefined;
-  // A send to another backend than the one this CLI runs for: the Session
-  // it runs in means nothing there, and the sender is named as that
-  // backend's dure send --to-client reaches it, when it may (callerAsClient).
-  const elsewhere = named !== undefined && named.profile.transport?.kind !== "local";
-  if (elsewhere && replaceKey !== undefined) {
-    throw invalidSendArguments(`--replaces needs the backend to know the sending Agent, and ${named.profile.id} ` +
-      "does not run it. Send without --replaces. Nothing was sent.");
-  }
   const backendOf = named ? async () => named : targetBackend;
   // The named backend's own records name its Agents, not the app's list.
   const registry = named ? { agents: [] } : loadRegistry();
@@ -609,11 +602,13 @@ async function sendCommand(args, {
   // A target the app's list does not name is looked up on its backend. The
   // project of the Agent this CLI runs for narrows a name only on its own
   // backend: another backend is never asked about this computer's Session.
-  const found = typeof listed === "string"
-    ? await findUnlistedTarget(listed, opts, {
-      backend: await backendOf(listed), requestBackend, environment: elsewhere ? {} : environment,
-    })
-    : null;
+  let found = null;
+  if (typeof listed === "string") {
+    const backend = await backendOf(listed);
+    found = await findUnlistedTarget(listed, opts, {
+      backend, requestBackend, environment: elsewhere(backend) ? {} : environment,
+    });
+  }
   const selected = found ?? listedSendTarget(listed);
   if (selected.refusal) throw selected.refusal;
   const { agent } = selected;
@@ -626,6 +621,15 @@ async function sendCommand(args, {
     throw invalidSendArguments("--workspace does not match the selected Agent session");
   }
   const backend = await backendOf(agent);
+  // A target on another backend than the one this CLI runs for, as --backend
+  // names it or the app's list places it: the Session this CLI runs in means
+  // nothing there, and the sender is named as that backend's dure send
+  // --to-client reaches it, when it may (callerAsClient).
+  const remote = elsewhere(backend);
+  if (remote && replaceKey !== undefined) {
+    throw invalidSendArguments(`--replaces needs the backend to know the sending Agent, and ${backend.profile.id} ` +
+      "does not run it. Send without --replaces. Nothing was sent.");
+  }
   const route = await deliveryRoute({
     track: tracked, replaces: replaceKey !== undefined, agent, text, terminalOnly,
     sendDelivery: (target) => sendDelivery(target, backend),
@@ -642,7 +646,7 @@ async function sendCommand(args, {
   }
   // An inbox message carries the header as its title and keeps its body
   // exact; a provider command goes without one.
-  const client = elsewhere ? await callerAsClient(named, { environment, identify }) : undefined;
+  const client = remote ? await callerAsClient(backend, { environment, identify }) : undefined;
   const header = command ? undefined : formatDureSendHeader({
     agentName: client ? `${client.agentId} on client ${client.clientId}`
       : await senderName({ loadRegistry: named ? loadRegistry : () => registry, environment,
@@ -652,13 +656,13 @@ async function sendCommand(args, {
   opts.messageTitle = header;
   // A tracked message also names its sender as data: the backend resolves the
   // Session to its Agent, and keeps the label and replace key apart from it.
-  opts.messageSender = { ...(elsewhere ? {} : { session: callerSession(environment) }), label: sender, replaceKey };
+  opts.messageSender = { ...(remote ? {} : { session: callerSession(environment) }), label: sender, replaceKey };
   // Once that backend took the message, this computer records that the
   // sender wrote there, so that its agents' answers may reach the sender.
   const introduced = async () => {
-    if (!client || await introduce({ profileId: named.profile.id, caller: { agentId: client.agentId } })) return;
+    if (!client || await introduce({ profileId: backend.profile.id, caller: { agentId: client.agentId } })) return;
     process.stderr.write(`Sent, but this computer's backend didn't record that ${client.agentId} wrote to ` +
-      `${named.profile.id}: answers from there reach it only while consent there has scope any ` +
+      `${backend.profile.id}: answers from there reach it only while consent there has scope any ` +
       "(dure profiles messages).\n");
   };
   // Terminal input with an inbox form: no terminal-only option, no provider command.
@@ -701,7 +705,14 @@ async function sendCommand(args, {
       ...opts, workspace: current.workspaceId, windowLabel: undefined,
     }),
   }, following);
+  await introduced();
   printDelivery(agent, input, opts);
+}
+
+/** Whether `backend` is not this computer's own: its profile reaches it
+ * other than locally (over SSH). */
+function elsewhere(backend) {
+  return backend?.profile !== undefined && backend.profile.transport?.kind !== "local";
 }
 
 /** Flags a message to a computer has no use for: it is always durable, its
