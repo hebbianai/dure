@@ -126,6 +126,7 @@ pub(super) async fn respond(
             // This request ended no provider; the switch that made the
             // selection did, and its own answer says so.
             receipt.scheduled_before_restart = None;
+            receipt.continues_turn_stopped_by = None;
             Ok(receipt)
         }
     }

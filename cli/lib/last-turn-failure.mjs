@@ -5,9 +5,11 @@ import { sessionAgentState, settledStopReason } from "./session-runtime-projecti
 import { collectSessionQuery } from "./session-query.mjs";
 
 // The last turn of an Agent, when it failed. A command that restarts an
-// Agent keeps its conversation but never sends a failed turn's work again, so
-// nothing runs until someone does (#2676). Such a command says so with these
-// lines. Reading sends nothing.
+// Agent keeps its conversation but does not send a failed turn's work again,
+// so nothing runs until someone does (#2676). The exception is a switch that
+// moves a Terminal agent its account stopped to another account: the backend
+// tells the new session to continue, and its receipt says so (#2790). Such a
+// command says which with these lines. Reading sends nothing.
 
 /** The longest one read may hold up the command that asks. */
 const READ_DEADLINE_MS = 5_000;
@@ -71,12 +73,25 @@ export async function readLastTurnFailure({ agentId, interactionProfile, observa
   }
 }
 
-/** Text lines for a switch of an Agent whose last turn failed: that its work
- * is not sent again, and the command that continues it. They read the same
- * before the switch, while it waits and after it. Empty without a failure. */
-export function formatTurnNotResent(failure) {
-  return failure ? [
-    `This Agent ${STOPPED.get(failure.reason) ?? "stopped on an error"}, and the switch does not send its last turn again.`,
-    ...(failure.continueWith ? [`After the switch, continue it with: ${dureCommandLine(failure.continueWith)}`] : []),
-  ] : [];
+/** The `lastTurnFailure` of a switch that landed, as part of its report:
+ * `{ reason, continued: true }` when the receipt names the turn the backend
+ * told the new session to continue, else what was read before (`undone`). */
+export function landedTurnFailure(undone, receipt) {
+  const reason = receipt?.continuesTurnStoppedBy;
+  return typeof reason === "string" ? { lastTurnFailure: { reason, continued: true } } : undone;
+}
+
+/** Text lines for a switch of an Agent whose last turn failed: whether the
+ * new session continues it, else the command that does. Before the switch
+ * has `landed`, only the backend knows whether it tells the new session, so
+ * the command is offered for when it does not. Empty without a failure. */
+export function formatLastTurnFailure(failure, { landed = false } = {}) {
+  if (!failure) return [];
+  const stopped = `This Agent ${STOPPED.get(failure.reason) ?? "stopped on an error"}`;
+  if (failure.continued) return [`${stopped}, and the switch told its new session to continue its work.`];
+  const notResent = `${stopped}, and the switch does not send its last turn again.`;
+  if (!failure.continueWith) return [notResent];
+  const command = dureCommandLine(failure.continueWith);
+  return landed ? [notResent, `After the switch, continue it with: ${command}`]
+    : [`${stopped}.`, `If the switch does not tell its new session to continue, continue it with: ${command}`];
 }

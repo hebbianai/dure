@@ -161,6 +161,11 @@ pub(crate) struct AgentRuntimeTransitionApplyReceiptV1 {
     /// so where the target was not told.
     #[serde(skip_serializing_if = "Option::is_none")]
     scheduled_before_restart: Option<Vec<dure_app::AgentRuntimeScheduledPromptV1>>,
+    /// Why the previous provider's turn had stopped when this transition
+    /// moved it to another account and told the target to continue it
+    /// (`continues_turn_stopped_by`), so a client names no command for that.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    continues_turn_stopped_by: Option<dure_app::AgentTurnFailureReasonV1>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -712,6 +717,8 @@ fn runtime_receipt(
         }),
         scheduled_before_restart: transition
             .and_then(|record| record.intent.pending_scheduled_prompts.clone()),
+        continues_turn_stopped_by: transition
+            .and_then(|record| record.intent.continues_turn_stopped_by),
     })
 }
 

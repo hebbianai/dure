@@ -761,6 +761,27 @@ async fn a_notice_the_host_could_not_take_is_left_in_the_new_sessions_inbox() {
 /// Commits `admitted` through the journal, without a Host: its target is a
 /// terminal session the fake Host never started.
 async fn commit_to_a_terminal(state: &ServiceState, admitted: &AgentRuntimeTransitionRecordV1) {
+    let started = start_a_terminal(state, admitted).await;
+    state
+        .store
+        .advance_agent_runtime_transition(&dure_app::AgentRuntimeTransitionAdvanceRequestV1 {
+            schema_version: 1,
+            operation_id: started.intent.operation_id.clone(),
+            expected_journal_revision: started.journal_revision,
+            advance: AgentRuntimeTransitionAdvanceV1::Committed,
+            advanced_at_ms: started.updated_at_ms,
+        })
+        .await
+        .unwrap();
+}
+
+/// Starts `admitted`'s target through the journal, without a Host: a
+/// terminal session the fake Host never started, on the provider's default
+/// login. The change is left for its commit.
+async fn start_a_terminal(
+    state: &ServiceState,
+    admitted: &AgentRuntimeTransitionRecordV1,
+) -> AgentRuntimeTransitionRecordV1 {
     let operation_id = &admitted.intent.operation_id;
     let launch = dure_app::agent_runtime_native_launch_identity_v1(operation_id);
     let at_ms = admitted.updated_at_ms;
@@ -783,7 +804,7 @@ async fn commit_to_a_terminal(state: &ServiceState, admitted: &AgentRuntimeTrans
         .upsert_agent_checkpoint_binding_authority(&authority)
         .await
         .unwrap();
-    let mut revision = admitted.journal_revision;
+    let mut record = admitted.clone();
     for advance in [
         AgentRuntimeTransitionAdvanceV1::SourceStopped,
         AgentRuntimeTransitionAdvanceV1::TargetStarted {
@@ -791,21 +812,20 @@ async fn commit_to_a_terminal(state: &ServiceState, admitted: &AgentRuntimeTrans
             launch_idempotency_key: Some(launch.launch_idempotency_key),
             authority: Box::new(AgentRuntimeBindingAuthorityV1::NativeCli { authority }),
         },
-        AgentRuntimeTransitionAdvanceV1::Committed,
     ] {
-        revision = state
+        record = state
             .store
             .advance_agent_runtime_transition(&dure_app::AgentRuntimeTransitionAdvanceRequestV1 {
                 schema_version: 1,
                 operation_id: operation_id.clone(),
-                expected_journal_revision: revision,
+                expected_journal_revision: record.journal_revision,
                 advance,
                 advanced_at_ms: at_ms,
             })
             .await
-            .unwrap()
-            .journal_revision;
+            .unwrap();
     }
+    record
 }
 
 /// The answer to the switch names what it ended, also when it is asked again.
@@ -838,3 +858,5 @@ async fn only_the_switch_that_ended_a_schedule_reports_it() {
         assert_eq!(receipt.get("scheduledBeforeRestart"), reported, "{receipt}");
     }
 }
+
+mod stopped_turn;

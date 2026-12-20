@@ -142,6 +142,7 @@ fn intent(operation: &str, idempotency_key: &str) -> AgentRuntimeTransitionInten
         workspace_move: None,
         requested_at_ms: 110,
         pending_scheduled_prompts: None,
+        continues_turn_stopped_by: None,
     }
 }
 
