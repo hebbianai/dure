@@ -8,35 +8,12 @@ import { ensureClaudeRuntimeArtifact } from "./claude-runtime-provision.mjs";
 import { loadPinnedClaudeSdkRuntime } from "./sdk-runtime.mjs";
 import { startSharedClaudeSdkHostServer } from "./shared-sdk-host-server.mjs";
 
-/** What `prepare` made from the installed program, for every chat of a host. Its file
- * is looked at before each chat: a touched one is hashed against its manifest again,
- * and a missing one is downloaded, once for all the chats that wait for it. */
-function keptProgram(prepare) {
-	let kept;
-	const renew = () => {
-		const renewed = prepare();
-		kept = renewed;
-		renewed.catch(() => {
-			if (kept === renewed) kept = undefined;
-		});
-		return renewed;
-	};
-	return async () => {
-		const seen = kept;
-		if (seen !== undefined) {
-			const program = await seen;
-			if (isClaudeRuntimeArtifactUntouched(program.runtimeArtifact)) return program;
-		}
-		// Another chat may have begun to renew it meanwhile.
-		return kept === undefined || kept === seen ? renew() : kept;
-	};
-}
-
 export async function startProductionSharedClaudeSdkHost(options) {
 	const runtime = await loadPinnedClaudeSdkRuntime();
 	const { claudeCodeVersion, sdkVersion } = runtime.metadata;
 	let descriptor = null;
-	const program = keptProgram(async () => {
+	let prepared;
+	const prepareProgram = async () => {
 		const runtimeArtifact = await ensureClaudeRuntimeArtifact({
 			claudeCodeVersion,
 			runtimeRoot: options?.runtimeRoot,
@@ -54,7 +31,19 @@ export async function startProductionSharedClaudeSdkHost(options) {
 			}),
 			runtimeArtifact,
 		};
-	});
+	};
+	/** The installed program, ready for a chat. Its file is looked at before each: a
+	 * touched one is hashed against its manifest again, and one whose folder is gone is
+	 * downloaded. Chats that start meanwhile wait for the same. */
+	const program = async () => {
+		const known = prepared && (await prepared);
+		if (known && isClaudeRuntimeArtifactUntouched(known.runtimeArtifact)) return known;
+		prepared = prepareProgram().catch((error) => {
+			prepared = undefined;
+			throw error;
+		});
+		return prepared;
+	};
 	const server = await startSharedClaudeSdkHostServer({
 		...options,
 		async createQuery(context) {

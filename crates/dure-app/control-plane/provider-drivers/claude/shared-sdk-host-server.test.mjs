@@ -610,6 +610,56 @@ test("the production host imports the pinned SDK once and stays process-lazy bef
 	}
 });
 
+test("a chat that waits to start doesn't hold up the other chats of its connection", async () => {
+	const boundary = createBoundary();
+	const program = Promise.withResolvers();
+	const ready = createQueryFactory();
+	const server = await startSharedClaudeSdkHostServer({
+		...boundary,
+		hostGeneration,
+		async createQuery(context) {
+			if (context.binding.identity.relayId === "relay-waits") await program.promise;
+			return ready(context);
+		},
+	});
+	try {
+		const { client } = await connection(boundary.endpoint, "client-waiting-bind");
+		const chat = { cwd: boundary.root, env: {} };
+		await client.bind({ ...chat, identity: queryIdentity });
+		const waiting = {
+			queryEpoch: "query-waits",
+			relayId: "relay-waits",
+			runtimeGeneration: "runtime-waits",
+		};
+		let started = false;
+		const start = client.bind({ ...chat, identity: waiting }).then((receipt) => {
+			started = true;
+			return receipt;
+		});
+
+		let answer;
+		client.onEvent(({ event, identity }) => {
+			if (identity.relayId === queryIdentity.relayId && event.kind === "assistant_delta") {
+				answer = event.payload.text;
+			}
+		});
+		const turn = client.startTurn(queryIdentity, { clientMessageId: "turn-open", input: "go on" });
+		await waitForCondition(() => answer === "GO ON");
+		await turn;
+		assert.equal(started, false);
+
+		program.resolve();
+		assert.deepEqual((await start).identity, waiting);
+		await client.closeQuery(waiting);
+		await client.closeQuery(queryIdentity);
+		await client.detach();
+	} finally {
+		program.resolve();
+		await server.close();
+		fs.rmSync(boundary.root, { force: true, recursive: true });
+	}
+});
+
 /** A production host over an installed fake Claude. `start` starts a chat and says
  * why it was refused, or null once its program passed the check: the relay it is
  * to run in hangs up, so it goes no further. */
@@ -700,6 +750,18 @@ test("chats go on starting after the program's file was touched, hashed once for
 
 	assert.equal(await start(), null);
 	assert.equal(hashed(), 1, "an untouched file is not hashed again");
+});
+
+test("a chat is refused while another link to the program exists, and not told that it was changed", async (context) => {
+	const { executablePath, start } = await productionHostWithClaude(context);
+	assert.equal(await start(), null);
+	const link = `${executablePath}.link`;
+	fs.linkSync(executablePath, link);
+	const refused = await start();
+	assert.match(refused.message, /runtime_executable_unsafe$/u);
+	assert.doesNotMatch(refused.detail, /changed|Delete/u);
+	fs.unlinkSync(link);
+	assert.equal(await start(), null);
 });
 
 test("a program with other contents is refused in words until a valid one is there", async (context) => {

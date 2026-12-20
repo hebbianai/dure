@@ -217,8 +217,8 @@ async fn a_query_that_ends_by_itself_leaves_input_to_a_relaunch() {
     for (reason, without_room, program_changed) in [
         ("provision_no_room", true, false),
         ("executable_digest_mismatch", false, true),
-        ("executable_unsafe", false, true),
-        // The host looks at the program again, so the next start is worth a try.
+        // These can pass by themselves, as while a hard link to the program exists.
+        ("executable_unsafe", false, false),
         ("executable_replaced", false, false),
     ] {
         let refused = host

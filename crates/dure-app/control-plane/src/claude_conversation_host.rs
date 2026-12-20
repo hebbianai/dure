@@ -290,11 +290,7 @@ impl ClaudeConversationHostErrorV1 {
 
     /// Claude's installed program is not the one Dure installed; `detail` says what to do.
     pub fn is_program_changed(&self) -> bool {
-        matches!(
-            self.reason.as_str(),
-            "bind_remote_runtime_executable_digest_mismatch"
-                | "bind_remote_runtime_executable_unsafe"
-        )
+        self.reason == "bind_remote_runtime_executable_digest_mismatch"
     }
 
     pub fn is_source_busy(&self) -> bool {

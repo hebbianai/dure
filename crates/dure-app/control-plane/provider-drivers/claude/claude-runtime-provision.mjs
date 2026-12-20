@@ -222,7 +222,6 @@ const changedProgram = (tuple) =>
 
 const INSTALL_WORDS = Object.freeze({
 	executable_digest_mismatch: changedProgram,
-	executable_unsafe: changedProgram,
 	source_version_mismatch: () =>
 		"Claude's chat runtime was downloaded, but it doesn't run on this host.",
 });
