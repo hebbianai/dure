@@ -294,11 +294,12 @@ export interface TeamAsk {
 	byMs?: number;
 }
 
-/** Which question the person's message answers. */
+/** The message this one answers: a question, or any other one before it in
+ * the same conversation. */
 export interface TeamAnswers {
 	seq: number;
-	/** What they chose or filled in, in the host's own form; absent for an
-	 * answer in their own words. */
+	/** What was chosen or filled in for a question, in the host's own form;
+	 * absent for an answer in words alone. */
 	value?: unknown;
 }
 

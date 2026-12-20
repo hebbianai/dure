@@ -10,6 +10,7 @@ import { persist } from "zustand/middleware";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { asRecord } from "@/lib/payloadGuards";
 import { createReferenceAwareLocalStorage } from "@/lib/persistence/persistStorage";
+import { readAnswers } from "@/lib/team/client/askContract";
 import type { KeptPost, KeptPosts } from "@/lib/team/client/keptPosts";
 
 const STORAGE_KEY = "agent-ide-direct-conversations";
@@ -29,11 +30,13 @@ function readPost(clientId: string, value: unknown): KeptPost | undefined {
 	if (!doc || typeof doc.conversation !== "string" || typeof doc.body !== "string") return undefined;
 	if (!seq(doc.after) || !seq(doc.atMs)) return undefined;
 	const mentions = Array.isArray(doc.mentions) ? doc.mentions.filter((id) => typeof id === "string") : [];
+	const answers = readAnswers(doc.answers);
 	return {
 		conversation: doc.conversation,
 		clientId,
 		body: doc.body,
 		...(mentions.length ? { mentions } : {}),
+		...(answers ? { answers } : {}),
 		after: doc.after,
 		atMs: doc.atMs,
 		...(doc.notSent === true ? { notSent: true as const } : {}),

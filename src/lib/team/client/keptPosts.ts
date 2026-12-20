@@ -13,7 +13,7 @@ import type {
 	TeamReply,
 	TeamUnsentChange,
 } from "@/lib/team/client/contract";
-import type { ConversationId, PrincipalId } from "@/lib/team/teamModel";
+import type { ConversationId, PrincipalId, TeamAnswers } from "@/lib/team/teamModel";
 
 /** How long a post may go out by itself after it was written. */
 export const RESEND_WITHIN_MS = 10 * 60_000;
@@ -27,7 +27,7 @@ const NO_ANSWER: ReadonlySet<string> = new Set(["unavailable", "unreadable"]);
 
 type Post = Extract<TeamCommand, { do: "post" }>;
 /** What a kept post goes out again with. */
-type KeptField = "do" | "conversation" | "body" | "mentions" | "clientId";
+type KeptField = "do" | "conversation" | "body" | "mentions" | "clientId" | "answers";
 /** A post that is kept whole: one that says more goes out as it is, and stays
  * with whoever wrote it. */
 export type PlainPost = Pick<Post, KeptField>;
@@ -46,6 +46,9 @@ export interface KeptPost {
 	clientId: string;
 	body: string;
 	mentions?: readonly PrincipalId[];
+	/** The message it answers, and what was chosen there: such a post can be
+	 * without words. */
+	answers?: TeamAnswers;
 	/** The newest message this app had read there when it was written: it can
 	 * only stand after that. */
 	after: number;
@@ -69,12 +72,13 @@ interface Host {
 	post(post: PlainPost): Promise<TeamReply | TeamRefused>;
 }
 
-const postOf = ({ conversation, clientId, body, mentions }: KeptPost): PlainPost => ({
+const postOf = ({ conversation, clientId, body, mentions, answers }: KeptPost): PlainPost => ({
 	do: "post",
 	conversation,
 	body,
 	mentions: mentions ?? [],
 	clientId,
+	...(answers ? { answers } : {}),
 });
 
 const unanswered = (reply: TeamReply | TeamRefused): boolean =>
@@ -150,12 +154,13 @@ export function createPostSettling(kept: KeptPosts, host: Host, person: Principa
 			for (const { conversation, seq } of messages)
 				newest.set(conversation, Math.max(newest.get(conversation) ?? 0, seq));
 		},
-		async post({ conversation, clientId, body, mentions }: PlainPost): Promise<TeamReply | TeamRefused> {
+		async post({ conversation, clientId, body, mentions, answers }: PlainPost): Promise<TeamReply | TeamRefused> {
 			const post: KeptPost = {
 				conversation,
 				clientId,
 				body,
 				...(mentions.length ? { mentions } : {}),
+				...(answers ? { answers } : {}),
 				after: newest.get(conversation) ?? 0,
 				atMs: Date.now(),
 			};
@@ -176,12 +181,13 @@ export function createPostSettling(kept: KeptPosts, host: Host, person: Principa
 		},
 		waits: () => open().length > 0,
 		unsent: (): readonly TeamUnsentChange[] =>
-			inOrder().map(({ conversation, clientId, body, mentions, notSent }) => ({
+			inOrder().map(({ conversation, clientId, body, mentions, answers, notSent }) => ({
 				conversation,
 				change: "post",
 				message: clientId,
 				body,
 				...(mentions ? { mentions } : {}),
+				...(answers ? { answers } : {}),
 				...(notSent ? { notSent } : {}),
 			})),
 		async tryAgain(message: string): Promise<TeamReply | TeamRefused | null> {

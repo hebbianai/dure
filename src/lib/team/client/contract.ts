@@ -13,6 +13,7 @@ import type {
 	ConversationId,
 	OrganizationId,
 	PrincipalId,
+	TeamAnswers,
 	TeamAttachment,
 	TeamConversation,
 	TeamListedConversation,
@@ -85,6 +86,8 @@ export type TeamCommand =
 			clientId: string;
 			/** For a reply: the root the window shows it under. */
 			target?: TeamTarget;
+			/** In a direct conversation: the message it answers. */
+			answers?: TeamAnswers;
 	  }
 	| {
 			do: "edit";
@@ -816,6 +819,8 @@ export interface TeamUnsentChange {
 	body?: string;
 	/** Whom a post mentions. */
 	mentions?: readonly PrincipalId[];
+	/** The message a post answers. */
+	answers?: TeamAnswers;
 	/** The host was asked since and does not have it: only the person's word
 	 * sends it now. */
 	notSent?: true;

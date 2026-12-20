@@ -440,7 +440,7 @@ describe("the conversations with the person's agents", () => {
 		const { made, keepers } = list({ build });
 		made.setSources(sources("build"));
 		keepers.get("build")?.put({ conversation: "c", clientId: "c-1", body: "B, please.", after: 0, atMs: 1, notSent: true });
-		expect(made.takeBack("build", "c-1")).toBe("B, please.");
+		expect(made.takeBack("build", "c-1")).toMatchObject({ body: "B, please." });
 		expect(made.takeBack("build", "c-1")).toBeUndefined();
 	});
 });

@@ -198,6 +198,24 @@ describe("a post that got no answer", () => {
 		stop();
 	});
 
+	it("keeps which message it answers and what was chosen there, and goes out again with both", async () => {
+		const there = server();
+		there.state.down = true;
+		const posts = keeper();
+		const asked = client(there.calls, posts);
+		const answer = { ...POST, body: "", answers: { seq: 5, value: { kind: "select", optionIds: ["o2"] } } };
+		expect(await asked.command(ORG, answer)).toEqual({ refused: { reason: "not_sent" } });
+		expect(posts.list()).toEqual([kept({ after: 0, body: "", answers: answer.answers })]);
+		expect(await asked.unsent(ORG)).toMatchObject([{ message: "c-1", answers: answer.answers }]);
+		there.state.down = false;
+		there.calls.command.mockClear();
+		const stop = asked.watch(ORG, () => {});
+		await there.answers();
+		expect(there.calls.command).toHaveBeenCalledExactlyOnceWith(answer);
+		expect(posts.list()).toEqual([]);
+		stop();
+	});
+
 	it("keeps its words when the server refuses it as it goes out by itself", async () => {
 		const there = server();
 		there.calls.command.mockRejectedValueOnce({ code: "team_refused", refusal: { refused: "denied" } });

@@ -9,7 +9,7 @@
 import { backendFeedRetryDelayMs } from "@/lib/agents/backendProfileFeedWatch";
 import type { WorkspaceStatus } from "@/lib/ipc/backendWorkspace";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
-import type { KeptPosts } from "@/lib/team/client/keptPosts";
+import type { KeptPost, KeptPosts } from "@/lib/team/client/keptPosts";
 import { spread } from "@/lib/team/client/pacing";
 import {
 	createPersonalTeamClient,
@@ -315,15 +315,15 @@ export function createDirectConversations(options: DirectConversationsOptions) {
 		},
 		/** The workspace a backend's conversations are in, once it was reached. */
 		workspaceOf: (profile: string): DirectWorkspace | undefined => lists.get(profile)?.list.workspace(),
-		/** Lets go of an answer that did not go out, and gives its words back
-		 * for the box. */
-		takeBack(profile: string, clientId: string): string | undefined {
+		/** Lets go of an answer that did not go out, and gives it back for the
+		 * box: its words, and the message it answers. */
+		takeBack(profile: string, clientId: string): KeptPost | undefined {
 			const kept = options.kept(profile);
 			const post = kept.list().find((each) => each.clientId === clientId);
 			if (!post) return undefined;
 			kept.drop(clientId);
 			changed();
-			return post.body;
+			return post;
 		},
 	};
 }

@@ -45,6 +45,17 @@ describe("what the app keeps of the conversations with agents", () => {
 		expect(keptPostsOf("other").list()).toEqual([post("c-1", { body: "there" })]);
 	});
 
+	it("keeps which message a post answers through a restart, and a post whose answer can't be read without it", async () => {
+		const answers = { seq: 5, value: { kind: "fields", values: [{ id: "f1", value: "Monday" }] } };
+		const state = {
+			servers: {},
+			kept: { build: { "c-1": post("c-1", { answers }), "c-2": { ...post("c-2"), answers: { seq: "five" } } } },
+		};
+		localStorage.setItem(KEY, JSON.stringify({ state, version: 1 }));
+		await useDirectMemory.persist.rehydrate();
+		expect(keptPostsOf("build").list()).toEqual([post("c-1", { answers }), post("c-2")]);
+	});
+
 	it("leaves out a stored post it can't read", async () => {
 		const state = {
 			servers: { build: true, odd: "yes" },
