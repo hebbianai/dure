@@ -14,10 +14,10 @@ it("permits explicit recovery after failure and deduplicates pending manual atte
 	const recovery = state.begin(agentId, 10)!;
 	expect(recovery).toBeDefined();
 	expect(state.begin(agentId, 10)).toBeUndefined();
-	state.settle(first, { kind: "completed" });
+	state.settle(first, { kind: "completed", continues: true });
 	expect(state.read(agentId, 10)?.result).toEqual({ kind: "pending" });
-	state.settle(recovery, { kind: "completed" });
-	expect(state.read(agentId, 10)?.result).toEqual({ kind: "completed" });
+	state.settle(recovery, { kind: "completed", continues: true });
+	expect(state.read(agentId, 10)?.result).toEqual({ kind: "completed", continues: true });
 	expect(state.begin(agentId, 10)).toBeUndefined();
 });
 
@@ -27,7 +27,7 @@ it("keeps a newer failure visible when an older transition settles late", () => 
 	const second = state.begin(agentId, 20)!;
 	state.settle(second, { kind: "failed", error: "new failure" });
 	const revision = state.revision();
-	state.settle(first, { kind: "completed" });
+	state.settle(first, { kind: "completed", continues: true });
 	expect(state.revision()).toBe(revision);
 	expect(state.read(agentId, 20)?.result).toEqual({
 		kind: "failed",

@@ -5,15 +5,16 @@
 //! the input leaves the queue, taken or withdrawn ([`crate::agent_queue`]).
 //! Only clients read the notice: the agent's input is the queued text.
 //!
-//! A row is the notice, with its summary; one written before notices had
-//! kinds here is a remote message's sender. A notice of a kind this version
-//! doesn't know reads as one by its summary, and is never written back.
+//! A remote message's row is its sender, as an older backend reads it; a
+//! row of any later kind is the whole notice, with its summary. A notice of
+//! a kind this version doesn't know reads as one by its summary, and is
+//! never written back.
 
 use std::collections::BTreeMap;
 
 use dure_app::{
-    AgentClientMessageIdV1, AgentInteractionSessionIdV1, AgentNoticeSenderV1, AgentNoticeV1,
-    DomainStoreErrorV1,
+    AgentClientMessageIdV1, AgentInteractionSessionIdV1, AgentNoticeKindV1, AgentNoticeSenderV1,
+    AgentNoticeV1, DomainStoreErrorV1,
 };
 use sqlx::{Row, SqliteConnection};
 
@@ -39,8 +40,11 @@ pub(crate) async fn put_on(
     notice: &AgentNoticeV1,
 ) -> Result<(), DomainStoreErrorV1> {
     notice.validate_written()?;
-    let record =
-        serde_json::to_string(notice).map_err(|error| serialization("waiting notice", error))?;
+    let record = match (notice.kind, &notice.sender) {
+        (AgentNoticeKindV1::RemoteMessage, Some(sender)) => serde_json::to_string(sender),
+        _ => serde_json::to_string(notice),
+    }
+    .map_err(|error| serialization("waiting notice", error))?;
     sqlx::query(
         "INSERT INTO remote_message_notices (interaction_session_id, client_message_id, \
          record_json) VALUES (?1, ?2, ?3) ON CONFLICT(interaction_session_id, \

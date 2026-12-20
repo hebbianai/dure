@@ -1533,6 +1533,8 @@ pub struct AgentTimelineFailureV1 {
     pub item_id: AgentTimelineItemIdV1,
     pub created_at_ms: i64,
     pub reason: AgentTurnFailureReasonV1,
+    /// The person's message that opened the turn; none when Dure's own notice
+    /// did, such as a move's, which nobody sends again.
     pub user_input: Option<String>,
 }
 

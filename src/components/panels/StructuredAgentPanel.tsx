@@ -345,7 +345,10 @@ export function StructuredAgentPanel({
 				// Manual toolbar/CLI recovery consumes the same failed attempt.
 				// Only an actual completed transition can clear its shared error.
 				if (result.kind === "completed" && recoveryAttempt) {
-					usageLimitHandoffState.settle(recoveryAttempt, { kind: "completed" });
+					usageLimitHandoffState.settle(recoveryAttempt, {
+						kind: "completed",
+						continues: result.runtime?.continuesTurnStoppedBy !== undefined,
+					});
 				}
 				return result;
 			})
@@ -482,7 +485,7 @@ export function StructuredAgentPanel({
 								? handoffDecision.targetName
 								: null,
 						signIn: signInOffered,
-						answered: handoffView.kind === "handled",
+						answered: handoffView.kind === "handled" && handoffView.answered,
 						continuesAtMs:
 							handoffView.kind === "continues" ? handoffView.atMs : null,
 						held: handoffView.kind === "continues" && held ? held : null,

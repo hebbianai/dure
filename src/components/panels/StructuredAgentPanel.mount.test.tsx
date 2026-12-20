@@ -1402,7 +1402,11 @@ const switchCredentialMock = () =>
 				targetCredentialId: string | null,
 			) => Promise<AgentCredentialTransitionResult>
 		>()
-		.mockResolvedValue({ kind: "completed", conversationId: null });
+		.mockResolvedValue({
+			kind: "completed",
+			conversationId: null,
+			runtime: { continuesTurnStoppedBy: "usage_limit" },
+		} as AgentCredentialTransitionResult);
 
 describe("StructuredAgentPanel usage-limit handoff", () => {
 	const NOW_SEC = Math.floor(Date.now() / 1000);
@@ -1552,6 +1556,17 @@ describe("StructuredAgentPanel usage-limit handoff", () => {
         view.rerender(pinnedPanel(transition, id));
         expect(transition).not.toHaveBeenCalled();
     });
+
+	it.each(["handoff", "switch_account:acc-b"])("keeps the failed turn's actions when a switch through %s doesn't say it continues the turn", async (action) => {
+		const id = `handoff-untold-${action}`;
+		const untold = switchCredentialMock().mockResolvedValue({ kind: "completed", conversationId: null });
+		renderPinned(untold, id);
+		await waitFor(() => expect(paneActionSnapshot(`agent:${id}`)?.actions).toContain("handoff"));
+		await act(async () => { await invokePaneAction(`agent:${id}`, action); });
+		await waitFor(() => expect(paneActionSnapshot(`agent:${id}`)?.actions).not.toContain("handoff"));
+		expect(untold).toHaveBeenCalledExactlyOnceWith(id, "acc-b");
+		expect(answered()).toBeFalsy();
+	});
 
 	it("hands the pane off once on request to the account with the lowest fresh usage", async () => {
 		const switchCredential = switchCredentialMock();

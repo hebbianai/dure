@@ -9,17 +9,22 @@
 //!
 //! From v10 every notice carries a summary, one English sentence that stands
 //! alone, and a reader draws a kind it doesn't know as that sentence: a later
-//! kind needs no version of its own (#2790). The backend reads a kind it
-//! doesn't know the same way, from the summary stored with the notice, so a
-//! notice a newer Dure wrote never makes a conversation unreadable; it never
-//! writes such a notice back.
+//! kind needs no version of its own (#2790). A notice of a later kind is
+//! stored with its summary; children's results and remote messages are
+//! stored as before, as an older backend reads them, and summarized when
+//! read. The backend reads a kind it doesn't know from the summary stored
+//! with it, so a notice a newer Dure wrote never makes a conversation
+//! unreadable; it never writes such a notice back.
 
 use serde::{Deserialize, Serialize};
 
 use dure_app_protocol::valid_backend_profile_id;
 
 use crate::domain_store::validate_domain_id;
-use crate::{AgentIdV1, AgentTurnFailureReasonV1, ChildOutcomeV1, DomainStoreErrorV1, agent_name};
+use crate::{
+    AccountRecoveryCauseV1, AgentIdV1, AgentTurnFailureReasonV1, ChildOutcomeV1,
+    DomainStoreErrorV1, agent_name,
+};
 
 /// How many parts a notice names. A lead hears from at most this many
 /// children in one notice; its text counts the rest.
@@ -80,9 +85,9 @@ pub struct AgentNoticeV1 {
     /// reason; no other kind has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped_by: Option<AgentTurnFailureReasonV1>,
-    /// What the notice says, in one English sentence that stands alone,
-    /// stored with it; a notice stored before it had one is summarized when
-    /// read ([`Self::for_read`]).
+    /// What the notice says, in one English sentence that stands alone:
+    /// stored with a notice of a kind an older backend doesn't know, and
+    /// otherwise summarized when read ([`Self::for_read`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
 }
@@ -108,13 +113,17 @@ impl<'de> Deserialize<'de> for AgentNoticeV1 {
         }
         let value = serde_json::Value::deserialize(deserializer)?;
         if let Ok(known) = Known::deserialize(&value) {
+            // A kind an older backend reads keeps the form it reads.
+            let summary = known
+                .summary
+                .filter(|_| known.kind.first_read_version() >= AGENT_NOTICE_SUMMARY_READ_VERSION);
             let notice = Self {
                 kind: known.kind,
                 parts: known.parts,
                 revision: known.revision,
                 sender: known.sender,
                 stopped_by: known.stopped_by,
-                summary: known.summary,
+                summary,
             };
             if notice.kind != AgentNoticeKindV1::Unknown && notice.validate().is_ok() {
                 return Ok(notice);
@@ -148,6 +157,20 @@ fn summary_fits(summary: &str) -> bool {
     !summary.is_empty()
         && summary.len() <= MAX_NOTICE_SUMMARY_BYTES
         && !summary.chars().any(char::is_control)
+}
+
+/// `text` as a summary that fits: a control character becomes a space, and
+/// the text is cut at a character's end.
+fn fitted(text: &str) -> String {
+    let mut fitted = String::new();
+    for c in text.chars() {
+        let c = if c.is_control() { ' ' } else { c };
+        if fitted.len() + c.len_utf8() > MAX_NOTICE_SUMMARY_BYTES {
+            break;
+        }
+        fitted.push(c);
+    }
+    fitted
 }
 
 /// Who a remote message is from, as this backend recorded it: a label of its
@@ -198,7 +221,6 @@ impl AgentNoticeV1 {
             stopped_by: None,
             summary: None,
         }
-        .summarized()
     }
 
     /// The move to another account that continues a turn `stopped_by` ended.
@@ -217,7 +239,7 @@ impl AgentNoticeV1 {
 
     /// The notice with the summary it is stored with.
     #[must_use]
-    pub fn summarized(mut self) -> Self {
+    fn summarized(mut self) -> Self {
         self.summary = Some(self.summary_text());
         self
     }
@@ -236,9 +258,10 @@ impl AgentNoticeV1 {
         Some(self)
     }
 
-    /// One English sentence that says what the notice is.
+    /// One English sentence that says what the notice is, as one line that
+    /// fits: a name in it never stops the notice.
     fn summary_text(&self) -> String {
-        match self.kind {
+        fitted(&match self.kind {
             AgentNoticeKindV1::ChildResults => match self.parts.as_slice() {
                 [one] => format!("{} reported back.", one.name),
                 parts => format!("{} Runs this agent started reported back.", parts.len()),
@@ -247,24 +270,29 @@ impl AgentNoticeV1 {
                 Some(sender) => format!("A message from {}.", sender.label),
                 None => "A message from another backend.".into(),
             },
-            AgentNoticeKindV1::AccountMove => match self.stopped_by {
-                Some(
-                    AgentTurnFailureReasonV1::UsageLimit | AgentTurnFailureReasonV1::RateLimit,
-                ) => "Moved to another account after a usage limit. The agent continues.".into(),
+            AgentNoticeKindV1::AccountMove => match self
+                .stopped_by
+                .and_then(AgentTurnFailureReasonV1::account_recovery_cause)
+            {
+                Some(AccountRecoveryCauseV1::Limit) => {
+                    "Moved to another account after a usage limit. The agent continues.".into()
+                }
                 _ => "Moved to another account. The agent continues.".into(),
             },
             AgentNoticeKindV1::Unknown => {
                 "A newer Dure wrote a line here that this version can't show.".into()
             }
-        }
+        })
     }
 
     /// Whether the notice is one this backend may store: of a kind it knows,
-    /// with its summary. A notice read from what a newer Dure wrote is never
-    /// written back.
+    /// with its summary when an older backend may not know the kind. A
+    /// notice read from what a newer Dure wrote is never written back.
     pub fn validate_written(&self) -> Result<(), DomainStoreErrorV1> {
         self.validate()?;
-        if self.kind == AgentNoticeKindV1::Unknown || self.summary.is_none() {
+        let summarized = self.summary.is_some()
+            || self.kind.first_read_version() < AGENT_NOTICE_SUMMARY_READ_VERSION;
+        if self.kind == AgentNoticeKindV1::Unknown || !summarized {
             return Err(DomainStoreErrorV1::InvalidRecord {
                 field: "notice",
                 reason: "is written only of a known kind, with its summary".into(),
@@ -418,8 +446,7 @@ mod tests {
                 "sender": {
                     "label": "an agent on build-box",
                     "remote": { "profileId": "build-box", "agentId": "agent-remote-1", "name": "claude-3" }
-                },
-                "summary": "A message from an agent on build-box."
+                }
             })
         );
         // A relayed sender is a claim: a label alone.
@@ -476,6 +503,17 @@ mod tests {
         let mut child_with_reason = notice(1);
         child_with_reason.stopped_by = Some(AgentTurnFailureReasonV1::UsageLimit);
         assert!(child_with_reason.validate().is_err());
+        // Only a kind an older backend may not know is stored with its
+        // summary; today's kinds are stored as before.
+        let unsummarized = AgentNoticeV1 {
+            summary: None,
+            ..moved
+        };
+        assert!(unsummarized.validate_written().is_err());
+        notice(1).validate_written().unwrap();
+        AgentNoticeV1::remote_message(sender(None))
+            .validate_written()
+            .unwrap();
     }
 
     /// From v10 on, a notice of a kind this version doesn't know, or with a
@@ -518,6 +556,16 @@ mod tests {
         assert_eq!(known.kind, AgentNoticeKindV1::ChildResults);
         assert_eq!(known.parts.len(), 1);
 
+        // A summary a newer Dure stored with today's kinds is not kept: they
+        // stay in the form an older backend reads.
+        let mut stored = serde_json::to_value(notice(1)).unwrap();
+        stored["summary"] = json!("Newer words.");
+        let stored: AgentNoticeV1 = serde_json::from_value(stored).unwrap();
+        assert_eq!(
+            (stored.kind, stored.summary),
+            (AgentNoticeKindV1::ChildResults, None)
+        );
+
         // Today's notices without a stored summary are given theirs at v10,
         // and none before.
         assert_eq!(
@@ -532,5 +580,20 @@ mod tests {
                 .summary,
             None
         );
+    }
+
+    #[test]
+    fn a_summary_is_made_to_fit_never_refused() {
+        // A name with a line break in it reads on one line.
+        let mut broken = notice(1);
+        broken.parts[0].name = "work\n5".into();
+        broken.validate_written().unwrap();
+        let read = broken.for_read(10).unwrap();
+        assert_eq!(read.summary.as_deref(), Some("work 5 reported back."));
+        read.validate().unwrap();
+        // A long one is cut at a character's end.
+        let long = fitted(&"가".repeat(200));
+        assert_eq!(long, "가".repeat(170));
+        assert!(summary_fits(&long));
     }
 }

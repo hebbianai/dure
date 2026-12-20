@@ -12,7 +12,10 @@ import type {
 import type { AccountChoice } from "@/lib/agents/registeredLoginAccounts";
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
 import type { LatestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
-import type { TurnFailureReason } from "@/lib/agents/chat/turnFailureReason";
+import {
+	stoppedAtLimit,
+	type TurnFailureReason,
+} from "@/lib/agents/chat/turnFailureReason";
 import {
 	DEFAULT_FRESH_WITHIN_SEC,
 	decideUsageLimitHandoff,
@@ -25,11 +28,6 @@ import { usageRecent } from "@/lib/ipc";
 import { accountUsageObservations } from "@/lib/usage/accountUsageObservations";
 import type { Provider } from "@/types";
 
-/** Actual limit failures outrank an older usage reading for manual suggestions. */
-const LIMIT_REASONS: ReadonlySet<TurnFailureReason> = new Set([
-	"usage_limit",
-	"rate_limit",
-]);
 const CREDENTIAL_REASONS: ReadonlySet<TurnFailureReason> = new Set([
 	"usage_limit",
 	"rate_limit",
@@ -51,9 +49,9 @@ const reportedLimitAtSec = new Map<string, number>();
 
 export type UsageLimitHandoffView =
 	| { readonly kind: "none" }
-	/** This episode was already acted on (here or in a previous mount of
-	 * the pane): no recovery action is left. */
-	| { readonly kind: "handled" }
+	/** This episode was already acted on (here or in a previous mount of the
+	 * pane). `answered`: the failed turn goes on, so no action is left. */
+	| { readonly kind: "handled"; readonly answered: boolean }
 	| {
 			readonly kind: "failed";
 			readonly error: string;
@@ -135,8 +133,9 @@ export function useUsageLimitHandoff({
 		if (
 			currentCredentialId !== undefined &&
 			failureCreatedAtMs !== undefined &&
-			LIMIT_REASONS.has(failureReason)
+			stoppedAtLimit(failureReason)
 		) {
+			// An actual limit failure outranks an older usage reading.
 			reportedLimitAtSec.set(
 				`${provider}:${currentCredentialId}`,
 				failureCreatedAtMs / 1000,
@@ -203,7 +202,10 @@ export function useUsageLimitHandoff({
 		try {
 			const result = await switchRef.current(decision.targetCredentialId);
 			if (result.kind === "completed")
-				usageLimitHandoffState.settle(attempt, { kind: "completed" });
+				usageLimitHandoffState.settle(attempt, {
+					kind: "completed",
+					continues: result.runtime?.continuesTurnStoppedBy !== undefined,
+				});
 			setDecision(undefined);
 		} catch (error) {
 			usageLimitHandoffState.settle(attempt, {
@@ -219,7 +221,11 @@ export function useUsageLimitHandoff({
 		: episode?.result.kind === "failed"
 			? { kind: "failed", error: episode.result.error, decision }
 			: handled
-				? { kind: "handled" }
+				? {
+						kind: "handled",
+						answered:
+							episode.result.kind === "completed" && episode.result.continues,
+					}
 				: decision
 					? { kind: "decided", decision }
 					: { kind: "deciding" };
@@ -251,7 +257,7 @@ export function useUsageLimitHandoff({
 				requestHandoff,
 			};
 		}
-		return { view: { kind: "handled" }, requestHandoff };
+		return { view: { kind: "handled", answered: true }, requestHandoff };
 	}
 	return { view, requestHandoff };
 }

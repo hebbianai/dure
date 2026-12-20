@@ -79,6 +79,7 @@ beforeEach(() => {
 	mocks.switchAccount.mockResolvedValue({
 		interactionProfile: "structured_protocol",
 		interactionSessionId: "replacement",
+		continuesTurnStoppedBy: "usage_limit",
 	});
 	mocks.session = {
 		phase: "ready",
@@ -182,6 +183,17 @@ it("offers account switching without an IDE pane, and a switch answers the faile
 	// failed turn offers nothing more.
 	expect(document.querySelector("[data-turn-failure-actions]")).toBeNull();
 	expect(mocks.session.send).not.toHaveBeenCalled();
+});
+it("keeps the failed turn's actions after a switch that doesn't say it continues the turn", async () => {
+	mocks.switchAccount.mockResolvedValue({
+		interactionProfile: "structured_protocol",
+		interactionSessionId: "replacement",
+	});
+	render(<SharedAgentConversation target={target} />);
+	fireEvent.click(screen.getByRole("button", { name: "Switch account" }));
+	fireEvent.click(await screen.findByRole("menuitem", { name: /Team Work/ }));
+	await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+	expect(document.querySelector("[data-turn-failure-actions]")).not.toBeNull();
 });
 it("marks and keeps the conversation's login when it runs on another ID of it", async () => {
 	// The CLI and the app registered one folder: one login, two IDs.

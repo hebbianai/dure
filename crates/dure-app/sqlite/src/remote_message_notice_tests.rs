@@ -2,7 +2,8 @@
 //! (#1799): it waits as Dure's notice of who it is from, a turn that takes it
 //! records that notice, and who it is from is kept only while it waits. A
 //! notice a newer Dure wrote, in the timeline or waiting, never makes a page
-//! unreadable, and its row stays as that Dure wrote it (#2790).
+//! unreadable, and its row stays as that Dure wrote it; the two kinds older
+//! backends know are stored as they read them (#2790).
 
 use dure_app::{
     AgentCancelQueuedTurnV1, AgentNoticeKindV1, AgentNoticeRemoteSenderV1, AgentNoticeSenderV1,
@@ -216,6 +217,12 @@ async fn take_remote_message(store: &SqliteDomainStore, id: &str, sequence: i64)
         )
         .await
         .unwrap();
+    take(store, id, sequence).await;
+}
+
+/// Starts the turn the queued input `id` is and ends it, as provider event
+/// `sequence`.
+async fn take(store: &SqliteDomainStore, id: &str, sequence: i64) {
     store
         .prepare_queued_agent_turn(
             &interaction_binding().interaction_session_id,
@@ -463,4 +470,89 @@ async fn a_waiting_notice_a_newer_dure_wrote_is_taken_as_its_input() {
         }
     );
     assert_eq!(kept(&store).await, 0);
+}
+
+/// Dure's notice as backends out today read it (main before #2790): strict,
+/// of the two kinds they know. Its parts and sender are today's types.
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[allow(dead_code)]
+struct ReleasedNotice {
+    kind: ReleasedKind,
+    parts: Vec<dure_app::AgentNoticePartV1>,
+    revision: String,
+    #[serde(default)]
+    sender: Option<AgentNoticeSenderV1>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ReleasedKind {
+    ChildResults,
+    RemoteMessage,
+}
+
+/// What this version stores for a child's results and a remote message
+/// reads with the types of backends out today, waiting and in the timeline;
+/// an account move's notice, stored with its summary, doesn't.
+#[tokio::test]
+async fn todays_two_kinds_are_stored_as_backends_out_today_read_them() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("released-notices.sqlite")).await;
+    let released = |source: String| {
+        let body: serde_json::Value = serde_json::from_str(&source).unwrap();
+        serde_json::from_value::<ReleasedNotice>(body["notice"].clone())
+    };
+    let waiting = async |input: &str| -> String {
+        sqlx::query_scalar(
+            "SELECT record_json FROM remote_message_notices WHERE client_message_id = ?1",
+        )
+        .bind(input)
+        .fetch_one(&store.pool)
+        .await
+        .unwrap()
+    };
+
+    take_remote_message(&store, "client-link-1", 1).await;
+    released(stored_notice(&store, "client-link-1").await).unwrap();
+
+    store
+        .enqueue_agent_turn_from(&remote_input("child-results-1"), None, None)
+        .await
+        .unwrap();
+    store
+        .put_child_result_notices(&[super::child_result_notices::notice(
+            "work-5",
+            Some("child-results-1"),
+        )])
+        .await
+        .unwrap();
+    take(&store, "child-results-1", 2).await;
+    released(stored_notice(&store, "child-results-1").await).unwrap();
+
+    // An account move is a kind they don't know: whole, with its summary.
+    let moved = AgentNoticeV1::account_move(AgentTurnFailureReasonV1::UsageLimit);
+    store
+        .enqueue_agent_turn_from(&remote_input("moved-1"), None, Some(&moved))
+        .await
+        .unwrap();
+    let record: serde_json::Value = serde_json::from_str(&waiting("moved-1").await).unwrap();
+    assert_eq!(record, serde_json::to_value(&moved).unwrap());
+    assert!(serde_json::from_value::<ReleasedNotice>(record).is_err());
+    take(&store, "moved-1", 3).await;
+    assert!(released(stored_notice(&store, "moved-1").await).is_err());
+
+    // A waiting remote message is its sender alone, as before.
+    store
+        .enqueue_agent_turn_from(
+            &remote_input("client-link-2"),
+            None,
+            Some(&AgentNoticeV1::remote_message(from())),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<AgentNoticeSenderV1>(&waiting("client-link-2").await).unwrap(),
+        from()
+    );
 }

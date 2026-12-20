@@ -37,9 +37,11 @@ vi.mock("@/lib/ipc", () => ({
 afterEach(cleanup);
 let sequence = 0;
 function input(
-	performAccountSwitch = vi
-		.fn()
-		.mockResolvedValue({ kind: "completed", conversationId: "thread" }),
+	performAccountSwitch = vi.fn().mockResolvedValue({
+		kind: "completed",
+		conversationId: "thread",
+		runtime: { continuesTurnStoppedBy: "usage_limit" },
+	}),
 ) {
 	return {
 		agentId: `handoff-test-${++sequence}`,
@@ -58,7 +60,6 @@ function input(
 			itemId: "failed-row",
 			createdAtMs: Date.now() + 60_000,
 			reason: "usage_limit",
-			userInput: "Continue the report",
 		} satisfies LatestTurnFailure,
 		performAccountSwitch,
 	};
@@ -82,11 +83,24 @@ it("switches only on an explicit request and stays handled across remount", asyn
 	expect(props.performAccountSwitch).toHaveBeenCalledExactlyOnceWith(
 		"account-next",
 	);
-	expect(first.result.current.view).toEqual({ kind: "handled" });
+	expect(first.result.current.view).toEqual({ kind: "handled", answered: true });
 	first.unmount();
 	renderHook(() => useUsageLimitHandoff(props));
 	await act(async () => {});
 	expect(props.performAccountSwitch).toHaveBeenCalledOnce();
+});
+
+it("leaves the failed turn open when the completed switch doesn't say it continues it", async () => {
+	const props = input(
+		vi.fn().mockResolvedValue({ kind: "completed", conversationId: "thread" }),
+	);
+	const first = renderHook(() => useUsageLimitHandoff(props));
+	await waitFor(() => expect(first.result.current.view.kind).toBe("decided"));
+	await act(async () => first.result.current.requestHandoff());
+	expect(first.result.current.view).toEqual({
+		kind: "handled",
+		answered: false,
+	});
 });
 
 it("retains a failed manual attempt and retries only after another explicit request", async () => {
@@ -144,7 +158,10 @@ it.each(["prepared", "accepted", "uncertain"] as const)(
 		const first = renderHook(() =>
 			useUsageLimitHandoff({ ...props, recovery: recovery(turnState) }),
 		);
-		expect(first.result.current.view).toEqual({ kind: "handled" });
+		expect(first.result.current.view).toEqual({
+			kind: "handled",
+			answered: true,
+		});
 		await act(async () => {});
 		expect(props.performAccountSwitch).not.toHaveBeenCalled();
 	},
@@ -242,7 +259,10 @@ it("does not announce an account move while the backend transition is pending", 
 	const result = renderHook(() =>
 		useUsageLimitHandoff({ ...props, recovery: recovery(null) }),
 	);
-	expect(result.result.current.view).toEqual({ kind: "handled" });
+	expect(result.result.current.view).toEqual({
+		kind: "handled",
+		answered: true,
+	});
 });
 
 it.each(["failed", "uncertain"] as const)(

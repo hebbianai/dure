@@ -10,6 +10,7 @@
  */
 
 import { agentNoticeGroups, agentNoticeTone } from "@/lib/agents/chat/agentNotice";
+import { stoppedAtLimit } from "@/lib/agents/chat/turnFailureReason";
 import { framedMessagePreview, remoteQuote } from "@/lib/interactions/framedMessage";
 import iconArrowLeftRight from "./assets/icon-arrow-left-right.svg";
 import iconBell from "./assets/icon-bell.svg";
@@ -132,11 +133,10 @@ function sentence(
   opened: Set<string>,
   key: string,
 ): HTMLElement {
-  const limit = notice.kind === "account_move" && (notice.stoppedBy === "usage_limit" || notice.stoppedBy === "rate_limit");
   const said =
     notice.kind === "other"
       ? notice.summary
-      : t(limit ? "agentChat.notice.accountMove.limit" : "agentChat.notice.accountMove.other");
+      : t(stoppedAtLimit(notice.stoppedBy) ? "agentChat.notice.accountMove.limit" : "agentChat.notice.accountMove.other");
   return foldedRow(
     {
       icon: glyph(notice.kind === "other" ? iconInfo : iconArrowLeftRight, 14, "chat__summary-icon"),

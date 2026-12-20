@@ -1,6 +1,8 @@
 type HandoffResult =
 	| { readonly kind: "pending" }
-	| { readonly kind: "completed" }
+	/** `continues`: the switch's receipt says the new account goes on with the
+	 * stopped turn. A backend that doesn't do so yet says nothing. */
+	| { readonly kind: "completed"; readonly continues: boolean }
 	| { readonly kind: "failed"; readonly error: string };
 
 interface HandoffAttempt {

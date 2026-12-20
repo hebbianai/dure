@@ -20,6 +20,7 @@ import {
 	agentNoticeOutcomeKey,
 	agentNoticeTone,
 } from "@/lib/agents/chat/agentNotice";
+import { stoppedAtLimit } from "@/lib/agents/chat/turnFailureReason";
 import { listOf, t } from "@/lib/i18n";
 import {
 	framedMessagePreview,
@@ -102,10 +103,8 @@ function RemoteMessageLine({
  * this app doesn't know by the backend's own sentence. */
 function noticeSentence(notice: AgentAccountMoveNoticeV1 | AgentOtherNoticeV1) {
 	if (notice.kind === "other") return notice.summary;
-	const limit =
-		notice.stoppedBy === "usage_limit" || notice.stoppedBy === "rate_limit";
 	return t(
-		limit
+		stoppedAtLimit(notice.stoppedBy)
 			? "agents.chat.notice.accountMove.limit"
 			: "agents.chat.notice.accountMove.other",
 	);
